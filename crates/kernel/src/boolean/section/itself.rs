@@ -46,14 +46,14 @@
 
 use super::super::outline::{Outline, Side, boxes_meet, nearest, onto};
 use super::{
-    Cut, Outlines, Pair, Passage, Solid, candidates, edge_cuts, meet_once_then_again, overlap,
-    passage, to_meet,
+    Cut, FaceTree, Outlines, Pair, Passage, Solid, candidates, edge_cuts, face_id,
+    meet_once_then_again, overlap, passage, to_meet,
 };
 use craft3d_geom::Surface;
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::support::{Piece, SurfaceNets, surface_piece};
 use craft3d_math::{Bbox3, Tolerance, Vec3};
-use craft3d_topo::VertexId;
+use craft3d_topo::{Body, VertexId};
 use std::collections::BTreeSet;
 
 /// The most pairs of faces whose boxes meet that one look asks.
@@ -168,7 +168,7 @@ pub(crate) fn look(
     tolerance: &Tolerance,
 ) -> Result<Looked, Halt> {
     let tol = tolerance.linear;
-    let corners = corners(solid);
+    let corners = corners(solid.body);
     let mut looked = Looked::default();
     let mut asked = 0_usize;
     for &fa in changed {
@@ -216,9 +216,43 @@ pub(crate) fn look(
     Ok(looked)
 }
 
-/// Per face of the solid's body, its vertices, ascending and each once.
-fn corners(solid: &Solid) -> Vec<Vec<VertexId>> {
-    let body = solid.body;
+/// Whether a face of `changed` has a face near it that it shares no
+/// vertex with: one whose box comes within twice the tolerance `tol` of
+/// its own, by boxes that certainly hold the faces (`Body::face_bbox`; a
+/// face without one counts as near everything). Where none has, [`look`]
+/// would ask no pair (faces further apart than that neither cross nor
+/// touch), and the body need not be made ready for it: every face's hull
+/// is what a look costs a body none of whose changed faces has anything
+/// near, a plate with a thousand holes whose top moves.
+pub(crate) fn any_near(body: &Body, changed: &BTreeSet<usize>, tol: f64) -> bool {
+    let everywhere = Bbox3::from_corners(
+        Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+        Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+    );
+    let boxes: Vec<Bbox3> = (0..body.faces.len())
+        .map(|face| body.face_bbox(face_id(face)).unwrap_or(everywhere))
+        .collect();
+    let corners = corners(body);
+    let tree = FaceTree::new(&boxes);
+    let near = 2.0 * tol;
+    changed.iter().any(|&fa| {
+        let Some(box_a) = boxes.get(fa) else {
+            return false;
+        };
+        tree.candidates(|b| boxes_meet(box_a, b, near))
+            .into_iter()
+            .any(|fb| {
+                fb != fa
+                    && boxes
+                        .get(fb)
+                        .is_some_and(|box_b| boxes_meet(box_a, box_b, near))
+                    && !share(&corners, fa, fb)
+            })
+    })
+}
+
+/// Per face of the body, its vertices, ascending and each once.
+fn corners(body: &Body) -> Vec<Vec<VertexId>> {
     body.faces
         .iter()
         .map(|face| {
@@ -699,7 +733,6 @@ pub(in crate::boolean) mod tests {
     use crate::primitives;
     use craft3d_geom::{Plane, Surface};
     use craft3d_math::Frame;
-    use craft3d_topo::Body;
 
     thread_local! {
         /// In place of [`super::MOST_ASKED`] and [`super::MOST_MET`] on
@@ -718,11 +751,23 @@ pub(in crate::boolean) mod tests {
     /// faces' surfaces and loops; that the loop lies in another plane only
     /// puts the outline's points beside it). The bottom's index.
     fn dimpled(z: f64) -> (Body, usize) {
+        let centre = Frame::WORLD.at(Vec3::new(20.0, 15.0, 23.0)).unwrap();
+        raised(&primitives::sphere(&centre, 6.0).unwrap(), z)
+    }
+
+    /// The same block less a pocket 10 x 10 from its top down to 12 over
+    /// the bottom, its bottom's plane put at the height `z`.
+    fn pocketed(z: f64) -> (Body, usize) {
+        let corner = Frame::WORLD.at(Vec3::new(15.0, 10.0, 12.0)).unwrap();
+        raised(&primitives::block(&corner, 10.0, 10.0, 10.0).unwrap(), z)
+    }
+
+    /// The block 40 x 30 x 20 less `tool`, its bottom's plane put at the
+    /// height `z` (see [`dimpled`]). The bottom's index.
+    fn raised(tool: &Body, z: f64) -> (Body, usize) {
         let tolerance = Tolerance::default();
         let block = primitives::block(&Frame::WORLD, 40.0, 30.0, 20.0).unwrap();
-        let centre = Frame::WORLD.at(Vec3::new(20.0, 15.0, 23.0)).unwrap();
-        let ball = primitives::sphere(&centre, 6.0).unwrap();
-        let mut body = boolean(&block, &ball, BooleanOp::Subtract, &tolerance)
+        let mut body = boolean(&block, tool, BooleanOp::Subtract, &tolerance)
             .unwrap()
             .body;
         let bottom = body
@@ -825,6 +870,60 @@ pub(in crate::boolean) mod tests {
                 assert!(off <= radius + 2.0 * tol, "{depth:e} in: {off} off");
             }
         }
+    }
+
+    /// Faces on one surface. The bottom put at the height of a pocket's
+    /// floor lies in the floor's plane, the floor inside it: lying, met
+    /// with the floor's face. A unit under the floor nothing is met; a
+    /// unit over it the bottom's plane cuts the pocket's walls, which it
+    /// does not border: crossing.
+    #[test]
+    fn a_plane_put_in_the_plane_of_a_pocket_floor_lies_in_it() {
+        let flat_at = |body: &Body, face: usize, z: f64| match &body.faces[face].surface {
+            Surface::Plane(p) => {
+                p.frame().z().z.abs() > 0.5 && (p.frame().origin().z - z).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let (body, bottom) = pocketed(12.0);
+        let found = looked(&body, &[bottom]).unwrap();
+        let met = found.met.unwrap();
+        assert_eq!(met.meets, SelfMeet::Lying);
+        assert_eq!(met.faces.0, bottom);
+        // The floor: the other flat face at 12.
+        assert!(met.faces.1 != bottom && flat_at(&body, met.faces.1, 12.0));
+        assert!((met.at.z - 12.0).abs() < 1e-9, "{:?}", met.at);
+
+        let (body, bottom) = pocketed(11.0);
+        let found = looked(&body, &[bottom]).unwrap();
+        assert_eq!((found.met, found.untold), (None, 0));
+
+        let (body, bottom) = pocketed(13.0);
+        let met = looked(&body, &[bottom]).unwrap().met.unwrap();
+        assert_eq!(met.meets, SelfMeet::Crossing);
+        // A wall of the pocket: a flat face that stands.
+        assert!(
+            matches!(&body.faces[met.faces.1].surface, Surface::Plane(p) if p.frame().z().z.abs() < 0.5)
+        );
+    }
+
+    /// Before a body is made ready: whether anything lies near a face
+    /// that changed. The bottom a unit under the dimple has nothing near
+    /// it but its neighbours; in the dimple, the ball's face; and a face
+    /// the body does not have, nothing.
+    #[test]
+    fn a_changed_face_with_only_its_neighbours_near_asks_nothing() {
+        let tol = Tolerance::default().linear;
+        let (body, bottom) = dimpled(16.0);
+        assert!(!any_near(&body, &[bottom].into_iter().collect(), tol));
+        assert!(!any_near(&body, &BTreeSet::new(), tol));
+        assert!(!any_near(&body, &[usize::MAX].into_iter().collect(), tol));
+        let (body, bottom) = dimpled(17.5);
+        assert!(any_near(&body, &[bottom].into_iter().collect(), tol));
+        // Every face of it against every other: the ball's face and the
+        // bottom are the pair.
+        let all: BTreeSet<usize> = (0..body.faces.len()).collect();
+        assert!(any_near(&body, &all, tol));
     }
 
     /// Asked from the ball's face, the same pair is met; asked of a face

@@ -592,3 +592,56 @@ fn a_shell_and_a_layer_that_would_pass_through_the_dimple_are_not_built() {
         );
     }
 }
+
+/// A draft passes through the same check. A block 40 x 30 x 20 with a
+/// ball-shaped void of radius 4 about (6, 15, 10) in it; its side at
+/// x = 0 drafted about the bottom (the neutral plane z = 0, pulled along
+/// z): at the angle `a` the side is the plane through the line x = 0,
+/// z = 0 that leans in by `tan a`, which lies `6 cos a - 10 sin a` from
+/// the void's centre, so it reaches the void at 10.9 degrees. The void's
+/// face has no vertex and no edge, and the side does not border it. At 8
+/// degrees, and leaning outward by 12, the body is built: the block less
+/// the wedge (or with it), less the ball. At 12 degrees the side is 0.21
+/// into the void: refused.
+#[test]
+fn a_side_drafted_into_a_void_is_refused() {
+    use craft3d_kernel::draft::{Draft, draft};
+    let tol = tolerance(1.0);
+    let frame = Frame::WORLD;
+    let ball = primitives::sphere(
+        &at(&frame, 1.0, [6.0, 15.0, 10.0], frame.z(), frame.x()),
+        4.0,
+    )
+    .unwrap();
+    let body = boolean(&block(&frame, 1.0), &ball, BooleanOp::Subtract, &tol)
+        .unwrap()
+        .body;
+    let side = flat_face(&body, &frame, 1.0, [0.0, 15.0, 10.0], frame.x());
+    for degrees in [8.0_f64, -12.0, 12.0] {
+        let how = Draft {
+            faces: vec![side],
+            point: Vec3::new(0.0, 0.0, 0.0),
+            pull: Vec3::Z,
+            angle: degrees.to_radians(),
+        };
+        let made = draft(&body, &how, &tol).map(|made| made.body);
+        match &made {
+            Ok(made) => println!("drafted {degrees}: built {:016x}", digest(made)),
+            Err(error) => println!("drafted {degrees}: refused: {error}"),
+        }
+        let a = degrees.to_radians();
+        let off = 6.0 * a.pcos() - 10.0 * a.psin() - 4.0;
+        if off < 0.0 {
+            let error = made.map(|made| digest(&made)).expect_err("built");
+            let text = error.to_string();
+            assert!(
+                text.contains("would pass through another part of the body"),
+                "drafted {degrees}: {text}"
+            );
+            continue;
+        }
+        let made = made.unwrap_or_else(|e| panic!("drafted {degrees}, {off} clear: {e}"));
+        let volume = 24000.0 - 6000.0 * a.ptan() - 4.0 / 3.0 * PI * 64.0;
+        right(&made, volume, &tol).unwrap_or_else(|why| panic!("drafted {degrees}: {why}"));
+    }
+}

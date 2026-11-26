@@ -1999,6 +1999,11 @@ fn faces_meet(
     changed: &BTreeSet<usize>,
     tolerance: &Tolerance,
 ) -> Result<Option<MeetsItself>, Halt> {
+    // Nothing near any face that changed but its neighbours: no pair to
+    // ask, and the body is not made ready (the hull of every face).
+    if !section::any_near(body, changed, tolerance.linear) {
+        return Ok(None);
+    }
     // The vertices are merged with nothing here: a guard of a thousandth
     // of the tolerance only gives them a grid to be found in (without one
     // every vertex is held against every other).

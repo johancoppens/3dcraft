@@ -27,7 +27,7 @@ use std::sync::OnceLock;
 
 mod itself;
 pub use itself::SelfMeet;
-pub(crate) use itself::{Halt, look};
+pub(crate) use itself::{Halt, any_near, look};
 
 /// The outline of a face, made the first time it is asked for. Making
 /// the outline of a freeform face indexes its surface (a tree of up to
