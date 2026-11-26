@@ -46,11 +46,14 @@
 //!   circle or profile carried along that direction into the plane: an
 //!   affine image), a cone (its circle carried from the apex into the
 //!   plane: a projective one), a sphere (a circle), a torus in a plane
-//!   through its axis (a circle of its tube): the curve between the edge
-//!   and the foot is cut into pieces each held in the convex hull of its
-//!   control points, halved until every hull keeps clear of what lies
-//!   past the segment between the feet (clear) or a point of the curve
-//!   inside the face is shown there (refused), within [`PIECES`] pieces;
+//!   through its axis (a circle of its tube), a spline surface of
+//!   revolution in a plane through its axis (its meridian turned into the
+//!   plane: [`turned`]; a plane across a circle about the axis is one):
+//!   the curve between the edge and the foot is cut into pieces each held
+//!   in the convex hull of its control points, halved until every hull
+//!   keeps clear of what lies past the segment between the feet (clear)
+//!   or a point of the curve inside the face is shown there (refused),
+//!   within [`PIECES`] pieces;
 //!   undecided there, not refused. A piece not clear none of whose three
 //!   points looked at lies inside the face is taken to lie past it and is
 //!   not halved further, which is not shown. Where the trace comes to the
@@ -58,10 +61,11 @@
 //!   curve beyond the foot is followed at points closer and closer to it
 //!   and then in steps of 1/256 of the trace, as far again, while it lies
 //!   on the edge's side between the segment's ends.
-//! - other faces (a torus in other planes, other spline faces, a cone
-//!   whose circle carried into the plane is no curve the kernel has: the
-//!   plane cuts the cone in a hyperbola or a parabola): the trace at
-//!   [`SAMPLES`] points, each the distance along it the construction
+//! - other faces (a torus in other planes, a spline surface of revolution
+//!   in other planes, other spline faces, lofted or swept along a spline,
+//!   a cone whose circle carried into the plane is no curve the kernel
+//!   has: the plane cuts the cone in a hyperbola or a parabola): the trace
+//!   at [`SAMPLES`] points, each the distance along it the construction
 //!   measures (straight, in the plane), and beyond the foot as far again
 //!   in the same steps; between them nothing is looked at.
 //!
@@ -79,6 +83,7 @@
 //! between.
 
 mod ball;
+mod turned;
 
 use super::{Item, Section, Shape, Side, Solver, Spine, first_section, refuse, scale_of};
 use crate::blend::{BlendError, Reason, Size};
@@ -344,8 +349,13 @@ fn trace_of(surface: &Surface, e: Vec3, normal: Vec3, foot: Vec3, tol: f64) -> O
             carried(&circle, c.frame().z(), e, normal, foot, tol)
         }
         Surface::Bezier(_) | Surface::Nurbs(_) => {
-            let (profile, d) = extrusion(surface, tol)?;
-            carried(&profile, d, e, normal, foot, tol)
+            if let Some((profile, d)) = extrusion(surface, tol) {
+                return carried(&profile, d, e, normal, foot, tol);
+            }
+            // A surface of revolution in a plane through its axis: its
+            // meridian turned into the plane.
+            let meridian = turned::Turned::of(surface, tol)?.meridian(e, normal, tol)?;
+            ends_on(meridian, e, foot, tol)
         }
         Surface::Cone(c) => {
             let frame = c.frame();
