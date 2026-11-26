@@ -1002,7 +1002,21 @@ const KNOWN_CRITICAL: [usize; 0] = [];
 
 /// What the critical offsets' gate cases did when the hunt was written;
 /// recorded on 2026-11-14.
-const PINNED_CRITICAL: &str = "RRRNNRRRRRRRRRRNNBNBRNNNRRRRBRRRRRRBNRRRRNNBRBBRBRRRRNNNNBBR";
+///
+/// Case 28 was `B` (built, and held by every oracle of the hunt) until
+/// 2026-11-26 and is `R` since: a block 40 x 30 x 20 with a ring of radii
+/// 7.667 and 2.215 about a point 20.760 up taken out of its top, its
+/// bottom offset inward by 19.8. The groove's lowest circle is
+/// 20.760 - 2.215 = 18.545 over the bottom, so a bottom 19.8 up has gone
+/// 1.255 through the groove's face, which it does not border: no body
+/// that keeps every face is right there, and what was built passed
+/// through itself (no vertex and no edge in the bottom's way, the volume
+/// positive, the mesh none the wiser: the wrong body of
+/// `a_bottom_moved_into_a_dimple_of_the_top_is_refused`, with a ring).
+/// It is refused as too far, what fits said as below 18.5449
+/// (`docs/design/face-operations.md` › *A face moved into a face it does
+/// not border*).
+const PINNED_CRITICAL: &str = "RRRNNRRRRRRRRRRNNBNBRNNNRRRRRRRRRRRBNRRRRNNBRBBRBRRRRNNNNBBR";
 
 /// One offset case at a critical distance again (`HUNT_CRITICAL=n`), told
 /// in detail: what the checker, the measure, the mesh and the self-check

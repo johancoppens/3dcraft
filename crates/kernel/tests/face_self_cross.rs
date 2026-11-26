@@ -23,10 +23,11 @@
 //! thinner less the hollow, whose volume is a closed form. So past the
 //! lowest point by three tolerances or more every probe must be refused,
 //! and short of it by ten tolerances or more every probe must be built
-//! with that volume. Within a tolerance or two of touching the faces
-//! touch: refused as no thickness (docs/decisions.md, 2026-10-15), within
-//! the band the surfaces' intersection calls a touch; those probes are
-//! held to "refused, or built clear of the hollow".
+//! with that volume. Within a tolerance of touching, short of it or past
+//! it, the faces touch (the band in which the surfaces' intersection calls
+//! a plane and a ball, a ring, a rod or a cone's point touching): refused
+//! as no thickness (docs/decisions.md, 2026-10-15); a tolerance and a half
+//! clear, built.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -328,14 +329,22 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                             Err(error) => unexpected.push(format!("{what}: refused: {error}")),
                         }
                     }
-                    // Within a tolerance or two of touching: the faces
-                    // touch, or pass each other by less than the tolerance
-                    // tells. Refused, or built clear of the hollow.
+                    // At the touch. Within a tolerance of the hollow's
+                    // lowest point, short of it or past it, the two faces
+                    // touch: the surfaces' intersection calls a plane
+                    // within the tolerance of a ball, a ring, a rod or a
+                    // cone's point a touch, and a body that touches itself
+                    // there has no thickness (refused). Clear of it by a
+                    // tolerance and a half and more, the wall under the
+                    // hollow is one the tolerance tells from none: built,
+                    // the block that much thinner (the mesh is not asked
+                    // of a wall so thin against its chord).
                     for depth in [-2.5 * t, -1.5 * t, -0.5 * t, 0.0, 0.5 * t, 1.5 * t] {
                         let what = format!(
                             "{hollow:?}, scale {k}, frame {index}, {way} {depth:e} at the touch"
                         );
-                        match raised(&body, frame, k, hollow.low() + depth, as_move, &tol) {
+                        let rise = hollow.low() + depth;
+                        match raised(&body, frame, k, rise, as_move, &tol) {
                             Ok(made) => {
                                 band[0] += 1;
                                 println!("probe {what}: built {:016x}", digest(&made));
@@ -345,10 +354,28 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                                         hollow.met()
                                     ));
                                 }
+                                let volume = (v0 - 1200.0 * rise) * k * k * k;
+                                let held = check(&made, &tol).is_empty()
+                                    && meets_itself(&made, &tol) == Ok(None)
+                                    && measured(&made).is_some_and(|m| {
+                                        let allowed = m.bound
+                                            + 2.0 * tol.linear * m.area
+                                            + 1e-9 * volume.abs();
+                                        (m.volume - volume).abs() <= allowed
+                                    });
+                                if !held {
+                                    unexpected.push(format!("{what}: built, and not right"));
+                                }
                             }
                             Err(error) => {
                                 band[1] += 1;
                                 println!("probe {what}: refused: {error}");
+                                if depth < -t {
+                                    unexpected.push(format!(
+                                        "{what}: refused clear of the {}: {error}",
+                                        hollow.met()
+                                    ));
+                                }
                             }
                         }
                     }

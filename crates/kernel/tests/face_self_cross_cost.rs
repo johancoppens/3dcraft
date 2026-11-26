@@ -26,6 +26,7 @@ mod hunt_common;
 
 use craft3d_geom::Surface;
 use craft3d_kernel::KernelError;
+use craft3d_kernel::boolean::probe::Probe;
 use craft3d_kernel::boolean::{BooleanOp, boolean};
 use craft3d_kernel::extrude::extrude;
 use craft3d_kernel::move_face::{Motion, move_faces};
@@ -196,7 +197,7 @@ fn timed(what: &str, body: &Body, work: impl Fn() -> Result<Body, KernelError>) 
             Ok(made) => format!("built {:016x}", digest(&made)),
             Err(error) => {
                 let text = error.to_string();
-                format!("refused: {}", text.chars().take(160).collect::<String>())
+                format!("refused: {}", text.chars().take(400).collect::<String>())
             }
         };
     }
@@ -206,6 +207,31 @@ fn timed(what: &str, body: &Body, work: impl Fn() -> Result<Body, KernelError>) 
         body.edges.len(),
         least * 1e3
     );
+}
+
+/// The outline of every freeform face of `body` made (each is asked where
+/// a point of its surface lies), timed twice: what a question to a
+/// freeform face costs before it is answered, the first time and again.
+fn outlines_timed(what: &str, body: &Body, tol: &Tolerance) {
+    for turn in ["first", "again"] {
+        let clock = std::time::Instant::now();
+        let probe = Probe::new(body, tol).unwrap();
+        let ready = clock.elapsed().as_secs_f64();
+        let mut count = 0;
+        for (index, face) in body.faces.iter().enumerate() {
+            if face.surface.is_freeform() {
+                let ((u0, u1), (v0, v1)) = face.surface.domain();
+                let point = face.surface.eval(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                let _ = probe.on_face(index, point);
+                count += 1;
+            }
+        }
+        println!(
+            "PART {what}, {turn}: the solid made ready in {:.3} ms, the outlines of {count} freeform faces in {:.3} ms",
+            ready * 1e3,
+            (clock.elapsed().as_secs_f64() - ready) * 1e3
+        );
+    }
 }
 
 fn offset(body: &Body, face: FaceId, distance: f64, tol: &Tolerance) -> Result<Body, KernelError> {
@@ -265,6 +291,7 @@ fn the_face_operations_timed_on_bodies_of_some_size() {
         let body = webbed(slots, spans, 3.3, &tol);
         let (top, side) = (level(&body, 2, 5.0), level(&body, 0, 0.0));
         let name = format!("webbed plate of {slots} slots of {spans} spans");
+        outlines_timed(&name, &body, &tol);
         timed(&format!("{name}, top offset 1"), &body, || {
             offset(&body, top, 1.0, &tol)
         });
@@ -277,6 +304,7 @@ fn the_face_operations_timed_on_bodies_of_some_size() {
         let body = dipped(&tol);
         let bottom = level(&body, 1, 0.0);
         let name = "plate of 240 spline faces";
+        outlines_timed(name, &body, &tol);
         for (what, rise) in [
             ("up to 10 under them", 8.875),
             ("up to 0.05 under them", 18.825),
@@ -291,22 +319,43 @@ fn the_face_operations_timed_on_bodies_of_some_size() {
 
     {
         let body = hollowed(&tol);
-        let (top, bottom) = (level(&body, 2, 20.0), level(&body, 2, 0.0));
+        let bottom = level(&body, 2, 0.0);
         let name = "hollowed block";
-        timed(&format!("{name}, bottom offset in 5"), &body, || {
-            offset(&body, bottom, -5.0, &tol)
-        });
-        timed(&format!("{name}, bottom offset in 11.9"), &body, || {
-            offset(&body, bottom, -11.9, &tol)
-        });
-        timed(&format!("{name}, bottom offset in 12.5"), &body, || {
-            offset(&body, bottom, -12.5, &tol)
-        });
-        timed(&format!("{name}, top offset out 0.5"), &body, || {
-            offset(&body, top, 0.5, &tol)
-        });
+        for (what, rise) in [
+            ("in 5", 5.0),
+            ("to 0.1 under the hole's floor", 11.9),
+            ("past the hole's floor", 12.5),
+        ] {
+            timed(&format!("{name}, bottom offset {what}"), &body, || {
+                offset(&body, bottom, -rise, &tol)
+            });
+        }
         timed(&format!("{name}, shell 1"), &body, || {
             shell(&body, 1.0, &[], &tol).map(|made| made.body)
         });
+    }
+
+    // The hole left out, so that the dimple (lowest at 17) and the ring
+    // groove (lowest at 18) are what the bottom comes to first.
+    {
+        let at = |x: f64, y: f64, z: f64| Frame::WORLD.at(Vec3::new(x, y, z)).unwrap();
+        let block = primitives::block(&Frame::WORLD, 40.0, 30.0, 20.0).unwrap();
+        let ball = primitives::sphere(&at(8.0, 8.0, 23.0), 6.0).unwrap();
+        let ring = primitives::torus(&at(28.0, 18.0, 20.0), 6.0, 2.0).unwrap();
+        let less =
+            |body: &Body, tool: &Body| boolean(body, tool, BooleanOp::Subtract, &tol).unwrap().body;
+        let body = less(&less(&block, &ball), &ring);
+        let bottom = level(&body, 2, 0.0);
+        let name = "block with a dimple and a ring groove";
+        for (what, rise) in [
+            ("to 1 under the dimple", 16.0),
+            ("to 0.001 under the dimple", 16.999),
+            ("0.002 into the dimple", 17.002),
+            ("0.5 into the dimple", 17.5),
+        ] {
+            timed(&format!("{name}, bottom offset {what}"), &body, || {
+                offset(&body, bottom, -rise, &tol)
+            });
+        }
     }
 }

@@ -34,9 +34,12 @@
 //! tessellator's self-check, and a point that lies outside the right body,
 //! in the part the moved face ran out through, placed by rays.
 //!
-//! **Known wrong, owed**: the spline face moved straight up into the arm
-//! with no vertex and no edge in its way ([`BUMP_KNOWN`]). The day it is
-//! refused its test fails until it is taken off the list.
+//! The spline face moved straight up into the arm, with no vertex and no
+//! edge in its way, was the last of them **known wrong**
+//! ([`BUMP_KNOWN`]): refused since 2026-11-26, when the operations began
+//! to ask where the faces they changed meet the faces they do not border
+//! (`docs/design/face-operations.md` › *A face moved into a face it does
+//! not border*).
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -1089,17 +1092,23 @@ fn bump_into_arm(k: f64, rise: f64, as_offset: bool) -> Result<(Did, String), St
     )
 }
 
-/// **Known wrong, owed**: how far the bump is moved up into the arm and
-/// built (`false`: as a move of the face). Moved straight up by 4 its top
-/// is in the arm, between the arm's corners, with no vertex of the body
-/// and no edge made again in the way: nothing says where to ask. Finding
-/// it is finding where two faces of one body intersect
-/// (`docs/design/face-operations.md` › *Freeform faces asked again*).
+/// **Known wrong**, until the repair: how far the bump is moved up into
+/// the arm and built (`false`: as a move of the face). None is left.
+///
+/// Moved straight up by 4 its top is in the arm, between the arm's
+/// corners, with no vertex of the body and no edge made again in the way:
+/// nothing said where to ask, and it was built ((4.0, false), on the list
+/// until 2026-11-26). Finding it is finding where two faces of one body
+/// intersect: the bump's face and the arm's underside, 2.5 over the bump's
+/// top, cross along a closed curve inside both, and the move is refused as
+/// too far with what fits below 2.5 (`craft3d_kernel::boolean::meets_itself`,
+/// `docs/design/face-operations.md` › *A face moved into a face it does not
+/// border*).
 ///
 /// Until 2026-11-15 the list held the bump offset by 4 and moved or
 /// offset by 6 as well (a corner of the arm in its way): taken off with
-/// the repair.
-const BUMP_KNOWN: [(f64, bool); 1] = [(4.0, false)];
+/// the repair of that day.
+const BUMP_KNOWN: [(f64, bool); 0] = [];
 
 #[test]
 fn a_spline_face_moved_up_into_an_arm_over_it_is_refused() {

@@ -49,7 +49,9 @@ use super::{
     Cut, Outlines, Pair, Passage, Solid, candidates, edge_cuts, meet_once_then_again, overlap,
     passage, to_meet,
 };
+use craft3d_geom::Surface;
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once};
+use craft3d_geom::support::{SurfaceNets, surface_piece};
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::VertexId;
 use std::collections::BTreeSet;
@@ -77,6 +79,11 @@ const INSIDE: f64 = 2.0;
 /// many, evenly along it. What they find is a meeting; what they miss is
 /// not told.
 const BLIND: u32 = 16;
+
+/// The most spans of a freeform surface that [`flat_apart`] holds against
+/// a plane, and the most pieces of it that it looks at.
+const FLAT_SPANS: u64 = 64;
+const FLAT_PIECES: u64 = 128;
 
 /// How two faces of one solid that share no vertex meet, inside both
 /// (`craft3d_kernel::boolean::meets_itself`).
@@ -235,6 +242,95 @@ fn share(corners: &[Vec<VertexId>], a: usize, b: usize) -> bool {
     few.iter().any(|v| many.binary_search(v).is_ok())
 }
 
+/// Whether the plane `flat` and the freeform surface `freeform` are proven
+/// further apart than `margin`: every piece of the freeform surface lies
+/// to one side of the plane by more than that, by the least and the most
+/// of its height over the plane on the piece's Bézier nets
+/// (`craft3d_geom::support`: a rational Bézier piece with positive weights
+/// lies in the hull of its net). A piece that does not say is halved, the
+/// way (along u or along v) whose worse half lies further off the plane;
+/// [`FLAT_PIECES`] pieces at most. `false` where it is not proven, and for
+/// any other two surfaces.
+///
+/// Asked before the pair's outlines are, because the outline of a
+/// freeform face needs the index of its surface, which is counted at some
+/// ten thousand units of work a face: a bottom moved up under 240 spline
+/// faces, 0.05 clear of the lowest, counted 2.9 million units with every
+/// one of the 144 faces whose control points reach below it indexed, for
+/// 1.4 million before the look (2026-11-26); so proven, a face costs a
+/// few pieces. What it proves is what the section's own test of a hull
+/// against a surface proves (`to_meet`), more sharply: two surfaces
+/// further apart than twice the tolerance meet nowhere, and their faces
+/// neither. (Pieces of one surface that are each proven clear lie on one
+/// side of the plane: the surface is in one piece.)
+fn flat_apart(flat: &Surface, freeform: &Surface, margin: f64) -> bool {
+    let Surface::Plane(plane) = flat else {
+        return false;
+    };
+    if !freeform.is_freeform() || crate::offset_face::spans(freeform) > FLAT_SPANS {
+        return false;
+    }
+    let Ok(nets) = SurfaceNets::of(freeform) else {
+        return false;
+    };
+    let normal = plane.frame().z();
+    let level = plane.frame().origin().dot(normal);
+    // How far the piece over `u` and `v` is proven to lie off the plane:
+    // not positive where it may reach it.
+    let off = |(u, v): Uv| {
+        surface_piece(freeform, &nets, u, v).map(|piece| {
+            let (low, high) = (piece.least(normal) - level, piece.most(normal) - level);
+            low.max(-high)
+        })
+    };
+    let mut left = vec![freeform.domain()];
+    let mut asked = 0_u64;
+    let mut proven = true;
+    while let Some((u, v)) = left.pop() {
+        asked = asked.saturating_add(1);
+        if asked > FLAT_PIECES {
+            proven = false;
+            break;
+        }
+        match off((u, v)) {
+            Some(clear) if clear > margin => continue,
+            Some(_) => {}
+            None => {
+                proven = false;
+                break;
+            }
+        }
+        let (um, vm) = (0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        let ways = [
+            [((u.0, um), v), ((um, u.1), v)],
+            [(u, (v.0, vm)), (u, (vm, v.1))],
+        ];
+        // The worse half of each way; a half that says nothing is the
+        // worst there is.
+        let worse = |way: &[Uv; 2]| {
+            way.iter()
+                .map(|half| {
+                    off(*half)
+                        .filter(|o| !o.is_nan())
+                        .unwrap_or(f64::NEG_INFINITY)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let [along_u, along_v] = ways;
+        left.extend(if worse(&along_v) > worse(&along_u) {
+            along_v
+        } else {
+            along_u
+        });
+    }
+    // A piece and its halves: five pieces cut and held against the plane.
+    craft3d_geom::allowance::charge(asked.saturating_mul(5));
+    proven
+}
+
+/// A box of a surface's parameters: its range in u and in v.
+type Uv = ((f64, f64), (f64, f64));
+
 /// Two faces of one solid, each with its outline and its box.
 #[derive(Clone, Copy)]
 struct Two<'s> {
@@ -336,6 +432,14 @@ fn pair(
     met: &mut usize,
 ) -> Result<Option<Met>, Stopped> {
     let tol = tolerance.linear;
+    // A flat face and a freeform one, proven apart by the surface alone:
+    // before the freeform face's outline is asked for ([`flat_apart`]).
+    let surface = |face: usize| solid.body.faces.get(face).map(|f| &f.surface);
+    if let (Some(sa), Some(sb)) = (surface(fa), surface(fb))
+        && (flat_apart(sa, sb, 2.0 * tol) || flat_apart(sb, sa, 2.0 * tol))
+    {
+        return Ok(None);
+    }
     let covers = (solid.covers.as_slice(), solid.covers.as_slice());
     let Some(Pair {
         box_b,
@@ -667,6 +771,60 @@ pub(in crate::boolean) mod tests {
         let (body, bottom) = dimpled(17.5);
         let found = craft3d_geom::allowance::within(0, || looked(&body, &[bottom]));
         assert_eq!(found, Err(Halt::Spent));
+    }
+
+    /// A cubic sheet over the square from the origin to (4, 4) that dips
+    /// from the height 1 at its borders towards `low` in the middle (its
+    /// inner control points lie at `low`: the surface stays above it).
+    fn dip(low: f64) -> Surface {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let mut ctrl = Vec::new();
+        for i in 0..4_u32 {
+            for j in 0..4_u32 {
+                let inner = (1..3).contains(&i) && (1..3).contains(&j);
+                let z = if inner { low } else { 1.0 };
+                ctrl.push(Vec3::new(
+                    4.0 * f64::from(i) / 3.0,
+                    4.0 * f64::from(j) / 3.0,
+                    z,
+                ));
+            }
+        }
+        Surface::Nurbs(
+            craft3d_geom::NurbsSurface::new(3, 3, knots.clone(), knots, 4, 4, ctrl, vec![1.0; 16])
+                .unwrap(),
+        )
+    }
+
+    /// A plane under a dipping sheet is proven apart from it where it is:
+    /// the sheet's lowest point is at 1 - 9/16 of its dip (the middle of a
+    /// bicubic patch weighs its four inner control points 9/16 together),
+    /// well above its lowest control points. Under that by a fifth it is
+    /// proven, though the net of the whole sheet reaches far below the
+    /// plane; within the margin of it, through it, and for surfaces
+    /// that are not a plane and a freeform one, nothing is proven.
+    #[test]
+    fn a_plane_is_proven_clear_of_a_sheet_it_lies_under_and_of_nothing_else() {
+        let sheet = dip(-1.0);
+        // 1 - (9/16) 2 = -0.125.
+        let lowest = sheet.eval(0.5, 0.5).z;
+        assert!((lowest + 0.125).abs() < 1e-12, "{lowest}");
+        let plane =
+            |z: f64| Surface::Plane(Plane::new(Frame::WORLD.at(Vec3::new(0.0, 0.0, z)).unwrap()));
+        let margin = 2e-6;
+        assert!(flat_apart(&plane(-2.0), &sheet, margin));
+        assert!(flat_apart(&plane(2.0), &sheet, margin));
+        // Between the lowest control points and the surface.
+        assert!(flat_apart(&plane(lowest - 0.2), &sheet, margin));
+        assert!(!flat_apart(&plane(lowest - 1e-6), &sheet, margin));
+        assert!(!flat_apart(&plane(lowest + 0.01), &sheet, margin));
+        assert!(!flat_apart(&plane(0.5), &sheet, margin));
+        // Not a plane and a freeform surface, either way round.
+        assert!(!flat_apart(&sheet, &plane(-2.0), margin));
+        assert!(!flat_apart(&plane(-2.0), &plane(2.0), margin));
+        assert!(!flat_apart(&sheet, &dip(5.0), margin));
+        // Numbers that are none prove nothing.
+        assert!(!flat_apart(&plane(-2.0), &sheet, f64::NAN));
     }
 
     /// Hostile input: a face that is not one of the body's, and no face
