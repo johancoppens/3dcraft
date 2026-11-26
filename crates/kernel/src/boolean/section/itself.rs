@@ -1,0 +1,680 @@
+//! Where two faces of one solid that do not border each other meet: the
+//! section's means asked of one body.
+//!
+//! **Why** (docs/design/face-operations.md › *A face moved into a face it
+//! does not border*, 2026-11-26). A face operation gives faces new
+//! surfaces and closes the body round them again, every face, edge and
+//! vertex keeping its number. Its checks ask where a vertex or an edge is
+//! in the way of a face that moved; a face moved into the middle of a
+//! smooth face far from it (a block's bottom into a dimple of its top)
+//! has neither, and was built: a body that passes through itself.
+//!
+//! **What is asked.** Of every pair of faces of which one changed (it got
+//! a new surface, or an edge of it was made again) and that share no
+//! vertex: the curves and points in which their surfaces meet
+//! (`craft3d_geom::intersect::meet_surfaces`, in the box the two faces
+//! share, by the section's own tests of which pairs to meet, [`to_meet`]),
+//! each curve cut where an edge of either face meets the other's surface
+//! ([`edge_cuts`]), and of every stretch between two cuts three places:
+//! whether they lie in both faces.
+//!
+//! **What proves a meeting.** One place: a point of a curve (or a point
+//! of touch) that lies inside both faces and further than
+//! [`INSIDE`] tolerances from the boundary of each. Two faces of a solid
+//! have such a point in common only where the body meets itself, so what
+//! is found is never a right body, whatever the cuts missed; the cuts are
+//! what makes the look complete (between two of them a curve leaves
+//! neither face), not what makes it sound. Whether the faces pass through
+//! each other there or only touch is read as the section reads it
+//! ([`passage`]: through by twice the tolerance or more is a crossing).
+//!
+//! **What is not told.** A pair whose surfaces cannot be met (a march
+//! that gives up), whose outline cannot be made or asked, or whose edges
+//! cannot be cut says nothing, as before this look: it is counted
+//! ([`Looked::untold`]) and the body judged by the checks there were.
+//! Faces that share a vertex are not asked (they meet rightly where they
+//! border each other; a crossing away from there is owed), nor is a face
+//! against itself.
+//!
+//! **Bounded.** Pairs in the order of the faces, on the calling thread;
+//! at most [`MOST_ASKED`] pairs whose boxes meet, [`MOST_MET`] whose
+//! surfaces are met and [`MOST_PLACES`] places along a curve; the work of
+//! freeform surfaces counts against the operation's bound
+//! (`craft3d_geom::allowance`), asked at every pair and curve. A look
+//! that reaches a cap or the bound says so ([`Halt`]): it never passes a
+//! body it did not finish looking at.
+
+use super::super::outline::{Outline, Side, boxes_meet, nearest, onto};
+use super::{
+    Cut, Outlines, Pair, Passage, Solid, candidates, edge_cuts, meet_once_then_again, overlap,
+    passage, to_meet,
+};
+use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once};
+use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_topo::VertexId;
+use std::collections::BTreeSet;
+
+/// The most pairs of faces whose boxes meet that one look asks.
+pub(crate) const MOST_ASKED: usize = 1 << 18;
+
+/// The most pairs of faces whose surfaces one look meets: the pairs its
+/// tests of boxes, hulls and covers do not prove apart. A closed form
+/// takes about a tenth of a millisecond, so the cap is about a second of
+/// analytic pairs; freeform pairs are held by the operation's work bound.
+pub(crate) const MOST_MET: usize = 1 << 13;
+
+/// The most places along one curve, or along the boundaries of two faces
+/// on one surface, that one pair is asked at.
+pub(crate) const MOST_PLACES: usize = 1 << 12;
+
+/// How far inside a face, in tolerances, a place has to lie from the
+/// face's boundary to count as inside it: the distance within which two
+/// points are not told apart (the section's guard). Nearer the boundary
+/// a place says nothing: there the checks of edges and vertices ask.
+const INSIDE: f64 = 2.0;
+
+/// The places a curve is asked at where its cuts could not be found: so
+/// many, evenly along it. What they find is a meeting; what they miss is
+/// not told.
+const BLIND: u32 = 16;
+
+/// How two faces of one solid that share no vertex meet, inside both
+/// (`craft3d_kernel::boolean::meets_itself`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelfMeet {
+    /// They pass through each other, along a curve inside both, by twice
+    /// the tolerance or more.
+    Crossing,
+    /// They touch inside both: in a point, along a curve, or through each
+    /// other by less than twice the tolerance.
+    Touching,
+    /// They lie on one surface, a place of the one's boundary inside the
+    /// other.
+    Lying,
+}
+
+/// A place where two faces of one solid meet, inside both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Met {
+    /// The face that changed, and the face it meets.
+    pub faces: (usize, usize),
+    pub at: Vec3,
+    pub meets: SelfMeet,
+}
+
+/// What a look that ran to its end found.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Looked {
+    /// The first meeting, in the order of the faces; `None` when no pair
+    /// asked meets.
+    pub met: Option<Met>,
+    /// The pairs whose surfaces were met.
+    pub pairs: usize,
+    /// The pairs that could not be told.
+    pub untold: usize,
+}
+
+/// Why a look did not run to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// The operation's work bound was reached.
+    Spent,
+    /// One of the look's caps was reached.
+    Capped,
+}
+
+/// Why one pair gave no answer.
+enum Stopped {
+    /// It cannot be told: the pair says nothing.
+    Untold,
+    /// A cap was reached: the look ends.
+    Capped,
+}
+
+fn most_asked() -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::AT_MOST_ASKED.with(std::cell::Cell::get) {
+        return most;
+    }
+    MOST_ASKED
+}
+
+fn most_met() -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::AT_MOST_MET.with(std::cell::Cell::get) {
+        return most;
+    }
+    MOST_MET
+}
+
+/// The first place where a face of `changed` meets a face of `solid` it
+/// shares no vertex with, inside both (see the module documentation).
+/// `changed` are indices of the body's faces; one that is not a face of
+/// it is passed over.
+pub(crate) fn look(
+    solid: &Solid,
+    changed: &BTreeSet<usize>,
+    tolerance: &Tolerance,
+) -> Result<Looked, Halt> {
+    let tol = tolerance.linear;
+    let corners = corners(solid);
+    let mut looked = Looked::default();
+    let mut asked = 0_usize;
+    for &fa in changed {
+        let Some(box_a) = solid.boxes.get(fa) else {
+            continue;
+        };
+        for fb in candidates(solid, box_a, tol) {
+            // Each pair once: two faces that both changed, from the lower.
+            if fb == fa || (fb < fa && changed.contains(&fb)) {
+                continue;
+            }
+            let Some(box_b) = solid.boxes.get(fb) else {
+                continue;
+            };
+            if !boxes_meet(box_a, box_b, 2.0 * tol) || share(&corners, fa, fb) {
+                continue;
+            }
+            asked = asked.saturating_add(1);
+            if asked > most_asked() {
+                return Err(Halt::Capped);
+            }
+            if craft3d_geom::allowance::pass() {
+                return Err(Halt::Spent);
+            }
+            let found = pair(solid, (fa, box_a), fb, tolerance, &mut looked.pairs);
+            // A pair during which the bound was reached is not believed,
+            // whatever it gave.
+            if craft3d_geom::allowance::exhausted() {
+                return Err(Halt::Spent);
+            }
+            match found {
+                Ok(None) => {}
+                Ok(Some(met)) => {
+                    looked.met = Some(met);
+                    return Ok(looked);
+                }
+                Err(Stopped::Untold) => looked.untold = looked.untold.saturating_add(1),
+                Err(Stopped::Capped) => return Err(Halt::Capped),
+            }
+            if looked.pairs > most_met() {
+                return Err(Halt::Capped);
+            }
+        }
+    }
+    Ok(looked)
+}
+
+/// Per face of the solid's body, its vertices, ascending and each once.
+fn corners(solid: &Solid) -> Vec<Vec<VertexId>> {
+    let body = solid.body;
+    body.faces
+        .iter()
+        .map(|face| {
+            let mut found: Vec<VertexId> = face
+                .loops
+                .iter()
+                .filter_map(|&l| body.loop_(l))
+                .flat_map(|l| &l.coedges)
+                .filter_map(|c| body.edge(c.edge))
+                .flat_map(|e| [e.start, e.end])
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        })
+        .collect()
+}
+
+/// Whether faces `a` and `b` have a vertex in common.
+fn share(corners: &[Vec<VertexId>], a: usize, b: usize) -> bool {
+    let (Some(a), Some(b)) = (corners.get(a), corners.get(b)) else {
+        return false;
+    };
+    let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    few.iter().any(|v| many.binary_search(v).is_ok())
+}
+
+/// Two faces of one solid, each with its outline and its box.
+#[derive(Clone, Copy)]
+struct Two<'s> {
+    solid: &'s Solid<'s>,
+    faces: (usize, usize),
+    outlines: (&'s Outline, &'s Outline),
+    boxes: (&'s Bbox3, &'s Bbox3),
+    tol: f64,
+}
+
+impl Two<'_> {
+    /// Whether the place whose points on the two faces' surfaces are `pa`
+    /// and `pb` lies inside both faces, further than [`INSIDE`] tolerances
+    /// from the boundary of each; `None` where a face cannot say.
+    fn holds(&self, pa: Vec3, pb: Vec3) -> Option<bool> {
+        let near = INSIDE * self.tol;
+        let each = [
+            (self.faces.0, self.outlines.0, self.boxes.0, pa),
+            (self.faces.1, self.outlines.1, self.boxes.1, pb),
+        ];
+        // What is cheap first, of both faces: outside a face's box, or
+        // further from it than its cover, is outside the face.
+        for (face, _, bbox, p) in each {
+            if !(p.is_finite() && bbox.contains(p, near) && self.solid.may_hold(face, p, self.tol))
+            {
+                return Some(false);
+            }
+        }
+        for (_, outline, _, p) in each {
+            if outline.within(p, near) {
+                return Some(false);
+            }
+            match outline.side(p, self.tol) {
+                Ok(Side::In) => {}
+                Ok(Side::On | Side::Out) => return Some(false),
+                Err(_) => return None,
+            }
+        }
+        Some(true)
+    }
+
+    fn met(&self, at: Vec3, meets: SelfMeet) -> Met {
+        Met {
+            faces: self.faces,
+            at,
+            meets,
+        }
+    }
+
+    /// Faces on one surface: a place of the boundary of either (the ends
+    /// and three places between of every piece of it) inside the other.
+    /// Two faces that overlap with no such place (one covers the other
+    /// exactly) are not told.
+    fn lying(&self) -> Result<Option<Met>, Stopped> {
+        let near = INSIDE * self.tol;
+        let mut unsure = false;
+        let mut asked = 0_usize;
+        let both = [
+            (self.outlines.0, self.outlines.1, self.boxes.1),
+            (self.outlines.1, self.outlines.0, self.boxes.0),
+        ];
+        for (own, other, other_box) in both {
+            for seg in own.loops.iter().flatten() {
+                for p in [seg.a, seg.at(0.25), seg.at(0.5), seg.at(0.75)] {
+                    if !(p.is_finite() && other_box.contains(p, near)) {
+                        continue;
+                    }
+                    asked = asked.saturating_add(1);
+                    if asked > MOST_PLACES {
+                        return Err(Stopped::Capped);
+                    }
+                    if other.within(p, near) {
+                        continue;
+                    }
+                    match other.side(p, self.tol) {
+                        Ok(Side::In) => return Ok(Some(self.met(p, SelfMeet::Lying))),
+                        Ok(Side::On | Side::Out) => {}
+                        Err(_) => unsure = true,
+                    }
+                }
+            }
+        }
+        if unsure {
+            Err(Stopped::Untold)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// How faces `fa` and `fb` of `solid` meet, inside both: `Ok(None)` when
+/// they are proven apart or their surfaces meet in neither of them.
+/// `met` counts the pairs whose surfaces were met.
+fn pair(
+    solid: &Solid,
+    (fa, box_a): (usize, &Bbox3),
+    fb: usize,
+    tolerance: &Tolerance,
+    met: &mut usize,
+) -> Result<Option<Met>, Stopped> {
+    let tol = tolerance.linear;
+    let covers = (solid.covers.as_slice(), solid.covers.as_slice());
+    let Some(Pair {
+        box_b,
+        within,
+        room,
+        oa,
+        ob,
+    }) = to_meet((solid, fa, box_a), (solid, fb), covers, Outlines::Make, tol)
+        .map_err(|_| Stopped::Untold)?
+    else {
+        return Ok(None);
+    };
+    *met = met.saturating_add(1);
+    let two = Two {
+        solid,
+        faces: (fa, fb),
+        outlines: (oa, ob),
+        boxes: (box_a, box_b),
+        tol,
+    };
+    let near = (solid.near.get(fa), solid.near.get(fb));
+    // As the section meets a pair: by the march as it is first made in
+    // every box, and only where that refuses in all of them by the march
+    // that takes a branch up again.
+    let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
+    let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
+    let meeting =
+        match meet_once_then_again((box_a, box_b), near, (&within, room), tol, once, again) {
+            Ok(SurfaceMeeting::None) => return Ok(None),
+            Ok(SurfaceMeeting::Coincident { .. }) => return two.lying(),
+            Ok(SurfaceMeeting::Meets(meeting)) => meeting,
+            Err(_) => return Err(Stopped::Untold),
+        };
+    let mut unsure = false;
+    // A point where the surfaces only touch is one where they are within
+    // the tolerance of each other: inside both faces, the body has no
+    // thickness there.
+    for &p in &meeting.points {
+        let (Some(qa), Some(qb)) = (onto(oa.sheet(), p), onto(ob.sheet(), p)) else {
+            unsure = true;
+            continue;
+        };
+        match two.holds(qa, qb) {
+            Some(true) => return Ok(Some(two.met(p, SelfMeet::Touching))),
+            Some(false) => {}
+            None => unsure = true,
+        }
+    }
+    if meeting.curves.is_empty() {
+        return if unsure {
+            Err(Stopped::Untold)
+        } else {
+            Ok(None)
+        };
+    }
+    // Where the edges of either face meet the other's surface: between two
+    // of those places a curve leaves neither face.
+    let mut cuts: Vec<Cut> = Vec::new();
+    let shared = overlap(box_a, box_b, 2.0 * tol).unwrap_or(within);
+    let named = [solid.name(fa), solid.name(fb)];
+    let (ca, cb) = (solid.cover(fa, tol), solid.cover(fb, tol));
+    let of_a = edge_cuts(
+        solid, fa, ob, &shared, cb, &named, tolerance, None, &mut cuts,
+    );
+    let of_b = edge_cuts(
+        solid, fb, oa, &shared, ca, &named, tolerance, None, &mut cuts,
+    );
+    // (Where they cannot all be found, the curves are asked at places
+    // along them, and what those do not find is not told.)
+    let all_cut = of_a.is_ok() && of_b.is_ok();
+    if !all_cut {
+        unsure = true;
+    }
+    let reach = box_a.diagonal().max(box_b.diagonal());
+    for curve in &meeting.curves {
+        if craft3d_geom::allowance::pass() {
+            // (The look asks whether the bound was reached, and says so.)
+            return Err(Stopped::Untold);
+        }
+        let (first, last) = curve.range;
+        if !(first.is_finite() && last.is_finite() && last > first) {
+            unsure = true;
+            continue;
+        }
+        let mut places: Vec<f64> = vec![first, last];
+        for cut in &cuts {
+            if let Some((t, d)) = nearest(&curve.curve, (first, last), cut.point)
+                && d <= tol
+                && t > first
+                && t < last
+            {
+                places.push(t);
+            }
+        }
+        if !all_cut {
+            places.extend(
+                (1..BLIND).map(|k| first + (last - first) * f64::from(k) / f64::from(BLIND)),
+            );
+        }
+        if places.len() > MOST_PLACES {
+            return Err(Stopped::Capped);
+        }
+        places.sort_by(f64::total_cmp);
+        places.dedup();
+        for (&lo, &hi) in places.iter().zip(places.iter().skip(1)) {
+            for k in [0.5, 0.25, 0.75] {
+                let (p, tangent) = curve.curve.derivatives(lo + (hi - lo) * k);
+                match two.holds(p, p) {
+                    Some(true) => {
+                        // A curve geometry calls a touch is one; any other
+                        // is read as the section reads it.
+                        let meets = if curve.tangent {
+                            SelfMeet::Touching
+                        } else {
+                            match passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol) {
+                                Passage::Crossing => SelfMeet::Crossing,
+                                Passage::Lens(_) | Passage::Touch => SelfMeet::Touching,
+                            }
+                        };
+                        return Ok(Some(two.met(p, meets)));
+                    }
+                    Some(false) => {}
+                    None => unsure = true,
+                }
+            }
+        }
+    }
+    if unsure {
+        Err(Stopped::Untold)
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+pub(in crate::boolean) mod tests {
+    use super::super::super::{BooleanOp, Operand, Vertices, boolean};
+    use super::super::prepare;
+    use super::*;
+    use crate::primitives;
+    use craft3d_geom::{Plane, Surface};
+    use craft3d_math::Frame;
+    use craft3d_topo::Body;
+
+    thread_local! {
+        /// In place of [`super::MOST_ASKED`] and [`super::MOST_MET`] on
+        /// this thread, when set.
+        pub(in crate::boolean) static AT_MOST_ASKED: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+        pub(in crate::boolean) static AT_MOST_MET: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// A block 40 x 30 x 20 less a ball of radius 6 about a point 3 over
+    /// the middle of its top (a dimple whose lowest point is 17 over the
+    /// bottom), with its bottom's plane put at the height `z`: the body a
+    /// face operation would make by moving the bottom there, every edge
+    /// and vertex of the bottom left where it was (the look reads the
+    /// faces' surfaces and loops; that the loop lies in another plane only
+    /// puts the outline's points beside it). The bottom's index.
+    fn dimpled(z: f64) -> (Body, usize) {
+        let tolerance = Tolerance::default();
+        let block = primitives::block(&Frame::WORLD, 40.0, 30.0, 20.0).unwrap();
+        let centre = Frame::WORLD.at(Vec3::new(20.0, 15.0, 23.0)).unwrap();
+        let ball = primitives::sphere(&centre, 6.0).unwrap();
+        let mut body = boolean(&block, &ball, BooleanOp::Subtract, &tolerance)
+            .unwrap()
+            .body;
+        let bottom = body
+            .faces
+            .iter()
+            .position(|f| match &f.surface {
+                Surface::Plane(p) => {
+                    p.frame().origin().z.abs() < 1e-9 && p.frame().z().z.abs() > 0.5
+                }
+                _ => false,
+            })
+            .unwrap();
+        // The block as high as the bottom was moved: its side faces'
+        // lower edges and the bottom's vertices at the new height.
+        for vertex in &mut body.vertices {
+            if vertex.point.z.abs() < 1e-9 {
+                vertex.point.z = z;
+            }
+        }
+        for edge in &mut body.edges {
+            if !matches!(edge.curve, craft3d_geom::Curve3::Line(_)) {
+                continue;
+            }
+            let lift = |p: Vec3| {
+                if p.z.abs() < 1e-9 {
+                    Vec3::new(p.x, p.y, z)
+                } else {
+                    p
+                }
+            };
+            let a = lift(edge.curve.eval(edge.range.0));
+            let b = lift(edge.curve.eval(edge.range.1));
+            let through = craft3d_geom::Line::through(a, b).unwrap();
+            edge.range = (0.0, a.distance(b));
+            edge.curve = craft3d_geom::Curve3::Line(through);
+        }
+        let at = match &body.faces[bottom].surface {
+            Surface::Plane(p) => {
+                let origin = p.frame().origin();
+                p.frame().at(Vec3::new(origin.x, origin.y, z)).unwrap()
+            }
+            other => panic!("the bottom is flat, not a {}", other.kind()),
+        };
+        body.faces[bottom].surface = Surface::Plane(Plane::new(at));
+        assert!(
+            craft3d_topo::check(&body, &tolerance).is_empty(),
+            "the body with its bottom at {z} is one the checker passes"
+        );
+        (body, bottom)
+    }
+
+    fn looked(body: &Body, changed: &[usize]) -> Result<Looked, Halt> {
+        let tolerance = Tolerance::default();
+        let mut vertices = Vertices::new(0.0, 0.0);
+        let solid = prepare(body, Operand::A, &mut vertices, &tolerance, true).unwrap();
+        look(&solid, &changed.iter().copied().collect(), &tolerance)
+    }
+
+    /// The bottom under the dimple, in it, and on it: clear by ten
+    /// tolerances nothing is met; ten tolerances and a thousandth in, the
+    /// two cross along a circle inside both; one tolerance in and on the
+    /// lowest point they touch. The ball's face is the one met, and the
+    /// place lies on the circle the closed form gives.
+    #[test]
+    fn a_plane_into_a_dimple_is_met_as_crossing_or_touching_and_under_it_as_nothing() {
+        let tol = Tolerance::default().linear;
+        for (depth, want) in [
+            (-1.0, None),
+            (-10.0 * tol, None),
+            (0.0, Some(SelfMeet::Touching)),
+            (tol, Some(SelfMeet::Touching)),
+            (10.0 * tol, Some(SelfMeet::Crossing)),
+            (1e-3, Some(SelfMeet::Crossing)),
+            (1.0, Some(SelfMeet::Crossing)),
+        ] {
+            let (body, bottom) = dimpled(17.0 + depth);
+            let found = looked(&body, &[bottom]).unwrap();
+            assert_eq!(found.untold, 0, "{depth:e} in");
+            assert_eq!(found.met.map(|m| m.meets), want, "{depth:e} in");
+            let Some(met) = found.met else {
+                continue;
+            };
+            assert_eq!(met.faces.0, bottom);
+            assert!(
+                matches!(body.faces[met.faces.1].surface, Surface::Sphere(_)),
+                "{depth:e} in: the face met is the ball's"
+            );
+            // On the plane, and on the circle it cuts the ball in (a
+            // touch: on it or at the point within it).
+            let radius = (36.0 - (6.0 - depth) * (6.0 - depth)).max(0.0).sqrt();
+            let (dx, dy) = (met.at.x - 20.0, met.at.y - 15.0);
+            let off = (dx * dx + dy * dy).sqrt();
+            assert!((met.at.z - 17.0 - depth).abs() <= 2.0 * tol, "{depth:e} in");
+            if met.meets == SelfMeet::Crossing {
+                assert!(
+                    (off - radius).abs() <= 2.0 * tol + 1e-3 * radius,
+                    "{depth:e} in: {off} from the axis for {radius}"
+                );
+            } else {
+                assert!(off <= radius + 2.0 * tol, "{depth:e} in: {off} off");
+            }
+        }
+    }
+
+    /// Asked from the ball's face, the same pair is met; asked of a face
+    /// that borders the bottom alone, nothing: faces that share a vertex
+    /// are not asked.
+    #[test]
+    fn the_pair_is_met_from_either_face_and_neighbours_are_not_asked() {
+        let (body, bottom) = dimpled(17.5);
+        let ball = body
+            .faces
+            .iter()
+            .position(|f| matches!(f.surface, Surface::Sphere(_)))
+            .unwrap();
+        let from_ball = looked(&body, &[ball]).unwrap().met.unwrap();
+        assert_eq!(from_ball.faces, (ball, bottom));
+        assert_eq!(from_ball.meets, SelfMeet::Crossing);
+        let both = looked(&body, &[bottom, ball]).unwrap();
+        assert_eq!(both.pairs, 1, "the pair is asked once");
+        // A side of the block: it borders the bottom and the top, and its
+        // box meets the ball's face's box nowhere near.
+        let side = body
+            .faces
+            .iter()
+            .position(|f| match &f.surface {
+                Surface::Plane(p) => p.frame().z().x.abs() > 0.5,
+                _ => false,
+            })
+            .unwrap();
+        let found = looked(&body, &[side]).unwrap();
+        assert_eq!((found.met, found.pairs, found.untold), (None, 0, 0));
+    }
+
+    /// At its caps the look says so, and passes nothing: with no pair
+    /// allowed it stops at the first whose boxes meet, crossing or not.
+    #[test]
+    fn a_look_at_its_cap_stops_and_says_so() {
+        let (body, bottom) = dimpled(17.5);
+        AT_MOST_ASKED.with(|m| m.set(Some(0)));
+        let asked = looked(&body, &[bottom]);
+        AT_MOST_ASKED.with(|m| m.set(None));
+        assert_eq!(asked, Err(Halt::Capped));
+        // Clear of the dimple, its pair is not met (the hulls prove the
+        // two apart), so a cap on the pairs met is not reached.
+        let (clear, bottom) = dimpled(16.0);
+        AT_MOST_MET.with(|m| m.set(Some(0)));
+        let met = looked(&clear, &[bottom]);
+        let crossing = {
+            let (body, bottom) = dimpled(17.5);
+            looked(&body, &[bottom])
+        };
+        AT_MOST_MET.with(|m| m.set(None));
+        assert_eq!(met.map(|l| (l.met, l.pairs)), Ok((None, 0)));
+        // The crossing is found before the cap is asked about.
+        assert!(crossing.is_ok_and(|l| l.met.is_some()));
+    }
+
+    /// Under the operation's work bound, spent: the look stops and says
+    /// that, not that nothing meets.
+    #[test]
+    fn a_look_under_a_spent_bound_says_spent() {
+        let (body, bottom) = dimpled(17.5);
+        let found = craft3d_geom::allowance::within(0, || looked(&body, &[bottom]));
+        assert_eq!(found, Err(Halt::Spent));
+    }
+
+    /// Hostile input: a face that is not one of the body's, and no face
+    /// at all, are looked at without a word.
+    #[test]
+    fn faces_the_body_does_not_have_are_passed_over() {
+        let (body, _) = dimpled(17.5);
+        assert_eq!(looked(&body, &[]).unwrap().met, None);
+        assert_eq!(looked(&body, &[usize::MAX, 4096]).unwrap().met, None);
+    }
+}
