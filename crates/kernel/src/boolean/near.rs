@@ -78,8 +78,9 @@
 //! ([`edge_off_face`], since 2026-11-26): the edge's stretches, each
 //! against the face's whole surface (in closed form for a plane, a
 //! cylinder and a ball; from below for a cone and a ring) and against the
-//! face's box grown by twice the tolerance, halved where neither proves
-//! it further, before the face's outline is made. Two faces
+//! face's boxes grown by twice the tolerance (the pairing's, and for a
+//! plane, a cylinder or a cone its box in its surface's frame), halved
+//! where none proves it further, before the face's outline is made. Two faces
 //! ([`least_between`]): where the kinds of their surfaces have them in
 //! closed form (a plane or a ball against any
 //! analytic surface, two cylinders: [`square_pairs`]), the pairs of points
