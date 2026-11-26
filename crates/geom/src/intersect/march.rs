@@ -124,7 +124,16 @@
 //! the place Newton finds on `f = 0` is kept only on the box's side near
 //! where the span as drawn leaves it ([`Marcher::box_crossing`];
 //! docs/design/booleans.md › *A box whose side passes a crossing point the
-//! surfaces are a little apart at*).
+//! surfaces are a little apart at*). Where the curves end on a side that
+//! cuts a zone's arms not as often as `f = 0` crosses that side there (the
+//! side passes between the point and where the crossing turns), the march
+//! says so ([`Marcher::off`]) and is asked again with the point marched
+//! through as any place of `f = 0` ([`Marcher::through`]; docs/design/
+//! booleans.md › *A box whose side passes between a crossing point and
+//! where the crossing turns*); where arms seeded a hundredth of the longest
+//! step out left the fit a curve it could not fit, or nothing at all,
+//! again with the arms seeded near the point ([`Marcher::small_arms`];
+//! › *A crossing point's arms seeded beyond the figure*).
 
 // `!(x > 0.0)` is deliberate throughout: unlike `x <= 0.0` it is also true
 // for NaN.
@@ -532,6 +541,21 @@ pub(super) struct Marcher {
     /// ([`Marcher::trace`]); not when the march is asked as it was before
     /// branches were taken up ([`Marcher::once`]).
     takes_up: bool,
+    /// Crossing points to march through ([`Marcher::through`]).
+    through: Vec<Vec3>,
+    /// The points of the zones about which the curves end on a side of
+    /// the box not where `f = 0` crosses it ([`Marcher::off`]).
+    off: Vec<Vec3>,
+    /// The arms of crossing points seeded no further out than 64
+    /// tolerances or four times the turn ([`Marcher::small_arms`]).
+    small_arms: bool,
+    /// A zone about a point inside the box has its arms seeded a hundredth
+    /// of the longest step out, further than that
+    /// ([`Marcher::arms_by_step`]).
+    by_step: bool,
+    /// An open curve ends inside the box away from a crossing point and
+    /// the chart's border ([`Marcher::loose`]).
+    loose: bool,
 }
 
 impl Marcher {
@@ -587,6 +611,11 @@ impl Marcher {
             bounded: false,
             unfitted: None,
             takes_up: true,
+            through: Vec::new(),
+            off: Vec::new(),
+            small_arms: false,
+            by_step: false,
+            loose: false,
         })
     }
 
@@ -2349,7 +2378,11 @@ impl Marcher {
 
     /// How far from a crossing point its arms are seeded, at the least.
     fn arm_radius(&self) -> f64 {
-        (64.0 * self.tol.linear).max(1e-2 * self.hmax)
+        if self.small_arms {
+            64.0 * self.tol.linear
+        } else {
+            (64.0 * self.tol.linear).max(1e-2 * self.hmax)
+        }
     }
 
     /// Seeds on the four arms that leave a crossing point: along the
@@ -2661,6 +2694,169 @@ impl Marcher {
             }
         }
         Ok(made)
+    }
+
+    /// The points of the zones about which the curves end on a side of the
+    /// box not where `f = 0` crosses it ([`Marcher::side_crossings`]): of
+    /// each side whose plane passes the point further than the tolerance
+    /// and nearer than the zone's radius `r`, and that an arm leaving the
+    /// point crosses within `r` on the box, the ends of the curves on it
+    /// (`ends`: those on the box) and the crossings counted out from the
+    /// point, the ends within `r` more than the crossings within `1.5 r`
+    /// or those within `1.5 r` more than those within `2 r`, or the
+    /// crossings so more than the ends. (Beyond the zone the curves are
+    /// cut where `f = 0` crosses the side, and within it where the arms
+    /// do, which lie beside `f = 0` by `turn² / d` at `d` from the point:
+    /// half the radius is room for both.)
+    ///
+    /// Inside a zone the branches are drawn straight to the point, as the
+    /// arms, and `f = 0` turns round the point `turn` from it. A line
+    /// across the zone that does not pass the point cuts two of the four
+    /// arms; where the line passes between the point and where a branch
+    /// turns, `f = 0` does not cross it there: that branch lies wholly on
+    /// the line's far side, the other wholly on the near side. Cut by such
+    /// a side, the drawn arms are not the crossing: with the point inside
+    /// the box, two curves go from the point to the side where the branch
+    /// beyond never comes into the box; with it outside, the branch
+    /// inside, which passes the point and stays in the box, is taken out
+    /// to the side twice (docs/design/booleans.md › *A box whose side
+    /// passes between a crossing point and where the crossing turns*).
+    fn off_the_crossing(&mut self, ends: &[Vec3], within: &Bbox3) -> Vec<Vec3> {
+        let mut off = Vec::new();
+        let Some((lo, hi)) = within.corners() else {
+            return off;
+        };
+        let t = self.tol.linear;
+        let sides = [
+            (Vec3::X, lo.x),
+            (Vec3::new(-1.0, 0.0, 0.0), -hi.x),
+            (Vec3::Y, lo.y),
+            (Vec3::new(0.0, -1.0, 0.0), -hi.y),
+            (Vec3::Z, lo.z),
+            (Vec3::new(0.0, 0.0, -1.0), -hi.z),
+        ];
+        for z in 0..self.zones.len() {
+            let Some(zone) = self.zones.get(z).cloned() else {
+                continue;
+            };
+            let r = zone.radius;
+            for (n, level) in sides {
+                // How far inside the side the point is (outside where
+                // negative).
+                let inside = n.dot(zone.p) - level;
+                if !(inside.abs() > t && inside.abs() < r) {
+                    continue;
+                }
+                let ended: Vec<f64> = ends
+                    .iter()
+                    .filter(|p| (n.dot(**p) - level).abs() <= self.cut)
+                    .map(|p| p.distance(zone.p))
+                    .collect();
+                let ended_within = |reach: f64| ended.iter().filter(|d| **d <= reach).count();
+                let cuts = zone.arms.iter().any(|a| {
+                    let along = a.dot(n);
+                    let s = -inside / along;
+                    along != 0.0 && s > 0.0 && s <= r && within.contains(zone.p + *a * s, t)
+                });
+                if !cuts {
+                    continue;
+                }
+                let Some(crossed) = self.side_crossings(&zone, n, level, 2.0 * r, within) else {
+                    continue;
+                };
+                let crossed_within = |reach: f64| crossed.iter().filter(|d| **d <= reach).count();
+                let off_by = |a: &dyn Fn(f64) -> usize, b: &dyn Fn(f64) -> usize| {
+                    a(r) > b(1.5 * r) || a(1.5 * r) > b(2.0 * r)
+                };
+                if off_by(&ended_within, &crossed_within) || off_by(&crossed_within, &ended_within)
+                {
+                    off.push(zone.p);
+                    break;
+                }
+            }
+        }
+        off
+    }
+
+    /// Where `f = 0` crosses the plane `n · p = level` (`n` a unit vector)
+    /// on the box about the point of a zone: how far from the point each
+    /// change of the sign of `f` lies along the plane's trace on the walked
+    /// surface, followed from its foot nearest the point both ways at
+    /// places a 32nd of the zone's radius apart, up to `reach` from it.
+    /// `None` where the trace cannot be followed (the plane along the
+    /// surface there).
+    fn side_crossings(
+        &mut self,
+        zone: &Zone,
+        n: Vec3,
+        level: f64,
+        reach: f64,
+        within: &Bbox3,
+    ) -> Option<Vec<f64>> {
+        const SAMPLES: u32 = 32;
+        let step = zone.radius / f64::from(SAMPLES);
+        let foot = self.onto_side(zone.u, zone.v, n, level)?;
+        let mut found = Vec::new();
+        for way in [1.0, -1.0] {
+            let (mut e, mut u, mut v) = foot;
+            let mut heading: Option<Vec3> = None;
+            for _ in 0..4 * SAMPLES {
+                let normal = e.su.cross(e.sv).normalized()?;
+                let mut t = n.cross(normal).normalized()? * way;
+                if heading.is_some_and(|h| t.dot(h) < 0.0) {
+                    t = -t;
+                }
+                heading = Some(t);
+                let along = Self::drawn(&e, u, v, t)?;
+                let before = e;
+                (e, u, v) = self.onto_side(u + along.du * step, v + along.dv * step, n, level)?;
+                let middle = before.p.lerp(e.p, 0.5);
+                if (e.f > 0.0) != (before.f > 0.0) && within.contains(middle, self.tol.linear) {
+                    found.push(middle.distance(zone.p));
+                }
+                if e.p.distance(zone.p) > reach {
+                    break;
+                }
+            }
+        }
+        Some(found)
+    }
+
+    /// The place of the walked surface on the plane `n · p = level` that
+    /// Newton finds from `(u, v)`, within `on` of the plane; `None` where
+    /// it does not settle.
+    fn onto_side(
+        &mut self,
+        mut u: f64,
+        mut v: f64,
+        n: Vec3,
+        level: f64,
+    ) -> Option<(Eval, f64, f64)> {
+        for _ in 0..16 {
+            let e = self.eval(u, v)?;
+            let g = n.dot(e.p) - level;
+            if g.abs() <= self.on {
+                return Some((e, u, v));
+            }
+            // As `correct`: w = G⁻¹ (n · S_u, n · S_v).
+            let (gu, gv) = (n.dot(e.su), n.dot(e.sv));
+            let (a, b, c) = (e.su.dot(e.su), e.su.dot(e.sv), e.sv.dot(e.sv));
+            let det = a * c - b * b;
+            if !(det > 0.0) {
+                return None;
+            }
+            let (wu, wv) = ((c * gu - b * gv) / det, (a * gv - b * gu) / det);
+            let slope = gu * wu + gv * wv;
+            if !(slope > 0.0) {
+                return None;
+            }
+            u -= g * wu / slope;
+            v -= g * wv / slope;
+            if !(u.is_finite() && v.is_finite()) {
+                return None;
+            }
+        }
+        None
     }
 
     /// The points of a run that ends at the point of zone `z`: its first
@@ -4506,24 +4702,47 @@ impl Marcher {
         let mut seeds = self.seeds(&mut singular)?;
         seeds.extend(self.field_border_seeds()?);
         seeds.retain(|&(u, v)| !self.on_lying_border(u, v));
-        for s in singular.clone() {
+        // The crossing points asked to be marched through (`through`): no
+        // zone is made about them, and the runs do not end on them.
+        let mut through: Vec<usize> = Vec::new();
+        for (i, s) in singular.clone().into_iter().enumerate() {
             if s.kind == SingularKind::Cross {
                 let arms = self.arms(&s, &mut seeds);
                 // (A quarter over: an arm's seed is brought onto `f = 0`
                 // from its place on the circle.)
                 if s.turn > 0.5 * self.tol.linear {
-                    self.zones.push(Zone {
-                        u: s.u,
-                        v: s.v,
-                        p: s.p,
-                        radius: 1.25 * s.arm,
-                        near: 0.5 * s.arm,
-                        arms: arms.iter().map(|a| a.0).collect(),
-                        reach: arms.iter().map(|a| a.1).collect(),
-                    });
+                    if within.contains(s.p, 0.0)
+                        && s.arm > (64.0 * self.tol.linear).max(4.0 * s.turn)
+                    {
+                        self.by_step = true;
+                    }
+                    if self.through.iter().any(|p| p.distance(s.p) <= self.on) {
+                        through.push(i);
+                    } else {
+                        self.zones.push(Zone {
+                            u: s.u,
+                            v: s.v,
+                            p: s.p,
+                            radius: 1.25 * s.arm,
+                            near: 0.5 * s.arm,
+                            arms: arms.iter().map(|a| a.0).collect(),
+                            reach: arms.iter().map(|a| a.1).collect(),
+                        });
+                    }
                 }
             }
         }
+        // (What the runs end on: every singular point but those.)
+        let ends: Vec<Singular> = if through.is_empty() {
+            singular.clone()
+        } else {
+            singular
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !through.contains(i))
+                .map(|(_, s)| *s)
+                .collect()
+        };
         for tac in &self.tacnodes {
             seeds.extend(tac.seeds.iter().copied());
         }
@@ -4568,7 +4787,7 @@ impl Marcher {
             {
                 continue;
             }
-            let pieces = self.trace((u, v), &singular)?;
+            let pieces = self.trace((u, v), &ends)?;
             let divided = pieces.len() > 1;
             for branch in pieces {
                 // A piece of a branch divided where it left the field's
@@ -4627,6 +4846,8 @@ impl Marcher {
             branches.extend(stubs);
         }
         let mut curves = self.lying_curves(&branches);
+        // The ends of the curves on the box (`off_the_crossing`).
+        let mut on_box: Vec<Vec3> = Vec::new();
         for branch in &branches {
             let whole = branch.pts.iter().all(|p| within.contains(p.p, 0.0));
             let mut pieces = Vec::new();
@@ -4655,6 +4876,19 @@ impl Marcher {
                 {
                     continue; // Too short to be a curve.
                 }
+                if !closed {
+                    for end in [first, last] {
+                        if !within.contains(end.p, -self.cut) {
+                            on_box.push(end.p);
+                        } else if !self.on_border(end)
+                            && !ends.iter().any(|s| {
+                                s.kind != SingularKind::Touch && s.p.distance(end.p) <= self.on
+                            })
+                        {
+                            self.loose = true;
+                        }
+                    }
+                }
                 let (curve, total, worst) = self.fit(&pts)?;
                 let deviation = 1.5 * worst + 4.0 * self.on;
                 if !(deviation <= self.tol.linear) {
@@ -4670,12 +4904,53 @@ impl Marcher {
                 });
             }
         }
+        if !self.zones.is_empty() {
+            self.off = self.off_the_crossing(&on_box, within);
+        }
         let points = singular
             .iter()
             .filter(|s| s.kind == SingularKind::Touch && within.contains(s.p, self.tol.linear))
             .map(|s| s.p)
             .collect();
         Ok(Meeting { curves, points })
+    }
+
+    /// The march with these crossing points marched through: no zone is
+    /// made about them, and the runs do not end on them (`meet.rs`, where
+    /// a march before named them, [`Marcher::off`]).
+    pub(super) fn through(mut self, points: &[Vec3]) -> Self {
+        self.through = points.to_vec();
+        self
+    }
+
+    /// The points of the zones about which the curves the march gave end
+    /// on a side of the box not where `f = 0` crosses it
+    /// ([`Marcher::off_the_crossing`]).
+    pub(super) fn off(&self) -> &[Vec3] {
+        &self.off
+    }
+
+    /// The march with the arms of crossing points seeded no further out
+    /// than 64 tolerances or four times the turn, not a hundredth of the
+    /// longest step (`meet.rs`, where a march before had them so,
+    /// [`Marcher::arms_by_step`], and refused or gave nothing).
+    pub(super) fn small_arms(mut self) -> Self {
+        self.small_arms = true;
+        self
+    }
+
+    /// Whether a zone about a point inside the box had its arms seeded a
+    /// hundredth of the longest step out, further than 64 tolerances and
+    /// four times the turn.
+    pub(super) fn arms_by_step(&self) -> bool {
+        self.by_step
+    }
+
+    /// Whether an open curve the march gave ends inside the box (further
+    /// than a quarter of the tolerance from its sides) neither on a
+    /// crossing point nor on the chart's border.
+    pub(super) fn loose(&self) -> bool {
+        self.loose
     }
 
     /// True when every one of a grid of points of `a` lies on `b`; the
