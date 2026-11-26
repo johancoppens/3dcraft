@@ -182,6 +182,10 @@ const APART: usize = 32;
 /// Stretches of an edge compared with a face by [`edge_off_face`], at
 /// most, before it gives up and the edge is searched as before.
 const OFF: usize = 32;
+/// Halvings of a boundary edge's stretches, at most, when a face on a
+/// plane, a cylinder or a cone is boxed in its surface's frame
+/// ([`own_box`]): an arc of a whole turn in 32 pieces.
+const OWN_DEPTH: u32 = 5;
 /// The look's work, at most, in units of [`Work`] (a pair looked at, a
 /// point sought or measured): past that the look stops, said
 /// ([`Looked::finished`]) and counted (`crate::work::near_left`).
@@ -415,6 +419,9 @@ struct Topo<'r> {
     /// Per face, the box of its boundary (its loops), made when first
     /// asked for.
     rims: Vec<Option<Option<Bbox3>>>,
+    /// Per face on a plane, a cylinder or a cone, its box in its surface's
+    /// frame ([`own_box`]), made when first asked for.
+    own: Vec<Option<Option<Bbox3>>>,
     /// Per face, how many vertices and edges away from its boundary were
     /// measured against it ([`Look::away_from_piece`]).
     away: Vec<u32>,
@@ -455,6 +462,7 @@ impl<'r> Topo<'r> {
             outlines: (0..body.faces.len()).map(|_| None).collect(),
             held: vec![None; body.faces.len()],
             rims: vec![None; body.faces.len()],
+            own: vec![None; body.faces.len()],
             away: vec![0; body.faces.len()],
         }
     }
@@ -731,6 +739,13 @@ impl<'r> Topo<'r> {
     fn held_if_made(&self, f: u32) -> Option<Bbox3> {
         self.rims.get(f as usize).copied().flatten().flatten()?;
         self.held.get(f as usize).copied().flatten().flatten()
+    }
+
+    /// The box of face `f` in its surface's frame ([`own_box`]).
+    fn own_box(&mut self, f: u32) -> Option<Bbox3> {
+        let body = self.body;
+        let slot = self.own.get_mut(f as usize)?;
+        *slot.get_or_insert_with(|| own_box(body, f))
     }
 }
 
@@ -1397,10 +1412,12 @@ impl<'r, 'x> Look<'r, 'x> {
         // edge proven further than twice the tolerance from every point the
         // search below can take on the face gives nothing.
         let held = self.topos.get(y.0)?.held_if_made(f);
+        let own = self.topos.get_mut(y.0)?.own_box(f);
         if edge_off_face(
             edge,
             &face.surface,
             held.as_ref().unwrap_or(face_box),
+            own.as_ref(),
             near,
             &self.work,
         ) {
@@ -1753,13 +1770,16 @@ fn segment_gap(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f64 {
 /// (2026-11-26): a point of the face's surface (the nearest to a point of
 /// the edge, [`Look::edge_face`]) inside the face or within the tolerance
 /// of its boundary ([`inside`]), so within `near` of `face_box`, a box
-/// that holds the face. The edge's curve is taken as stretches
-/// ([`Stretch`], as [`edges_apart`] takes them), each passed over where
-/// its segment's least distance to the whole surface ([`surface_gap`]: in
-/// closed form for a plane, a cylinder and a ball, from below for a cone
-/// and a ring, nothing for a freeform surface) or to `face_box` grown by
-/// `near` ([`box_gap`]), less its reach, exceeds `near`; the others are
-/// halved until every stretch is passed over. Not proven where [`OFF`]
+/// that holds the face, and of `own`, where there is one, a box that holds
+/// the face in the frame of its surface, a plane, a cylinder or a cone
+/// ([`own_box`]). The edge's curve is taken as stretches ([`Stretch`], as
+/// [`edges_apart`] takes them), each passed over where its segment's least
+/// distance to the whole surface ([`surface_gap`]: in closed form for a
+/// plane, a cylinder and a ball, from below for a cone and a ring, nothing
+/// for a freeform surface), or to `face_box` or `own` grown by `near`
+/// ([`box_gap`], `own` read in the surface's frame, which moves no
+/// distance), less its reach, exceeds `near`; the others are halved until
+/// every stretch is passed over. Not proven where [`OFF`]
 /// stretches were compared first or a stretch can be halved no further,
 /// and never for a spline edge whose range runs past its curve's domain
 /// ([`past_domain`]). Every point of the edge lies in a stretch, and the
@@ -1769,7 +1789,14 @@ fn segment_gap(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f64 {
 /// the search it spares would find no approach: passing the pair over
 /// changes no answer. A margin of rounding (64 rounding errors of the
 /// largest coordinate or radius) on top.
-fn edge_off_face(edge: &Edge, surface: &Surface, face_box: &Bbox3, near: f64, work: &Work) -> bool {
+fn edge_off_face(
+    edge: &Edge,
+    surface: &Surface,
+    face_box: &Bbox3,
+    own: Option<&Bbox3>,
+    near: f64,
+    work: &Work,
+) -> bool {
     let (curve, range) = (&edge.curve, edge.range);
     if past_domain(curve, range) {
         return false;
@@ -1784,7 +1811,9 @@ fn edge_off_face(edge: &Edge, surface: &Surface, face_box: &Bbox3, near: f64, wo
     let Some(first) = Stretch::of(curve, range, speed, work) else {
         return false;
     };
-    let largest = [first.a, first.b, lo, hi]
+    let own = ruled_frame(surface).zip(own.and_then(Bbox3::corners));
+    let (own_lo, own_hi) = own.map_or((lo, hi), |(_, corners)| corners);
+    let largest = [first.a, first.b, lo, hi, own_lo, own_hi]
         .into_iter()
         .fold(surface_size(surface), |m, v| {
             m.max(v.x.abs()).max(v.y.abs()).max(v.z.abs())
@@ -1800,7 +1829,16 @@ fn edge_off_face(edge: &Edge, surface: &Surface, face_box: &Bbox3, near: f64, wo
         if compared > OFF {
             return false;
         }
-        let gap = surface_gap(surface, s.a, s.b).max(box_gap(s.a, s.b, lo, hi) - near);
+        let own_gap = own.map_or(0.0, |(frame, (olo, ohi))| {
+            let at = |p: Vec3| {
+                let (x, y, z) = frame.local(p);
+                Vec3::new(x, y, z)
+            };
+            box_gap(at(s.a), at(s.b), olo, ohi) - near
+        });
+        let gap = surface_gap(surface, s.a, s.b)
+            .max(box_gap(s.a, s.b, lo, hi) - near)
+            .max(own_gap);
         if gap - s.reach > limit {
             continue;
         }
@@ -1811,6 +1849,97 @@ fn edge_off_face(edge: &Edge, surface: &Surface, face_box: &Bbox3, near: f64, wo
         stack.push(one);
     }
     true
+}
+
+/// The frame of a plane, a cylinder or a cone: what a face on it is boxed
+/// in ([`own_box`]).
+fn ruled_frame(surface: &Surface) -> Option<&craft3d_math::Frame> {
+    match surface {
+        Surface::Plane(plane) => Some(plane.frame()),
+        Surface::Cylinder(c) => Some(c.frame()),
+        Surface::Cone(c) => Some(c.frame()),
+        _ => None,
+    }
+}
+
+/// The box of face `f` of `body` in the frame of its surface, a plane, a
+/// cylinder or a cone (2026-11-26): the box of its boundary there, each
+/// edge of it as stretches ([`Stretch`]: every point of a stretch lies
+/// within its reach of its segment, so within the segment's box grown by
+/// the reach), halved up to [`OWN_DEPTH`] times where they reach off
+/// their segments, with the vertices; and a cone's apex. It holds the face:
+/// a face on a plane lies within its outer loop; through a point of a face
+/// on a cylinder runs a line along the axis whose stretch through the face
+/// ends on the boundary on either side, and the point lies between those
+/// two, which have its coordinates across the axis; on a cone the same of
+/// the line through the apex, which may end at the apex instead. The
+/// pairing's box of a face whose surface is turned off the world's axes is
+/// much larger (a tube turned in space). Padded by 64 rounding errors of
+/// the largest coordinate. None for a face on another surface, without
+/// loops, or with an edge that is a spline past its curve's domain
+/// ([`past_domain`]). Made once per face: its work is not counted.
+fn own_box(body: &Body, f: u32) -> Option<Bbox3> {
+    let face = body.faces.get(f as usize)?;
+    let frame = ruled_frame(&face.surface)?;
+    if face.loops.is_empty() {
+        return None;
+    }
+    let work = Work::new();
+    let mut out = Bbox3::EMPTY;
+    let mut largest = 0.0_f64;
+    let mut add = |c: Vec3, reach: f64| {
+        let r = Vec3::new(reach, reach, reach);
+        out.add(c - r);
+        out.add(c + r);
+        largest = largest
+            .max(c.x.abs())
+            .max(c.y.abs())
+            .max(c.z.abs())
+            .max(reach);
+    };
+    let local = |p: Vec3| {
+        let (x, y, z) = frame.local(p);
+        Vec3::new(x, y, z)
+    };
+    for &l in &face.loops {
+        let lp = body.loop_(l)?;
+        for c in &lp.coedges {
+            let edge = body.edge(c.edge)?;
+            let (curve, range) = (&edge.curve, edge.range);
+            if past_domain(curve, range) {
+                return None;
+            }
+            for v in [edge.start, edge.end] {
+                add(local(body.vertex(v)?.point), 0.0);
+            }
+            let speed = speed_bound(curve, range);
+            if !(speed.is_finite() && speed >= 0.0) {
+                return None;
+            }
+            let mut stack = vec![(Stretch::of(curve, range, speed, &work)?, 0u32)];
+            while let Some((s, depth)) = stack.pop() {
+                if s.reach > 0.0
+                    && depth < OWN_DEPTH
+                    && let Some((one, two)) = s.halves(curve, speed, &work)
+                {
+                    stack.push((two, depth + 1));
+                    stack.push((one, depth + 1));
+                    continue;
+                }
+                add(local(s.a), s.reach);
+                add(local(s.b), s.reach);
+            }
+        }
+    }
+    if let Surface::Cone(cone) = &face.surface {
+        add(Vec3::new(0.0, 0.0, cone.apex_v()), 0.0);
+    }
+    let (lo, hi) = out.corners()?;
+    let o = frame.origin();
+    let pad = 64.0 * f64::EPSILON * (largest + o.x.abs().max(o.y.abs()).max(o.z.abs()));
+    let pad = Vec3::new(pad, pad, pad);
+    let (lo, hi) = (lo - pad, hi + pad);
+    (lo.is_finite() && hi.is_finite()).then(|| Bbox3::from_corners(lo, hi))
 }
 
 /// The largest coordinate of a surface's frame's origin, plus its radii:
@@ -3514,24 +3643,32 @@ mod tests {
         }
     }
 
-    /// The least distance of the pairs whose point of the surface lies
-    /// within `within`'s margin of its box (every pair without one).
-    fn least_in(pairs: &[(Vec3, Vec3)], within: Option<(&Bbox3, f64)>) -> f64 {
-        let off = |q: Vec3, bx: &Bbox3| {
-            let (lo, hi) = bx.corners().unwrap();
-            let gap = |v: f64, l: f64, h: f64| (l - v).max(v - h).max(0.0);
-            Vec3::new(
-                gap(q.x, lo.x, hi.x),
-                gap(q.y, lo.y, hi.y),
-                gap(q.z, lo.z, hi.z),
-            )
-            .length()
-        };
+    /// How far `q` lies outside the box `bx` (0 inside it).
+    fn off_box(q: Vec3, bx: &Bbox3) -> f64 {
+        let (lo, hi) = bx.corners().unwrap();
+        let gap = |v: f64, l: f64, h: f64| (l - v).max(v - h).max(0.0);
+        Vec3::new(
+            gap(q.x, lo.x, hi.x),
+            gap(q.y, lo.y, hi.y),
+            gap(q.z, lo.z, hi.z),
+        )
+        .length()
+    }
+
+    /// The least distance of the pairs whose point of the surface `keep`
+    /// keeps.
+    fn least_in(pairs: &[(Vec3, Vec3)], keep: impl Fn(Vec3) -> bool) -> f64 {
         pairs
             .iter()
-            .filter(|(_, q)| within.is_none_or(|(bx, grow)| off(*q, bx) <= grow))
+            .filter(|(_, q)| keep(*q))
             .map(|(p, q)| p.distance(*q))
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// `p` in the coordinates of `frame`.
+    fn in_frame(frame: &Frame, p: Vec3) -> Vec3 {
+        let (x, y, z) = frame.local(p);
+        Vec3::new(x, y, z)
     }
 
     /// The bound of an edge and a face ([`edge_off_face`]) never passes over
@@ -3539,18 +3676,21 @@ mod tests {
     /// arcs of circles and of ellipses and pieces of cubic splines against
     /// planes, cylinders, cones, balls, rings and bicubic patches at
     /// random, every pair of kinds, near each other and apart, with a box
-    /// around everything or a box at random, at 1e-3, 1 and 1e6, it says
-    /// apart only where the least distance from a point of the edge to its
-    /// nearest point of the surface, where that is within `near` of the box
-    /// (a point taken as inside a face may lie a tolerance outside it),
-    /// that dense sampling finds is at least `near`. And it is of use: of
-    /// the lines and arcs of circles against planes, cylinders and balls
-    /// at least a tenth of the edges' size from them, with the box around
-    /// everything, it proves at least a quarter apart at half their least
-    /// distance. A circle lying on a cylinder is proven apart from a face
-    /// of it whose box is elsewhere along the axis, not from one about the
-    /// circle, and from a cylinder a tenth of its radius wider; a spline
-    /// edge past its curve's domain never.
+    /// around everything or a box at random, and for a plane, a cylinder
+    /// and a cone with or without a box at random in the surface's frame,
+    /// at 1e-3, 1 and 1e6, it says apart only where the least distance from
+    /// a point of the edge to its nearest point of the surface, where that
+    /// is within `near` of the boxes (a point taken as inside a face may lie
+    /// a tolerance outside it), that dense sampling finds is at least
+    /// `near`. And it is of use: of the lines and arcs of circles against
+    /// planes, cylinders and balls at least a tenth of the edges' size from
+    /// them, with the box around everything, it proves at least a quarter
+    /// apart at half their least distance. A circle lying on a cylinder
+    /// turned in space is proven apart from a face of it whose box (or,
+    /// with a box around everything, whose box in the cylinder's frame) is
+    /// elsewhere along the axis, not from one about the circle, and from a
+    /// cylinder a tenth of its radius wider; a spline edge past its curve's
+    /// domain never.
     #[test]
     fn the_bound_of_an_edge_and_a_face_never_passes_over_a_pair_that_near() {
         let mut state = 13_u64;
@@ -3572,7 +3712,18 @@ mod tests {
                                     Vec3::new(1.0, 1.0, 1.0) * (k * (0.1 + random(&mut state)));
                                 Bbox3::from_corners(middle - half, middle + half)
                             };
-                            let reference = least_in(&pairs, None);
+                            let frame = ruled_frame(&surface).copied();
+                            let own = frame.filter(|_| case >= 2).map(|frame| {
+                                let at = random_point(&mut state, centre, spread * k);
+                                let middle = in_frame(&frame, at);
+                                let half = Vec3::new(
+                                    k * (0.1 + random(&mut state)),
+                                    k * (0.1 + random(&mut state)),
+                                    k * (0.1 + random(&mut state)),
+                                );
+                                (frame, Bbox3::from_corners(middle - half, middle + half))
+                            });
+                            let reference = least_in(&pairs, |_| true);
                             if !(reference.is_finite() && reference > 0.0) {
                                 continue;
                             }
@@ -3581,14 +3732,26 @@ mod tests {
                                 [0.5, 0.9, 0.999, 1.001, 1.5].into_iter().enumerate()
                             {
                                 let near = fraction * reference;
-                                let least = least_in(&pairs, Some((&face_box, near)));
-                                let apart = edge_off_face(&edge, &surface, &face_box, near, &work);
+                                let least = least_in(&pairs, |q| {
+                                    off_box(q, &face_box) <= near
+                                        && own.is_none_or(|(frame, bx)| {
+                                            off_box(in_frame(&frame, q), &bx) <= near
+                                        })
+                                });
+                                let apart = edge_off_face(
+                                    &edge,
+                                    &surface,
+                                    &face_box,
+                                    own.as_ref().map(|(_, bx)| bx),
+                                    near,
+                                    &work,
+                                );
                                 assert!(
                                     !apart || least >= near,
-                                    "edge {one}, surface {kind}, case {case} at {k}: apart at {near}, sampled {least}: {edge:?} {surface:?} {face_box:?}"
+                                    "edge {one}, surface {kind}, case {case} at {k}: apart at {near}, sampled {least}: {edge:?} {surface:?} {face_box:?} {own:?}"
                                 );
                                 if i == 0
-                                    && case % 2 == 0
+                                    && case == 0
                                     && one < 2
                                     && matches!(kind, 0 | 1 | 3)
                                     && reference >= 0.1 * spread * k
@@ -3631,28 +3794,123 @@ mod tests {
                     .map(|(x, y, z)| frame.point(1.2 * r * x, 1.2 * r * y, r * z)),
                 )
             };
+            let own = |z0: f64, z1: f64| {
+                Bbox3::from_corners(
+                    Vec3::new(-1.2 * r, -1.2 * r, z0 * r),
+                    Vec3::new(1.2 * r, 1.2 * r, z1 * r),
+                )
+            };
+            let everything = along(-10.0, 10.0);
             let near = 0.05 * r;
-            assert!(
-                edge_off_face(&ring, &on, &along(5.0, 6.0), near, &work),
-                "at {k}"
-            );
-            assert!(
-                !edge_off_face(&ring, &on, &along(-0.5, 0.5), near, &work),
-                "at {k}"
-            );
-            assert!(
-                edge_off_face(&ring, &wider, &along(-0.5, 0.5), near, &work),
-                "at {k}"
-            );
+            let off = |surface: &Surface, bx: &Bbox3, own: Option<&Bbox3>| {
+                edge_off_face(&ring, surface, bx, own, near, &work)
+            };
+            assert!(off(&on, &along(5.0, 6.0), None), "at {k}");
+            assert!(!off(&on, &along(-0.5, 0.5), None), "at {k}");
+            assert!(off(&on, &everything, Some(&own(5.0, 6.0))), "at {k}");
+            assert!(!off(&on, &everything, Some(&own(-0.5, 0.5))), "at {k}");
+            assert!(!off(&on, &everything, None), "at {k}");
+            assert!(off(&wider, &along(-0.5, 0.5), None), "at {k}");
             let mut past = random_edge(3, &mut state, frame.origin(), r);
             past.range = (-0.5, 1.5);
             let far = Surface::Plane(Plane::new(
                 frame.at(frame.point(0.0, 0.0, 100.0 * r)).unwrap(),
             ));
             assert!(
-                !edge_off_face(&past, &far, &along(99.0, 101.0), near, &work),
+                !edge_off_face(&past, &far, &along(99.0, 101.0), None, near, &work),
                 "at {k}"
             );
+        }
+    }
+
+    /// [`own_box`] holds every point the look takes as inside a face on a
+    /// plane, a cylinder or a cone (the surface sampled on a grid of 41 by
+    /// 41 of its parameters over the face's box, each point asked
+    /// [`inside`], within the tolerance): the faces of a block turned in
+    /// space less a cylinder through it (a plate with a hole, and the
+    /// hole's bore), of a turned cylinder less a block over half of it (half
+    /// a turn of its side, bounded by lines and arcs), and of a turned cone
+    /// (its apex a vertex), at 1e-3, 1 and 1e3.
+    #[test]
+    fn the_box_of_a_face_in_its_surfaces_frame_holds_the_face() {
+        for k in SCALES {
+            let tol = Tolerance::new(0.01 * k, 1e-9).unwrap();
+            let turned = frames(k)[1];
+            let at = |x: f64, y: f64, z: f64| turned.at(turned.point(x * k, y * k, z * k)).unwrap();
+            let plate = primitives::block(&turned, 8.0 * k, 6.0 * k, 4.0 * k).unwrap();
+            let rod = primitives::cylinder(&at(4.0, 3.0, -1.0), k, 6.0 * k).unwrap();
+            let holed = boolean(&plate, &rod, BooleanOp::Subtract, &tol)
+                .unwrap()
+                .body;
+            let drum = primitives::cylinder(&turned, 3.0 * k, 4.0 * k).unwrap();
+            let cutter =
+                primitives::block(&at(0.0, -5.0, -1.0), 5.0 * k, 10.0 * k, 6.0 * k).unwrap();
+            let half = boolean(&drum, &cutter, BooleanOp::Subtract, &tol)
+                .unwrap()
+                .body;
+            let cone = primitives::cone(&turned, 2.0 * k, 5.0 * k).unwrap();
+            let mut boxed = 0;
+            for (what, body) in [("holed", &holed), ("half", &half), ("cone", &cone)] {
+                for (f, face) in body.faces.iter().enumerate() {
+                    let Some(own) = own_box(body, index(f)) else {
+                        continue;
+                    };
+                    boxed += 1;
+                    let frame = *ruled_frame(&face.surface).unwrap();
+                    let o = section::face_outline(body, f, tol.linear).unwrap();
+                    let (lo, hi) = body.face_bbox(FaceId(index(f))).unwrap().corners().unwrap();
+                    let corners: Vec<Vec3> = (0..8_u32)
+                        .map(|i| {
+                            let pick = |bit: u32, l: f64, h: f64| if i & bit == 0 { l } else { h };
+                            in_frame(
+                                &frame,
+                                Vec3::new(
+                                    pick(1, lo.x, hi.x),
+                                    pick(2, lo.y, hi.y),
+                                    pick(4, lo.z, hi.z),
+                                ),
+                            )
+                        })
+                        .collect();
+                    let l0 = corners.iter().fold(corners[0], |m, &c| m.min(c));
+                    let l1 = corners.iter().fold(corners[0], |m, &c| m.max(c));
+                    let mut inside_points = 0;
+                    for i in 0..=40 {
+                        for j in 0..=40 {
+                            let (s, t) = (f64::from(i) / 40.0, f64::from(j) / 40.0);
+                            let p = match &face.surface {
+                                Surface::Plane(_) => frame.point(
+                                    l0.x + (l1.x - l0.x) * s,
+                                    l0.y + (l1.y - l0.y) * t,
+                                    0.0,
+                                ),
+                                other => {
+                                    // A cone's sheet only: past its apex
+                                    // the formula runs on to the other.
+                                    let v = l0.z + (l1.z - l0.z) * t;
+                                    if let Surface::Cone(c) = other
+                                        && c.radius() + v * c.half_angle().ptan() < 0.0
+                                    {
+                                        continue;
+                                    }
+                                    other.eval(-PI + 2.0 * PI * s, v)
+                                }
+                            };
+                            if !inside(&o, p, tol.linear) {
+                                continue;
+                            }
+                            inside_points += 1;
+                            let q = in_frame(&frame, p);
+                            assert!(
+                                own.contains(q, tol.linear + 1e-12 * k),
+                                "{what}, face {f} at {k}: {q:?} outside {own:?}"
+                            );
+                        }
+                    }
+                    assert!(inside_points > 0, "{what}, face {f} at {k}: nothing inside");
+                }
+            }
+            assert!(boxed >= 10, "at {k}: {boxed} faces boxed");
         }
     }
 }
