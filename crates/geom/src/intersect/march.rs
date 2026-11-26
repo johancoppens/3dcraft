@@ -140,6 +140,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use craft3d_math::Portable;
+mod sound;
 mod tacnode;
 
 use super::field::{Bounds, Chart, Cusp, Field, Sample, TOUCH};
@@ -223,6 +224,14 @@ const FOLD: f64 = -0.5;
 /// at least (and 64 `on`): two points a few tolerances apart say nothing
 /// of which way the curve runs.
 const FOLD_SPAN: f64 = 4.0;
+/// How far, in tolerances, what [`Marcher::off_the_crossing`] counts as
+/// within a radius lies inside a side's neighbours, and what it holds that
+/// against may lie outside them.
+const EDGE: f64 = 4.0;
+/// Two ends of curves on a side, or two crossings of `f = 0` with it,
+/// nearer each other than this many tolerances are a graze
+/// ([`Marcher::off_the_crossing`]).
+const GRAZE: f64 = 4.0;
 
 fn stalled() -> GeomError {
     GeomError::NoConvergence(
@@ -543,9 +552,30 @@ pub(super) struct Marcher {
     takes_up: bool,
     /// Crossing points to march through ([`Marcher::through`]).
     through: Vec<Vec3>,
+    /// The zones the points marched through would have had: no branch is
+    /// drawn straight in them, but the sides of the box about them are
+    /// counted as about a zone's ([`Marcher::off_the_crossing`]).
+    ghosts: Vec<Zone>,
     /// The points of the zones about which the curves end on a side of
-    /// the box not where `f = 0` crosses it ([`Marcher::off`]).
-    off: Vec<Vec3>,
+    /// the box not where `f = 0` crosses it, with the zones' radii
+    /// ([`Marcher::off`]).
+    off: Vec<(Vec3, f64)>,
+    /// The curves end so about a point marched through
+    /// ([`Marcher::off_where_marched_through`]).
+    ghost_off: bool,
+    /// The answer is checked as a crossing ([`Marcher::checked`]): against
+    /// these curves of an answer before, outside these points and radii
+    /// of its zones.
+    checked: bool,
+    reference: Vec<MeetingCurve>,
+    reference_zones: Vec<(Vec3, f64)>,
+    /// Where checked, the places of `f = 0` the seeds were brought onto,
+    /// each with how far from it a curve may pass ([`sound`]).
+    seen: Vec<(Vec3, f64)>,
+    /// What the checks found ([`Marcher::sound`]).
+    sound: Option<sound::Sound>,
+    /// A crossing point lies inside the box ([`Marcher::crossing_inside`]).
+    crossing_inside: bool,
     /// The arms of crossing points seeded no further out than 64
     /// tolerances or four times the turn ([`Marcher::small_arms`]).
     small_arms: bool,
@@ -612,7 +642,15 @@ impl Marcher {
             unfitted: None,
             takes_up: true,
             through: Vec::new(),
+            ghosts: Vec::new(),
             off: Vec::new(),
+            ghost_off: false,
+            checked: false,
+            reference: Vec::new(),
+            reference_zones: Vec::new(),
+            seen: Vec::new(),
+            sound: None,
+            crossing_inside: false,
             small_arms: false,
             by_step: false,
             loose: false,
@@ -2696,18 +2734,26 @@ impl Marcher {
         Ok(made)
     }
 
-    /// The points of the zones about which the curves end on a side of the
-    /// box not where `f = 0` crosses it ([`Marcher::side_crossings`]): of
-    /// each side whose plane passes the point further than the tolerance
-    /// and nearer than the zone's radius `r`, and that an arm leaving the
-    /// point crosses within `r` on the box, the ends of the curves on it
-    /// (`ends`: those on the box) and the crossings counted out from the
-    /// point, the ends within `r` more than the crossings within `1.5 r`
-    /// or those within `1.5 r` more than those within `2 r`, or the
-    /// crossings so more than the ends. (Beyond the zone the curves are
-    /// cut where `f = 0` crosses the side, and within it where the arms
-    /// do, which lie beside `f = 0` by `turn² / d` at `d` from the point:
-    /// half the radius is room for both.)
+    /// The points of `zones` about which the curves end on a side of the
+    /// box not where `f = 0` crosses it ([`Marcher::side_crossings`]), with
+    /// the zones' radii: of each side whose plane passes the point further
+    /// than the tolerance and nearer than the zone's radius `r`, and that
+    /// an arm leaving the point crosses within `r` on the box, the ends of
+    /// the curves on it (`ends`: those on the box) and the crossings
+    /// counted out from the point, the ends within `r` more than the
+    /// crossings within `1.5 r` or those within `1.5 r` more than those
+    /// within `2 r`, or the crossings so more than the ends. (Beyond the
+    /// zone the curves are cut where `f = 0` crosses the side, and within
+    /// it where the arms do, which lie beside `f = 0` by `turn² / d` at `d`
+    /// from the point: half the radius is room for both.) Counted alike at
+    /// the box's edges: what is counted as within a radius lies inside the
+    /// side's neighbours by [`EDGE`] tolerances, what it is held against
+    /// within a larger one up to as far outside them (a curve that leaves
+    /// the box through a neighbour beside the edge ends on the neighbour,
+    /// where `f = 0` may cross this side's plane just past it); and two
+    /// ends, or two crossings, nearer each other than [`GRAZE`] tolerances
+    /// are a graze, which neither the trace's places nor the march's
+    /// points need see, and are not counted.
     ///
     /// Inside a zone the branches are drawn straight to the point, as the
     /// arms, and `f = 0` turns round the point `turn` from it. A line
@@ -2721,38 +2767,35 @@ impl Marcher {
     /// inside, which passes the point and stays in the box, is taken out
     /// to the side twice (docs/design/booleans.md › *A box whose side
     /// passes between a crossing point and where the crossing turns*).
-    fn off_the_crossing(&mut self, ends: &[Vec3], within: &Bbox3) -> Vec<Vec3> {
+    fn off_the_crossing(
+        &mut self,
+        ends: &[Vec3],
+        within: &Bbox3,
+        zones: &[Zone],
+    ) -> Vec<(Vec3, f64)> {
         let mut off = Vec::new();
         let Some((lo, hi)) = within.corners() else {
             return off;
         };
         let t = self.tol.linear;
         let sides = [
-            (Vec3::X, lo.x),
-            (Vec3::new(-1.0, 0.0, 0.0), -hi.x),
-            (Vec3::Y, lo.y),
-            (Vec3::new(0.0, -1.0, 0.0), -hi.y),
-            (Vec3::Z, lo.z),
-            (Vec3::new(0.0, 0.0, -1.0), -hi.z),
+            (Vec3::X, lo.x, 0),
+            (Vec3::new(-1.0, 0.0, 0.0), -hi.x, 0),
+            (Vec3::Y, lo.y, 1),
+            (Vec3::new(0.0, -1.0, 0.0), -hi.y, 1),
+            (Vec3::Z, lo.z, 2),
+            (Vec3::new(0.0, 0.0, -1.0), -hi.z, 2),
         ];
-        for z in 0..self.zones.len() {
-            let Some(zone) = self.zones.get(z).cloned() else {
-                continue;
-            };
+        let edge = EDGE * t;
+        for zone in zones {
             let r = zone.radius;
-            for (n, level) in sides {
+            for (n, level, axis) in sides {
                 // How far inside the side the point is (outside where
                 // negative).
                 let inside = n.dot(zone.p) - level;
                 if !(inside.abs() > t && inside.abs() < r) {
                     continue;
                 }
-                let ended: Vec<f64> = ends
-                    .iter()
-                    .filter(|p| (n.dot(**p) - level).abs() <= self.cut)
-                    .map(|p| p.distance(zone.p))
-                    .collect();
-                let ended_within = |reach: f64| ended.iter().filter(|d| **d <= reach).count();
                 let cuts = zone.arms.iter().any(|a| {
                     let along = a.dot(n);
                     let s = -inside / along;
@@ -2761,16 +2804,30 @@ impl Marcher {
                 if !cuts {
                     continue;
                 }
-                let Some(crossed) = self.side_crossings(&zone, n, level, 2.0 * r, within) else {
+                let Some(crossed) = self.side_crossings(zone, n, level, 2.0 * r) else {
                     continue;
                 };
-                let crossed_within = |reach: f64| crossed.iter().filter(|d| **d <= reach).count();
-                let off_by = |a: &dyn Fn(f64) -> usize, b: &dyn Fn(f64) -> usize| {
-                    a(r) > b(1.5 * r) || a(1.5 * r) > b(2.0 * r)
+                let ended: Vec<Vec3> = ends
+                    .iter()
+                    .filter(|p| (n.dot(**p) - level).abs() <= self.cut)
+                    .copied()
+                    .collect();
+                let (ended, crossed) = (ungrazed(&ended, GRAZE * t), ungrazed(&crossed, GRAZE * t));
+                // Within `reach` of the point, and inside the side's
+                // neighbours by `margin` (outside them where negative).
+                let count = |list: &[Vec3], reach: f64, margin: f64| {
+                    list.iter()
+                        .filter(|p| {
+                            p.distance(zone.p) <= reach && beside_edges(lo, hi, axis, **p, margin)
+                        })
+                        .count()
                 };
-                if off_by(&ended_within, &crossed_within) || off_by(&crossed_within, &ended_within)
-                {
-                    off.push(zone.p);
+                let off_by = |a: &[Vec3], b: &[Vec3]| {
+                    count(a, r, edge) > count(b, 1.5 * r, -edge)
+                        || count(a, 1.5 * r, edge) > count(b, 2.0 * r, -edge)
+                };
+                if off_by(&ended, &crossed) || off_by(&crossed, &ended) {
+                    off.push((zone.p, r));
                     break;
                 }
             }
@@ -2779,11 +2836,15 @@ impl Marcher {
     }
 
     /// Where `f = 0` crosses the plane `n · p = level` (`n` a unit vector)
-    /// on the box about the point of a zone: how far from the point each
-    /// change of the sign of `f` lies along the plane's trace on the walked
-    /// surface, followed from its foot nearest the point both ways at
-    /// places a 32nd of the zone's radius apart, up to `reach` from it.
-    /// `None` where the trace cannot be followed (the plane along the
+    /// about the point of a zone: each change of the sign of `f` along the
+    /// plane's trace on the walked surface, followed from its foot nearest
+    /// the point both ways at places a 32nd of the zone's radius apart, up
+    /// to `reach` from it, found by halving between the two places. A trace
+    /// that comes round to its foot is a loop, followed once (not the
+    /// other way, which would count its crossings again: a tube of a
+    /// thousand tolerances in a zone of 1 353, the review of 2026-11-26),
+    /// and a crossing found again within a tolerance of one found is that
+    /// one. `None` where the trace cannot be followed (the plane along the
     /// surface there).
     fn side_crossings(
         &mut self,
@@ -2791,16 +2852,32 @@ impl Marcher {
         n: Vec3,
         level: f64,
         reach: f64,
-        within: &Bbox3,
-    ) -> Option<Vec<f64>> {
+    ) -> Option<Vec<Vec3>> {
         const SAMPLES: u32 = 32;
         let step = zone.radius / f64::from(SAMPLES);
         let foot = self.onto_side(zone.u, zone.v, n, level)?;
-        let mut found = Vec::new();
+        let (span_u, span_v) = (
+            self.chart.u.1 - self.chart.u.0,
+            self.chart.v.1 - self.chart.v.0,
+        );
+        let (periodic_u, periodic_v) = (self.chart.periodic_u, self.chart.periodic_v);
+        let mut found: Vec<Vec3> = Vec::new();
+        let same = self.tol.linear;
+        let keep = |p: Vec3, found: &mut Vec<Vec3>| {
+            if !found.iter().any(|q| q.distance(p) <= same) {
+                found.push(p);
+            }
+        };
+        let mut round = false;
         for way in [1.0, -1.0] {
-            let (mut e, mut u, mut v) = foot;
+            if round {
+                break;
+            }
+            let mut at = foot;
             let mut heading: Option<Vec3> = None;
-            for _ in 0..4 * SAMPLES {
+            // (Long enough to go round a loop within `reach` of the point.)
+            for k in 0..16 * SAMPLES {
+                let (e, u, v) = at;
                 let normal = e.su.cross(e.sv).normalized()?;
                 let mut t = n.cross(normal).normalized()? * way;
                 if heading.is_some_and(|h| t.dot(h) < 0.0) {
@@ -2808,18 +2885,62 @@ impl Marcher {
                 }
                 heading = Some(t);
                 let along = Self::drawn(&e, u, v, t)?;
-                let before = e;
-                (e, u, v) = self.onto_side(u + along.du * step, v + along.dv * step, n, level)?;
-                let middle = before.p.lerp(e.p, 0.5);
-                if (e.f > 0.0) != (before.f > 0.0) && within.contains(middle, self.tol.linear) {
-                    found.push(middle.distance(zone.p));
+                let next = self.onto_side(u + along.du * step, v + along.dv * step, n, level)?;
+                if (next.0.f > 0.0) != (e.f > 0.0) {
+                    let p = self.side_crossing(at, next, n, level);
+                    keep(p, &mut found);
                 }
-                if e.p.distance(zone.p) > reach {
+                at = next;
+                if at.0.p.distance(zone.p) > reach {
+                    break;
+                }
+                if k >= 2 && at.0.p.distance(foot.0.p) < step {
+                    // Round to the foot: the stretch from here to it, and
+                    // no more.
+                    let (fu, fv) = (
+                        Self::unwrap(foot.1, at.1, periodic_u, span_u),
+                        Self::unwrap(foot.2, at.2, periodic_v, span_v),
+                    );
+                    if (foot.0.f > 0.0) != (at.0.f > 0.0) {
+                        let p = self.side_crossing(at, (foot.0, fu, fv), n, level);
+                        keep(p, &mut found);
+                    }
+                    round = true;
                     break;
                 }
             }
         }
         Some(found)
+    }
+
+    /// Where `f` changes sign between two places `a` and `b` of the trace
+    /// of the plane `n · p = level` on the walked surface (as
+    /// [`Marcher::side_crossings`] has them), by halving in the chart's
+    /// parameters, each middle brought onto the plane: to within a
+    /// thousandth of the tolerance, or the last bracket's middle where a
+    /// middle cannot be brought onto it.
+    fn side_crossing(
+        &mut self,
+        a: (Eval, f64, f64),
+        b: (Eval, f64, f64),
+        n: Vec3,
+        level: f64,
+    ) -> Vec3 {
+        let (mut a, mut b) = (a, b);
+        for _ in 0..48 {
+            if a.0.p.distance(b.0.p) <= 1e-3 * self.tol.linear {
+                break;
+            }
+            let Some(m) = self.onto_side(0.5 * (a.1 + b.1), 0.5 * (a.2 + b.2), n, level) else {
+                break;
+            };
+            if (m.0.f > 0.0) == (a.0.f > 0.0) {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        a.0.p.lerp(b.0.p, 0.5)
     }
 
     /// The place of the walked surface on the plane `n · p = level` that
@@ -4707,6 +4828,9 @@ impl Marcher {
         let mut through: Vec<usize> = Vec::new();
         for (i, s) in singular.clone().into_iter().enumerate() {
             if s.kind == SingularKind::Cross {
+                if within.contains(s.p, 0.0) {
+                    self.crossing_inside = true;
+                }
                 let arms = self.arms(&s, &mut seeds);
                 // (A quarter over: an arm's seed is brought onto `f = 0`
                 // from its place on the circle.)
@@ -4716,18 +4840,20 @@ impl Marcher {
                     {
                         self.by_step = true;
                     }
+                    let zone = Zone {
+                        u: s.u,
+                        v: s.v,
+                        p: s.p,
+                        radius: 1.25 * s.arm,
+                        near: 0.5 * s.arm,
+                        arms: arms.iter().map(|a| a.0).collect(),
+                        reach: arms.iter().map(|a| a.1).collect(),
+                    };
                     if self.through.iter().any(|p| p.distance(s.p) <= self.on) {
                         through.push(i);
+                        self.ghosts.push(zone);
                     } else {
-                        self.zones.push(Zone {
-                            u: s.u,
-                            v: s.v,
-                            p: s.p,
-                            radius: 1.25 * s.arm,
-                            near: 0.5 * s.arm,
-                            arms: arms.iter().map(|a| a.0).collect(),
-                            reach: arms.iter().map(|a| a.1).collect(),
-                        });
+                        self.zones.push(zone);
                     }
                 }
             }
@@ -4769,9 +4895,24 @@ impl Marcher {
             if self.in_band(u, v).is_some() {
                 continue;
             }
-            // Close to a crossing point every arm has its own seed.
-            let covered = |s: &Singular| {
+            // (What the answer is checked against: every place of `f = 0`
+            // a seed is brought onto inside the chart, not past the edge
+            // of the field's surface or in a tacnode's disc.)
+            if self.checked
+                && self.inside(u, v)
+                && !(e.dist > e.f.abs() + self.cut)
+                && !self.tac_inside(u, v)
+            {
+                let room = self.tol.linear * (4.0 + 2.0 / sine.max(1e-9));
+                self.seen.push((e.p, room));
+            }
+            // Close to a crossing point every arm has its own seed. (Not
+            // to one marched through: the branches pass it as anywhere,
+            // and a piece the box or the chart's border cuts off from what
+            // its arms' seeds trace is found from seeds of its own.)
+            let covered = |(i, s): (usize, &Singular)| {
                 let radius = match s.kind {
+                    SingularKind::Cross if through.contains(&i) => 2.0 * merge,
                     SingularKind::Cross | SingularKind::Tacnode => 0.5 * s.arm,
                     _ => 2.0 * merge,
                 };
@@ -4781,7 +4922,7 @@ impl Marcher {
             // little apart at, beside an arm a branch comes into the point
             // along: on that branch, `along_traced`.)
             if branches.iter().any(|b| self.on_branch(e.p, &b.pts, slack))
-                || singular.iter().any(covered)
+                || singular.iter().enumerate().any(covered)
                 || self.tac_inside(u, v)
                 || self.along_traced(e.p)
             {
@@ -4905,7 +5046,15 @@ impl Marcher {
             }
         }
         if !self.zones.is_empty() {
-            self.off = self.off_the_crossing(&on_box, within);
+            let zones = self.zones.clone();
+            self.off = self.off_the_crossing(&on_box, within, &zones);
+        }
+        if !self.ghosts.is_empty() {
+            let ghosts = self.ghosts.clone();
+            self.ghost_off = !self.off_the_crossing(&on_box, within, &ghosts).is_empty();
+        }
+        if self.checked {
+            self.sound = Some(self.check(&curves, &singular, within));
         }
         let points = singular
             .iter()
@@ -4913,6 +5062,79 @@ impl Marcher {
             .map(|s| s.p)
             .collect();
         Ok(Meeting { curves, points })
+    }
+
+    /// The checks of [`sound`] on the curves of the answer: a stretch
+    /// given twice away from the crossing points (their zones, the zones
+    /// the points marched through would have had, and 64 tolerances about
+    /// the other singular points), the seeds no curve passes, and the
+    /// places of the answer before ([`Marcher::checked`]) outside the zones
+    /// of both marches that no curve passes. Not read where there are
+    /// tacnodes, whose arms run within the tolerance of each other.
+    fn check(
+        &mut self,
+        curves: &[MeetingCurve],
+        singular: &[Singular],
+        within: &Bbox3,
+    ) -> sound::Sound {
+        let t = self.tol.linear;
+        let reach = sound::ROOM * t;
+        if !self.tacnodes.is_empty() {
+            return sound::Sound::unread();
+        }
+        let Some(places) = sound::Places::new(curves, t, reach) else {
+            return sound::Sound::unread();
+        };
+        let zones: Vec<(Vec3, f64)> = self.zones.iter().map(|z| (z.p, z.radius)).collect();
+        let mut keep_out = zones.clone();
+        keep_out.extend(self.ghosts.iter().map(|z| (z.p, z.radius)));
+        keep_out.extend(
+            singular
+                .iter()
+                .filter(|s| s.kind != SingularKind::Cross)
+                .map(|s| (s.p, reach)),
+        );
+        let twice = places.twice(t, &keep_out);
+        let outside = |p: Vec3, zones: &[(Vec3, f64)]| {
+            within.contains(p, -2.0 * t) && zones.iter().all(|(c, radius)| p.distance(*c) > *radius)
+        };
+        let missed = self
+            .seen
+            .iter()
+            .filter(|(p, room)| {
+                *room <= reach && outside(*p, &zones) && !(places.distance(*p) <= *room)
+            })
+            .count();
+        let mut lost = 0;
+        if !self.reference.is_empty() {
+            let Some(before) = sound::Places::new(&self.reference, t, reach) else {
+                return sound::Sound::unread();
+            };
+            let mut both = zones;
+            both.extend(self.reference_zones.iter().copied());
+            for p in before.places() {
+                if !outside(p, &both) {
+                    continue;
+                }
+                // (Two fits of one stretch of `f = 0`, each within its
+                // deviation of both surfaces, lie that far apart over the
+                // sine of their angle there.)
+                let (Some(a), Some(b)) = (self.field.sample(p), self.own.sample(p)) else {
+                    continue;
+                };
+                let sine = a.normal.cross(b.normal).length();
+                let room = t * (4.0 + 4.0 / sine.max(1e-9));
+                if room <= reach && !(places.distance(p) <= room) {
+                    lost += 1;
+                }
+            }
+        }
+        sound::Sound {
+            twice,
+            missed,
+            lost,
+            read: true,
+        }
     }
 
     /// The march with these crossing points marched through: no zone is
@@ -4925,9 +5147,81 @@ impl Marcher {
 
     /// The points of the zones about which the curves the march gave end
     /// on a side of the box not where `f = 0` crosses it
-    /// ([`Marcher::off_the_crossing`]).
-    pub(super) fn off(&self) -> &[Vec3] {
+    /// ([`Marcher::off_the_crossing`]), with the zones' radii.
+    pub(super) fn off(&self) -> &[(Vec3, f64)] {
         &self.off
+    }
+
+    /// Whether the curves the march gave end so about a point it marched
+    /// through ([`Marcher::through`]; counted as about the zone the point
+    /// would have had).
+    pub(super) fn off_where_marched_through(&self) -> bool {
+        self.ghost_off
+    }
+
+    /// The march with its answer checked as a crossing ([`sound`]):
+    /// nothing given twice, every seed on a curve, and every place of
+    /// `before` (an answer before, whose zones' points and radii are
+    /// `before_zones`) outside the zones of both marches on a curve.
+    pub(super) fn checked(mut self, before: &[MeetingCurve], before_zones: &[(Vec3, f64)]) -> Self {
+        self.checked = true;
+        self.reference = before.to_vec();
+        self.reference_zones = before_zones.to_vec();
+        self
+    }
+
+    /// Whether the answer the march gave is checked as a crossing
+    /// ([`Marcher::checked`]): `false` where that was not asked, or the
+    /// march refused.
+    pub(super) fn sound(&self) -> bool {
+        self.sound.is_some_and(|s| s.holds(self.tol.linear))
+    }
+
+    /// The points of the march's zones, with their radii.
+    pub(super) fn zones(&self) -> Vec<(Vec3, f64)> {
+        self.zones.iter().map(|z| (z.p, z.radius)).collect()
+    }
+
+    /// Whether a crossing point lies inside the box.
+    pub(super) fn crossing_inside(&self) -> bool {
+        self.crossing_inside
+    }
+
+    /// How many ends of the open curves of `m` lie on each side of the box
+    /// (`x` low, `x` high, `y` low, …: on its plane within `cut`) within
+    /// `reach` of `p`.
+    pub(super) fn ends_about(
+        m: &Meeting,
+        within: &Bbox3,
+        p: Vec3,
+        reach: f64,
+        cut: f64,
+    ) -> [usize; 6] {
+        let mut counted = [0_usize; 6];
+        let Some((lo, hi)) = within.corners() else {
+            return counted;
+        };
+        for c in m.curves.iter().filter(|c| !c.closed) {
+            for end in [c.curve.eval(c.range.0), c.curve.eval(c.range.1)] {
+                if end.distance(p) > reach {
+                    continue;
+                }
+                let at = [
+                    end.x - lo.x,
+                    hi.x - end.x,
+                    end.y - lo.y,
+                    hi.y - end.y,
+                    end.z - lo.z,
+                    hi.z - end.z,
+                ];
+                for (n, d) in counted.iter_mut().zip(at) {
+                    if d.abs() <= cut {
+                        *n += 1;
+                    }
+                }
+            }
+        }
+        counted
     }
 
     /// The march with the arms of crossing points seeded no further out
@@ -4998,6 +5292,48 @@ impl Marcher {
 /// Of the 81 samples by which a surface is found to lie on another, how
 /// many must be over it (not past a border of a freeform one).
 const LIES_ON_COUNTED: usize = 16;
+
+/// The places of `list` but those of pairs nearer each other than `graze`
+/// (each paired with the first after it so near that is not paired yet,
+/// in the list's order): a graze, two crossings or two ends that the
+/// trace of a side and the march's points need not both see
+/// ([`Marcher::off_the_crossing`]).
+fn ungrazed(list: &[Vec3], graze: f64) -> Vec<Vec3> {
+    let mut paired = vec![false; list.len()];
+    for (i, p) in list.iter().enumerate() {
+        if paired.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let other = list
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .find(|(j, q)| !paired.get(*j).copied().unwrap_or(true) && q.distance(*p) < graze)
+            .map(|(j, _)| j);
+        if let Some(j) = other {
+            for k in [i, j] {
+                if let Some(x) = paired.get_mut(k) {
+                    *x = true;
+                }
+            }
+        }
+    }
+    list.iter()
+        .zip(&paired)
+        .filter(|(_, paired)| !**paired)
+        .map(|(p, _)| *p)
+        .collect()
+}
+
+/// Whether `p` lies inside the box `lo`..`hi` along the two axes other
+/// than `axis` (0, 1, 2 for x, y, z) by `margin` (outside it by as much,
+/// where negative): beside the edges of the box's side across `axis`.
+fn beside_edges(lo: Vec3, hi: Vec3, axis: usize, p: Vec3, margin: f64) -> bool {
+    let within = |x: f64, a: f64, b: f64| x >= a + margin && x <= b - margin;
+    (axis == 0 || within(p.x, lo.x, hi.x))
+        && (axis == 1 || within(p.y, lo.y, hi.y))
+        && (axis == 2 || within(p.z, lo.z, hi.z))
+}
 
 /// The corners of the box of the control points of a freeform surface,
 /// which holds the surface (its weights are positive); `None` for the
