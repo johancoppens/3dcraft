@@ -278,6 +278,23 @@ fn count_march(evaluations: u64) {
     let _ = ASKED.try_with(|n| n.set(n.get().saturating_add(evaluations)));
 }
 
+/// How many times at most a pair is marched again with more crossing
+/// points marched through (`numeric`).
+const THROUGH_MARCHES: usize = 8;
+
+/// A march of `numeric`: what it gave; the points of the zones about which
+/// its curves end on a side of the box not as often as `f = 0` crosses it
+/// (`Marcher::off`); whether a zone about a point in the box had its arms
+/// seeded a hundredth of the longest step out (`Marcher::arms_by_step`);
+/// and whether an open curve ends inside the box neither on a crossing
+/// point nor on the chart's border (`Marcher::loose`).
+struct Marched {
+    gave: Result<Option<Meeting>, GeomError>,
+    off: Vec<Vec3>,
+    by_step: bool,
+    loose: bool,
+}
+
 fn numeric(
     a: &Surface,
     b: &Surface,
@@ -319,10 +336,18 @@ fn numeric(
     {
         return Ok(SurfaceMeeting::Coincident { same_normal });
     }
-    let march = |bounded: bool| -> Result<Option<Meeting>, GeomError> {
+    // The march, with the crossing points `through` marched through and,
+    // with `small`, the arms of crossing points seeded near them: what it
+    // gave, and what the march says of it.
+    let marched = |bounded: bool, through: &[Vec3], small: bool| -> Result<Marched, GeomError> {
         let (field, back) = (Field::new(other)?, Field::new(walked)?);
         let Some(chart) = Chart::new(walked, within, tol, &field)? else {
-            return Ok(None);
+            return Ok(Marched {
+                gave: Ok(None),
+                off: Vec::new(),
+                by_step: false,
+                loose: false,
+            });
         };
         let mut marcher = Marcher::new(chart, field, within, tol)?;
         if !taken_up {
@@ -330,6 +355,12 @@ fn numeric(
         }
         if bounded {
             marcher = marcher.bounded();
+        }
+        if !through.is_empty() {
+            marcher = marcher.through(through);
+        }
+        if small {
+            marcher = marcher.small_arms();
         }
         // A freeform surface the other is measured against has borders
         // that are edges: where they cross the walked surface a piece of
@@ -339,9 +370,57 @@ fn numeric(
         {
             marcher = marcher.with_field_chart(edges);
         }
-        let solved = marcher.solve(within).map(Some);
+        let gave = marcher.solve(within).map(Some);
         let _ = MARCHED.try_with(|n| n.set(n.get().saturating_add(marcher.evaluations())));
-        solved
+        Ok(Marched {
+            gave,
+            off: marcher.off().to_vec(),
+            by_step: marcher.arms_by_step(),
+            loose: marcher.loose(),
+        })
+    };
+    // What the march gave, as it gave it, but in two cases where it says
+    // itself that it is not the crossing (docs/design/booleans.md › *A box
+    // whose side passes between a crossing point and where the crossing
+    // turns* and *A crossing point's arms seeded beyond the figure*):
+    //
+    // - where the curves drawn straight to a crossing point the surfaces
+    //   are a little apart at end on a side of the box not as often as
+    //   `f = 0` crosses it there (the side passes between the point and
+    //   where the crossing turns), once more with those points marched
+    //   through, until no other is so named;
+    // - where the arms of a crossing point were seeded a hundredth of the
+    //   longest step out, further than the zone needs, and it refused as
+    //   not fitted or gave nothing, once more with the arms seeded near the
+    //   point, taken where every open curve ends on the box, the chart's
+    //   border or a crossing point.
+    let march = |bounded: bool| -> Result<Option<Meeting>, GeomError> {
+        let first = marched(bounded, &[], false)?;
+        let short = match &first.gave {
+            Ok(Some(m)) => m.curves.is_empty() && m.points.is_empty(),
+            Ok(None) => true,
+            Err(e) => *e == super::march::not_fitted(),
+        };
+        if first.by_step && short {
+            let small = marched(bounded, &[], true)?;
+            if small.gave.is_ok() && !small.loose {
+                return small.gave;
+            }
+            return first.gave;
+        }
+        // (Each march marches more points through than the last: those it
+        // named are no zones of the next.)
+        let (mut gave, mut off) = (first.gave, first.off);
+        let mut through: Vec<Vec3> = Vec::new();
+        for _ in 0..THROUGH_MARCHES {
+            if off.is_empty() {
+                break;
+            }
+            through.extend(off);
+            let again = marched(bounded, &through, false)?;
+            (gave, off) = (again.gave, again.off);
+        }
+        gave
     };
     // Where the cells ran out, once more with the bound that leaves out
     // the cells of surfaces side by side (`Marcher::bounded`).
