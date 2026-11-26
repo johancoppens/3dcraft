@@ -494,3 +494,133 @@ fn a_chamfer_whose_cut_line_runs_past_the_end_of_an_arc_onto_its_tangent_plane()
         assert_solid(&mut s, "Bevel", 40.0 * (section + added), None, k);
     }
 }
+
+/// The boss of [`boss`] whose wall goes on past the arc as a cubic spline
+/// 10 long instead of its tangent plane, its end `bend` to the left of the
+/// tangent (0: the tangent plane itself, as a spline face), drawn as the
+/// review of 2026-11-14 drew it (plan/owed-recheck-2026-11-26, item 4):
+/// the names of its wall's face and of its top's.
+fn spline_boss(s: &mut Session, k: f64, phi: f64, bend: f64) -> (String, String) {
+    new_document(s, k);
+    let t = phi.to_radians();
+    let tangent = [20.0 + 10.0 * t.pcos(), 16.0 + 10.0 * t.psin()];
+    let dir = [-t.psin(), t.pcos()];
+    let along = |u: f64, off: f64| {
+        [
+            tangent[0] + u * dir[0] - off * dir[1],
+            tangent[1] + u * dir[1] + off * dir[0],
+        ]
+    };
+    let control = [
+        along(10.0 / 3.0, 0.0),
+        along(20.0 / 3.0, bend / 3.0),
+        along(10.0, bend),
+    ];
+    let at = |p: [f64; 2]| json!([p[0] * k, p[1] * k]);
+    run(s, "sketch.create", json!({"name": "Outline"}));
+    let path = run(
+        s,
+        "sketch.path",
+        json!({"sketch": "Outline", "start": at([0.0, 0.0]), "segments": [
+            {"line": at([40.0, 0.0])},
+            {"line": at([40.0, 10.0])},
+            {"line": at([28.0, 10.0])},
+            {"arc": at(tangent), "center": at([20.0, 16.0])},
+        ]}),
+    );
+    let points = path["points"].as_array().unwrap().clone();
+    let entities = path["entities"].as_array().unwrap().clone();
+    let spline = run(
+        s,
+        "sketch.spline",
+        json!({"sketch": "Outline",
+               "control": [points[4], at(control[0]), at(control[1]), at(control[2])]}),
+    );
+    let end = spline["control"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let q = control[2];
+    run(
+        s,
+        "sketch.path",
+        json!({"sketch": "Outline", "start": end, "segments": [
+            {"line": at([10.0, q[1]])},
+            {"line": at([10.0, 10.0])},
+            {"line": at([0.0, 10.0])},
+            {"line": points[0]},
+        ]}),
+    );
+    built(
+        s,
+        "feature.extrude",
+        json!({"sketch": "Outline", "distance": 40.0 * k, "name": "Boss"}),
+    );
+    let name = |e: &Value| format!("F2:side({})", e.as_str().unwrap());
+    (name(&entities[3]), name(&entities[2]))
+}
+
+#[test]
+fn a_chamfer_whose_cut_line_runs_past_the_end_of_an_arc_onto_a_spline_is_held_as_onto_the_tangent_plane()
+ {
+    // The boss at -10° with its wall going on as a straight spline face
+    // (the tangent plane as a spline): until 2026-11-26 the chamfer 5 along
+    // the wall and 1 along the top was built with status ok and the deep
+    // check clean while its line runs through the arc (+1.2669932 per unit
+    // of length, a point of the boss just inside the arc left out), with
+    // either face first. Now it fails as too large for the wall, with the
+    // size the tangent plane gives (where the line enters the wall's
+    // circle by the tolerance, the foot then on the arc), which builds and
+    // is the section; 5 and 2, whose line keeps clear, is built and is the
+    // tangent plane's section, as before.
+    for k in SCALES {
+        let expected = touching(1.0, 5.0, true) * 5.0 * k;
+        for wall_first in [true, false] {
+            let mut s = session();
+            let (wall, top) = spline_boss(&mut s, k, -10.0, 0.0);
+            let (section, _) = boss_cut(-10.0, 5.0, 1.0);
+            assert_solid(&mut s, "Boss", 40.0 * section, None, k);
+            let (pair, distance, second) = if wall_first {
+                ([&wall, &top], "distance", "second")
+            } else {
+                ([&top, &wall], "second", "distance")
+            };
+            let what = format!("{k}, the wall first {wall_first}");
+            built(
+                &mut s,
+                "feature.chamfer",
+                json!({"edges": [pair], distance: 5.0 * k, second: 2.0 * k, "name": "Bevel"}),
+            );
+            let (_, added) = boss_cut(-10.0, 5.0, 2.0);
+            assert_solid(&mut s, "Bevel", 40.0 * (section + added), None, k);
+            run(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Bevel", second: k}),
+            );
+            let reason = failure(&mut s, "Bevel");
+            assert!(
+                reason.starts_with(&format!(
+                    "size.{distance}: too large for edges.0 (between {} and {})",
+                    pair[0], pair[1]
+                )),
+                "{what}: {reason}"
+            );
+            let largest = said_largest(&reason);
+            assert!(
+                (largest - expected).abs() <= 1e-4 * expected,
+                "{what}: {largest} for {expected}"
+            );
+            let scale = 0.99 * largest / (5.0 * k);
+            built(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Bevel", distance: scale * 5.0 * k, second: scale * k}),
+            );
+            let (_, added) = boss_cut(-10.0, scale * 5.0, scale);
+            assert_solid(&mut s, "Bevel", 40.0 * (section + added), None, k);
+        }
+    }
+}
