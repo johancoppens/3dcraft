@@ -27,23 +27,45 @@
 //! between its ends, or, where the trace comes to its foot from past that
 //! line, a point of the face beyond the foot more than the tolerance into
 //! the region between the feet, shows the region the chamfer changes
-//! crossing itself, and no chamfer of the size exists ([`through`]). A
-//! configuration not worked out here (a crease where the face ends, the
-//! face beyond not a plane or a cylinder along the edge, a foot not on a
-//! face) is left to the construction's own checks, as before; where the
-//! far edge of the face beyond is not found, that face beyond the foot is
-//! not followed, and the rest is held.
+//! crossing itself, and no chamfer of the size exists ([`through`]).
+//!
+//! **A spline beyond** (2026-11-26). A spline face extruded along the edge
+//! is carried into itself by the translation too, and its trace is its
+//! profile carried into the plane, a rational curve ([`curve`]): the foot
+//! is the one point of it at the straight distance up to where that face
+//! ends (counted exactly; where there are more, the construction could take
+//! another, and nothing is held), and the same two rules are decided by
+//! the convex hulls of its Bézier pieces, halved until a point of the curve
+//! shows a rule broken or the hulls keep clear; undecided within the pieces
+//! allowed, nothing is held.
+//!
+//! **What is not held is not built.** Where the face beyond goes on smoothly
+//! and its trace is not worked out here (a cone, a spline face that is not
+//! extruded along the edge, whose sections change along it; a spline
+//! beyond whose foot or rules are not decided), the chamfer is refused as
+//! not held (`Reason::CarriedUnheld`, naming the face beyond): until
+//! 2026-11-26 it was left to the construction's own checks, none of which
+//! holds the chamfer's line where a foot leaves its face, and a spline
+//! beyond was built wrong where the line runs through the arc before it.
+//! A crease where the face ends, a foot past the face beyond, an edge
+//! between a face and itself are still left to the construction, which
+//! carries a cut line across none of them and refuses on its own; where
+//! the far edge of the face beyond is not found, that face beyond the foot
+//! is not followed, and the rest is held.
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod curve;
+
 use super::section::{self, Section, Trace};
-use super::{Path, Plan, SMOOTH_SINE, Use, face_edges, faces_of, outward, rolling};
+use super::{Path, Plan, Reason, SMOOTH_SINE, Use, face_edges, faces_of, outward, rolling};
 use crate::boolean::probe::{OnFace, Probe};
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Tolerance, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId};
+use curve::Held;
 use std::cell::OnceCell;
 use std::f64::consts::{PI, TAU};
 
@@ -309,25 +331,102 @@ fn along_edges(body: &Body, face: FaceId, across: &Across, tol: f64) -> Vec<(Edg
     found
 }
 
+/// A stretch of a trace: a line or an arc, or a piece of a spline's.
+#[derive(Clone, Debug)]
+enum Stretch {
+    Plain(Piece),
+    Curve(Vec<curve::Span>),
+}
+
+impl Stretch {
+    /// Whether it reaches more than `tol` past the segment's line between
+    /// the feet ([`reach`]).
+    fn past(&self, f0: P, n: P, w: P, len: f64, tol: f64) -> Held {
+        match self {
+            Stretch::Plain(piece) => {
+                if reach(piece, f0, n, w, len) > tol {
+                    Held::Shown
+                } else {
+                    Held::Clear
+                }
+            }
+            Stretch::Curve(spans) => curve::reach(spans, f0, n, w, len, tol),
+        }
+    }
+
+    /// Whether, from its start (a foot) on, it runs more than `tol` into
+    /// the region between the feet ([`runs_in`]).
+    fn runs_in(&self, f0: P, n: P, w: P, len: f64, tol: f64) -> Held {
+        match self {
+            Stretch::Plain(piece) => {
+                if runs_in(piece, f0, n, w, len) > tol {
+                    Held::Shown
+                } else {
+                    Held::Clear
+                }
+            }
+            Stretch::Curve(spans) => curve::runs_in(spans, f0, n, w, len, tol),
+        }
+    }
+}
+
 /// A side whose cut line is carried onto the face beyond: its pieces from
 /// the edge to the foot, each with its face, and what lies beyond the
 /// foot.
 struct Carried {
-    pieces: [(Piece, FaceId); 2],
+    pieces: [(Stretch, FaceId); 2],
     foot: P,
-    beyond: Beyond,
-    /// The face beyond and the parameter of the foot and of where that
-    /// face ends past it (`None` where its far edge is not found).
+    /// The face beyond, the direction its trace goes on in at the foot,
+    /// and its trace from the foot to where it ends (`None` where its far
+    /// edge is not found).
     after: FaceId,
-    at_foot: f64,
-    ends: Option<f64>,
+    arrives: P,
+    onward: Option<Stretch>,
+}
+
+/// What [`carried`] finds of a side.
+enum Carry {
+    /// Its face does not end short of the plan's foot: nothing is carried.
+    Not,
+    /// Carried onto the face beyond, its trace worked out.
+    Onto(Carried),
+    /// Carried onto this face beyond, which goes on smoothly from the face
+    /// before, where its trace is not worked out here or what it shows is
+    /// not decided: not held.
+    Unheld(FaceId),
+}
+
+/// The face beyond whose trace is not worked out here: not held where it
+/// goes on smoothly from the face before at the smooth edge's point `at`
+/// (its normal there square to the trace `leaving` the face before, to
+/// the sine `bound`), or where that cannot be told; where it meets the
+/// face before at a crease, left to the construction, which carries
+/// nothing across a crease.
+fn unheld(
+    surface: &Surface,
+    across: &Across,
+    at: P,
+    leaving: P,
+    bound: f64,
+    after: FaceId,
+) -> Option<Carry> {
+    let point = across.middle + across.lift(at);
+    let normal = surface
+        .project(point)
+        .ok()
+        .and_then(|(u, v)| surface.normal(u, v))
+        .and_then(|normal| normal.normalized());
+    match normal {
+        Some(normal) if !(normal.dot(across.lift(leaving)).abs() <= bound) => None,
+        _ => Some(Carry::Unheld(after)),
+    }
 }
 
 /// The trace of side `side` carried onto the face beyond, when its face
 /// ends along it (at an edge along the edge) short of the plan's foot,
-/// with the foot at the straight distance `d` from the edge. `None` where
-/// the face does not end short of the foot, or what lies beyond is not
-/// worked out here.
+/// with the foot at the straight distance `d` from the edge (see
+/// [`Carry`]). `None` where what lies beyond is left to the construction
+/// (see the module documentation).
 fn carried<'a>(
     body: &'a Body,
     uses: &[Vec<Use>],
@@ -336,7 +435,7 @@ fn carried<'a>(
     side: usize,
     across: &Across,
     tolerance: &Tolerance,
-) -> Option<Option<Carried>> {
+) -> Option<Carry> {
     let tol = tolerance.linear;
     let face = *plan.faces.get(side)?;
     let trace = plain(plan, side)?;
@@ -358,10 +457,10 @@ fn carried<'a>(
         }
     }
     let Some((smooth, at, s)) = end else {
-        return Some(None);
+        return Some(Carry::Not);
     };
     if !(s < reach - tol) {
-        return Some(None);
+        return Some(Carry::Not);
     }
     let [a, b] = faces_of(uses, smooth)?;
     let after = if a == face { b } else { a };
@@ -370,7 +469,8 @@ fn carried<'a>(
     }
     // The trace before the smooth edge goes on into the face beyond.
     let leaving = across.offset(trace.direction(s));
-    let beyond = match &body.face(after)?.surface {
+    let surface = &body.face(after)?.surface;
+    let beyond = match surface {
         Surface::Plane(plane) => {
             let normal = plane.frame().z();
             if normal.dot(across.along).abs() > 1e-9 {
@@ -410,11 +510,30 @@ fn carried<'a>(
                 turn: ahead.signum(),
             }
         }
-        Surface::Cone(_)
-        | Surface::Sphere(_)
-        | Surface::Torus(_)
-        | Surface::Bezier(_)
-        | Surface::Nurbs(_) => return None,
+        Surface::Bezier(_) | Surface::Nurbs(_) => {
+            let bound = 10.0 * rolling::bend(tolerance, plan.largest());
+            return match curve::Profile::of(surface, across, at, leaving, tol) {
+                Some(profile) => onto_curve(
+                    body,
+                    probe,
+                    across,
+                    tolerance,
+                    [face, after],
+                    (smooth, at, s),
+                    &trace,
+                    profile,
+                    (leaving, bound, d),
+                ),
+                None => unheld(surface, across, at, leaving, bound, after),
+            };
+        }
+        Surface::Cone(_) => {
+            let bound = 10.0 * rolling::bend(tolerance, plan.largest());
+            return unheld(surface, across, at, leaving, bound, after);
+        }
+        // Neither holds a line along the edge: not where a face ends
+        // along it.
+        Surface::Sphere(_) | Surface::Torus(_) => return None,
     };
     // Smooth there, as the construction asks of an edge it carries a
     // border across (`rolling::cross`, ten times `bend`); across a crease
@@ -454,16 +573,93 @@ fn carried<'a>(
             ends = Some(t);
         }
     }
-    Some(Some(Carried {
+    Some(Carry::Onto(Carried {
         pieces: [
-            (opening(across, &trace, at, s), face),
-            (beyond.piece(0.0, at_foot), after),
+            (Stretch::Plain(opening(across, &trace, at, s)), face),
+            (Stretch::Plain(beyond.piece(0.0, at_foot)), after),
         ],
         foot,
-        beyond,
         after,
-        at_foot,
-        ends,
+        arrives: beyond.direction(at_foot),
+        onward: ends.map(|ends| Stretch::Plain(beyond.piece(at_foot, ends))),
+    }))
+}
+
+/// [`carried`] where the face beyond (`faces`: the face before and it) is
+/// a spline extruded along the edge, its trace `profile`, the smooth edge
+/// `smooth` at the point `at`, `s` along the face before's `trace`; the
+/// trace leaving the face before along the unit `leaving`, smooth to the
+/// sine `bound`; the foot `d` (straight) from the edge.
+#[allow(clippy::too_many_arguments)]
+fn onto_curve<'a>(
+    body: &'a Body,
+    probe: &LazyProbe<'a>,
+    across: &Across,
+    tolerance: &Tolerance,
+    [face, after]: [FaceId; 2],
+    (smooth, at, s): (EdgeId, P, f64),
+    trace: &Trace,
+    profile: curve::Profile,
+    (leaving, bound, d): (P, f64, f64),
+) -> Option<Carry> {
+    let tol = tolerance.linear;
+    let near = 2.0 * tol;
+    // Smooth there, as for a plane or a cylinder beyond; across a crease
+    // the construction carries nothing, and refuses on its own.
+    let [lx, ly] = leaving;
+    let Some([bx, by]) = profile.direction(0.0) else {
+        return Some(Carry::Unheld(after));
+    };
+    if !((lx * by - ly * bx).abs() <= bound && lx * bx + ly * by > 0.0) {
+        return None;
+    }
+    // Where the face beyond ends along its trace: the nearest of its
+    // edges along the edge ahead of the smooth one.
+    let mut ends: Option<f64> = None;
+    for (edge, q) in along_edges(body, after, across, tol) {
+        if edge == smooth {
+            continue;
+        }
+        if let Some(t) = profile.parameter(across, q, near)
+            && t > 0.0
+            && ends.is_none_or(|best| t < best)
+        {
+            ends = Some(t);
+        }
+    }
+    let at_foot = match profile.at_distance(d, ends.unwrap_or_else(|| profile.end())) {
+        curve::Foot::At(t) => t,
+        // The face beyond ends short of the foot: the construction would
+        // carry the cut line on across another edge, which it refuses.
+        curve::Foot::Past => return None,
+        curve::Foot::Unsure => return Some(Carry::Unheld(after)),
+    };
+    let (Some(foot), Some(arrives)) = (profile.point(at_foot), profile.direction(at_foot)) else {
+        return Some(Carry::Unheld(after));
+    };
+    // The face before is the face there, and the foot lies on the face
+    // beyond: as the construction takes them.
+    let probe = probe
+        .get_or_init(|| Probe::new(body, tolerance).ok())
+        .as_ref()?;
+    let inside = |face: FaceId, q: P| {
+        !matches!(
+            probe.on_face(face.0 as usize, across.middle + across.lift(q)),
+            Ok(OnFace::Out) | Err(_)
+        )
+    };
+    if !(inside(face, across.offset(trace.at(0.5 * s))) && inside(after, foot)) {
+        return None;
+    }
+    Some(Carry::Onto(Carried {
+        pieces: [
+            (Stretch::Plain(opening(across, trace, at, s)), face),
+            (Stretch::Curve(profile.part(0.0, at_foot)), after),
+        ],
+        foot,
+        after,
+        arrives,
+        onward: ends.map(|ends| Stretch::Curve(profile.part(at_foot, ends))),
     }))
 }
 
@@ -629,17 +825,19 @@ fn reach(piece: &Piece, f0: P, n: P, w: P, len: f64) -> f64 {
 
 /// The face the chamfer of `plan` (a chamfer built in place: in its plane
 /// across the edge, the cut lines at the straight distances `distances`)
-/// is shown to pass through, where its cut line on a side is carried
-/// across a smooth edge of that side's face onto the face beyond (see the
-/// module documentation). `None` where nothing is carried, where it is
-/// clear of the faces, or where what is carried is not worked out here.
+/// is shown to pass through (`Reason::Through`), or the face beyond onto
+/// which its cut line is carried and not held (`Reason::CarriedUnheld`),
+/// where its cut line on a side is carried across a smooth edge of that
+/// side's face onto the face beyond (see the module documentation). `None`
+/// where nothing is carried, where it is clear of the faces, or where what
+/// is carried is left to the construction.
 pub(super) fn through<'a>(
     body: &'a Body,
     uses: &[Vec<Use>],
     probe: &LazyProbe<'a>,
     plan: &Plan,
     tolerance: &Tolerance,
-) -> Option<FaceId> {
+) -> Option<(FaceId, Reason)> {
     let tol = tolerance.linear;
     let Path::Line {
         start,
@@ -662,7 +860,11 @@ pub(super) fn through<'a>(
     };
     let mut sides = [None, None];
     for (side, slot) in sides.iter_mut().enumerate() {
-        *slot = carried(body, uses, probe, plan, side, &across, tolerance)?;
+        *slot = match carried(body, uses, probe, plan, side, &across, tolerance)? {
+            Carry::Not => None,
+            Carry::Onto(carried) => Some(carried),
+            Carry::Unheld(face) => return Some((face, Reason::CarriedUnheld)),
+        };
     }
     if sides.iter().all(Option::is_none) {
         return None;
@@ -693,21 +895,25 @@ pub(super) fn through<'a>(
         match carried {
             Some(c) => {
                 // The trace from the edge to the foot past the segment.
-                for (piece, face) in &c.pieces {
-                    if reach(piece, f0, n, w, len) > tol {
-                        return Some(*face);
+                for (stretch, face) in &c.pieces {
+                    match stretch.past(f0, n, w, len, tol) {
+                        Held::Shown => return Some((*face, Reason::Through)),
+                        Held::Undecided => return Some((c.after, Reason::CarriedUnheld)),
+                        Held::Clear => {}
                     }
                 }
                 // Coming to the foot from past the line (or along it): the
                 // face beyond the foot in the region between the feet; not
                 // looked at where that face's far edge is not found (the
                 // other side is still held).
-                let arrives = c.beyond.direction(c.at_foot);
-                if dot(arrives, n) < SMOOTH_SINE
-                    && let Some(ends) = c.ends
-                    && runs_in(&c.beyond.piece(c.at_foot, ends), f0, n, w, len) > tol
+                if dot(c.arrives, n) < SMOOTH_SINE
+                    && let Some(onward) = &c.onward
                 {
-                    return Some(c.after);
+                    match onward.runs_in(f0, n, w, len, tol) {
+                        Held::Shown => return Some((c.after, Reason::Through)),
+                        Held::Undecided => return Some((c.after, Reason::CarriedUnheld)),
+                        Held::Clear => {}
+                    }
                 }
             }
             None => {
@@ -729,7 +935,7 @@ pub(super) fn through<'a>(
                     centre: None,
                 };
                 if section::enters_side(&held, [normal, normal], plan.convex, tol, side) {
-                    return Some(face);
+                    return Some((face, Reason::Through));
                 }
             }
         }

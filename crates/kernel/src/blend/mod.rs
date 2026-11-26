@@ -259,6 +259,16 @@ pub(crate) enum Reason {
     /// the chamfer's line. A fillet face would: a face's trace from the
     /// edge to the ball's foot is shown inside the ball, behind its arc.
     Through,
+    /// A chamfer in place whose cut line is carried across a smooth edge
+    /// of a face beside the edge onto the face beyond, where that face's
+    /// trace across the edge is not worked out (a cone, a spline face
+    /// whose sections change along the edge) or what it shows is not
+    /// decided (`carried`): whether the chamfer's line keeps clear of the
+    /// faces is not known, so nothing is built. Not read by `fit` as no
+    /// room, nor as a size a smaller one mends: nothing about the room is
+    /// shown. Until 2026-11-26 such a chamfer was left to the
+    /// construction's own checks, which do not hold the line there.
+    CarriedUnheld,
 
     FreeGoesOn,
     FreeRollOver,
@@ -394,6 +404,9 @@ impl Reason {
             }
             Reason::Through => {
                 "the chamfer face would pass through a face beside the edge (its line across the edge runs through that face, as through a pipe chamfered far along it): the distance is too large for that face"
+            }
+            Reason::CarriedUnheld => {
+                "the cut line on a face beside the edge would run on across a smooth edge of that face onto this face, and whether the chamfer's line keeps clear of the faces there is not worked out for this face (a cone, a freeform face whose section changes along the edge, or a section too intricate to decide): the chamfer is not built; give a distance that keeps the cut line on the face beside the edge"
             }
             Reason::FreeRunsOver => {
                 "the chamfer's border runs off a face beside the edge across one of its other edges along the way: the distance is too large for that face, or the chamfer would have to carry on onto the next face, which is not built yet"
@@ -537,6 +550,10 @@ impl Reason {
             }
             Reason::Through => {
                 "the fillet face would pass through a face beside the edge: between the edge and where the rolling ball touches that face, the face bulges into the ball (a bead beside a groove's rim, say); a fillet whose ball rests on the bulge instead is not built yet: give another radius"
+            }
+            // Only a chamfer's cut line is held so.
+            Reason::CarriedUnheld => {
+                "the border on a face beside the edge would run on across a smooth edge of that face onto this face, where whether the fillet keeps clear of the faces is not worked out: give a radius that keeps the border on the face beside the edge"
             }
             Reason::FreeRunsOver => {
                 "the fillet's border runs off a face beside the edge across one of its other edges along the way (where the ball would roll on over a smooth edge onto the next face, or the face is too narrow for the radius); a fillet that carries on onto the next face in the middle of an edge is not built yet: give a smaller radius"
@@ -2885,8 +2902,8 @@ fn construct(
     // section holds each face as its whole line or circle; where a foot
     // lies off its face (a cylinder that ends at a smooth edge, the cut
     // line carried on across it) it shows nothing: there the chamfer in
-    // place is held as the construction carries its cut line (below), and
-    // otherwise the construction's own checks decide.
+    // place is held as the construction carries its cut line (below), or
+    // not built where the face beyond is not worked out.
     let probe: carried::LazyProbe<'_> = OnceCell::new();
     let feet_on_faces = |plan: &Plan| {
         let (
@@ -2929,8 +2946,9 @@ fn construct(
     }
     // A chamfer in place whose cut line runs past a smooth edge of its
     // face onto the face beyond: held against both faces, as the
-    // construction places it.
-    if let Some((plan, face)) = routed
+    // construction places it, or not built where the face beyond is not
+    // worked out.
+    if let Some((plan, (face, reason))) = routed
         .iter()
         .filter_map(|i| plans.get(*i))
         .find_map(|p| carried::through(body, uses, &probe, p, tolerance).map(|f| (p, f)))
@@ -2940,7 +2958,7 @@ fn construct(
             error: BlendError::Refused {
                 edge: Some(plan.edge),
                 face: Some(face),
-                reason: Reason::Through,
+                reason,
             },
         });
     }
