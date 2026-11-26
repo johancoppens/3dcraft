@@ -224,12 +224,13 @@ const FOLD: f64 = -0.5;
 /// at least (and 64 `on`): two points a few tolerances apart say nothing
 /// of which way the curve runs.
 const FOLD_SPAN: f64 = 4.0;
-/// How far, in tolerances, what [`Marcher::off_the_crossing`] counts as
-/// within a radius lies inside a side's neighbours, and what it holds that
-/// against may lie outside them.
+/// A crossing point within this many tolerances of a side of the box lies
+/// on it, as far as the ends of the curves drawn into it there tell
+/// ([`Marcher::off_the_crossing`]).
 const EDGE: f64 = 4.0;
-/// Two ends of curves on a side, or two crossings of `f = 0` with it,
-/// nearer each other than this many tolerances are a graze
+/// Two ends of curves on the box, or two crossings of `f = 0` with it,
+/// further apart than a tolerance and nearer each other than this many are
+/// a graze; two crossings of two sides so near are one, at their edge
 /// ([`Marcher::off_the_crossing`]).
 const GRAZE: f64 = 4.0;
 
@@ -2734,26 +2735,29 @@ impl Marcher {
         Ok(made)
     }
 
-    /// The points of `zones` about which the curves end on a side of the
-    /// box not where `f = 0` crosses it ([`Marcher::side_crossings`]), with
-    /// the zones' radii: of each side whose plane passes the point further
-    /// than the tolerance and nearer than the zone's radius `r`, and that
-    /// an arm leaving the point crosses within `r` on the box, the ends of
-    /// the curves on it (`ends`: those on the box) and the crossings
-    /// counted out from the point, the ends within `r` more than the
-    /// crossings within `1.5 r` or those within `1.5 r` more than those
+    /// The points of `zones` about which the curves end on the box not as
+    /// often as `f = 0` crosses it ([`Marcher::side_crossings`]), with the
+    /// zones' radii. About each point, the sides of the box whose planes
+    /// pass it further than the tolerance and nearer than the zone's radius
+    /// `r` are counted together, where an arm leaving the point crosses one
+    /// of them within `r` on the box: the ends of the curves on them (`ends`:
+    /// those on the box; an end on an edge once) and the places where `f =
+    /// 0` crosses them on the box (within the tolerance of it; a crossing of
+    /// one side within [`GRAZE`] tolerances of one of another is the same,
+    /// where `f = 0` passes the edge between them), counted out from the
+    /// point. The point is named where the ends within `r` are more than the
+    /// crossings within `1.5 r`, or those within `1.5 r` more than those
     /// within `2 r`, or the crossings so more than the ends. (Beyond the
-    /// zone the curves are cut where `f = 0` crosses the side, and within
-    /// it where the arms do, which lie beside `f = 0` by `turn² / d` at `d`
-    /// from the point: half the radius is room for both.) Counted alike at
-    /// the box's edges: what is counted as within a radius lies inside the
-    /// side's neighbours by [`EDGE`] tolerances, what it is held against
-    /// within a larger one up to as far outside them (a curve that leaves
-    /// the box through a neighbour beside the edge ends on the neighbour,
-    /// where `f = 0` may cross this side's plane just past it); and two
-    /// ends, or two crossings, nearer each other than [`GRAZE`] tolerances
-    /// are a graze, which neither the trace's places nor the march's
-    /// points need see, and are not counted.
+    /// zone the curves are cut where `f = 0` crosses the side, and within it
+    /// where the arms do, which lie beside `f = 0` by `turn² / d` at `d` from
+    /// the point: half the radius is room for both.) Two ends, or two
+    /// crossings, further apart than the tolerance and nearer than
+    /// [`GRAZE`] tolerances are a graze, which neither the trace's places nor
+    /// the march's points need see, and are not counted (two ends within the
+    /// tolerance of each other are a crossing given twice, and are). Ends on
+    /// a side the point is within [`EDGE`] tolerances of are not held to the
+    /// crossings: the curves drawn into the point may end on it anywhere
+    /// about it; crossings no curve ends at are.
     ///
     /// Inside a zone the branches are drawn straight to the point, as the
     /// arms, and `f = 0` turns round the point `turn` from it. A line
@@ -2779,57 +2783,72 @@ impl Marcher {
         };
         let t = self.tol.linear;
         let sides = [
-            (Vec3::X, lo.x, 0),
-            (Vec3::new(-1.0, 0.0, 0.0), -hi.x, 0),
-            (Vec3::Y, lo.y, 1),
-            (Vec3::new(0.0, -1.0, 0.0), -hi.y, 1),
-            (Vec3::Z, lo.z, 2),
-            (Vec3::new(0.0, 0.0, -1.0), -hi.z, 2),
+            (Vec3::X, lo.x),
+            (Vec3::new(-1.0, 0.0, 0.0), -hi.x),
+            (Vec3::Y, lo.y),
+            (Vec3::new(0.0, -1.0, 0.0), -hi.y),
+            (Vec3::Z, lo.z),
+            (Vec3::new(0.0, 0.0, -1.0), -hi.z),
         ];
-        let edge = EDGE * t;
         for zone in zones {
             let r = zone.radius;
-            for (n, level, axis) in sides {
-                // How far inside the side the point is (outside where
-                // negative).
-                let inside = n.dot(zone.p) - level;
-                if !(inside.abs() > t && inside.abs() < r) {
-                    continue;
-                }
-                let cuts = zone.arms.iter().any(|a| {
+            // The sides counted: each with whether the point is within
+            // `EDGE` tolerances of it.
+            let mut counted: Vec<(Vec3, f64, bool)> = Vec::new();
+            let mut crossed: Vec<(Vec3, usize)> = Vec::new();
+            // (How far inside each side the point is, outside where
+            // negative.)
+            let passed: Vec<(Vec3, f64, f64)> = sides
+                .iter()
+                .map(|&(n, level)| (n, level, n.dot(zone.p) - level))
+                .filter(|(_, _, inside)| inside.abs() > t && inside.abs() < r)
+                .collect();
+            let cut = passed.iter().any(|&(n, _, inside)| {
+                zone.arms.iter().any(|a| {
                     let along = a.dot(n);
                     let s = -inside / along;
                     along != 0.0 && s > 0.0 && s <= r && within.contains(zone.p + *a * s, t)
-                });
-                if !cuts {
+                })
+            });
+            if !cut {
+                continue;
+            }
+            for (n, level, inside) in passed {
+                let Some(found) = self.side_crossings(zone, n, level, 2.0 * r) else {
                     continue;
+                };
+                let k = counted.len();
+                for p in found {
+                    let same = crossed
+                        .iter()
+                        .any(|(q, side)| *side != k && q.distance(p) < GRAZE * t);
+                    if within.contains(p, t) && !same {
+                        crossed.push((p, k));
+                    }
                 }
-                let Some(crossed) = self.side_crossings(zone, n, level, 2.0 * r) else {
-                    continue;
-                };
-                let ended: Vec<Vec3> = ends
-                    .iter()
-                    .filter(|p| (n.dot(**p) - level).abs() <= self.cut)
-                    .copied()
-                    .collect();
-                let (ended, crossed) = (ungrazed(&ended, GRAZE * t), ungrazed(&crossed, GRAZE * t));
-                // Within `reach` of the point, and inside the side's
-                // neighbours by `margin` (outside them where negative).
-                let count = |list: &[Vec3], reach: f64, margin: f64| {
-                    list.iter()
-                        .filter(|p| {
-                            p.distance(zone.p) <= reach && beside_edges(lo, hi, axis, **p, margin)
-                        })
-                        .count()
-                };
-                let off_by = |a: &[Vec3], b: &[Vec3]| {
-                    count(a, r, edge) > count(b, 1.5 * r, -edge)
-                        || count(a, 1.5 * r, edge) > count(b, 2.0 * r, -edge)
-                };
-                if off_by(&ended, &crossed) || off_by(&crossed, &ended) {
-                    off.push((zone.p, r));
-                    break;
-                }
+                counted.push((n, level, inside.abs() <= EDGE * t));
+            }
+            let on = |p: &Vec3, far: bool| {
+                counted.iter().any(|(n, level, near)| {
+                    (n.dot(*p) - level).abs() <= self.cut && !(far && *near)
+                })
+            };
+            let ended: Vec<Vec3> = ends.iter().filter(|p| on(*p, false)).copied().collect();
+            let ended_far: Vec<Vec3> = ends.iter().filter(|p| on(*p, true)).copied().collect();
+            let crossed: Vec<Vec3> = crossed.into_iter().map(|(p, _)| p).collect();
+            let (ended, ended_far, crossed) = (
+                ungrazed(&ended, t, GRAZE * t),
+                ungrazed(&ended_far, t, GRAZE * t),
+                ungrazed(&crossed, t, GRAZE * t),
+            );
+            let count = |list: &[Vec3], reach: f64| {
+                list.iter().filter(|p| p.distance(zone.p) <= reach).count()
+            };
+            let off_by = |a: &[Vec3], b: &[Vec3]| {
+                count(a, r) > count(b, 1.5 * r) || count(a, 1.5 * r) > count(b, 2.0 * r)
+            };
+            if off_by(&ended_far, &crossed) || off_by(&crossed, &ended) {
+                off.push((zone.p, r));
             }
         }
         off
@@ -5293,12 +5312,12 @@ impl Marcher {
 /// many must be over it (not past a border of a freeform one).
 const LIES_ON_COUNTED: usize = 16;
 
-/// The places of `list` but those of pairs nearer each other than `graze`
-/// (each paired with the first after it so near that is not paired yet,
-/// in the list's order): a graze, two crossings or two ends that the
-/// trace of a side and the march's points need not both see
-/// ([`Marcher::off_the_crossing`]).
-fn ungrazed(list: &[Vec3], graze: f64) -> Vec<Vec3> {
+/// The places of `list` but those of pairs further apart than `same` and
+/// nearer each other than `graze` (each paired with the first after it so
+/// near that is not paired yet, in the list's order): a graze, two
+/// crossings or two ends that the trace of a side and the march's points
+/// need not both see ([`Marcher::off_the_crossing`]).
+fn ungrazed(list: &[Vec3], same: f64, graze: f64) -> Vec<Vec3> {
     let mut paired = vec![false; list.len()];
     for (i, p) in list.iter().enumerate() {
         if paired.get(i).copied().unwrap_or(true) {
@@ -5308,7 +5327,10 @@ fn ungrazed(list: &[Vec3], graze: f64) -> Vec<Vec3> {
             .iter()
             .enumerate()
             .skip(i + 1)
-            .find(|(j, q)| !paired.get(*j).copied().unwrap_or(true) && q.distance(*p) < graze)
+            .find(|(j, q)| {
+                let apart = q.distance(*p);
+                !paired.get(*j).copied().unwrap_or(true) && apart > same && apart < graze
+            })
             .map(|(j, _)| j);
         if let Some(j) = other {
             for k in [i, j] {
@@ -5323,16 +5345,6 @@ fn ungrazed(list: &[Vec3], graze: f64) -> Vec<Vec3> {
         .filter(|(_, paired)| !**paired)
         .map(|(p, _)| *p)
         .collect()
-}
-
-/// Whether `p` lies inside the box `lo`..`hi` along the two axes other
-/// than `axis` (0, 1, 2 for x, y, z) by `margin` (outside it by as much,
-/// where negative): beside the edges of the box's side across `axis`.
-fn beside_edges(lo: Vec3, hi: Vec3, axis: usize, p: Vec3, margin: f64) -> bool {
-    let within = |x: f64, a: f64, b: f64| x >= a + margin && x <= b - margin;
-    (axis == 0 || within(p.x, lo.x, hi.x))
-        && (axis == 1 || within(p.y, lo.y, hi.y))
-        && (axis == 2 || within(p.z, lo.z, hi.z))
 }
 
 /// The corners of the box of the control points of a freeform surface,
