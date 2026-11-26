@@ -638,8 +638,9 @@ pub(super) fn runs_in(spans: &[Span], f0: P, n: P, w: P, len: f64, tol: f64) -> 
         }
         let within = bounds.h.1 <= tol && bounds.g.0 >= -tol && bounds.g.1 <= len + tol;
         if within {
-            // Nowhere deeper than the tolerance: passed.
-            if -bounds.h.0 <= tol {
+            // Nowhere deeper than the tolerance, or wholly beside the strip
+            // (within the tolerance of it), where nothing counts: passed.
+            if -bounds.h.0 <= tol || bounds.g.1 < 0.0 || bounds.g.0 > len {
                 continue;
             }
             // Wholly within: each of its points is reached.
