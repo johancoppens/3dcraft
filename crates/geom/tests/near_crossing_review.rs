@@ -1328,7 +1328,12 @@ fn family_held(
     let mut failed = Vec::new();
     let mut counted: BTreeMap<String, usize> = BTreeMap::new();
     for pair in pairs {
+        let work = craft3d_geom::intersect::march_work();
         let met = meet_surfaces_numeric(&pair.a, &pair.b, &pair.within, &pair.tol);
+        // (The evaluations the pair took: process-wide, so a pair's own
+        // only where one test runs at a time.)
+        let took = craft3d_geom::intersect::march_work().saturating_sub(work);
+        say(&format!("REVIEW-NC-COST {name} | {} | {took}", pair.what));
         let said = verdict(pair, &met, strictly);
         let bits = digest(&format!("{met:?}"));
         let curves = match &met {
@@ -1915,4 +1920,284 @@ fn others_through_the_zone(owed: bool) -> Vec<Pair> {
         }
     }
     pairs
+}
+
+// The review of `check/march-owed` (2026-11-26): the march asked again
+// with a crossing point marched through where its curves end on a side of
+// the box not as often as `f = 0` crosses it, and with the arms seeded near
+// the point where arms seeded a hundredth of the longest step out left it
+// refusing as not fitted or answering nothing. Families the branch was not
+// measured on: other gaps, a box's edge (two sides) through the zone,
+// other scales, larger boxes whose zones are hundreds of tolerances
+// across, and more figures, sizes and placings in huge boxes. Each held to
+// the five oracles.
+
+/// A pair whose box is moved so that two sides of it, across `a` and `b`
+/// (perpendicular unit vectors along axes of the world), pass the first
+/// point where curves of its crossing cross or pass close at `inset_a` and
+/// `inset_b` tolerances inside the box (outside it where negative): an
+/// edge of the box beside the point.
+fn at_the_edge(
+    mut pair: Pair,
+    placed: Placed,
+    (a, inset_a): (Vec3, f64),
+    (b, inset_b): (Vec3, f64),
+    half: f64,
+) -> Pair {
+    let t = pair.tol.linear;
+    let point = pair.keep_off[0];
+    let side = half * placed.k;
+    let centre = point - a * (side - inset_a * t) - b * (side - inset_b * t);
+    let corner = Vec3::new(side, side, side);
+    pair.within = Bbox3::from_points([centre - corner, centre + corner]);
+    pair.what = format!(
+        "{}, moved so that two sides pass the point {inset_a} and {inset_b} tolerances inside it, across {a:?} and {b:?}",
+        pair.what
+    );
+    pair.keep_off_radius = (0.05 * 1e-3 * placed.k).max(pair.within.diagonal() / 1600.0);
+    pair
+}
+
+/// The four figures of the families through the zone at `eta`, in a cube
+/// of `size` radii: Viviani's, Steinmetz's, the torus of `R/ρ` 2 and the
+/// plane, the cone of 35° and the cylinder.
+fn four_figures(placed: Placed, eta: f64, size: f64, how: &'static str) -> Vec<Pair> {
+    vec![
+        ball_and_tube_opened(placed, eta, size, how),
+        tubes_opened(placed, eta, size, how),
+        torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how),
+        cone_and_cylinder(placed, 35.0_f64.to_radians(), eta, size, how),
+    ]
+}
+
+/// Viviani's and Steinmetz's opened by other gaps than the fine insets'
+/// (three hundred-thousandths, two ten-thousandths and a thousandth, either
+/// way), the side through the zone at fractions of how far out the branches
+/// turn (`c`, 20 tolerances at a ten-thousandth, as the square root of the
+/// gap).
+fn other_gaps_through_the_zone() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for (how, placed) in placings(1.0) {
+        for eta in [-1e-3, -2e-4, -3e-5, 3e-5, 2e-4, 1e-3] {
+            let c = 20.0 * (eta.abs() / 1e-4).sqrt();
+            for towards in SIDES {
+                for f in [-1.5, -1.0, -0.6, -0.3, 0.3, 0.6, 1.0, 1.3, 1.7, 2.2] {
+                    let inset = (2.0 * f * c).round() / 2.0;
+                    for pair in [
+                        ball_and_tube_opened(placed, eta, 3.0, how),
+                        tubes_opened(placed, eta, 3.0, how),
+                    ] {
+                        pairs.push(at_the_side(pair, placed, towards, inset, 3e-3));
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+#[test]
+fn opened_figures_at_other_gaps_through_the_zone_are_their_crossing() {
+    let pairs = other_gaps_through_the_zone();
+    fails(
+        "other gaps through the zone",
+        &family_strictly("other gaps through the zone", &pairs),
+    );
+}
+
+/// The four figures with an edge of the box through the zone: every edge
+/// of the cube, the two sides at 5 to 25 tolerances inside or 10 outside.
+fn edges_through_the_zone() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for (how, placed) in placings(1.0) {
+        for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+            for (i, a) in SIDES.iter().enumerate() {
+                for b in SIDES.iter().skip(i + 1) {
+                    if a.dot(*b).abs() > 0.5 {
+                        continue;
+                    }
+                    for (ia, ib) in [
+                        (10.0, 10.0),
+                        (-10.0, 10.0),
+                        (10.0, -10.0),
+                        (5.0, 25.0),
+                        (20.0, 20.0),
+                    ] {
+                        for pair in four_figures(placed, eta, 3.0, how) {
+                            pairs.push(at_the_edge(pair, placed, (*a, ia), (*b, ib), 3e-3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+#[test]
+fn figures_with_an_edge_of_the_box_through_the_zone_are_their_crossing() {
+    let pairs = edges_through_the_zone();
+    fails(
+        "edges through the zone",
+        &family_strictly("edges through the zone", &pairs),
+    );
+}
+
+/// The fine insets of Viviani's and Steinmetz's at a thousandth and a
+/// million of the scale (the tolerance with it).
+fn fine_insets_at_other_scales() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for scale in [1e-3, 1e6] {
+        for (how, placed) in placings(scale) {
+            for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+                for towards in SIDES {
+                    for inset in [-15.0, -5.0, 5.0, 10.0, 15.0, 25.0] {
+                        for pair in [
+                            ball_and_tube_opened(placed, eta, 3.0, how),
+                            tubes_opened(placed, eta, 3.0, how),
+                        ] {
+                            pairs.push(at_the_side(pair, placed, towards, inset, 3e-3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+#[test]
+fn opened_figures_through_the_zone_at_other_scales_are_their_crossing() {
+    let pairs = fine_insets_at_other_scales();
+    fails(
+        "other scales through the zone",
+        &family_strictly("other scales through the zone", &pairs),
+    );
+}
+
+/// The four figures in cubes of 300 and 1 000 radii with a side through
+/// the zone, whose arms are seeded a hundredth of the longest step out
+/// (325 and 1 083 tolerances): the side from beyond the arms outside to
+/// beyond them inside.
+fn larger_boxes_through_the_zone() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for (how, placed) in placings(1.0) {
+        for eta in [-1e-4, 1e-4, 3e-4] {
+            for towards in SIDES {
+                for (half, insets) in [
+                    (0.3, [-300.0, -100.0, -20.0, 20.0, 100.0, 300.0]),
+                    (1.0, [-1000.0, -300.0, -30.0, 30.0, 300.0, 1000.0]),
+                ] {
+                    for inset in insets {
+                        for pair in four_figures(placed, eta, 3.0, how) {
+                            pairs.push(at_the_side(pair, placed, towards, inset, half));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+#[test]
+fn figures_through_the_zone_of_larger_boxes_are_their_crossing() {
+    let pairs = larger_boxes_through_the_zone();
+    fails(
+        "larger boxes through the zone",
+        &family_strictly("larger boxes through the zone", &pairs),
+    );
+}
+
+/// Three more placings, turned other ways.
+fn turned_other_ways(k: f64) -> [(&'static str, Placed); 3] {
+    let at = |origin: Vec3, z: Vec3, x: Vec3| Placed {
+        k,
+        frame: Frame::new(origin * k, z, x).unwrap(),
+    };
+    [
+        (
+            "turned 2",
+            at(
+                Vec3::new(-0.52, 0.33, 0.91),
+                Vec3::new(0.9, 0.3, -0.2),
+                Vec3::new(0.0, 1.0, 0.7),
+            ),
+        ),
+        (
+            "turned 3",
+            at(
+                Vec3::new(0.11, 0.07, -0.4),
+                Vec3::new(-0.2, 0.95, 0.25),
+                Vec3::new(1.0, 0.0, 0.3),
+            ),
+        ),
+        (
+            "turned 4",
+            at(
+                Vec3::ZERO,
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(1.0, -1.0, 0.0),
+            ),
+        ),
+    ]
+}
+
+/// More figures, gaps, sizes and placings in huge boxes than the huge
+/// boxes' tests ask: tori of `R/ρ` 1.05, 1.5, 2 and 3 with the plane, the
+/// cone and the cylinder, tubes at 45°, in cubes of 768 to 49 152 radii,
+/// at a ten-thousandth, three ten-thousandths, two ten-thousandths and
+/// five hundred-thousandths, upright, turned and turned three other ways.
+fn more_huge_boxes() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    let quarter = 0.25 * PI;
+    let cone = 35.0_f64.to_radians();
+    for scale in [1.0, 1e3] {
+        for (how, placed) in placings(scale) {
+            for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+                for size in [768.0, 1536.0, 3072.0] {
+                    for q in [1.05, 1.5, 3.0] {
+                        pairs.push(torus_and_plane(placed, q, Vec3::Y, eta, size, how));
+                    }
+                    if eta.abs() > 2e-4 {
+                        pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                    }
+                    pairs.push(cone_and_cylinder(placed, cone, eta, size, how));
+                    pairs.push(tubes_at_opened(placed, quarter, eta, size, how));
+                }
+            }
+            for eta in [-2e-4, -5e-5, 5e-5, 2e-4] {
+                for size in [1024.0, 2048.0, 4096.0] {
+                    pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                }
+            }
+        }
+    }
+    for (how, placed) in placings(1.0) {
+        for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+            for size in [6144.0, 12288.0, 49152.0] {
+                pairs.extend(four_figures(placed, eta, size, how));
+                pairs.push(tubes_at_opened(placed, quarter, eta, size, how));
+            }
+        }
+    }
+    for (how, placed) in turned_other_ways(1.0) {
+        for eta in [-1e-4, 1e-4] {
+            for size in [1536.0, 3072.0] {
+                pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                pairs.push(tubes_opened(placed, eta, size, how));
+            }
+            pairs.push(ball_and_tube_opened(placed, eta, 3072.0, how));
+        }
+    }
+    pairs
+}
+
+#[test]
+fn more_figures_in_huge_boxes_are_their_crossing() {
+    let pairs = more_huge_boxes();
+    fails(
+        "more huge boxes",
+        &family_strictly("more huge boxes", &pairs),
+    );
 }
