@@ -74,8 +74,14 @@
 //! piece by its middle and its speed, halved where they may come that
 //! near; never a spline edge whose range runs past its curve's domain),
 //! and passed over, before any nearest point is sought, where every pair
-//! of their stretches is proven further apart. Two faces ([`least_between`]): where the kinds of their
-//! surfaces have them in closed form (a plane or a ball against any
+//! of their stretches is proven further apart. An edge and a face likewise
+//! ([`edge_off_face`], since 2026-11-26): the edge's stretches, each
+//! against the face's whole surface (in closed form for a plane, a
+//! cylinder and a ball; from below for a cone and a ring) and against the
+//! face's box grown by twice the tolerance, halved where neither proves
+//! it further, before the face's outline is made. Two faces
+//! ([`least_between`]): where the kinds of their surfaces have them in
+//! closed form (a plane or a ball against any
 //! analytic surface, two cylinders: [`square_pairs`]), the pairs of points
 //! on a line square to both surfaces. The least distance between points
 //! inside both faces, neither on a boundary, is the distance of such a pair
@@ -173,6 +179,9 @@ const HELD_AFTER: u32 = 8;
 /// Pairs of stretches of two edges compared by [`edges_apart`], at most,
 /// before it gives up and the edges are searched as before.
 const APART: usize = 32;
+/// Stretches of an edge compared with a face by [`edge_off_face`], at
+/// most, before it gives up and the edge is searched as before.
+const OFF: usize = 32;
 /// The look's work, at most, in units of [`Work`] (a pair looked at, a
 /// point sought or measured): past that the look stops, said
 /// ([`Looked::finished`]) and counted (`crate::work::near_left`).
@@ -714,6 +723,15 @@ impl<'r> Topo<'r> {
     fn made(&self, f: u32) -> Option<&Outline> {
         self.outlines.get(f as usize)?.as_ref()?.as_ref()
     }
+
+    /// The box of what face `f` holds ([`Topo::held_box`]) where it was
+    /// made already and the box of the face's boundary was too and is
+    /// some (no edge of it a spline past its curve's domain,
+    /// [`Topo::rim_box`]): never made here.
+    fn held_if_made(&self, f: u32) -> Option<Bbox3> {
+        self.rims.get(f as usize).copied().flatten().flatten()?;
+        self.held.get(f as usize).copied().flatten().flatten()
+    }
 }
 
 /// An entity with its box, for the pairing, and what the filters read of
@@ -1097,7 +1115,7 @@ impl<'r, 'x> Look<'r, 'x> {
             (Ent::Vertex(_), Ent::Edge(_)) => self.vertex_edge(x, y),
             (Ent::Vertex(_), Ent::Face(_)) => self.vertex_face(x, y),
             (Ent::Edge(_), Ent::Edge(_)) => self.edge_edge(x, y),
-            (Ent::Edge(_), Ent::Face(_)) => self.edge_face(x, y),
+            (Ent::Edge(_), Ent::Face(_)) => self.edge_face(x, y, &yi.bbox),
             (Ent::Face(_), Ent::Face(_)) => self.face_face(x, y),
             _ => None,
         }?;
@@ -1337,10 +1355,13 @@ impl<'r, 'x> Look<'r, 'x> {
         best
     }
 
-    /// An edge against a face. A piece of a ball or a ring that the edge
+    /// An edge against a face, `face_box` the face's pairing box
+    /// ([`Look::pairing_box`]). A piece of a ball or a ring that the edge
     /// passes only where the rest of the ball would be is passed over
-    /// before this ([`Look::away_from_piece`]).
-    fn edge_face(&mut self, x: Who, y: Who) -> Option<Approach> {
+    /// before this ([`Look::away_from_piece`]); an edge proven further than
+    /// twice the tolerance from the face's surface or its box is passed
+    /// over before the face's outline is made ([`edge_off_face`]).
+    fn edge_face(&mut self, x: Who, y: Who, face_box: &Bbox3) -> Option<Approach> {
         let edge = self.edge(x)?;
         let (Ent::Edge(e), Ent::Face(f)) = (x.1, y.1) else {
             return None;
@@ -1371,6 +1392,19 @@ impl<'r, 'x> Look<'r, 'x> {
             {
                 return None;
             }
+        }
+        // Before the face's outline is made or any nearest point sought: an
+        // edge proven further than twice the tolerance from every point the
+        // search below can take on the face gives nothing.
+        let held = self.topos.get(y.0)?.held_if_made(f);
+        if edge_off_face(
+            edge,
+            &face.surface,
+            held.as_ref().unwrap_or(face_box),
+            near,
+            &self.work,
+        ) {
+            return None;
         }
         if !self.topos.get_mut(y.0)?.ensure(f, tol) {
             return None;
@@ -1711,6 +1745,193 @@ fn segment_gap(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f64 {
         let lines = (r.dot(n).abs() - error) / length;
         gap = gap.min(lines.max(0.0));
     }
+    if gap.is_finite() { gap } else { 0.0 }
+}
+
+/// Whether an edge is proven further than `near` from every point the
+/// look's measure of an edge against a face can take on the face
+/// (2026-11-26): a point of the face's surface (the nearest to a point of
+/// the edge, [`Look::edge_face`]) inside the face or within the tolerance
+/// of its boundary ([`inside`]), so within `near` of `face_box`, a box
+/// that holds the face. The edge's curve is taken as stretches
+/// ([`Stretch`], as [`edges_apart`] takes them), each passed over where
+/// its segment's least distance to the whole surface ([`surface_gap`]: in
+/// closed form for a plane, a cylinder and a ball, from below for a cone
+/// and a ring, nothing for a freeform surface) or to `face_box` grown by
+/// `near` ([`box_gap`]), less its reach, exceeds `near`; the others are
+/// halved until every stretch is passed over. Not proven where [`OFF`]
+/// stretches were compared first or a stretch can be halved no further,
+/// and never for a spline edge whose range runs past its curve's domain
+/// ([`past_domain`]). Every point of the edge lies in a stretch, and the
+/// distance from a point to a surface changes by no more than the point
+/// moves, so where this holds every point of the edge is further than
+/// `near` from the surface or from every point that near the face, and
+/// the search it spares would find no approach: passing the pair over
+/// changes no answer. A margin of rounding (64 rounding errors of the
+/// largest coordinate or radius) on top.
+fn edge_off_face(edge: &Edge, surface: &Surface, face_box: &Bbox3, near: f64, work: &Work) -> bool {
+    let (curve, range) = (&edge.curve, edge.range);
+    if past_domain(curve, range) {
+        return false;
+    }
+    let Some((lo, hi)) = face_box.corners() else {
+        return false;
+    };
+    let speed = speed_bound(curve, range);
+    if !(speed.is_finite() && speed >= 0.0) {
+        return false;
+    }
+    let Some(first) = Stretch::of(curve, range, speed, work) else {
+        return false;
+    };
+    let largest = [first.a, first.b, lo, hi]
+        .into_iter()
+        .fold(surface_size(surface), |m, v| {
+            m.max(v.x.abs()).max(v.y.abs()).max(v.z.abs())
+        });
+    let limit = near + 64.0 * f64::EPSILON * (largest + first.reach);
+    if !limit.is_finite() {
+        return false;
+    }
+    let mut stack = vec![first];
+    let mut compared = 0usize;
+    while let Some(s) = stack.pop() {
+        compared += 1;
+        if compared > OFF {
+            return false;
+        }
+        let gap = surface_gap(surface, s.a, s.b).max(box_gap(s.a, s.b, lo, hi) - near);
+        if gap - s.reach > limit {
+            continue;
+        }
+        let Some((one, two)) = s.halves(curve, speed, work) else {
+            return false;
+        };
+        stack.push(two);
+        stack.push(one);
+    }
+    true
+}
+
+/// The largest coordinate of a surface's frame's origin, plus its radii:
+/// the size of the numbers [`surface_gap`] rounds. Zero for a freeform
+/// surface, which it does not read.
+fn surface_size(surface: &Surface) -> f64 {
+    let at = |o: Vec3| o.x.abs().max(o.y.abs()).max(o.z.abs());
+    match surface {
+        Surface::Plane(plane) => at(plane.frame().origin()),
+        Surface::Cylinder(c) => at(c.frame().origin()) + c.radius(),
+        Surface::Cone(c) => at(c.frame().origin()) + c.radius(),
+        Surface::Sphere(s) => at(s.frame().origin()) + s.radius(),
+        Surface::Torus(t) => {
+            let (major, minor) = t.radii();
+            at(t.frame().origin()) + major + minor
+        }
+        Surface::Bezier(_) | Surface::Nurbs(_) => 0.0,
+    }
+}
+
+/// A bound from below of the distance from the segment `a b` (a point
+/// where they are one) to the whole surface, to rounding. A plane: the
+/// least of the ends' distances on one side, else 0. A cylinder or a ball:
+/// the distance from the axis (from the centre) runs over an interval
+/// along the segment, from its least (the segment's nearest point to the
+/// axis or the centre) to its greatest (at an end, the distance being
+/// convex), and a point's distance to the surface is that distance's
+/// difference with the radius: so the radius's distance to the interval,
+/// which is the segment's distance to the surface. A cone: a point's
+/// distance to its sheet is at least that to the line of the sheet in the
+/// point's half-plane through the axis, `cos α |ρ − R − z tan α|` (ρ the
+/// distance from the axis, z along it, R the radius at z = 0, α the half
+/// angle), and ρ and `z tan α` each run over an interval along the
+/// segment. A ring: a point's distance to it is the difference of its
+/// distance to the ring's middle circle, `√((ρ − R)² + z²)`, with the
+/// tube's radius, and the intervals of ρ and z give one of that distance.
+/// Zero (nothing proven) for a freeform surface.
+fn surface_gap(surface: &Surface, a: Vec3, b: Vec3) -> f64 {
+    let gap = match surface {
+        Surface::Plane(plane) => {
+            let f = plane.frame();
+            let (sa, sb) = ((a - f.origin()).dot(f.z()), (b - f.origin()).dot(f.z()));
+            beyond(0.0, sa.min(sb), sa.max(sb))
+        }
+        Surface::Cylinder(c) => {
+            let ((least, most), _) = axis_reach(c.frame(), a, b);
+            beyond(c.radius(), least, most)
+        }
+        Surface::Sphere(s) => {
+            let centre = s.frame().origin();
+            let most = a.distance(centre).max(b.distance(centre));
+            beyond(s.radius(), point_segment(centre, a, b), most)
+        }
+        Surface::Cone(c) => {
+            let ((least, most), (z0, z1)) = axis_reach(c.frame(), a, b);
+            let (cos, slope) = (c.half_angle().pcos(), c.half_angle().ptan());
+            let (h0, h1) = (z0 * slope, z1 * slope);
+            let (h_lo, h_hi) = (h0.min(h1), h0.max(h1));
+            let r = c.radius();
+            cos * beyond(0.0, least - r - h_hi, most - r - h_lo)
+        }
+        Surface::Torus(t) => {
+            let (major, minor) = t.radii();
+            let ((least, most), (z0, z1)) = axis_reach(t.frame(), a, b);
+            let (z_lo, z_hi) = (z0.min(z1), z0.max(z1));
+            let across = (
+                beyond(major, least, most),
+                (least - major).abs().max((most - major).abs()),
+            );
+            let up = (beyond(0.0, z_lo, z_hi), z_lo.abs().max(z_hi.abs()));
+            beyond(minor, across.0.phypot(up.0), across.1.phypot(up.1))
+        }
+        Surface::Bezier(_) | Surface::Nurbs(_) => 0.0,
+    };
+    if gap.is_finite() { gap.max(0.0) } else { 0.0 }
+}
+
+/// The distance from `x` to the interval from `lo` to `hi` (0 inside it,
+/// and where it is not a number).
+fn beyond(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        lo - x
+    } else if x > hi {
+        x - hi
+    } else {
+        0.0
+    }
+}
+
+/// Along the segment `a b`: the interval its distance from the axis of
+/// `frame` (its z through its origin) runs over, the least at the
+/// segment's nearest point to the axis and the greatest at an end (the
+/// distance is convex along a segment); and the interval of its
+/// coordinate along the axis (linear along it), each `(least, greatest)`.
+fn axis_reach(frame: &craft3d_math::Frame, a: Vec3, b: Vec3) -> ((f64, f64), (f64, f64)) {
+    let (xa, ya, za) = frame.local(a);
+    let (xb, yb, zb) = frame.local(b);
+    let (ra, rb) = (xa.phypot(ya), xb.phypot(yb));
+    let (dx, dy) = (xb - xa, yb - ya);
+    let dd = dx * dx + dy * dy;
+    let t = if dd > 0.0 {
+        (-(xa * dx + ya * dy) / dd).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let least = (xa + t * dx).phypot(ya + t * dy).min(ra).min(rb);
+    ((least, ra.max(rb)), (za.min(zb), za.max(zb)))
+}
+
+/// The distance between the box around the segment `a b` and the box
+/// from `lo` to `hi`: a bound from below of the distance from any point of
+/// the segment to any point of the box (0 where they meet).
+fn box_gap(a: Vec3, b: Vec3, lo: Vec3, hi: Vec3) -> f64 {
+    let (s_lo, s_hi) = (a.min(b), a.max(b));
+    let apart = |s0: f64, s1: f64, b0: f64, b1: f64| (b0 - s1).max(s0 - b1).max(0.0);
+    let gap = Vec3::new(
+        apart(s_lo.x, s_hi.x, lo.x, hi.x),
+        apart(s_lo.y, s_hi.y, lo.y, hi.y),
+        apart(s_lo.z, s_hi.z, lo.z, hi.z),
+    )
+    .length();
     if gap.is_finite() { gap } else { 0.0 }
 }
 
@@ -3183,6 +3404,255 @@ mod tests {
                     "case {case} at {k}: the gap {gap}, sampled {least}"
                 );
             }
+        }
+    }
+
+    /// A surface of a kind (0 a plane, 1 a cylinder, 2 a cone, 3 a ball,
+    /// 4 a ring, 5 a bicubic spline patch over a random net) of a size
+    /// about `k`, its frame within `k` of `centre`, at random.
+    fn random_surface(kind: usize, state: &mut u64, centre: Vec3, k: f64) -> Surface {
+        let origin = random_point(state, centre, k);
+        let z = random_point(state, Vec3::ZERO, 1.0);
+        let x = random_point(state, Vec3::ZERO, 1.0);
+        let frame = Frame::new(origin, z, x).unwrap_or_else(|| Frame::WORLD.at(origin).unwrap());
+        let size = k * (0.2 + 2.0 * random(state));
+        match kind {
+            0 => Surface::Plane(Plane::new(frame)),
+            1 => Surface::Cylinder(Cylinder::new(frame, size).unwrap()),
+            2 => {
+                let sign = if random(state) < 0.5 { -1.0 } else { 1.0 };
+                let angle = sign * (0.1 + 1.3 * random(state));
+                Surface::Cone(Cone::new(frame, size * random(state), angle).unwrap())
+            }
+            3 => Surface::Sphere(Sphere::new(frame, size).unwrap()),
+            4 => {
+                let minor = size * (0.1 + 0.8 * random(state));
+                Surface::Torus(Torus::new(frame, size, minor).unwrap())
+            }
+            _ => {
+                let net: Vec<Vec3> = (0..16).map(|_| random_point(state, origin, k)).collect();
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                Surface::Nurbs(
+                    NurbsSurface::new(3, 3, knots.clone(), knots, 4, 4, net, vec![1.0; 16])
+                        .unwrap(),
+                )
+            }
+        }
+    }
+
+    /// [`surface_gap`] is never more than the least distance from a segment
+    /// (a point, a short one) to a plane, a cylinder, a cone, a ball or a
+    /// ring (that distance sampled at 401 points of the segment, each in
+    /// closed form: a bound from above of the least), and for a plane, a
+    /// cylinder and a ball it is that distance (to the sampling's step), at
+    /// 1e-3, 1 and 1e6.
+    #[test]
+    fn the_gap_of_a_segment_and_a_surface_is_never_more_than_their_distance() {
+        let mut state = 17_u64;
+        for k in [1e-3, 1.0, 1e6] {
+            let centre = Vec3::new(-4.0, 7.0, 2.0) * k;
+            for kind in 0..5 {
+                for case in 0..200 {
+                    let surface = random_surface(kind, &mut state, centre, k);
+                    let a = random_point(&mut state, centre, 2.0 * k);
+                    let mut b = random_point(&mut state, centre, 2.0 * k);
+                    match case % 4 {
+                        1 => b = a,
+                        2 => b = a + (b - a) * 1e-3,
+                        _ => {}
+                    }
+                    let gap = surface_gap(&surface, a, b);
+                    let n = 400;
+                    let least = (0..=n)
+                        .map(|i| {
+                            let p = a.lerp(b, f64::from(i) / f64::from(n));
+                            outline::surface_distance(Sheet::bare(&surface), p)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    let rounding = 1e-12 * k;
+                    assert!(
+                        gap >= 0.0 && gap <= least + rounding,
+                        "kind {kind}, case {case} at {k}: the gap {gap}, sampled {least}: {surface:?}"
+                    );
+                    if matches!(kind, 0 | 1 | 3) {
+                        let step = a.distance(b) / f64::from(2 * n);
+                        assert!(
+                            gap >= least - step - rounding,
+                            "kind {kind}, case {case} at {k}: the gap {gap}, sampled {least}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// For each of 2001 points of `edge`, its nearest point on `surface`
+    /// (`outline::onto`, what the measure of an edge against a face takes);
+    /// for a spline surface, each of 201 points of the edge with every
+    /// point of a grid of 31 by 31 of the surface's parameters instead.
+    fn edge_surface_pairs(edge: &Edge, surface: &Surface) -> Vec<(Vec3, Vec3)> {
+        let (t0, t1) = edge.range;
+        let along = |n: u32| {
+            (0..=n).map(move |i| {
+                edge.curve
+                    .eval(t0 + (t1 - t0) * f64::from(i) / f64::from(n))
+            })
+        };
+        if is_freeform(surface) {
+            let grid: Vec<Vec3> = (0..=30)
+                .flat_map(|i| {
+                    (0..=30).map(move |j| surface.eval(f64::from(i) / 30.0, f64::from(j) / 30.0))
+                })
+                .collect();
+            along(200)
+                .flat_map(|p| grid.iter().map(move |&q| (p, q)))
+                .collect()
+        } else {
+            along(2000)
+                .filter_map(|p| outline::onto(Sheet::bare(surface), p).map(|q| (p, q)))
+                .collect()
+        }
+    }
+
+    /// The least distance of the pairs whose point of the surface lies
+    /// within `within`'s margin of its box (every pair without one).
+    fn least_in(pairs: &[(Vec3, Vec3)], within: Option<(&Bbox3, f64)>) -> f64 {
+        let off = |q: Vec3, bx: &Bbox3| {
+            let (lo, hi) = bx.corners().unwrap();
+            let gap = |v: f64, l: f64, h: f64| (l - v).max(v - h).max(0.0);
+            Vec3::new(
+                gap(q.x, lo.x, hi.x),
+                gap(q.y, lo.y, hi.y),
+                gap(q.z, lo.z, hi.z),
+            )
+            .length()
+        };
+        pairs
+            .iter()
+            .filter(|(_, q)| within.is_none_or(|(bx, grow)| off(*q, bx) <= grow))
+            .map(|(p, q)| p.distance(*q))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The bound of an edge and a face ([`edge_off_face`]) never passes over
+    /// a pair the measure could find nearer than its `near`: for lines,
+    /// arcs of circles and of ellipses and pieces of cubic splines against
+    /// planes, cylinders, cones, balls, rings and bicubic patches at
+    /// random, every pair of kinds, near each other and apart, with a box
+    /// around everything or a box at random, at 1e-3, 1 and 1e6, it says
+    /// apart only where the least distance from a point of the edge to its
+    /// nearest point of the surface, where that is within `near` of the box
+    /// (a point taken as inside a face may lie a tolerance outside it),
+    /// that dense sampling finds is at least `near`. And it is of use: of
+    /// the lines and arcs of circles against planes, cylinders and balls
+    /// at least a tenth of the edges' size from them, with the box around
+    /// everything, it proves at least a quarter apart at half their least
+    /// distance. A circle lying on a cylinder is proven apart from a face
+    /// of it whose box is elsewhere along the axis, not from one about the
+    /// circle, and from a cylinder a tenth of its radius wider; a spline
+    /// edge past its curve's domain never.
+    #[test]
+    fn the_bound_of_an_edge_and_a_face_never_passes_over_a_pair_that_near() {
+        let mut state = 13_u64;
+        let (mut tried, mut proven) = (0usize, 0usize);
+        for k in [1e-3, 1.0, 1e6] {
+            let centre = Vec3::new(3.0, -2.0, 5.0) * k;
+            for kind in 0..6 {
+                for one in 0..4 {
+                    for spread in [0.3, 1.0, 3.0] {
+                        for case in 0..4 {
+                            let surface = random_surface(kind, &mut state, centre, k);
+                            let edge = random_edge(one, &mut state, centre, spread * k);
+                            let pairs = edge_surface_pairs(&edge, &surface);
+                            let face_box = if case % 2 == 0 {
+                                Bbox3::from_points(pairs.iter().flat_map(|&(p, q)| [p, q]))
+                            } else {
+                                let middle = random_point(&mut state, centre, spread * k);
+                                let half =
+                                    Vec3::new(1.0, 1.0, 1.0) * (k * (0.1 + random(&mut state)));
+                                Bbox3::from_corners(middle - half, middle + half)
+                            };
+                            let reference = least_in(&pairs, None);
+                            if !(reference.is_finite() && reference > 0.0) {
+                                continue;
+                            }
+                            let work = Work::new();
+                            for (i, fraction) in
+                                [0.5, 0.9, 0.999, 1.001, 1.5].into_iter().enumerate()
+                            {
+                                let near = fraction * reference;
+                                let least = least_in(&pairs, Some((&face_box, near)));
+                                let apart = edge_off_face(&edge, &surface, &face_box, near, &work);
+                                assert!(
+                                    !apart || least >= near,
+                                    "edge {one}, surface {kind}, case {case} at {k}: apart at {near}, sampled {least}: {edge:?} {surface:?} {face_box:?}"
+                                );
+                                if i == 0
+                                    && case % 2 == 0
+                                    && one < 2
+                                    && matches!(kind, 0 | 1 | 3)
+                                    && reference >= 0.1 * spread * k
+                                {
+                                    tried += 1;
+                                    proven += usize::from(apart);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "lines and circles a tenth of their size or more from planes, cylinders and balls, proven apart at half that: {proven} of {tried}"
+        );
+        assert!(
+            4 * proven >= tried,
+            "proven apart at half their least distance: {proven} of {tried}"
+        );
+        for k in [1e-3, 1.0, 1e6] {
+            let frame = frames(k)[1];
+            let (r, work) = (10.0 * k, Work::new());
+            let ring = Edge {
+                curve: Curve3::Circle(Circle::new(frame, r).unwrap()),
+                range: (0.0, 2.0 * PI),
+                start: VertexId(0),
+                end: VertexId(0),
+            };
+            let on = Surface::Cylinder(Cylinder::new(frame, r).unwrap());
+            let wider = Surface::Cylinder(Cylinder::new(frame, 1.1 * r).unwrap());
+            let along = |z0: f64, z1: f64| {
+                Bbox3::from_points(
+                    [
+                        (-1.0, -1.0, z0),
+                        (1.0, 1.0, z1),
+                        (1.0, -1.0, z0),
+                        (-1.0, 1.0, z1),
+                    ]
+                    .map(|(x, y, z)| frame.point(1.2 * r * x, 1.2 * r * y, r * z)),
+                )
+            };
+            let near = 0.05 * r;
+            assert!(
+                edge_off_face(&ring, &on, &along(5.0, 6.0), near, &work),
+                "at {k}"
+            );
+            assert!(
+                !edge_off_face(&ring, &on, &along(-0.5, 0.5), near, &work),
+                "at {k}"
+            );
+            assert!(
+                edge_off_face(&ring, &wider, &along(-0.5, 0.5), near, &work),
+                "at {k}"
+            );
+            let mut past = random_edge(3, &mut state, frame.origin(), r);
+            past.range = (-0.5, 1.5);
+            let far = Surface::Plane(Plane::new(
+                frame.at(frame.point(0.0, 0.0, 100.0 * r)).unwrap(),
+            ));
+            assert!(
+                !edge_off_face(&past, &far, &along(99.0, 101.0), near, &work),
+                "at {k}"
+            );
         }
     }
 }
