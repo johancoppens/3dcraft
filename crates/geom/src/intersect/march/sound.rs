@@ -88,21 +88,74 @@ struct Run {
     closed: bool,
 }
 
-/// The places of the curves of an answer, on a grid of cells.
+/// A grid of cells of side `cell`, each with the places in it (curve, place).
+struct Grid {
+    cell: f64,
+    map: BTreeMap<(i64, i64, i64), Vec<(usize, usize)>>,
+}
+
+impl Grid {
+    fn new(runs: &[Run], cell: f64) -> Option<Self> {
+        if !(cell > 0.0 && cell.is_finite()) {
+            return None;
+        }
+        let mut map: BTreeMap<(i64, i64, i64), Vec<(usize, usize)>> = BTreeMap::new();
+        for (r, run) in runs.iter().enumerate() {
+            for (s, p) in run.pts.iter().enumerate() {
+                map.entry(Self::key(*p, cell)?).or_default().push((r, s));
+            }
+        }
+        Some(Self { cell, map })
+    }
+
+    /// The cell a place is in; `None` where it is not finite or too far
+    /// out for the grid's numbers.
+    fn key(p: Vec3, cell: f64) -> Option<(i64, i64, i64)> {
+        let k = |x: f64| {
+            let q = (x / cell).floor();
+            (q.abs() < 1e15).then_some(q as i64)
+        };
+        Some((k(p.x)?, k(p.y)?, k(p.z)?))
+    }
+
+    /// The places in the cell of `q` and the 26 about it, the cell of `q`
+    /// first.
+    fn about(&self, q: Vec3) -> impl Iterator<Item = &(usize, usize)> + '_ {
+        let at = Self::key(q, self.cell);
+        // (The 27 cells numbered 0 to 26 along z, then y, then x, from the
+        // one a cell below on every axis: 13 is the cell of `q`.)
+        (0..27_i64)
+            .filter_map(move |n| {
+                let c = match n {
+                    0 => 13,
+                    1..=13 => n - 1,
+                    _ => n,
+                };
+                let (i, j, k) = at?;
+                self.map
+                    .get(&(i + c / 9 - 1, j + (c / 3) % 3 - 1, k + c % 3 - 1))
+            })
+            .flatten()
+    }
+}
+
+/// The places of the curves of an answer, on two grids of cells: one for
+/// looks within [`NEAR`] tolerances, one for looks within the reach it was
+/// made for. A cell's side is a look's reach plus the longest chord, so
+/// that a stretch within the reach of a place has an end in one of the 27
+/// cells about it.
 pub(super) struct Places {
     runs: Vec<Run>,
-    /// The side of a cell: the reach of a look plus the longest chord, so
-    /// that a stretch within the reach of a place has an end in one of the
-    /// 27 cells about it.
-    cell: f64,
-    grid: BTreeMap<(i64, i64, i64), Vec<(usize, usize)>>,
+    longest: f64,
+    near: Grid,
+    far: Grid,
 }
 
 impl Places {
     /// The curves read a tolerance `tol` apart (further where together
-    /// they would need more than [`MOST`] places), on a grid for looks
-    /// within `reach`. `None` where a curve's range or places are not
-    /// finite.
+    /// they would need more than [`MOST`] places), on grids for looks
+    /// within [`NEAR`] tolerances and within `reach`. `None` where a
+    /// curve's range or places are not finite.
     pub(super) fn new(curves: &[MeetingCurve], tol: f64, reach: f64) -> Option<Self> {
         let mut lengths = Vec::with_capacity(curves.len());
         for c in curves {
@@ -158,74 +211,53 @@ impl Places {
                 closed: c.closed,
             });
         }
-        let cell = reach + longest;
-        if !(cell > 0.0 && cell.is_finite()) {
-            return None;
-        }
-        let mut grid: BTreeMap<(i64, i64, i64), Vec<(usize, usize)>> = BTreeMap::new();
-        for (r, run) in runs.iter().enumerate() {
-            for (s, p) in run.pts.iter().enumerate() {
-                grid.entry(Self::key(*p, cell)?).or_default().push((r, s));
-            }
-        }
-        Some(Self { runs, cell, grid })
+        let near = Grid::new(&runs, NEAR * tol + longest)?;
+        let far = Grid::new(&runs, reach + longest)?;
+        Some(Self {
+            runs,
+            longest,
+            near,
+            far,
+        })
     }
 
-    /// The cell a place is in; `None` where it is not finite or too far
-    /// out for the grid's numbers.
-    fn key(p: Vec3, cell: f64) -> Option<(i64, i64, i64)> {
-        let k = |x: f64| {
-            let q = (x / cell).floor();
-            (q.abs() < 1e15).then_some(q as i64)
+    /// Whether a stretch between two places of the curves that `counts`
+    /// lets in (by its curve and its first place) lies within `radius` of
+    /// `q` (no further than the reach the grids were made for).
+    fn within(&self, q: Vec3, radius: f64, counts: impl Fn(usize, usize) -> bool) -> bool {
+        let grid = if radius + self.longest <= self.near.cell {
+            &self.near
+        } else {
+            &self.far
         };
-        Some((k(p.x)?, k(p.y)?, k(p.z)?))
-    }
-
-    /// How far `q` is from the nearest stretch between two places of the
-    /// curves that `counts` lets in (by its curve and its first place),
-    /// where one is within the reach the grid was made for; further than
-    /// that, or infinite, otherwise.
-    fn nearest(&self, q: Vec3, counts: impl Fn(usize, usize) -> bool) -> f64 {
-        let mut best = f64::INFINITY;
-        let Some((i, j, k)) = Self::key(q, self.cell) else {
-            return best;
-        };
-        for di in -1..=1_i64 {
-            for dj in -1..=1_i64 {
-                for dk in -1..=1_i64 {
-                    let Some(list) = self.grid.get(&(i + di, j + dj, k + dk)) else {
-                        continue;
-                    };
-                    for &(r, s) in list {
-                        let Some(run) = self.runs.get(r) else {
-                            continue;
-                        };
-                        for a in [s.checked_sub(1), Some(s)].into_iter().flatten() {
-                            let (Some(pa), Some(pb)) = (run.pts.get(a), run.pts.get(a + 1)) else {
-                                continue;
-                            };
-                            if counts(r, a) {
-                                best = best.min(to_segment(q, *pa, *pb));
-                            }
-                        }
-                    }
+        for &(r, s) in grid.about(q) {
+            let Some(run) = self.runs.get(r) else {
+                continue;
+            };
+            for a in [s.checked_sub(1), Some(s)].into_iter().flatten() {
+                let (Some(pa), Some(pb)) = (run.pts.get(a), run.pts.get(a + 1)) else {
+                    continue;
+                };
+                if counts(r, a) && to_segment(q, *pa, *pb) <= radius {
+                    return true;
                 }
             }
         }
-        best
+        false
     }
 
-    /// How far `q` is from the nearest stretch of the curves.
-    pub(super) fn distance(&self, q: Vec3) -> f64 {
-        self.nearest(q, |_, _| true)
+    /// Whether a stretch of the curves lies within `radius` of `q` (no
+    /// further than the reach the grids were made for).
+    pub(super) fn passes(&self, q: Vec3, radius: f64) -> bool {
+        self.within(q, radius, |_, _| true)
     }
 
     /// How long a stretch of the curves, in all, lies within [`NEAR`]
     /// tolerances of another curve, or of a stretch of its own curve more
-    /// than four cells along it, away from the places of `keep_out`
-    /// (within each radius of its point).
+    /// than four cells of the far grid along it, away from the places of
+    /// `keep_out` (within each radius of its point).
     pub(super) fn twice(&self, tol: f64, keep_out: &[(Vec3, f64)]) -> f64 {
-        let window = 4.0 * self.cell;
+        let window = 4.0 * self.far.cell;
         let near = NEAR * tol;
         let mut twice = 0.0;
         for (r, run) in self.runs.iter().enumerate() {
@@ -239,7 +271,7 @@ impl Places {
                 if keep_out.iter().any(|(c, radius)| p.distance(*c) <= *radius) {
                     continue;
                 }
-                let d = self.nearest(*p, |other, a| {
+                let given = self.within(*p, near, |other, a| {
                     if other != r {
                         return true;
                     }
@@ -252,7 +284,7 @@ impl Places {
                     }
                     apart > window
                 });
-                if d <= near {
+                if given {
                     twice += at - was;
                 }
             }
@@ -339,8 +371,8 @@ mod tests {
         let again = Places::new(&[round(2.0)], tol, reach).unwrap();
         assert!(again.twice(tol, &[]) > 500.0 * tol);
         // A seed on a curve is found there, one 100 tolerances off is not.
-        assert!(crossing.distance(Vec3::new(1e-4, 0.0, 0.0)) <= 1e-12);
-        assert!(crossing.distance(Vec3::new(1e-4, 1e-4, 0.0)) > reach);
+        assert!(crossing.passes(Vec3::new(1e-4, 0.0, 0.0), 1e-12));
+        assert!(!crossing.passes(Vec3::new(1e-4, 1e-4, 0.0), reach));
     }
 
     #[test]

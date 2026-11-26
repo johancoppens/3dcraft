@@ -133,7 +133,12 @@
 //! where the crossing turns*); where arms seeded a hundredth of the longest
 //! step out left the fit a curve it could not fit, or nothing at all,
 //! again with the arms seeded near the point ([`Marcher::small_arms`];
-//! › *A crossing point's arms seeded beyond the figure*).
+//! › *A crossing point's arms seeded beyond the figure*). What a march
+//! asked again gives is checked as a crossing ([`Marcher::checked`],
+//! `sound.rs`: nothing given twice, every seed and every place the answer
+//! before had outside the zones on a curve, the ends on the box about
+//! every point as often as `f = 0` crosses it) and taken only so
+//! (`meet.rs`; › *An answer asked again, checked as a crossing*).
 
 // `!(x > 0.0)` is deliberate throughout: unlike `x <= 0.0` it is also true
 // for NaN.
@@ -2833,8 +2838,8 @@ impl Marcher {
                     (n.dot(*p) - level).abs() <= self.cut && !(far && *near)
                 })
             };
-            let ended: Vec<Vec3> = ends.iter().filter(|p| on(*p, false)).copied().collect();
-            let ended_far: Vec<Vec3> = ends.iter().filter(|p| on(*p, true)).copied().collect();
+            let ended: Vec<Vec3> = ends.iter().filter(|p| on(p, false)).copied().collect();
+            let ended_far: Vec<Vec3> = ends.iter().filter(|p| on(p, true)).copied().collect();
             let crossed: Vec<Vec3> = crossed.into_iter().map(|(p, _)| p).collect();
             let (ended, ended_far, crossed) = (
                 ungrazed(&ended, t, GRAZE * t),
@@ -5120,9 +5125,7 @@ impl Marcher {
         let missed = self
             .seen
             .iter()
-            .filter(|(p, room)| {
-                *room <= reach && outside(*p, &zones) && !(places.distance(*p) <= *room)
-            })
+            .filter(|(p, room)| *room <= reach && outside(*p, &zones) && !places.passes(*p, *room))
             .count();
         let mut lost = 0;
         if !self.reference.is_empty() {
@@ -5143,7 +5146,7 @@ impl Marcher {
                 };
                 let sine = a.normal.cross(b.normal).length();
                 let room = t * (4.0 + 4.0 / sine.max(1e-9));
-                if room <= reach && !(places.distance(p) <= room) {
+                if room <= reach && !places.passes(p, room) {
                     lost += 1;
                 }
             }

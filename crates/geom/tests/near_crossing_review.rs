@@ -87,6 +87,16 @@
 //! crossing (the 17 boxes, 90 of 93 fine insets, 19 of 20 tori and cones,
 //! 26 of the 28 in huge boxes). What stays wrong is owed below, each for
 //! a reason of its own.
+//!
+//! The review of that repair (2026-11-26) added five families and found
+//! three answers worse than on the base; the repair of its findings
+//! (2026-11-26, docs/design/booleans.md › *An answer asked again, checked
+//! as a crossing*) takes what a march asked again gives only where it is
+//! checked as a crossing, and counts the sides about a point together and
+//! once. Of the 12 622 answers compared with the base (Check 45807197545)
+//! pair by pair (probe Check 45817554004), every one the oracles take for
+//! the crossing on the base has the base's bits; 759 not the crossing and
+//! 364 refused on the base are the crossing; none is worse.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -1643,7 +1653,7 @@ fn a_torus_and_a_plane_and_steinmetz_in_huge_boxes_are_their_crossing() {
 /// (an open curve ends inside the box away from a crossing point), and the
 /// refusal stands (Check 45801506816, the probe that took it).
 #[test]
-#[ignore = "owed: refused as not fitted, as on the base; with the arms seeded near the point the march gives a loop twice and a curve ending inside the box, which is not taken; run with --ignored"]
+#[ignore = "owed: refused as not fitted, as on the base (Check 45797183182; Check 45817554004): with the arms seeded near the point the march gives a loop twice and a curve ending inside the box, which is not taken; run with --ignored"]
 fn a_plane_beside_a_turned_torus_in_the_largest_box_is_its_crossing() {
     let pairs = huge(2);
     fails(
@@ -1793,7 +1803,7 @@ fn opened_figures_through_the_zone_at_fine_insets_are_their_crossing() {
 /// are, are 57 tolerances shorter than the crossing (32 allowed); the base's
 /// bits.
 #[test]
-#[ignore = "owed: a side through the vertex of a branch (the crossing touches it; the oracle's blind spot), and a side just past where the branches turn, where the arms drawn straight cross it 8 tolerances further out than f = 0; run with --ignored"]
+#[ignore = "owed, as on the base (Check 45797183182; Check 45817554004): a side through the vertex of a branch (the crossing touches it; the oracle's blind spot), and a side just past where the branches turn, where the arms drawn straight cross it 8 tolerances further out than f = 0; run with --ignored"]
 fn opened_figures_at_fine_insets_owed_are_their_crossing() {
     fails(
         "fine insets, owed",
@@ -1867,7 +1877,7 @@ fn tori_and_a_cone_through_the_zone_are_their_crossing() {
 /// distance from the surfaces measured at three places of it, not at
 /// that one. The base's bits; the side is no part of it.
 #[test]
-#[ignore = "owed: the span a run snaps onto the point along is off the torus by more than its curve's deviation between the places it is measured at; run with --ignored"]
+#[ignore = "owed, as on the base (Check 45797183182; Check 45817554004): the span a run snaps onto the point along is off the torus by more than its curve's deviation between the places it is measured at; run with --ignored"]
 fn a_turned_torus_through_the_zone_owed_is_its_crossing() {
     fails(
         "others through the zone, owed",
@@ -1939,6 +1949,15 @@ fn others_through_the_zone(owed: bool) -> Vec<Pair> {
 // 17 at an edge, 8 the boxes through the zone above as the four oracles
 // see them); and 17 answers are worse than on the base, each in a test of
 // its own below, not ignored: they fail with the branch only.
+//
+// Repaired (2026-11-26, docs/design/booleans.md › *An answer asked again,
+// checked as a crossing*; probe Check 45817554004 against the base's Check
+// 45807197545): the three tests below pass with the base's bits; of the
+// 12 622 answers none the oracles take for the crossing on the base has
+// other bits (the eight boxes through the zone above are the pairs of
+// `box through the zone, strictly` the fifth oracle takes for wrong on the
+// base, now the crossing), and none is worse; 759 not the crossing and 364
+// refused on the base are the crossing (the reviewed branch: 768 and 364).
 //
 // - A refusal turned into a wrong answer (the answer with the arms seeded
 //   near the point, taken because every open curve ends on the point): the
@@ -2060,7 +2079,10 @@ fn other_gaps_through_the_zone(owed: bool) -> Vec<Pair> {
 
 /// 1 436 of 1 440 the crossing with the branch (61 not the crossing on the
 /// base, Check 45807197545; the branch, Check 45807202479); 20 that were
-/// the crossing on the base have other bits.
+/// the crossing on the base have other bits. Since the repair of the review
+/// (probe Check 45817554004) the same 1 436, and those 20 the base's bits
+/// (the side within four tolerances of the point: its ends are not held to
+/// the crossings there).
 #[test]
 fn opened_figures_at_other_gaps_through_the_zone_are_their_crossing() {
     let pairs = other_gaps_through_the_zone(false);
@@ -2077,7 +2099,7 @@ fn opened_figures_at_other_gaps_through_the_zone_are_their_crossing() {
 /// tolerances from the point at three hundred-thousandths, turned (the
 /// curves 127 tolerances off the crossing's length).
 #[test]
-#[ignore = "owed, as on the base (Check 45807197545; the branch, Check 45807202479): four sides through the zone at other gaps; run with --ignored"]
+#[ignore = "owed, as on the base (Check 45807197545; the branch, Check 45807202479; Check 45817554004): four sides through the zone at other gaps; run with --ignored"]
 fn opened_figures_at_other_gaps_owed_are_their_crossing() {
     let pairs = other_gaps_through_the_zone(true);
     fails(
@@ -2115,12 +2137,16 @@ fn edges_through_the_zone() -> Vec<Pair> {
     pairs
 }
 
+/// Since the repair of the review (probe Check 45817554004) 32 not the
+/// crossing and the same refusal, each wrong on the base too (the base's
+/// bits), and no answer the crossing on the base with other bits.
+///
 /// 1 920 pairs: 299 not the crossing and 1 refused on the base (Check
 /// 45807197545), with the branch (Check 45807202479) 24 and the same
 /// refusal: 23 of them wrong on the base too (15 with other bits), and one
 /// the crossing on the base (the test below).
 #[test]
-#[ignore = "owed, as on the base (Check 45807197545; the branch, Check 45807202479): 23 of 1 920 edges of the box through the zone not the crossing on both, one refused on both; run with --ignored"]
+#[ignore = "owed, as on the base (Check 45807197545; Check 45817554004): 32 of 1 920 edges of the box through the zone not the crossing on both, one refused on both; run with --ignored"]
 fn figures_with_an_edge_of_the_box_through_the_zone_are_their_crossing() {
     let pairs = edges_through_the_zone();
     fails(
@@ -2135,7 +2161,11 @@ fn figures_with_an_edge_of_the_box_through_the_zone_are_their_crossing() {
 /// 10 tolerances at its edge. The crossing on the base (Check 45807197545,
 /// 3 curves); with the branch (Check 45807202479) one curve, that arc left
 /// out (the crossing leaves the box three times 25.5 tolerances from the
-/// point, one curve ends on the box there).
+/// point, one curve ends on the box there). Since the repair of the review
+/// (probe Check 45817554004) the base's bits: the sides about the point are
+/// counted together, so `f = 0` crossing the plane of the side across -y
+/// a two-hundredth of a tolerance past the side across +z is the crossing
+/// of the side across +z there, not one no curve ends at.
 #[test]
 fn an_arc_of_a_torus_crossing_at_an_edge_of_the_box_is_kept() {
     let (how, placed) = placings(1.0)[0];
@@ -2211,13 +2241,17 @@ fn larger_boxes_through_the_zone() -> Vec<Pair> {
     pairs
 }
 
+/// Since the repair of the review (probe Check 45817554004) 23 not the
+/// crossing and 52 refused, each so on the base (its bits), and no answer
+/// the crossing on the base with other bits.
+///
 /// 1 728 pairs: 54 not the crossing and 174 refused on the base (Check
 /// 45807197545); with the branch (Check 45807202479) 27 and 62, of which
 /// 23 wrong and 52 refused on the base too, and 14 the crossing on the
 /// base (the test below). 146 more that were the crossing on the base have
 /// other bits.
 #[test]
-#[ignore = "owed, as on the base (Check 45807197545; the branch, Check 45807202479): 23 of 1 728 sides through the zone of cubes of 300 and 1 000 radii not the crossing on both, 52 refused on both; run with --ignored"]
+#[ignore = "owed, as on the base (Check 45807197545; Check 45817554004): 23 of 1 728 sides through the zone of cubes of 300 and 1 000 radii not the crossing on both, 52 refused on both; run with --ignored"]
 fn figures_through_the_zone_of_larger_boxes_are_their_crossing() {
     let pairs = larger_boxes_through_the_zone();
     fails(
@@ -2233,6 +2267,15 @@ fn figures_through_the_zone_of_larger_boxes_are_their_crossing() {
 /// the box beside the side left out, 125 tolerances of the crossing) and
 /// 10 refused (*"an intersection curve needs more points than the cap
 /// allows"*). The march again with the point marched through.
+///
+/// Traced (probe Check 45814621277): the zone is 1 353 tolerances across
+/// and the side's trace on the walked cylinder a loop round its tube of
+/// 1 000, followed `4 r` both ways from its foot: each crossing of `f = 0`
+/// with the side was counted twice (6 for the 4 there, 3 for 2), more than
+/// the ends, and the point was named. A trace that comes round to its foot
+/// is followed once now, and a crossing found again is the one found: the
+/// counts agree, nothing is named, and the 14 have the base's bits (probe
+/// Check 45817554004).
 #[test]
 fn sides_through_the_zone_of_a_cube_of_a_thousand_radii_keep_the_crossing() {
     let cone = 35.0_f64.to_radians();
@@ -2362,12 +2405,16 @@ fn more_huge_boxes() -> Vec<Pair> {
     pairs
 }
 
+/// Since the repair of the review (probe Check 45817554004) 25 not the
+/// crossing and 36 refused, each so on the base (its bits); the two refused
+/// on the base and wrong with the branch refused again (the test below).
+///
 /// 462 pairs: 119 not the crossing and 256 refused on the base (Check
 /// 45807197545); with the branch (Check 45807202479) 27 and 34, of which
 /// 25 wrong and 34 refused on the base too, and 2 refused on the base (the
 /// test below).
 #[test]
-#[ignore = "owed, as on the base (Check 45807197545; the branch, Check 45807202479): 25 of 462 more pairs in huge boxes not the crossing on both, 34 refused on both; run with --ignored"]
+#[ignore = "owed, as on the base (Check 45807197545; Check 45817554004): 25 of 462 more pairs in huge boxes not the crossing on both, 36 refused on both; run with --ignored"]
 fn more_figures_in_huge_boxes_are_their_crossing() {
     let pairs = more_huge_boxes();
     fails(
@@ -2386,6 +2433,10 @@ fn more_figures_in_huge_boxes_are_their_crossing() {
 /// 14 774: one loop given twice, taken because no open curve ends inside
 /// the box away from a crossing point. An answer that is not the crossing
 /// where the base refused: refused or the crossing, either holds here.
+/// Since the repair of the review the answer asked again is taken only
+/// where it gives no stretch twice: its two curves lie within two
+/// tolerances of each other over 14 340 tolerances, and the base's refusal
+/// stands, its bits (probe Check 45817554004).
 #[test]
 fn a_plane_inside_the_equator_of_a_turned_torus_in_the_largest_box_is_not_given_twice() {
     let pairs: Vec<Pair> = [1.0, 1e3]
