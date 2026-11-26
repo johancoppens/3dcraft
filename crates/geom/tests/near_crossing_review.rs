@@ -1978,10 +1978,10 @@ fn four_figures(placed: Placed, eta: f64, size: f64, how: &'static str) -> Vec<P
 fn other_gaps_through_the_zone() -> Vec<Pair> {
     let mut pairs = Vec::new();
     for (how, placed) in placings(1.0) {
-        for eta in [-1e-3, -2e-4, -3e-5, 3e-5, 2e-4, 1e-3] {
+        for eta in [-1e-3_f64, -2e-4, -3e-5, 3e-5, 2e-4, 1e-3] {
             let c = 20.0 * (eta.abs() / 1e-4).sqrt();
             for towards in SIDES {
-                for f in [-1.5, -1.0, -0.6, -0.3, 0.3, 0.6, 1.0, 1.3, 1.7, 2.2] {
+                for f in [-1.5_f64, -1.0, -0.6, -0.3, 0.3, 0.6, 1.0, 1.3, 1.7, 2.2] {
                     let inset = (2.0 * f * c).round() / 2.0;
                     for pair in [
                         ball_and_tube_opened(placed, eta, 3.0, how),
@@ -2154,7 +2154,7 @@ fn more_huge_boxes() -> Vec<Pair> {
     let cone = 35.0_f64.to_radians();
     for scale in [1.0, 1e3] {
         for (how, placed) in placings(scale) {
-            for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+            for eta in [-3e-4_f64, -1e-4, 1e-4, 3e-4] {
                 for size in [768.0, 1536.0, 3072.0] {
                     for q in [1.05, 1.5, 3.0] {
                         pairs.push(torus_and_plane(placed, q, Vec3::Y, eta, size, how));
