@@ -1417,12 +1417,16 @@ fn none(_: &Pair) -> bool {
 fn fails(name: &str, failed: &[String]) {
     say(&format!("REVIEW-NC-FAILED {name}: {}", failed.len()));
     // (Every check proved to hold from its curves' control points was
-    // made besides: none may be refuted.)
-    let (asked, proved, refuted) = craft3d_geom::intersect::proofs();
+    // made besides: none may be refuted, nor fail to be read.)
+    let (asked, proved, refuted, unread) = craft3d_geom::intersect::proofs();
     say(&format!(
-        "REVIEW-NC-PROOFS {name}: {asked} checks, {proved} proved, {refuted} refuted"
+        "REVIEW-NC-PROOFS {name}: {asked} checks, {proved} proved, {refuted} refuted, {unread} not read"
     ));
-    assert_eq!(refuted, 0, "{name}: checks proved to hold that do not");
+    assert_eq!(
+        (refuted, unread),
+        (0, 0),
+        "{name}: checks proved to hold that do not, or that cannot be read"
+    );
     assert!(
         failed.is_empty(),
         "{name}: {} answers are not the crossing:\n{}",

@@ -62,9 +62,11 @@ pub fn check_proofs(on: bool) {
 /// How many checks of answers asked again were made so far in this
 /// process, how many of them were proved to hold, and how many of those
 /// the checks themselves, made besides ([`check_proofs`]), did not bear
-/// out: none, or the proof is wrong.
+/// out: refuted (they found something), and not read (the curves could
+/// not be put on their grids, or their work ran out), each none, or the
+/// proof is wrong.
 #[doc(hidden)]
-pub fn proofs() -> (u64, u64, u64) {
+pub fn proofs() -> (u64, u64, u64, u64) {
     march::proofs()
 }
 

@@ -514,10 +514,12 @@ impl Grid {
 /// The checks of answers asked in this process, those of them proved to
 /// hold from their curves' control points ([`proof::holds`]), and those
 /// of these the checks themselves, made besides ([`check_proofs`]), did
-/// not bear out.
+/// not bear out: found something (`REFUTED`), or could not read
+/// (`UNREAD`: the curves not on their grids, or the work run out).
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static PROVED: AtomicU64 = AtomicU64::new(0);
 static REFUTED: AtomicU64 = AtomicU64::new(0);
+static UNREAD: AtomicU64 = AtomicU64::new(0);
 /// Whether a check that is proved to hold is made all the same.
 static CHECKED: AtomicBool = AtomicBool::new(false);
 
@@ -535,12 +537,13 @@ fn proofs_are_checked() -> bool {
 
 /// How many checks of answers were asked so far in this process, how
 /// many of them were proved to hold, and how many of those the checks
-/// made besides ([`check_proofs`]) refuted.
-pub(super) fn proofs() -> (u64, u64, u64) {
+/// made besides ([`check_proofs`]) refuted, and could not read.
+pub(super) fn proofs() -> (u64, u64, u64, u64) {
     (
         ASKED.load(AtomicOrdering::Relaxed),
         PROVED.load(AtomicOrdering::Relaxed),
         REFUTED.load(AtomicOrdering::Relaxed),
+        UNREAD.load(AtomicOrdering::Relaxed),
     )
 }
 
@@ -5369,26 +5372,28 @@ impl Marcher {
     ///
     /// Where the answer is long, the checks are first proved to hold from
     /// the control points of its curves ([`proof::holds`]), and made only
-    /// where that does not show: the same verdict either way.
+    /// where that does not show: the same verdict either way. A proof
+    /// that does not show it takes none of their room: they are made with
+    /// all that is left, as if it had not been tried, and what it counted
+    /// is counted after them as far as the allowance reaches (all of it,
+    /// wherever the checks end inside the allowance: in everything
+    /// measured, 2026-11-28).
     fn check(&mut self, curves: &[MeetingCurve]) -> sound::Sound {
-        let mut work = sound::Work::new(self.cap.saturating_sub(self.evals));
-        let found = self.check_within(curves, &mut work);
-        self.evals = self.evals.saturating_add(work.done());
+        let left = self.cap.saturating_sub(self.evals);
+        let (found, done) = self.check_within(curves, left);
+        self.evals = self.evals.saturating_add(done);
         found.unwrap_or_else(sound::Sound::unread)
     }
 
-    /// [`Marcher::check`], counting its work in `work`: `None` where the
-    /// curves cannot be read, or the work runs out.
-    fn check_within(
-        &self,
-        curves: &[MeetingCurve],
-        work: &mut sound::Work,
-    ) -> Option<sound::Sound> {
+    /// [`Marcher::check`] with `left` of the allowance: what the checks
+    /// found (`None` where the curves cannot be read, or the work runs
+    /// out), and the work counted.
+    fn check_within(&self, curves: &[MeetingCurve], left: usize) -> (Option<sound::Sound>, usize) {
         let t = self.tol.linear;
         let reach = sound::ROOM * t;
         ASKED.fetch_add(1, AtomicOrdering::Relaxed);
         if !self.tacnodes.is_empty() {
-            return None;
+            return (None, 0);
         }
         let zones: Vec<(Vec3, f64)> = self.zones.iter().map(|z| (z.p, z.radius)).collect();
         let mut keep_out = zones.clone();
@@ -5424,6 +5429,7 @@ impl Marcher {
             .filter(|(p, room)| *room <= reach && outside(*p, &zones))
             .copied()
             .collect();
+        let mut tried = sound::Work::new(left);
         let proved = proof::holds(
             &proof::Asked {
                 tol: t,
@@ -5437,50 +5443,65 @@ impl Marcher {
                 room: &room,
                 feet,
             },
-            work,
-        )?;
+            &mut tried,
+        ) == Some(true);
         if proved && !proofs_are_checked() {
             PROVED.fetch_add(1, AtomicOrdering::Relaxed);
-            return Some(sound::Sound::proved());
+            return (Some(sound::Sound::proved()), tried.done());
         }
-        let places = sound::Places::new(curves, t, reach, work)?;
-        let twice = places.twice(t, &keep_out, work)?;
-        let mut missed = 0;
-        for (p, room) in &seeds {
-            if !places.passes(*p, *room, work)? {
-                missed += 1;
-            }
-        }
-        let mut lost = 0;
-        if !self.reference.is_empty() {
-            let before = sound::places_of(&self.reference, t, reach, work)?;
-            for p in before {
-                if !outside(p, &both) {
-                    continue;
-                }
-                work.charge(feet)?;
-                let Some(room) = room(p) else {
-                    continue;
-                };
-                if room <= reach && !places.passes(p, room, work)? {
-                    lost += 1;
+        let dense = |work: &mut sound::Work| -> Option<sound::Sound> {
+            let places = sound::Places::new(curves, t, reach, work)?;
+            let twice = places.twice(t, &keep_out, work)?;
+            let mut missed = 0;
+            for (p, room) in &seeds {
+                if !places.passes(*p, *room, work)? {
+                    missed += 1;
                 }
             }
-        }
-        let made = sound::Sound {
-            twice,
-            missed,
-            lost,
-            read: true,
+            let mut lost = 0;
+            if !self.reference.is_empty() {
+                let before = sound::places_of(&self.reference, t, reach, work)?;
+                for p in before {
+                    if !outside(p, &both) {
+                        continue;
+                    }
+                    work.charge(feet)?;
+                    let Some(room) = room(p) else {
+                        continue;
+                    };
+                    if room <= reach && !places.passes(p, room, work)? {
+                        lost += 1;
+                    }
+                }
+            }
+            Some(sound::Sound {
+                twice,
+                missed,
+                lost,
+                read: true,
+            })
         };
+        let mut work = sound::Work::new(left);
+        let made = dense(&mut work);
+        let done = work
+            .done()
+            .saturating_add(tried.done().min(left.saturating_sub(work.done())));
         if proved {
-            // (Asked of both, `check_proofs`: what the checks say stands.)
+            // (Asked of both, `check_proofs`: what the checks say stands,
+            // and a check that cannot be read is no more a check that
+            // holds than one that finds something.)
             PROVED.fetch_add(1, AtomicOrdering::Relaxed);
-            if !made.holds(t) {
-                REFUTED.fetch_add(1, AtomicOrdering::Relaxed);
+            match made {
+                None => {
+                    UNREAD.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                Some(m) if !m.holds(t) => {
+                    REFUTED.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                Some(_) => {}
             }
         }
-        Some(made)
+        (made, done)
     }
 
     /// The march with these crossing points marched through: no zone is

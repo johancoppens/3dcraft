@@ -47,6 +47,13 @@
 //! shown, nothing is concluded: the checks are asked ([`holds`] is
 //! `false`), and say what they said before there was a proof. So an
 //! answer is taken with the proof exactly where it was taken without.
+//!
+//! Every bound that decides allows [`SLACK`] tolerances for rounding,
+//! which grows with the coordinates, not with the tolerance: the proof
+//! is tried only where the rounding its numbers can have at their
+//! magnitude is within that ([`rounding`]: up to 1.4e10 tolerances from
+//! the origin for cubic curves), and left to the checks beyond (the
+//! review of 2026-11-28 found a proof the checks refute at 1e13).
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -70,8 +77,76 @@ const RUN: usize = 24;
 /// for the place to be on it whatever the angle of the surfaces there:
 /// the checks allow `4 + 4 / sin θ`, eight at the least.
 const SURE: f64 = 7.9;
-/// What rounding is allowed for, in tolerances, wherever a bound decides.
+/// What rounding is allowed for, in tolerances, wherever a bound decides:
+/// it bounds the rounding where [`rounding`] says it does.
 const SLACK: f64 = 1e-3;
+
+/// How far, at the most, rounding moves what a bound of the proof
+/// decides, against what the checks compute, in units of `ε M` (`ε` is
+/// `f64::EPSILON`, `M` the largest magnitude of a coordinate of the
+/// curves' control points and the seeds, [`largest`]), for polynomial
+/// splines of degree `p` at the most: `75 p + 90`. [`holds`] tries the
+/// proof only where that is within [`SLACK`] tolerances (for cubics,
+/// within 1.4e10 tolerances of the origin).
+///
+/// Counted from the operations, to first order. A rounding of a result
+/// `r` is at most `ε/2 |r|`; a point off by `e` in each coordinate is
+/// off by `√3 e` (the counts below are of that, rounded up); two points
+/// of coordinates within `M` are within `2 √3 M` of each other.
+///
+/// - *A blend* `x (1 − α) + y α` (de Boor's, Boehm's, de Casteljau's)
+///   rounds four times (`1 − α` within `ε/4` for `α` in `[0, 1]`, two
+///   products, the sum): `1.25 ε M` a coordinate. Its factor, a quotient
+///   of two differences of knots or parameters, is rounded three times,
+///   `1.5 ε α`, which moves the blend by `1.5 ε |y − x| ≤ 3 ε M`: `4.25
+///   ε M` a blend. What `x` and `y` are off by carries through (a convex
+///   combination). The weights of a polynomial spline stay exactly one
+///   through every blend (`fl(fl(1 − α) + α)` is one), so neither they nor
+///   the divisions by them add anything.
+/// - *A place*, de Boor's `p` blends: `7.4 p`. *A control point of a
+///   span's Bézier piece* (`bezier_piece`: the span's two end knots
+///   inserted until each is `p`-fold, `2 (p − 1)` blends at the most):
+///   `14.8 (p − 1)` ([`PIECE`]). *A point of a hull*, such a piece cut
+///   at both ends of the range (`piece_points_over`: two de Casteljau
+///   splits of `p` blends): `29.5 p − 14.7`. *A point of a piece at a
+///   share* ([`Line::near_on`]: `p` blends at an exact share, `1.25` each,
+///   and the share kept to the range read through two quotients, `3 p`):
+///   `22.1 p − 14.7`.
+/// - *The distance of a point to a segment* (`sound::to_segment`, as the
+///   checks compute it too): the segment's direction (`1.8`), its share's
+///   roundings moving the foot along the segment (`2 ε` of the point's
+///   distance from the start and of the segment's length: `13.9`), the
+///   foot's product and sum (`2.6`), the distance's own (`6.1`): `26`.
+///   [`between`]: for segments nearly parallel its ends' distances, the
+///   sine (`2.8 ε`) times the longer one's length and the difference,
+///   `38`; for others the vector between the nearest points found
+///   (`17.3`) along the normal, with the product and the quotient (`13`),
+///   `31`. [`to_line`]: the line's direction (`4.5 ε` of the point's
+///   distance from it, twice), the rest of the projection and the length,
+///   `49`.
+/// - *What a bound decides* adds up all that lies between its numbers and
+///   the checks': two parts apart ([`Proof::given`]: the places of each
+///   to their hull, the hulls' segments to each other, the two sags, the
+///   checks' distance) `2 (7.4 p + 29.5 p − 14.7) + 38 + 3 × 26 = 73.8 p
+///   + 86.6`; the answer before beside the answer ([`Proof::kept`]: its
+///   places to their hull and its sag, the answer's places to theirs and
+///   its height, the checks' distance) `73.8 p + 71.6`; a part off a
+///   point ([`Line::stretch`]) `36.9 p + 63.3`; a span the answer has too
+///   ([`same_spans`]: both pieces, both places, the checks' distance)
+///   `44.4 p − 3.6`; a seed on a curve ([`Line::passes_near`]) `29.5 p
+///   + 11.3`. (The sags these use count the rounding of the pieces
+///   themselves, [`Line::sag_made`].)
+///
+/// The most, two parts apart, is under `75 p + 90` by more than the
+/// rounding of numbers the size of the tolerance (distances compared
+/// with radii of up to 64 tolerances, to a few `ε` of themselves).
+fn rounding(degree: usize) -> f64 {
+    75.0 * degree as f64 + 90.0
+}
+
+/// What a control point of a span's Bézier piece may be off by, in units
+/// of `ε M` for each degree past the first ([`rounding`]).
+const PIECE: f64 = 14.8;
 /// The fewest places for which a proof is tried (below, the checks are
 /// as soon made), and how many of them there are to be for each seed
 /// (the checks, their places once on the grids, look for a seed sooner
@@ -136,14 +211,45 @@ fn to_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     }
 }
 
+/// The greater of two numbers, and not a number where either is not
+/// (`f64::max` drops it): a bound made of one that is not a number holds
+/// nothing, and no comparison with it shows anything.
+fn most(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// The largest magnitude of a coordinate of the control points of the
+/// curves asked of (the answer's and the answer before's) and of the
+/// seeds: what the rounding of the proof's numbers grows with
+/// ([`rounding`]). Not a number where one is not.
+fn largest(q: &Asked) -> f64 {
+    q.curves
+        .iter()
+        .chain(q.before)
+        .filter_map(|c| match &c.curve {
+            Curve3::Nurbs(curve) => Some(curve.control_points()),
+            _ => None,
+        })
+        .flatten()
+        .chain(q.seeds.iter().map(|(p, _)| p))
+        .fold(0.0, |m, p| {
+            most(most(m, p.x.abs()), most(p.y.abs(), p.z.abs()))
+        })
+}
+
 /// No more than the distance between two segments, and that distance
-/// to within what rounds. Two segments are nearest at an end of one of
-/// them, or where a line crosses both squarely, which is then where their
-/// lines are nearest. Where they are far from parallel that is told
-/// apart; where they are nearly parallel (the sine of their angle under a
-/// ten-thousandth, where the place their lines are nearest is rounding)
-/// an end is nearest to within the longer one's length times that sine,
-/// which is taken off.
+/// to within what rounds ([`rounding`]). Two segments are nearest at an
+/// end of one of them, or where a line crosses both squarely, which is
+/// then where their lines are nearest. Where they are far from parallel
+/// that is told apart; where they are nearly parallel (the sine of their
+/// angle under a ten-thousandth, where the place their lines are nearest
+/// is rounding) an end is nearest to within the longer one's length times
+/// the chord of that angle (the nearest points moved together towards
+/// one end part by no more than that), which is taken off.
 fn between(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
     let ends = to_segment(a.0, b.0, b.1)
         .min(to_segment(a.1, b.0, b.1))
@@ -158,14 +264,23 @@ fn between(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
         return ends;
     }
     if sine <= 1e-4 {
-        return ends - l1.max(l2) * sine;
+        // (The chord, `2 sin(θ/2)`, is `sin θ / cos(θ/2)`, and
+        // `cos(θ/2)` is `√((1 + |cos θ|) / 2)`: over the sine by up to
+        // 1.3e-9 of it here, which is not rounding.)
+        let cosine = (d1.dot(d2) / (l1 * l2)).abs().min(1.0);
+        return ends - l1.max(l2) * sine / ((1.0 + cosine) / 2.0).sqrt();
     }
     let (aa, ee, bb) = (d1.dot(d1), d2.dot(d2), d1.dot(d2));
     let (c, f) = (d1.dot(r), d2.dot(r));
     let denom = aa * ee - bb * bb;
     let (s, t) = ((bb * f - c * ee) / denom, (aa * f - bb * c) / denom);
     if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
-        ends.min(r.dot(n).abs() / n.length())
+        // (Along the normal from the nearest points found, which lie
+        // as near each other as the segments do, and not from the
+        // segments' starts: the normal's direction is right to rounding
+        // over the sine, which a long way from start to start would carry
+        // into the distance.)
+        ends.min((r + d1 * s - d2 * t).dot(n).abs() / n.length())
     } else {
         ends
     }
@@ -232,12 +347,16 @@ struct Line<'a> {
     sags: RefCell<BTreeMap<usize, Option<f64>>>,
     /// The boxes of the spans, once asked for.
     spans: OnceCell<Spans>,
+    /// How far a control point of a Bézier piece of the curve may be from
+    /// where exact arithmetic puts it ([`PIECE`]).
+    rounding: f64,
 }
 
 impl<'a> Line<'a> {
     /// `None` for a curve no bound is made for here: not a polynomial
-    /// spline, or read beyond its domain.
-    fn new(of: &'a MeetingCurve, length: f64, spacing: f64) -> Option<Self> {
+    /// spline, or read beyond its domain. `magnitude` is what no
+    /// coordinate of its control points is larger than ([`largest`]).
+    fn new(of: &'a MeetingCurve, length: f64, spacing: f64, magnitude: f64) -> Option<Self> {
         let Curve3::Nurbs(curve) = &of.curve else {
             return None;
         };
@@ -278,6 +397,7 @@ impl<'a> Line<'a> {
             pieces: RefCell::new(BTreeMap::new()),
             sags: RefCell::new(BTreeMap::new()),
             spans: OnceCell::new(),
+            rounding: PIECE * degree.saturating_sub(1) as f64 * f64::EPSILON * magnitude,
         })
     }
 
@@ -410,7 +530,12 @@ impl<'a> Line<'a> {
     /// greatest second derivative (a piece's is at most `d (d - 1)` times
     /// its control points' second differences over the square of its
     /// width). The lesser of the two; `None` where that is not had (too
-    /// many spans there). Kept for the next time it is asked.
+    /// many spans there, or a number that is not finite). The legs and
+    /// the second differences are of the pieces as made, so each is
+    /// counted with what rounding may have taken off it (twice and four
+    /// times [`Line::rounding`]): a piece of a span much shorter than a
+    /// chord's width would otherwise carry that rounding into the sag
+    /// many times over. Kept for the next time it is asked.
     fn sag_about(&self, k: usize) -> Option<f64> {
         if let Some(known) = self.sags.borrow().get(&k) {
             return *known;
@@ -455,20 +580,23 @@ impl<'a> Line<'a> {
                     [x, y] => Some((y.0 - x.0).length()),
                     _ => None,
                 })
-                .fold(0.0, f64::max);
+                .fold(0.0, most);
             let second = points
                 .windows(3)
                 .filter_map(|w| match w {
                     [x, y, z] => Some((x.0 - y.0 * 2.0 + z.0).length()),
                     _ => None,
                 })
-                .fold(0.0, f64::max);
-            speed = speed.max(d * leg / span);
-            bend = bend.max(d * (d - 1.0) * second / (span * span));
+                .fold(0.0, most);
+            speed = most(speed, d * (leg + 2.0 * self.rounding) / span);
+            bend = most(
+                bend,
+                d * (d - 1.0) * (second + 4.0 * self.rounding) / (span * span),
+            );
         }
-        let by_speed = 0.5 * width * speed;
-        let sag = if smooth {
-            by_speed.min(0.125 * width * width * bend)
+        let (by_speed, by_bend) = (0.5 * width * speed, 0.125 * width * width * bend);
+        let sag = if smooth && by_bend < by_speed {
+            by_bend
         } else {
             by_speed
         };
@@ -504,7 +632,10 @@ impl<'a> Line<'a> {
     }
 
     /// Whether the curve from place `lo` to place `hi` keeps one way: its
-    /// spans there are of one run.
+    /// spans there are of one run. (The checks tell how far along a
+    /// stretch is by their chords, each off by up to twice a place's
+    /// rounding: where the proof is tried ([`rounding`]), all of them
+    /// together by under 20 of the 128 tolerances a run keeps clear by.)
     fn one_way(&self, lo: usize, hi: usize) -> bool {
         let (first, last) = (
             self.curve.span_at(self.t(lo)),
@@ -563,7 +694,7 @@ impl<'a> Line<'a> {
                 sag: points
                     .iter()
                     .map(|p| to_segment(*p, first, last))
-                    .fold(0.0, f64::max),
+                    .fold(0.0, most),
             })
         });
         self.boxes.borrow_mut().insert((lo, hi), made);
@@ -818,12 +949,9 @@ impl Proof<'_> {
                 && let Some(over) = line.hull(ka.min(kb), ka.max(kb) + 1)
             {
                 work.charge((hull.len() + over.len()) / 8)?;
-                let sag = hull
-                    .iter()
-                    .map(|x| to_segment(*x, pi, pj))
-                    .fold(0.0, f64::max);
-                let height = over.iter().map(|x| to_line(*x, pi, pj)).fold(0.0, f64::max);
-                if sag + height.max(2.0 * da.max(db)) <= sure - self.slack {
+                let sag = hull.iter().map(|x| to_segment(*x, pi, pj)).fold(0.0, most);
+                let height = over.iter().map(|x| to_line(*x, pi, pj)).fold(0.0, most);
+                if sag + most(height, 2.0 * most(da, db)) <= sure - self.slack {
                     return Some(true);
                 }
             }
@@ -947,7 +1075,7 @@ fn same_spans(lines: &[Line], old: &[Line], sure: f64, work: &mut Work) -> Optio
                         .iter()
                         .zip(&theirs.1)
                         .map(|(x, y)| x.0.distance(y.0))
-                        .fold(0.0, f64::max);
+                        .fold(0.0, most);
                     (apart + line.sag_about(span)? <= sure).then_some(())
                 });
             if same.is_none() {
@@ -966,15 +1094,18 @@ fn same_spans(lines: &[Line], old: &[Line], sure: f64, work: &mut Work) -> Optio
 /// every seed on a curve, every place of the answer before that is asked
 /// on a curve. `Some(false)` where that is not shown (a stretch may be
 /// given twice, a seed or a place is missed, a curve is none this is made
-/// for, or the answer is short enough for the checks to be as soon made):
-/// the checks are to be asked. `None` where the work runs out.
+/// for, the answer is short enough for the checks to be as soon made, or
+/// its coordinates so large against the tolerance that rounding may be
+/// more than the bounds allow for, [`rounding`]): the checks are to be
+/// asked. `None` where the work runs out.
 pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
+    let magnitude = largest(q);
     let Some((lengths, spacing)) = sound::sizes(q.curves, q.tol, work) else {
         return Some(false);
     };
     let mut lines = Vec::with_capacity(q.curves.len());
     for (c, length) in q.curves.iter().zip(&lengths) {
-        match Line::new(c, *length, spacing) {
+        match Line::new(c, *length, spacing, magnitude) {
             Some(line) => lines.push(line),
             None => return Some(false),
         }
@@ -985,7 +1116,7 @@ pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
             return Some(false);
         };
         for (c, length) in q.before.iter().zip(&lengths) {
-            match Line::new(c, *length, spacing) {
+            match Line::new(c, *length, spacing, magnitude) {
                 Some(line) => old.push(line),
                 None => return Some(false),
             }
@@ -993,6 +1124,15 @@ pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
     }
     let places: usize = lines.iter().chain(&old).map(|l| l.count + 1).sum();
     if places < WORTH || q.seeds.len().saturating_mul(PLACES_A_SEED) > places {
+        return Some(false);
+    }
+    let degree = lines
+        .iter()
+        .chain(&old)
+        .map(|l| l.curve.degree())
+        .max()
+        .unwrap_or(0);
+    if !(rounding(degree) * f64::EPSILON * magnitude <= SLACK * q.tol) {
         return Some(false);
     }
     let mut proof = Proof {
@@ -1293,6 +1433,113 @@ mod tests {
         let b = (v(0.0, -1e-6, 1e-3), v(1.0, 1e-6, 1e-3));
         let got = between(a, b);
         assert!((1e-3 - 3e-6..=1e-3).contains(&got), "{got}");
+        // Two segments 2e9 long, askew to the axes, at a sine of 2e-4
+        // (past the nearly parallel), their lines 2 apart where both are
+        // halfway (to 3e-9, the rounding of the points made here), one
+        // the other way round so that their starts are 2e9 apart: read
+        // along the normal from the starts, whose direction is right only
+        // to rounding over the sine, the distance came out 1.1e-5 over
+        // (2.3e-5 with them 3e9 off the origin), more than [`rounding`]
+        // allows; from the nearest points found, 4.5e-8 and 7.2e-8 (an
+        // emulation of the arithmetic in exact and in rounded numbers,
+        // 2026-11-28).
+        let z = v(0.3, -0.4, 1.0);
+        let z = z * (1.0 / z.length());
+        let x = v(1.0, 0.2, 0.0);
+        let x = x - z * x.dot(z);
+        let x = x * (1.0 / x.length());
+        let y = z.cross(x);
+        let (l, sine) = (1e9, 2e-4);
+        let u = x * (1.0 - sine * sine).sqrt() + y * sine;
+        for centre in [Vec3::ZERO, v(3e9, -1e9, 2e9)] {
+            let a = (centre + x * -l, centre + x * l);
+            let b = (centre + u * l + z * 2.0, centre + u * -l + z * 2.0);
+            for got in [between(a, b), between(b, a)] {
+                assert!(
+                    (2.0 - 1e-6..=2.0 + 1e-6).contains(&got),
+                    "{centre:?}: {got}"
+                );
+            }
+        }
+    }
+
+    /// The greatest of numbers one of which is not a number is not one
+    /// either, wherever it is among them: a bound made of it holds
+    /// nothing.
+    #[test]
+    fn a_number_that_is_not_one_is_kept_by_the_greatest() {
+        assert_eq!(most(1.0, 2.0), 2.0);
+        assert!(most(f64::NAN, 2.0).is_nan() && most(2.0, f64::NAN).is_nan());
+        for at in 0..3 {
+            let mut numbers = [1.0, 3.0, 2.0];
+            numbers[at] = f64::NAN;
+            assert!(numbers.iter().copied().fold(0.0, most).is_nan(), "{at}");
+        }
+        // And a sag or a height of it shows nothing.
+        let sag = [0.5, f64::NAN].iter().copied().fold(0.0, most);
+        assert!(!(sag + most(0.1, 0.2) <= 7.9));
+    }
+
+    /// Two straight curves 2 to 2.004 tolerances apart side by side in
+    /// random directions, at 1e6 to 1e13 tolerances from the origin, the
+    /// checks made beside every proof that holds (the review of
+    /// 2026-11-28: with a slack of a thousandth of a tolerance whatever
+    /// the coordinates, a proof the checks find a place within two
+    /// tolerances of the other curve for held at 3e12, and 9 of 362 at
+    /// 1e13 were refuted). Wherever the proof holds the checks find no
+    /// place within two tolerances of the other curve; within the
+    /// magnitude where [`SLACK`] bounds the rounding (1.4e10 tolerances
+    /// for these cubics) it holds for most pairs (those more than 2.001
+    /// tolerances apart, about three in four), and beyond it is not
+    /// tried.
+    #[test]
+    fn far_from_the_origin_the_proof_holds_only_where_the_checks_do() {
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / 9_007_199_254_740_992.0
+        };
+        let mut unit = move || loop {
+            let w = Vec3::new(next() * 2.0 - 1.0, next() * 2.0 - 1.0, next() * 2.0 - 1.0);
+            let l = w.length();
+            if l > 0.1 && l <= 1.0 {
+                return (w * (1.0 / l), next());
+            }
+        };
+        let pairs = 500;
+        for ratio in [1e6, 1e10, 1e12, 3e12, 1e13] {
+            let at = Vec3::new(0.6, -0.8, 0.3) * (ratio * TOL);
+            let (mut held, mut found, mut refuted) = (0, 0, 0);
+            for _ in 0..pairs {
+                let (u, _) = unit();
+                let (w, share) = unit();
+                let w = w.cross(u).normalized().unwrap_or(Vec3::Z);
+                let d = (2.0 + 0.004 * share) * TOL;
+                let a: Vec<Vec3> = (0..=8_u32)
+                    .map(|k| at + u * (2000.0 * TOL * f64::from(k) / 8.0))
+                    .collect();
+                let b: Vec<Vec3> = a.iter().map(|p| *p + w * d).collect();
+                let curves = [through(&a, false), through(&b, false)];
+                if !proved(&curves, &[], &[], &[], 8.0 * TOL).0 {
+                    continue;
+                }
+                held += 1;
+                let ((twice, missed, lost), _) = checks(&curves, &[], &[], &[], 8.0 * TOL);
+                found += usize::from(twice > 0.0);
+                refuted += usize::from(!(twice <= 8.0 * TOL && missed == 0 && lost == 0));
+            }
+            eprintln!(
+                "far from the origin, {ratio:e} tolerances: {pairs} pairs, {held} proved, {found} of them with a place the checks find within two tolerances of the other curve, {refuted} refuted"
+            );
+            assert_eq!((found, refuted), (0, 0), "{ratio:e}");
+            if ratio <= 1e10 {
+                assert!(2 * held > pairs, "{ratio:e}: {held}");
+            } else {
+                assert_eq!(held, 0, "{ratio:e}");
+            }
+        }
     }
 
     /// A closed curve is not given twice where it comes round to its
