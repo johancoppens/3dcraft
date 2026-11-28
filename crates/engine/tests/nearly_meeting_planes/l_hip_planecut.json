@@ -1,0 +1,12 @@
+[
+ ["file.new",{"units":"m","tolerance":1e-06}],
+ ["sketch.create",{"name":"Outline","plane":"xy"}],
+ ["sketch.polyline",{"sketch":"Outline","closed":true,"points":[["0 m","0 m"],["10 m","0 m"],["10 m","6 m"],["6 m","6 m"],["6 m","12 m"],["0 m","12 m"]]}],
+ ["feature.extrude",{"sketch":"Outline","distance":"10 m","name":"PRISM"}],
+ ["feature.block",{"size":["40 m","40 m","10 m"],"position":["-15 m","-15 m","0 m"],"name":"blockA"}],
+ ["feature.planeCut",{"target":"blockA","planes":[{"point":["5 m","0 m","3 m"],"normal":[0.0,-0.573576436351,0.819152044289]},{"point":["5 m","6 m","3 m"],"normal":[0.0,0.573576436351,0.819152044289]},{"point":["10 m","3 m","3 m"],"normal":[0.573576436351,0.0,0.819152044289]},{"point":["0 m","3 m","3 m"],"normal":[-0.573576436351,0.0,0.819152044289]}],"name":"wingA"}],
+ ["feature.block",{"size":["40 m","40 m","10 m"],"position":["-15 m","-15 m","0 m"],"name":"blockB"}],
+ ["feature.planeCut",{"target":"blockB","planes":[{"point":["0 m","6 m","3 m"],"normal":[-0.573576436351,0.0,0.819152044289]},{"point":["6 m","6 m","3 m"],"normal":[0.573576436351,0.0,0.819152044289]},{"point":["3 m","12 m","3 m"],"normal":[0.0,0.573576436351,0.819152044289]},{"point":["3 m","0 m","3 m"],"normal":[0.0,-0.573576436351,0.819152044289]}],"name":"wingB"}],
+ ["feature.boolean",{"op":"union","target":"wingA","tool":"wingB","name":"roof"}],
+ ["feature.boolean",{"op":"intersect","target":"PRISM","tool":"roof","name":"Result"}]
+]
