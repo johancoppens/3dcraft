@@ -185,6 +185,12 @@ impl<'a> Line<'a> {
         })
     }
 
+    /// Whether knot span `k` has a width.
+    fn wide(&self, k: usize) -> bool {
+        let knots = self.curve.knots();
+        matches!((knots.get(k), knots.get(k + 1)), (Some(a), Some(b)) if b > a)
+    }
+
     /// The Bézier piece of knot span `k` (`None` for a span of no width),
     /// kept for the next time it is asked.
     fn piece(&self, k: usize) -> Option<Rc<CurvePiece>> {
@@ -671,16 +677,12 @@ fn same_spans(lines: &[Line], old: &[Line], sure: f64, work: &mut Work) -> Optio
             .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
             .collect()
     };
-    let wide = |line: &Line, k: usize| {
-        let knots = line.curve.knots();
-        matches!((knots.get(k), knots.get(k + 1)), (Some(a), Some(b)) if b > a)
-    };
     let mut spans: BTreeMap<Vec<[u64; 3]>, (usize, usize)> = BTreeMap::new();
     for (which, line) in lines.iter().enumerate() {
         let (degree, ctrl) = (line.curve.degree(), line.curve.control_points());
         work.charge(ctrl.len())?;
         for k in degree..ctrl.len() {
-            if wide(line, k)
+            if line.wide(k)
                 && let Some(points) = ctrl.get(k - degree..=k)
             {
                 spans.insert(bits(points), (which, k));
@@ -697,7 +699,7 @@ fn same_spans(lines: &[Line], old: &[Line], sure: f64, work: &mut Work) -> Optio
             if let Some(slot) = count.get_mut(k) {
                 *slot = unlike;
             }
-            if k < degree || k >= ctrl.len() || !wide(before, k) {
+            if k < degree || k >= ctrl.len() || !before.wide(k) {
                 continue;
             }
             let same = ctrl
