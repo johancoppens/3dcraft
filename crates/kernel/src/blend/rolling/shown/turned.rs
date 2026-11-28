@@ -19,12 +19,25 @@
 //! points of the row that turns farthest, a third of its parameter apart;
 //! every control point is held to the form within a thousandth of the
 //! tolerance and every weight to a relative 1e-12, and the row's curve to
-//! the circle of its radius at [`ROUND`] points of each of its spans. A net
-//! that is not held so is not one, and its trace is held by its points, as
-//! before (`super::held_by_points`, and the ball's); so is one whose three
-//! points lie too nearly on a line to give an axis (a turn of a few
-//! hundredths of a radian, where the circle's centre is not worked out to
-//! the thousandth of the tolerance).
+//! the circle of its radius at `ROUND + 1` points of each of its spans, its
+//! ends among them. On a span the curve's squared distance from the axis
+//! less the radius's, both times its weight's square, is a polynomial of
+//! twice the row's degree, which nine values fix for a degree of four or
+//! less (`revolve` and a sweep along an arc draw degree two); a row of a
+//! higher degree held at those points may stray from the circle between
+//! them. A net that is not held so is not one, and its trace is held by its
+//! points, as before (`super::held_by_points`, and the ball's); so is one
+//! whose three points lie too nearly on a line to give an axis (the sine at
+//! the third no more than [`IN_LINE`]: the angle there is about a sixth of
+//! the turn, so a turn of about 6e-6 rad or less), and one whose axis is
+//! not worked out finely enough for the net to be held to the form. The
+//! review of 2026-11-28 found the axis, and the bead refused, at turns down
+//! to 0.005 rad near the origin, 0.03 rad with the part 1e3 from it and
+//! 0.05 rad 1e5 from it.
+//!
+//! A rational Bézier face (`Surface::Bezier`) is not looked at here, though
+//! `super::extrusion` converts one to a net to look at (owed): its trace is
+//! held by its points.
 //!
 //! The rotational twin of an extrusion's trace (`super::extrusion`, the
 //! profile carried along the extrusion into the plane): there every plane
@@ -36,8 +49,10 @@
 use craft3d_geom::{NurbsCurve, NurbsSurface, Surface};
 use craft3d_math::Vec3;
 
-/// Points along each span of the turning row at which its curve is held
-/// to the circle of its radius.
+/// Each span of the turning row is cut in this many parts, and its curve
+/// held to the circle of its radius at their ends: `ROUND + 1` points, which
+/// fix the circle's polynomial up to a row of degree four (see the module
+/// documentation).
 const ROUND: u32 = 8;
 
 /// The control points are held to the form within this part of the
@@ -48,7 +63,7 @@ const SHARE: f64 = 1e-3;
 const WEIGHTS: f64 = 1e-12;
 
 /// Three points of the turn whose sine at the third is no more than this
-/// give no axis.
+/// give no axis: a turn of about six times this, in radians.
 const IN_LINE: f64 = 1e-6;
 
 /// A spline surface of revolution: its axis and its meridian in the
@@ -74,6 +89,8 @@ impl Turned {
     /// tolerance `tol` (see the module documentation); either direction
     /// may be the turn.
     pub(super) fn of(surface: &Surface, tol: f64) -> Option<Turned> {
+        // A rational Bézier face is not converted (owed; the module
+        // documentation): its trace is held by its points.
         let Surface::Nurbs(nurbs) = surface else {
             return None;
         };
