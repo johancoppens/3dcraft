@@ -723,12 +723,13 @@ fn in_the_band(case: Case, g: Graze, offset: f64) -> String {
     }
 }
 
-/// Owed: one tolerance into the side, turned out of the axes at scale 1,
-/// is refused as *"imprint lost: a curve in which two faces cross does
-/// not divide them"* (Check 46158000910), where the other cases say the
-/// band's words; a refusal either way, in other words.
+/// Owed: one tolerance into the side, turned out of the axes at scales 1
+/// and 1e6, is refused as *"imprint lost: a curve in which two faces
+/// cross does not divide them"* (Checks 46158000910, 46158355153), where
+/// the other cases say the band's words; a refusal either way, in other
+/// words.
 #[test]
-#[ignore = "owed: in one frame the band's refusal says imprint lost (Check 46158000910)"]
+#[ignore = "owed: turned, the band's refusal says imprint lost at two scales (Check 46158355153)"]
 fn in_the_band_in_the_bands_words() {
     let g = ONE_SHELL[2];
     for case in Case::all() {
