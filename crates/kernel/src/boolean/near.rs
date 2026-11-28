@@ -2848,6 +2848,9 @@ fn segments(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> Option<(f64, f64)> {
 mod look_3_review;
 
 #[cfg(test)]
+mod edge_face_review;
+
+#[cfg(test)]
 mod tests {
     #![allow(
         clippy::unwrap_used,
