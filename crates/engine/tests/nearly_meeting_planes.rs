@@ -357,10 +357,14 @@ fn point(value: &Value) -> P {
 /// The half-spaces a script's slabs or plane cuts keep, in its order and
 /// by name. A slab's datum plane runs through three points `p0, p1, p2`,
 /// its normal `(p1 - p0) × (p2 - p0)` points out of the solid, and the
-/// slab is extruded against it (`reversed`), 37 or 40 m deep and 80 m
-/// wide, which reaches past the prism every way: within the prism a slab
-/// is its half-space. A plane cut keeps the side its normal points away
-/// from (`side` left at `below`); its planes are named `<feature><index>`.
+/// slab is extruded against it (`reversed`) from a rectangle of ±40 m
+/// about `p0`, 37 or 40 m deep. Every point of the prism lies within 20 m
+/// of every `p0` and no more than 10 m below any of the planes, so within
+/// the prism a slab is its half-space; the rectangles and depths are asserted
+/// here, which ties that reading to the files. A plane cut keeps the side
+/// its normal points away from (`side` left at `below`), its planes named
+/// `<feature><index>`, and cuts a block that holds the prism, asserted
+/// likewise.
 fn half_spaces(steps: &[(String, Value)]) -> Vec<(String, Half)> {
     let mut found = Vec::new();
     for (id, params) in steps {
@@ -371,8 +375,21 @@ fn half_spaces(steps: &[(String, Value)]) -> Vec<(String, Half)> {
                 let name = name.strip_suffix("_plane").unwrap().to_string();
                 found.push((name, Half::below(cross(sub(p1, p0), sub(p2, p0)), p0)));
             }
+            "sketch.rect" => {
+                let corner = |key: &str| [0_usize, 1].map(|k| metres(&params[key][k]));
+                assert_eq!(corner("from"), [-40.0, -40.0], "{params}");
+                assert_eq!(corner("to"), [40.0, 40.0], "{params}");
+            }
             "feature.extrude" if params["sketch"] != "Outline" => {
                 assert_eq!(params["reversed"], true, "{params}");
+                let depth = metres(&params["distance"]);
+                assert!(depth == 37.0 || depth == 40.0, "{params}");
+            }
+            "feature.block" => {
+                let (at, size) = (point(&params["position"]), point(&params["size"]));
+                assert!(at[0] <= 0.0 && at[1] <= 0.0 && at[2] <= 0.0, "{params}");
+                let far = [12.0, 12.0, 10.0];
+                assert!((0..3).all(|k| at[k] + size[k] >= far[k]), "{params}");
             }
             "feature.planeCut" => {
                 let feature = params["name"].as_str().unwrap();
@@ -503,7 +520,7 @@ fn t_cross_gable_exact_builds_closed_at_its_closed_form() {
 /// is the slabs' L: the same 26 triangles, and the same volume but for
 /// the numbers each is given by. The slabs' planes run through points to
 /// nine decimals, the cut's have normals to twelve, so their slopes differ
-/// by 1.8e-10 and the volumes by 126 m² times that, 2.3e-8 m³; nothing
+/// by 1.8e-10 and the volumes by 126 m³ times that, 2.3e-8 m³; nothing
 /// else may part them.
 #[test]
 fn the_l_hip_cut_by_planes_is_the_l_hip_of_slabs() {
@@ -538,7 +555,13 @@ fn the_l_hip_cut_by_planes_is_the_l_hip_of_slabs() {
 /// intersection failed because of it, and the run stopped at
 /// `document.measure` (the CLI's exit code 1), the result having no body.
 /// The faces each refusal names are left out: they are the kernel's
-/// choice of where it first saw the trouble.
+/// choice of where it first saw the trouble. So, too, is which of the
+/// refusals at the edge of tolerance a case meets (`_c`'s words changed
+/// between 0.2.1 and 0.3.0): other words here are not a regression by
+/// themselves, so long as the union is still refused at the edge of
+/// tolerance: the expectation then follows the new words, with the reason
+/// logged. A body built here is a change to look at, until the snap is
+/// built, which is to build it.
 fn refused_at_the_union(name: &str, kind: &str) {
     let ran = run_script(name, &[]);
     let (id, error) = ran
