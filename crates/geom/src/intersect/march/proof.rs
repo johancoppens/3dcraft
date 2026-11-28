@@ -1282,7 +1282,7 @@ mod tests {
         for (a, b, d) in cases {
             for got in [between(a, b), between(b, a)] {
                 assert!(
-                    got <= d + 1e-12 && got >= d - 1e-9,
+                    (d - 1e-9..=d + 1e-12).contains(&got),
                     "{a:?} {b:?}: {got} for {d}"
                 );
             }
@@ -1290,7 +1290,7 @@ mod tests {
         let a = (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0));
         let b = (v(0.0, -1e-6, 1e-3), v(1.0, 1e-6, 1e-3));
         let got = between(a, b);
-        assert!(got <= 1e-3 && got >= 1e-3 - 3e-6, "{got}");
+        assert!((1e-3 - 3e-6..=1e-3).contains(&got), "{got}");
     }
 
     /// A closed curve is not given twice where it comes round to its
