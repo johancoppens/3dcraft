@@ -8,6 +8,14 @@ Decisions that shape the project, newest first, each with its reason. An agent t
 
 ## Taken
 
+### 2026-11-28: A minor version every two to three weeks, the week before it without kernel changes (decided by the developer)
+
+On the coordinator's proposal, "quality and manageability first". At 0.3.0 the version commit was made before the kernel merges of 25 and 26 November had passed a full gate together; the first one, on 18002ccc (run 45967440745), found a regression among them, fixed on top of the version commit (c6b7609d, the march's stubs).
+
+- **A new minor version comes at most every two to three weeks.** The week before its tag takes no kernel changes, only fixes of what the candidate's own measurements find: the gate, the published documents, the fuzz against the previous candidate.
+- **The candidate is gated on its own commit before the version commit goes on top of it.**
+- **A patch release still comes at most once a week**, unless a bug blocks (2026-11-20).
+
 ### 2026-11-28: After 0.3.0: fixes for 0.3 from `release/0.3`, and the 0.2 line ends (decided by the developer; amends 2026-11-19)
 
 0.3.0 is published (2026-11-27), from the workshop's `main`. Asked whether 0.3 gets a maintenance branch `release/0.3` at the tag, as 0.2 did, and whether the 0.2 line ends, the developer answered yes to both. The rules below for `release/0.3` are those of 2026-11-19 for `release/0.2`, carried over by that answer.
