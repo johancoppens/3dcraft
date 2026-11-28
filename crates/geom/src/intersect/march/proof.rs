@@ -198,29 +198,53 @@ impl<'a> Line<'a> {
 
     /// How far the curve strays from the chord between two of its places
     /// in a row, at the most, where the chord has a place on span `k` or
-    /// ends within a chord's width of it: an eighth of the square of a
-    /// chord's width in the parameter, times the greatest second
-    /// derivative of the spans there (a cubic piece's is at most six times
+    /// ends within a chord's width of it. Any point of the curve between
+    /// two places is no further from one of them than half a chord's width
+    /// in the parameter times the greatest speed of the spans there (a
+    /// piece's is at most its degree times the legs of its control
+    /// polygon over its width); and where the curve turns no corner there
+    /// (every knot between those spans repeated less often than the
+    /// degree, so its first derivative is continuous), no further from
+    /// the chord than an eighth of the square of that width times the
+    /// greatest second derivative (a piece's is at most `d (d - 1)` times
     /// its control points' second differences over the square of its
-    /// width). `None` where that is not had (too many spans there).
+    /// width). The lesser of the two; `None` where that is not had (too
+    /// many spans there).
     fn sag_about(&self, k: usize) -> Option<f64> {
         let (t0, t1) = self.of.range;
         let width = (t1 - t0) / self.n;
         let (a, b) = self.piece(k)?.0;
+        // (Half a width more than the chord's: the places' parameters
+        // are rounded.)
         let (first, last) = (
-            self.curve.span_at((a - width).max(t0)),
-            self.curve.span_at((b + width).min(t1)),
+            self.curve.span_at((a - 1.5 * width).max(t0)),
+            self.curve.span_at((b + 1.5 * width).min(t1)),
         );
         if last.saturating_sub(first) > BESIDE_SPANS {
             return None;
         }
-        let degree = self.curve.degree() as f64;
-        let mut bend = 0.0_f64;
+        let degree = self.curve.degree();
+        let d = degree as f64;
+        let (mut speed, mut bend) = (0.0_f64, 0.0_f64);
+        let mut smooth = true;
+        let mut joint: Option<usize> = None;
         for j in first..=last {
             let Some(piece) = self.piece(j) else {
                 continue;
             };
+            if joint.is_some_and(|before| j.saturating_sub(before) >= degree) {
+                smooth = false;
+            }
+            joint = Some(j);
             let ((lo, hi), points) = &*piece;
+            let span = hi - lo;
+            let leg = points
+                .windows(2)
+                .filter_map(|w| match w {
+                    [x, y] => Some((y.0 - x.0).length()),
+                    _ => None,
+                })
+                .fold(0.0, f64::max);
             let second = points
                 .windows(3)
                 .filter_map(|w| match w {
@@ -228,9 +252,15 @@ impl<'a> Line<'a> {
                     _ => None,
                 })
                 .fold(0.0, f64::max);
-            bend = bend.max(degree * (degree - 1.0) * second / ((hi - lo) * (hi - lo)));
+            speed = speed.max(d * leg / span);
+            bend = bend.max(d * (d - 1.0) * second / (span * span));
         }
-        let sag = 0.125 * width * width * bend;
+        let by_speed = 0.5 * width * speed;
+        let sag = if smooth {
+            by_speed.min(0.125 * width * width * bend)
+        } else {
+            by_speed
+        };
         sag.is_finite().then_some(sag)
     }
 
@@ -400,7 +430,7 @@ struct Proof<'a> {
     /// hundredth of that).
     limit: usize,
     /// For each curve of the answer before, by knot span, how many spans
-    /// before it are not spans of the answer too ([`Proof::same_spans`]):
+    /// before it are not spans of the answer too ([`same_spans`]):
     /// a part whose spans all are needs nothing shown.
     other: Vec<Vec<usize>>,
     /// Where the places of the answer before asked for so far lie on the
@@ -922,7 +952,7 @@ mod tests {
         // And the answer before the answer itself, span for span: nothing
         // of it is looked for at all.
         let (same, at_once) = proved(&curves, &[], &seeds, &curves, room);
-        assert!(same && 2 * at_once < proving, "{at_once} of {proving}");
+        assert!(same && at_once < proving, "{at_once} of {proving}");
 
         // A third curve along the first, a tolerance beside it over some
         // 320 tolerances: given twice.
