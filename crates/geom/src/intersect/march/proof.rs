@@ -227,14 +227,14 @@ fn most(a: f64, b: f64) -> f64 {
 /// seeds: what the rounding of the proof's numbers grows with
 /// ([`rounding`]). Not a number where one is not.
 fn largest(q: &Asked) -> f64 {
+    let none: &[Vec3] = &[];
     q.curves
         .iter()
         .chain(q.before)
-        .filter_map(|c| match &c.curve {
-            Curve3::Nurbs(curve) => Some(curve.control_points()),
-            _ => None,
+        .flat_map(|c| match &c.curve {
+            Curve3::Nurbs(curve) => curve.control_points(),
+            _ => none,
         })
-        .flatten()
         .chain(q.seeds.iter().map(|(p, _)| p))
         .fold(0.0, |m, p| {
             most(most(m, p.x.abs()), most(p.y.abs(), p.z.abs()))
@@ -1449,7 +1449,7 @@ mod tests {
         let x = x - z * x.dot(z);
         let x = x * (1.0 / x.length());
         let y = z.cross(x);
-        let (l, sine) = (1e9, 2e-4);
+        let (l, sine): (f64, f64) = (1e9, 2e-4);
         let u = x * (1.0 - sine * sine).sqrt() + y * sine;
         for centre in [Vec3::ZERO, v(3e9, -1e9, 2e9)] {
             let a = (centre + x * -l, centre + x * l);
@@ -1470,10 +1470,15 @@ mod tests {
     fn a_number_that_is_not_one_is_kept_by_the_greatest() {
         assert_eq!(most(1.0, 2.0), 2.0);
         assert!(most(f64::NAN, 2.0).is_nan() && most(2.0, f64::NAN).is_nan());
-        for at in 0..3 {
-            let mut numbers = [1.0, 3.0, 2.0];
-            numbers[at] = f64::NAN;
-            assert!(numbers.iter().copied().fold(0.0, most).is_nan(), "{at}");
+        for numbers in [
+            [f64::NAN, 3.0, 2.0],
+            [1.0, f64::NAN, 2.0],
+            [1.0, 3.0, f64::NAN],
+        ] {
+            assert!(
+                numbers.iter().copied().fold(0.0, most).is_nan(),
+                "{numbers:?}"
+            );
         }
         // And a sag or a height of it shows nothing.
         let sag = [0.5, f64::NAN].iter().copied().fold(0.0, most);
@@ -1504,7 +1509,7 @@ mod tests {
         let mut unit = move || loop {
             let w = Vec3::new(next() * 2.0 - 1.0, next() * 2.0 - 1.0, next() * 2.0 - 1.0);
             let l = w.length();
-            if l > 0.1 && l <= 1.0 {
+            if (0.1..=1.0).contains(&l) {
                 return (w * (1.0 / l), next());
             }
         };
