@@ -50,12 +50,12 @@ use craft3d_math::Vec3;
 use std::collections::BTreeMap;
 
 /// The most places read along the curves of an answer together.
-const MOST: usize = 1 << 17;
+pub(super) const MOST: usize = 1 << 17;
 /// How long a stretch, in tolerances, may lie within [`NEAR`] of another
 /// curve (or of a stretch of its own curve further along it) in all.
 const TWICE: f64 = 8.0;
 /// How near, in tolerances, two stretches of curve are one given twice.
-const NEAR: f64 = 2.0;
+pub(super) const NEAR: f64 = 2.0;
 /// The furthest, in tolerances, a seed or a place of the answer before is
 /// looked for on the curves.
 pub(super) const ROOM: f64 = 64.0;
@@ -116,6 +116,17 @@ pub(super) struct Sound {
 }
 
 impl Sound {
+    /// What an answer whose checks are proved to hold is
+    /// ([`super::proof`]): nothing given twice, missed or lost.
+    pub(super) fn proved() -> Self {
+        Self {
+            twice: 0.0,
+            missed: 0,
+            lost: 0,
+            read: true,
+        }
+    }
+
     /// What an answer that cannot be checked is.
     pub(super) fn unread() -> Self {
         Self {
@@ -205,11 +216,11 @@ pub(super) struct Places {
     far: Grid,
 }
 
-/// The curves read a tolerance `tol` apart (further where together they
-/// would need more than [`MOST`] places), each place counted in `work`,
-/// and the longest chord between two places in a row. `None` where a
-/// curve's range or places are not finite, or the work runs out.
-fn read(curves: &[MeetingCurve], tol: f64, work: &mut Work) -> Option<(Vec<Run>, f64)> {
+/// The length of each curve (by 64 chords, counted in `work`) and how far
+/// apart the curves' places are read: a tolerance `tol`, further where
+/// together they would need more than [`MOST`] places. `None` where a
+/// curve's range or length is not finite, or the work runs out.
+pub(super) fn sizes(curves: &[MeetingCurve], tol: f64, work: &mut Work) -> Option<(Vec<f64>, f64)> {
     let mut lengths = Vec::with_capacity(curves.len());
     for c in curves {
         let (t0, t1) = c.range;
@@ -230,19 +241,33 @@ fn read(curves: &[MeetingCurve], tol: f64, work: &mut Work) -> Option<(Vec<Run>,
         lengths.push(length);
     }
     let total: f64 = lengths.iter().sum();
-    let most = MOST as f64;
-    let spacing = tol.max(total / most);
+    let spacing = tol.max(total / MOST as f64);
     if !(spacing > 0.0 && spacing.is_finite()) {
         return None;
     }
+    Some((lengths, spacing))
+}
+
+/// In how many chords a curve of `length` is read at `spacing` (as the
+/// number its parameter is divided by, and as a count): its places are
+/// one more. (At most [`MOST`] + 1 a curve; all together about `MOST`
+/// and two a curve.)
+pub(super) fn chords(length: f64, spacing: f64) -> (f64, u32) {
+    let n = (length / spacing).ceil().clamp(2.0, MOST as f64);
+    (n, n as u32)
+}
+
+/// The curves read a tolerance `tol` apart (further where together they
+/// would need more than [`MOST`] places), each place counted in `work`,
+/// and the longest chord between two places in a row. `None` where a
+/// curve's range or places are not finite, or the work runs out.
+fn read(curves: &[MeetingCurve], tol: f64, work: &mut Work) -> Option<(Vec<Run>, f64)> {
+    let (lengths, spacing) = sizes(curves, tol, work)?;
     let mut runs = Vec::with_capacity(curves.len());
     let mut longest = 0.0_f64;
     for (c, length) in curves.iter().zip(&lengths) {
         let (t0, t1) = c.range;
-        // (At most `MOST` + 2 a curve; all together about `MOST` and
-        // two a curve.)
-        let n = (length / spacing).ceil().clamp(2.0, most);
-        let count = n as u32;
+        let (n, count) = chords(*length, spacing);
         work.charge(count as usize + 1)?;
         let mut pts = Vec::with_capacity(count as usize + 1);
         let mut along = Vec::with_capacity(count as usize + 1);
@@ -411,7 +436,7 @@ impl Places {
 }
 
 /// The distance from `p` to the segment from `a` to `b`.
-fn to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+pub(super) fn to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let d = b - a;
     let l2 = d.dot(d);
     let s = if l2 > 0.0 {

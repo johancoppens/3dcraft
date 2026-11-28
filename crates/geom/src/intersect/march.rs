@@ -145,6 +145,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use craft3d_math::Portable;
+mod proof;
 mod sound;
 mod tacnode;
 
@@ -153,6 +154,7 @@ use super::meet::{Meeting, MeetingCurve};
 use crate::{Curve3, GeomError, NurbsCurve, NurbsSurface, Surface};
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 
 /// Cells looked at before the surfaces are declared too close to tangent
 /// (or coincident) over too large an area. A flat face against a domed
@@ -509,6 +511,55 @@ impl Grid {
     }
 }
 
+/// The checks proved to hold from their curves' control points
+/// ([`proof::holds`]) in this process, and those of them the checks
+/// themselves, asked besides ([`check_proofs`]), did not bear out.
+static PROVED: AtomicU64 = AtomicU64::new(0);
+static REFUTED: AtomicU64 = AtomicU64::new(0);
+/// Whether a check that is proved to hold is made all the same.
+static CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Has every check that is proved to hold made all the same from here on
+/// (`on`), its verdict the one that stands, and the two compared
+/// ([`proofs`]): for tests that hold the proof to the checks over many
+/// pairs.
+pub(super) fn check_proofs(on: bool) {
+    CHECKED.store(on, AtomicOrdering::Relaxed);
+}
+
+fn proofs_are_checked() -> bool {
+    CHECKED.load(AtomicOrdering::Relaxed)
+}
+
+/// How many checks were proved to hold so far in this process, and how
+/// many of those the checks made besides ([`check_proofs`]) refuted.
+pub(super) fn proofs() -> (u64, u64) {
+    (
+        PROVED.load(AtomicOrdering::Relaxed),
+        REFUTED.load(AtomicOrdering::Relaxed),
+    )
+}
+
+/// What a march finds before it traces anything: the stretches of the
+/// chart's borders that lie on the field, the points of contact with
+/// arms, the singular points and the seeds, and the evaluations that
+/// took. It is the same for every march of a pair in one mode (the cells
+/// are divided, and the points found, by the surfaces, the box and the
+/// tolerance alone), but for how far out the arms of its crossing points
+/// are seeded, which a march with the arms near the points sets anew: so
+/// a march asked again goes on from what the first found
+/// ([`Marcher::from_sought`]), where it made all of it again (four fifths
+/// of a march's time in a box thousands of times its figure, 2026-11-28).
+#[derive(Clone, Debug)]
+pub(super) struct Sought {
+    lying: Vec<Lying>,
+    tacnodes: Vec<tacnode::Tacnode>,
+    singular: Vec<Singular>,
+    seeds: Vec<(f64, f64)>,
+    evals: usize,
+    small_arms: bool,
+}
+
 pub(super) struct Marcher {
     chart: Chart,
     field: Field,
@@ -594,8 +645,17 @@ pub(super) struct Marcher {
     /// Where checked, the places of `f = 0` the seeds were brought onto,
     /// each with how far from it a curve may pass ([`sound`]).
     seen: Vec<(Vec3, f64)>,
-    /// What the checks found ([`Marcher::sound`]).
+    /// The singular points of the march that are no crossing points:
+    /// nothing is held as given twice within 64 tolerances of them
+    /// ([`Marcher::check`]).
+    touched: Vec<Vec3>,
+    /// What the checks found, once they are asked ([`Marcher::sound_of`]).
     sound: Option<sound::Sound>,
+    /// What a march of the same pair before this one found before it
+    /// traced anything, to go on from ([`Marcher::from_sought`]); and
+    /// what this march found so, for the next ([`Marcher::sought`]).
+    given: Option<Sought>,
+    found: Option<Sought>,
     /// A crossing point lies inside the box ([`Marcher::crossing_inside`]).
     crossing_inside: bool,
     /// The arms of crossing points seeded no further out than 64
@@ -672,7 +732,10 @@ impl Marcher {
             reference: Vec::new(),
             reference_zones: Vec::new(),
             seen: Vec::new(),
+            touched: Vec::new(),
             sound: None,
+            given: None,
+            found: None,
             crossing_inside: false,
             small_arms: false,
             by_step: false,
@@ -4954,25 +5017,11 @@ impl Marcher {
     // ----- the whole intersection -----------------------------------------------
 
     pub(super) fn solve(&mut self, within: &Bbox3) -> Result<Meeting, GeomError> {
-        self.border_stretches()?;
-        let mut singular: Vec<Singular> = Vec::new();
-        // The apex of a cone the chart passes through.
-        if let Some(apex) = self.field.apex()
-            && let Ok((u, v)) = self.chart.surface.project(apex)
-            && self.chart.surface.eval(u, v).distance(apex) <= self.tol.linear
-        {
-            singular.push(Singular {
-                u,
-                v,
-                p: apex,
-                kind: SingularKind::Apex,
-                arm: 0.0,
-                turn: 0.0,
-            });
-        }
+        let (singular, mut seeds) = match self.given.take() {
+            Some(sought) => self.go_on_from(sought),
+            None => self.seek()?,
+        };
         let merge = 8.0 * self.tol.linear;
-        let mut seeds = self.seeds(&mut singular)?;
-        seeds.extend(self.field_border_seeds()?);
         seeds.retain(|&(u, v)| !self.on_lying_border(u, v));
         // The crossing points asked to be marched through (`through`): no
         // zone is made about them, and the runs do not end on them.
@@ -5204,15 +5253,96 @@ impl Marcher {
             let ghosts = self.ghosts.clone();
             self.ghost_off = !self.off_the_crossing(&on_box, within, &ghosts).is_empty();
         }
-        if self.checked {
-            self.sound = Some(self.check(&curves, &singular, within));
-        }
+        self.touched = singular
+            .iter()
+            .filter(|s| s.kind != SingularKind::Cross)
+            .map(|s| s.p)
+            .collect();
         let points = singular
             .iter()
             .filter(|s| s.kind == SingularKind::Touch && within.contains(s.p, self.tol.linear))
             .map(|s| s.p)
             .collect();
         Ok(Meeting { curves, points })
+    }
+
+    /// What the march finds before it traces anything: its singular
+    /// points and its seeds, with the stretches of the chart's borders
+    /// that lie on the field and the points of contact with arms it
+    /// keeps; all of it kept for a march of the same pair asked after
+    /// this one ([`Marcher::sought`]).
+    fn seek(&mut self) -> Result<(Vec<Singular>, Vec<(f64, f64)>), GeomError> {
+        let start = self.evals;
+        self.border_stretches()?;
+        let mut singular: Vec<Singular> = Vec::new();
+        // The apex of a cone the chart passes through.
+        if let Some(apex) = self.field.apex()
+            && let Ok((u, v)) = self.chart.surface.project(apex)
+            && self.chart.surface.eval(u, v).distance(apex) <= self.tol.linear
+        {
+            singular.push(Singular {
+                u,
+                v,
+                p: apex,
+                kind: SingularKind::Apex,
+                arm: 0.0,
+                turn: 0.0,
+            });
+        }
+        let mut seeds = self.seeds(&mut singular)?;
+        seeds.extend(self.field_border_seeds()?);
+        self.found = Some(Sought {
+            lying: self.lying.clone(),
+            tacnodes: self.tacnodes.clone(),
+            singular: singular.clone(),
+            seeds: seeds.clone(),
+            evals: self.evals.saturating_sub(start),
+            small_arms: self.small_arms,
+        });
+        Ok((singular, seeds))
+    }
+
+    /// [`Marcher::seek`] from what a march of the same pair found: the
+    /// same stretches, points and seeds, and the evaluations they took
+    /// counted as if made (the count of a pair's work is of what it asks,
+    /// not of what was kept). A crossing point's arm is as this march
+    /// seeds it ([`Marcher::arm_radius`], as `singular_at` has it).
+    fn go_on_from(&mut self, sought: Sought) -> (Vec<Singular>, Vec<(f64, f64)>) {
+        let Sought {
+            lying,
+            tacnodes,
+            mut singular,
+            seeds,
+            evals,
+            small_arms,
+        } = sought;
+        self.lying = lying;
+        self.tacnodes = tacnodes;
+        self.evals = self.evals.saturating_add(evals);
+        if small_arms != self.small_arms {
+            let least = self.arm_radius();
+            for s in &mut singular {
+                if s.kind == SingularKind::Cross {
+                    s.arm = least.max(4.0 * s.turn);
+                }
+            }
+        }
+        (singular, seeds)
+    }
+
+    /// The march going on from what a march of the same pair before it
+    /// found before it traced anything ([`Sought`]): the same chart,
+    /// field, box and tolerance, and the same mode (`bounded`).
+    pub(super) fn from_sought(mut self, sought: Sought) -> Self {
+        self.given = Some(sought);
+        self
+    }
+
+    /// What this march found before it traced anything, for a march of
+    /// the same pair asked after it; `None` where it went on from
+    /// another's, or refused before it had found it.
+    pub(super) fn sought(&mut self) -> Option<Sought> {
+        self.found.take()
     }
 
     /// The checks of [`sound`] on the curves of the answer: a stretch
@@ -5228,14 +5358,13 @@ impl Marcher {
     /// of its allowance ([`Marcher::allowed`]): where that ends the checks
     /// stop, not read, and the march is out of work
     /// ([`Marcher::out_of_work`]).
-    fn check(
-        &mut self,
-        curves: &[MeetingCurve],
-        singular: &[Singular],
-        within: &Bbox3,
-    ) -> sound::Sound {
+    ///
+    /// Where the answer is long, the checks are first proved to hold from
+    /// the control points of its curves ([`proof::holds`]), and made only
+    /// where that does not show: the same verdict either way.
+    fn check(&mut self, curves: &[MeetingCurve]) -> sound::Sound {
         let mut work = sound::Work::new(self.cap.saturating_sub(self.evals));
-        let found = self.check_within(curves, singular, within, &mut work);
+        let found = self.check_within(curves, &mut work);
         self.evals = self.evals.saturating_add(work.done());
         found.unwrap_or_else(sound::Sound::unread)
     }
@@ -5245,8 +5374,6 @@ impl Marcher {
     fn check_within(
         &self,
         curves: &[MeetingCurve],
-        singular: &[Singular],
-        within: &Bbox3,
         work: &mut sound::Work,
     ) -> Option<sound::Sound> {
         let t = self.tol.linear;
@@ -5254,63 +5381,97 @@ impl Marcher {
         if !self.tacnodes.is_empty() {
             return None;
         }
-        let places = sound::Places::new(curves, t, reach, work)?;
         let zones: Vec<(Vec3, f64)> = self.zones.iter().map(|z| (z.p, z.radius)).collect();
         let mut keep_out = zones.clone();
         keep_out.extend(self.ghosts.iter().map(|z| (z.p, z.radius)));
-        keep_out.extend(
-            singular
-                .iter()
-                .filter(|s| s.kind != SingularKind::Cross)
-                .map(|s| (s.p, reach)),
-        );
-        let twice = places.twice(t, &keep_out, work)?;
+        keep_out.extend(self.touched.iter().map(|p| (*p, reach)));
+        let mut both = zones.clone();
+        both.extend(self.reference_zones.iter().copied());
         let outside = |p: Vec3, zones: &[(Vec3, f64)]| {
-            within.contains(p, -2.0 * t) && zones.iter().all(|(c, radius)| p.distance(*c) > *radius)
+            self.within.contains(p, -2.0 * t)
+                && zones.iter().all(|(c, radius)| p.distance(*c) > *radius)
         };
+        // (Two fits of one stretch of `f = 0`, each within its deviation
+        // of both surfaces, lie that far apart over the sine of their
+        // angle there.)
+        let room = |p: Vec3| {
+            let (Some(a), Some(b)) = (self.field.sample(p), self.own.sample(p)) else {
+                return None;
+            };
+            let sine = a.normal.cross(b.normal).length();
+            Some(t * (4.0 + 4.0 / sine.max(1e-9)))
+        };
+        let foot = |field: &Field| {
+            if matches!(field, Field::Free(_)) {
+                sound::FREE_FOOT
+            } else {
+                sound::FOOT
+            }
+        };
+        let feet = foot(&self.field) + foot(&self.own);
+        let seeds: Vec<(Vec3, f64)> = self
+            .seen
+            .iter()
+            .filter(|(p, room)| *room <= reach && outside(*p, &zones))
+            .copied()
+            .collect();
+        let proved = proof::holds(
+            &proof::Asked {
+                tol: t,
+                reach,
+                curves,
+                keep_out: &keep_out,
+                seeds: &seeds,
+                before: &self.reference,
+                both: &both,
+                asked: &|p| outside(p, &both),
+                room: &room,
+                feet,
+            },
+            work,
+        )?;
+        if proved && !proofs_are_checked() {
+            PROVED.fetch_add(1, AtomicOrdering::Relaxed);
+            return Some(sound::Sound::proved());
+        }
+        let places = sound::Places::new(curves, t, reach, work)?;
+        let twice = places.twice(t, &keep_out, work)?;
         let mut missed = 0;
-        for (p, room) in &self.seen {
-            if *room <= reach && outside(*p, &zones) && !places.passes(*p, *room, work)? {
+        for (p, room) in &seeds {
+            if !places.passes(*p, *room, work)? {
                 missed += 1;
             }
         }
         let mut lost = 0;
         if !self.reference.is_empty() {
-            let foot = |field: &Field| {
-                if matches!(field, Field::Free(_)) {
-                    sound::FREE_FOOT
-                } else {
-                    sound::FOOT
-                }
-            };
-            let feet = foot(&self.field) + foot(&self.own);
             let before = sound::places_of(&self.reference, t, reach, work)?;
-            let mut both = zones;
-            both.extend(self.reference_zones.iter().copied());
             for p in before {
                 if !outside(p, &both) {
                     continue;
                 }
-                // (Two fits of one stretch of `f = 0`, each within its
-                // deviation of both surfaces, lie that far apart over the
-                // sine of their angle there.)
                 work.charge(feet)?;
-                let (Some(a), Some(b)) = (self.field.sample(p), self.own.sample(p)) else {
+                let Some(room) = room(p) else {
                     continue;
                 };
-                let sine = a.normal.cross(b.normal).length();
-                let room = t * (4.0 + 4.0 / sine.max(1e-9));
                 if room <= reach && !places.passes(p, room, work)? {
                     lost += 1;
                 }
             }
         }
-        Some(sound::Sound {
+        let made = sound::Sound {
             twice,
             missed,
             lost,
             read: true,
-        })
+        };
+        if proved {
+            // (Asked of both, `check_proofs`: what the checks say stands.)
+            PROVED.fetch_add(1, AtomicOrdering::Relaxed);
+            if !made.holds(t) {
+                REFUTED.fetch_add(1, AtomicOrdering::Relaxed);
+            }
+        }
+        Some(made)
     }
 
     /// The march with these crossing points marched through: no zone is
@@ -5346,10 +5507,19 @@ impl Marcher {
         self
     }
 
-    /// Whether the answer the march gave is checked as a crossing
-    /// ([`Marcher::checked`]): `false` where that was not asked, or the
-    /// march refused.
-    pub(super) fn sound(&self) -> bool {
+    /// Whether `curves`, the answer the march gave, are checked as a
+    /// crossing ([`Marcher::checked`]): the checks are made when this is
+    /// first asked (they are the dearest part of a march asked again whose
+    /// answer is long, and are asked only where the answer would be taken
+    /// but for them: `meet.rs` › `asked_again`), their work counted with
+    /// the march's. `false` where the checks were not asked for.
+    pub(super) fn sound_of(&mut self, curves: &[MeetingCurve]) -> bool {
+        if !self.checked {
+            return false;
+        }
+        if self.sound.is_none() {
+            self.sound = Some(self.check(curves));
+        }
         self.sound.is_some_and(|s| s.holds(self.tol.linear))
     }
 

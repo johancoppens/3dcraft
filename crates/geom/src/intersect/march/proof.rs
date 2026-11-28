@@ -1,0 +1,833 @@
+//! A proof that the checks of [`sound`](super::sound) hold, made without
+//! reading every place of the curves.
+//!
+//! The checks read an answer at places a tolerance apart, up to 131 073
+//! of them, and look about each: a tenth of a second to half a second for
+//! a long answer, where the march it checks takes a millisecond
+//! (docs/design/booleans.md › *The checks of a long answer, proved from its
+//! control points*). Nearly always they find nothing: the curves keep
+//! clear of each other, every seed is on one, and the answer before lies
+//! along them. That can be shown from far fewer places, since a spline
+//! lies in the hull of its control points:
+//!
+//! - *nothing given twice*: two parts of the curves whose boxes are
+//!   further apart than the checks look hold no place and stretch for
+//!   them; and along a run of spans whose control polygon keeps within
+//!   60° of one direction a curve gains on that direction at least half
+//!   of what it runs, so no place of it has a stretch of it within reach
+//!   that the checks count (they count one further along the curve than
+//!   256 tolerances). Only where two parts' boxes stay near down to a few
+//!   places are those places read, and held as the checks hold them;
+//! - *every seed on a curve*: the stretches about a seed are looked for
+//!   down the boxes of the curve's parts, and the few places they come
+//!   down to read: exactly the checks' answer;
+//! - *the answer before on a curve*: a part of a curve of the answer
+//!   before lies within its sag of its chord, and a run of the answer's
+//!   stretches from beside one end of that chord to beside the other
+//!   passes within its own height over the chord's line of every point of
+//!   the chord: where the two together are less than the least the checks
+//!   allow any place (eight tolerances, where the surfaces cross
+//!   squarely), every place of the part is on a curve. Parts for which
+//!   that does not show are halved, down to a few places read and asked
+//!   as the checks ask them.
+//!
+//! Every place read here is a place the checks read, bit for bit (the
+//! same parameter, the same evaluation), and every stretch held to a
+//! place is held as they hold it. Where anything is found, or cannot be
+//! shown, nothing is concluded: the checks are asked ([`holds`] is
+//! `false`), and say what they said before there was a proof. So an
+//! answer is taken with the proof exactly where it was taken without.
+
+// `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use super::super::meet::MeetingCurve;
+use super::sound::{self, Work, to_segment};
+use crate::{Curve3, NurbsCurve, piece_points_over};
+use craft3d_math::Vec3;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+/// The most places of a part that is read place by place.
+const LEAF: usize = 8;
+/// The most knot spans a part reaches over whose pieces are cut to it;
+/// over more, the control points of all of them stand for it.
+const CUT_SPANS: usize = 32;
+/// The most spans a run that keeps one way is followed over.
+const RUN: usize = 64;
+/// How near, in tolerances, a curve passes a place of the answer before
+/// for the place to be on it whatever the angle of the surfaces there:
+/// the checks allow `4 + 4 / sin θ`, eight at the least.
+const SURE: f64 = 7.9;
+/// What rounding is allowed for, in tolerances, wherever a bound decides.
+const SLACK: f64 = 1e-3;
+/// The fewest places for which a proof is tried (below, the checks are
+/// as soon made), and how many of them there are to be for each seed (a
+/// seed is looked for down the boxes, some five times a place's cost).
+const WORTH: usize = 512;
+const PLACES_A_SEED: usize = 8;
+
+/// A box: its least and its greatest corner.
+type Box3 = (Vec3, Vec3);
+/// A part of a curve: the curve, and the first and the last of its places.
+type Part = (usize, usize, usize);
+/// Where a stretch of the answer lies beside a place: the answer's curve,
+/// the stretch's first place, and how near it lies; `None`: nowhere.
+type Beside = Option<(usize, usize, f64)>;
+
+/// How far apart two boxes are.
+fn gap(a: &Box3, b: &Box3) -> f64 {
+    (a.0 - b.1).max(b.0 - a.1).max(Vec3::ZERO).length()
+}
+
+/// How far a point is from a box.
+fn off(p: Vec3, b: &Box3) -> f64 {
+    (b.0 - p).max(p - b.1).max(Vec3::ZERO).length()
+}
+
+/// The distance from `p` to the line through `a` and `b` (to `a`, where
+/// they are one point).
+fn to_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    match (b - a).normalized() {
+        Some(u) => {
+            let d = p - a;
+            (d - u * d.dot(u)).length()
+        }
+        None => p.distance(a),
+    }
+}
+
+/// The legs of the control polygon that the derivative of a spline of
+/// `degree` is made of on its knot span `k` (a combination of them with
+/// weights that are not negative): those between the span's control
+/// points.
+fn legs(ctrl: &[Vec3], degree: usize, k: usize) -> impl Iterator<Item = Vec3> + '_ {
+    ctrl.get(k.saturating_sub(degree)..=k)
+        .unwrap_or(&[])
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some(*b - *a),
+            _ => None,
+        })
+}
+
+/// One curve of an answer, as the checks read it, with what bounds it.
+struct Line<'a> {
+    of: &'a MeetingCurve,
+    curve: &'a NurbsCurve,
+    /// The number the curve's range is divided by, and the last of its
+    /// places (`sound::chords`).
+    n: f64,
+    count: usize,
+    /// For each knot span, the span after the last of the run from it on
+    /// along which the control polygon keeps within 60° of one direction
+    /// (the span itself where it has no such run).
+    run: Vec<usize>,
+    /// The boxes of the parts asked for so far.
+    boxes: RefCell<BTreeMap<(usize, usize), Option<Box3>>>,
+}
+
+impl<'a> Line<'a> {
+    /// `None` for a curve no bound is made for here: not a polynomial
+    /// spline, or read beyond its domain.
+    fn new(of: &'a MeetingCurve, length: f64, spacing: f64) -> Option<Self> {
+        let Curve3::Nurbs(curve) = &of.curve else {
+            return None;
+        };
+        let degree = curve.degree();
+        let ctrl = curve.control_points();
+        let (t0, t1) = of.range;
+        let (d0, d1) = curve.domain();
+        if degree < 1
+            || !curve.weights().iter().all(|w| *w == 1.0)
+            || !ctrl.iter().all(|p| p.is_finite())
+            || !(t0 >= d0 && t1 <= d1 && t1 > t0)
+        {
+            return None;
+        }
+        let (n, count) = sound::chords(length, spacing);
+        let mut run = vec![0_usize; ctrl.len()];
+        for k in degree..ctrl.len() {
+            let mut end = k;
+            if let Some(way) = legs(ctrl, degree, k).find_map(Vec3::normalized) {
+                while end < ctrl.len()
+                    && end - k < RUN
+                    && legs(ctrl, degree, end).all(|l| l.dot(way) >= 0.5 * l.length())
+                {
+                    end += 1;
+                }
+            }
+            if let Some(slot) = run.get_mut(k) {
+                *slot = end;
+            }
+        }
+        Some(Self {
+            of,
+            curve,
+            n,
+            count: count as usize,
+            run,
+            boxes: RefCell::new(BTreeMap::new()),
+        })
+    }
+
+    /// The parameter of place `k`, as the checks have it.
+    fn t(&self, k: usize) -> f64 {
+        let (t0, t1) = self.of.range;
+        t0 + (t1 - t0) * k as f64 / self.n
+    }
+
+    /// Place `k`, as the checks read it.
+    fn at(&self, k: usize) -> Vec3 {
+        self.of.curve.eval(self.t(k))
+    }
+
+    /// The places `lo..=hi`.
+    fn places(&self, lo: usize, hi: usize) -> Vec<Vec3> {
+        (lo..=hi).map(|k| self.at(k)).collect()
+    }
+
+    /// How many places apart two places are along the curve (the shorter
+    /// way round, where it is closed): the curve between them is no
+    /// longer than that many of its longest chord.
+    fn apart(&self, a: usize, b: usize) -> usize {
+        let d = a.abs_diff(b);
+        if self.of.closed {
+            d.min(self.count.saturating_sub(d))
+        } else {
+            d
+        }
+    }
+
+    /// Whether the curve from place `lo` to place `hi` keeps one way: its
+    /// spans there are of one run.
+    fn one_way(&self, lo: usize, hi: usize) -> bool {
+        let (first, last) = (
+            self.curve.span_at(self.t(lo)),
+            self.curve.span_at(self.t(hi)),
+        );
+        self.run.get(first).is_some_and(|end| last < *end)
+    }
+
+    /// Points whose hull holds the curve from place `lo` to place `hi`
+    /// (so those places, and the chords between them): the control points
+    /// of its spans there, each span's piece cut to the part where they
+    /// are few. `None` where none are had.
+    fn hull(&self, lo: usize, hi: usize) -> Option<Vec<Vec3>> {
+        let (ta, tb) = (self.t(lo), self.t(hi));
+        if !(tb > ta) {
+            return None;
+        }
+        let (first, last) = (self.curve.span_at(ta), self.curve.span_at(tb));
+        if last.saturating_sub(first) > CUT_SPANS {
+            let from = first.checked_sub(self.curve.degree())?;
+            return self
+                .curve
+                .control_points()
+                .get(from..=last)
+                .map(<[Vec3]>::to_vec);
+        }
+        let mut points = Vec::new();
+        for k in first..=last {
+            let Some(piece) = self.curve.bezier_piece(k) else {
+                continue;
+            };
+            let (a, b) = piece.0;
+            let (from, to) = (ta.max(a), tb.min(b));
+            if to > from {
+                points.extend(piece_points_over(&piece, (from, to))?);
+            }
+        }
+        (!points.is_empty()).then_some(points)
+    }
+
+    /// The box of [`Line::hull`], kept for the next time it is asked.
+    fn bound(&self, lo: usize, hi: usize) -> Option<Box3> {
+        if let Some(known) = self.boxes.borrow().get(&(lo, hi)) {
+            return *known;
+        }
+        let made = self.hull(lo, hi).and_then(|points| {
+            let first = *points.first()?;
+            Some(
+                points
+                    .iter()
+                    .fold((first, first), |(a, b), p| (a.min(*p), b.max(*p))),
+            )
+        });
+        self.boxes.borrow_mut().insert((lo, hi), made);
+        made
+    }
+
+    /// The first place of a stretch between two of the places `lo..=hi`
+    /// that lies within `radius` of `p`, with how near it lies: found by
+    /// the boxes of the part's halves, and held to `p` as the checks hold
+    /// a stretch. `Some(None)` where there is none (exactly: a part is
+    /// left out only where its box is further off); `None` where the work
+    /// runs out.
+    fn stretch(
+        &self,
+        p: Vec3,
+        radius: f64,
+        (lo, hi): (usize, usize),
+        slack: f64,
+        work: &mut Work,
+    ) -> Option<Option<(usize, f64)>> {
+        work.charge(1)?;
+        if let Some(b) = self.bound(lo, hi)
+            && off(p, &b) > radius + slack
+        {
+            return Some(None);
+        }
+        let wide = hi.saturating_sub(lo);
+        if wide <= LEAF {
+            let places = self.places(lo, hi);
+            work.charge(places.len())?;
+            for (j, w) in places.windows(2).enumerate() {
+                if let [x, y] = w {
+                    let d = to_segment(p, *x, *y);
+                    if d <= radius {
+                        return Some(Some((lo + j, d)));
+                    }
+                }
+            }
+            return Some(None);
+        }
+        let mid = lo + wide / 2;
+        if let Some(found) = self.stretch(p, radius, (lo, mid), slack, work)? {
+            return Some(Some(found));
+        }
+        self.stretch(p, radius, (mid, hi), slack, work)
+    }
+}
+
+/// What the checks are asked of an answer ([`holds`]).
+pub(super) struct Asked<'a> {
+    /// The tolerance, and the furthest a seed or a place of the answer
+    /// before is looked for (`sound::ROOM` tolerances).
+    pub(super) tol: f64,
+    pub(super) reach: f64,
+    /// The answer's curves.
+    pub(super) curves: &'a [MeetingCurve],
+    /// The places about which nothing is given twice (within each radius
+    /// of its point).
+    pub(super) keep_out: &'a [(Vec3, f64)],
+    /// The seeds a curve is to pass, each with how near.
+    pub(super) seeds: &'a [(Vec3, f64)],
+    /// The curves of the answer before, and the zones of both marches
+    /// (no place of the answer before within one is asked).
+    pub(super) before: &'a [MeetingCurve],
+    pub(super) both: &'a [(Vec3, f64)],
+    /// Whether a place of the answer before is asked at all.
+    pub(super) asked: &'a dyn Fn(Vec3) -> bool,
+    /// How near a curve is to pass a place of the answer before (`None`
+    /// where that is not told and the place not asked), and what telling
+    /// it counts.
+    pub(super) room: &'a dyn Fn(Vec3) -> Option<f64>,
+    pub(super) feet: usize,
+}
+
+/// The answer's curves with their bounds, and what is asked of them.
+struct Proof<'a> {
+    q: &'a Asked<'a>,
+    lines: Vec<Line<'a>>,
+    slack: f64,
+    /// The work counted at which the proof is given up for the checks:
+    /// twice the places' number past where it began (the checks count
+    /// some eight a place; a proof that comes to anything counts a
+    /// hundredth of that).
+    limit: usize,
+    /// Where the places of the answer before asked for so far lie on the
+    /// answer: by the curve before and the place, the answer's curve, the
+    /// first place of a stretch of it within [`SURE`] tolerances, and how
+    /// near that lies.
+    found: RefCell<BTreeMap<(usize, usize), Beside>>,
+}
+
+impl Proof<'_> {
+    /// Whether a place of one of two parts, asked as the checks ask it
+    /// (not a curve's first place, not kept out), may have a stretch of
+    /// the other within the checks' reach that they would count. `None`
+    /// where the work runs out.
+    fn given(&self, a: Part, b: Part, work: &mut Work) -> Option<bool> {
+        work.charge(1)?;
+        let (Some(la), Some(lb)) = (self.lines.get(a.0), self.lines.get(b.0)) else {
+            return Some(true);
+        };
+        if work.done() > self.limit {
+            return Some(true);
+        }
+        if a.0 == b.0 && la.one_way(a.1.min(b.1), a.2.max(b.2)) {
+            return Some(false);
+        }
+        if let (Some(x), Some(y)) = (la.bound(a.1, a.2), lb.bound(b.1, b.2))
+            && gap(&x, &y) > sound::NEAR * self.q.tol + self.slack
+        {
+            return Some(false);
+        }
+        let (wa, wb) = (a.2.saturating_sub(a.1), b.2.saturating_sub(b.1));
+        if wa <= LEAF && wb <= LEAF {
+            return self.given_at(a, b, work);
+        }
+        if a == b {
+            let mid = a.1 + wa / 2;
+            let (l, r) = ((a.0, a.1, mid), (a.0, mid, a.2));
+            return Some(
+                self.given(l, l, work)? || self.given(r, r, work)? || self.given(l, r, work)?,
+            );
+        }
+        if wa >= wb {
+            let mid = a.1 + wa / 2;
+            Some(self.given((a.0, a.1, mid), b, work)? || self.given((a.0, mid, a.2), b, work)?)
+        } else {
+            let mid = b.1 + wb / 2;
+            Some(self.given(a, (b.0, b.1, mid), work)? || self.given(a, (b.0, mid, b.2), work)?)
+        }
+    }
+
+    /// [`Proof::given`] of two parts of a few places, read and held place
+    /// by place.
+    fn given_at(&self, a: Part, b: Part, work: &mut Work) -> Option<bool> {
+        let (Some(la), Some(lb)) = (self.lines.get(a.0), self.lines.get(b.0)) else {
+            return Some(true);
+        };
+        let (pa, pb) = (la.places(a.1, a.2), lb.places(b.1, b.2));
+        work.charge(pa.len() + pb.len())?;
+        Some(
+            self.near_stretch(la, a, &pa, b, &pb)
+                || (a != b && self.near_stretch(lb, b, &pb, a, &pa)),
+        )
+    }
+
+    /// Whether a place of part `a` (its places `pa`, of the curve `line`)
+    /// that the checks ask has a stretch of part `b` within their reach.
+    /// A stretch of the same curve no more than four places along it is
+    /// none they count (they count one further along than four cells of
+    /// 64 tolerances and a chord); any other is taken for one.
+    fn near_stretch(&self, line: &Line, a: Part, pa: &[Vec3], b: Part, pb: &[Vec3]) -> bool {
+        let near = sound::NEAR * self.q.tol;
+        for (i, p) in pa.iter().enumerate() {
+            let s = a.1 + i;
+            if s == 0 || self.q.keep_out.iter().any(|(c, r)| p.distance(*c) <= *r) {
+                continue;
+            }
+            for (j, w) in pb.windows(2).enumerate() {
+                if a.0 == b.0 && line.apart(s, b.1 + j) <= 4 {
+                    continue;
+                }
+                if let [x, y] = w
+                    && to_segment(*p, *x, *y) <= near
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Where a stretch of the answer's curves lies within `radius` of
+    /// `p`: the curve, the stretch's first place and how near it lies
+    /// (`Some(None)`: nowhere, exactly). `None` where the work runs out.
+    fn passes(&self, p: Vec3, radius: f64, work: &mut Work) -> Option<Beside> {
+        for (which, line) in self.lines.iter().enumerate() {
+            if let Some((place, d)) = line.stretch(p, radius, (0, line.count), self.slack, work)? {
+                return Some(Some((which, place, d)));
+            }
+        }
+        Some(None)
+    }
+
+    /// Whether every place `lo..=hi` of a curve of the answer before (the
+    /// `which`-th) that the checks ask is on a curve of the answer, as
+    /// they ask it. `Some(false)` where one is not, or it does not show.
+    /// `None` where the work runs out.
+    fn kept(
+        &self,
+        before: &Line,
+        which: usize,
+        (lo, hi): (usize, usize),
+        work: &mut Work,
+    ) -> Option<bool> {
+        work.charge(1)?;
+        if work.done() > self.limit {
+            return Some(false);
+        }
+        let sure = SURE * self.q.tol;
+        if let Some(hull) = before.hull(lo, hi) {
+            // Wholly within a zone: none of its places is asked.
+            if self
+                .q
+                .both
+                .iter()
+                .any(|(c, r)| hull.iter().all(|x| x.distance(*c) <= *r - self.slack))
+            {
+                return Some(true);
+            }
+            // The part within its sag of its chord, and the answer's
+            // stretches from beside one end of the chord to beside the
+            // other within their height over the chord's line.
+            let (pi, pj) = (before.at(lo), before.at(hi));
+            work.charge(2)?;
+            if let (Some((la, ka, da)), Some((lb, kb, db))) = (
+                self.beside(which, lo, pi, work)?,
+                self.beside(which, hi, pj, work)?,
+            ) && la == lb
+                && let Some(line) = self.lines.get(la)
+                && let Some(over) = line.hull(ka.min(kb), ka.max(kb) + 1)
+            {
+                work.charge((hull.len() + over.len()) / 8)?;
+                let sag = hull
+                    .iter()
+                    .map(|x| to_segment(*x, pi, pj))
+                    .fold(0.0, f64::max);
+                let height = over.iter().map(|x| to_line(*x, pi, pj)).fold(0.0, f64::max);
+                if sag + height.max(2.0 * da.max(db)) <= sure - self.slack {
+                    return Some(true);
+                }
+            }
+        }
+        let wide = hi.saturating_sub(lo);
+        if wide <= LEAF {
+            for s in lo..=hi {
+                work.charge(1)?;
+                let p = before.at(s);
+                // (Within the least the checks allow any place: on a
+                // curve whatever its own room is.)
+                if !(self.q.asked)(p) || self.passes(p, sure, work)?.is_some() {
+                    continue;
+                }
+                work.charge(self.q.feet)?;
+                let Some(room) = (self.q.room)(p) else {
+                    continue;
+                };
+                if room <= self.q.reach && self.passes(p, room, work)?.is_none() {
+                    return Some(false);
+                }
+            }
+            return Some(true);
+        }
+        let mid = lo + wide / 2;
+        Some(
+            self.kept(before, which, (lo, mid), work)?
+                && self.kept(before, which, (mid, hi), work)?,
+        )
+    }
+
+    /// [`Proof::passes`] within [`SURE`] tolerances of place `place` of
+    /// the `which`-th curve of the answer before, kept for the part that
+    /// asks it next.
+    fn beside(&self, which: usize, place: usize, p: Vec3, work: &mut Work) -> Option<Beside> {
+        if let Some(known) = self.found.borrow().get(&(which, place)) {
+            return Some(*known);
+        }
+        let found = self.passes(p, SURE * self.q.tol, work)?;
+        self.found.borrow_mut().insert((which, place), found);
+        Some(found)
+    }
+}
+
+/// Whether the checks of an answer hold for sure: nothing given twice,
+/// every seed on a curve, every place of the answer before that is asked
+/// on a curve. `Some(false)` where that is not shown (a stretch may be
+/// given twice, a seed or a place is missed, a curve is none this is made
+/// for, or the answer is short enough for the checks to be as soon made):
+/// the checks are to be asked. `None` where the work runs out.
+pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
+    let Some((lengths, spacing)) = sound::sizes(q.curves, q.tol, work) else {
+        return Some(false);
+    };
+    let mut lines = Vec::with_capacity(q.curves.len());
+    for (c, length) in q.curves.iter().zip(&lengths) {
+        match Line::new(c, *length, spacing) {
+            Some(line) => lines.push(line),
+            None => return Some(false),
+        }
+    }
+    let mut old = Vec::with_capacity(q.before.len());
+    if !q.before.is_empty() {
+        let Some((lengths, spacing)) = sound::sizes(q.before, q.tol, work) else {
+            return Some(false);
+        };
+        for (c, length) in q.before.iter().zip(&lengths) {
+            match Line::new(c, *length, spacing) {
+                Some(line) => old.push(line),
+                None => return Some(false),
+            }
+        }
+    }
+    let places: usize = lines.iter().chain(&old).map(|l| l.count + 1).sum();
+    if places < WORTH || q.seeds.len().saturating_mul(PLACES_A_SEED) > places {
+        return Some(false);
+    }
+    let proof = Proof {
+        q,
+        slack: SLACK * q.tol,
+        limit: work.done().saturating_add(places.saturating_mul(2)),
+        lines,
+        found: RefCell::new(BTreeMap::new()),
+    };
+    for (i, a) in proof.lines.iter().enumerate() {
+        for (j, b) in proof.lines.iter().enumerate().skip(i) {
+            if proof.given((i, 0, a.count), (j, 0, b.count), work)? {
+                return Some(false);
+            }
+        }
+    }
+    for (p, room) in q.seeds {
+        if work.done() > proof.limit || proof.passes(*p, *room, work)?.is_none() {
+            return Some(false);
+        }
+    }
+    for (which, before) in old.iter().enumerate() {
+        if !proof.kept(before, which, (0, before.count), work)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use super::*;
+
+    const TOL: f64 = 1e-6;
+
+    /// The curve through `points`, each span a straight cubic, as a fit
+    /// of a march has its knots (each joint's twice).
+    fn through(points: &[Vec3], closed: bool) -> MeetingCurve {
+        let mut knots = vec![0.0; 4];
+        let mut ctrl = vec![points[0]];
+        let mut total = 0.0;
+        for (k, w) in points.windows(2).enumerate() {
+            if k > 0 {
+                knots.extend([total; 2]);
+            }
+            ctrl.push(w[0].lerp(w[1], 1.0 / 3.0));
+            ctrl.push(w[0].lerp(w[1], 2.0 / 3.0));
+            total += w[0].distance(w[1]);
+        }
+        ctrl.push(*points.last().unwrap());
+        knots.extend([total; 4]);
+        MeetingCurve {
+            curve: Curve3::Nurbs(NurbsCurve::polynomial(3, knots, ctrl).unwrap()),
+            range: (0.0, total),
+            closed,
+            tangent: false,
+            exact: false,
+            deviation: 0.0,
+        }
+    }
+
+    /// Points along an arc of radius `r` about `c` in the plane z = `c.z`,
+    /// from angle `from` to `to`, `n` chords.
+    fn arc(c: Vec3, r: f64, from: f64, to: f64, n: usize) -> Vec<Vec3> {
+        use craft3d_math::Portable;
+        (0..=n)
+            .map(|k| {
+                let a = from + (to - from) * k as f64 / n as f64;
+                c + Vec3::new(r * a.pcos(), r * a.psin(), 0.0)
+            })
+            .collect()
+    }
+
+    /// What the checks themselves say of the curves: how long a stretch
+    /// is given twice, how many seeds are missed, and how many places of
+    /// the answer before are lost with every place asked and allowed
+    /// `room`; and the work they counted.
+    fn checks(
+        curves: &[MeetingCurve],
+        keep_out: &[(Vec3, f64)],
+        seeds: &[(Vec3, f64)],
+        before: &[MeetingCurve],
+        room: f64,
+    ) -> ((f64, usize, usize), usize) {
+        let mut work = Work::new(usize::MAX);
+        let reach = sound::ROOM * TOL;
+        let places = sound::Places::new(curves, TOL, reach, &mut work).unwrap();
+        let twice = places.twice(TOL, keep_out, &mut work).unwrap();
+        let mut missed = 0;
+        for (p, r) in seeds {
+            if !places.passes(*p, *r, &mut work).unwrap() {
+                missed += 1;
+            }
+        }
+        let mut lost = 0;
+        if !before.is_empty() {
+            for p in sound::places_of(before, TOL, reach, &mut work).unwrap() {
+                if !places.passes(p, room, &mut work).unwrap() {
+                    lost += 1;
+                }
+            }
+        }
+        ((twice, missed, lost), work.done())
+    }
+
+    /// The proof of the same, and the work it counted.
+    fn proved(
+        curves: &[MeetingCurve],
+        keep_out: &[(Vec3, f64)],
+        seeds: &[(Vec3, f64)],
+        before: &[MeetingCurve],
+        room: f64,
+    ) -> (bool, usize) {
+        let mut work = Work::new(usize::MAX);
+        let held = holds(
+            &Asked {
+                tol: TOL,
+                reach: sound::ROOM * TOL,
+                curves,
+                keep_out,
+                seeds,
+                before,
+                both: &[],
+                asked: &|_| true,
+                room: &|_| Some(room),
+                feet: 2,
+            },
+            &mut work,
+        )
+        .unwrap();
+        (held, work.done())
+    }
+
+    /// The points of two arcs of 27 000 and 26 000 tolerances that keep
+    /// 60 tolerances and more clear of each other, 48 chords each.
+    fn arcs() -> [Vec<Vec3>; 2] {
+        [
+            arc(Vec3::ZERO, 1e-2, 0.2, 2.9, 48),
+            arc(Vec3::new(0.0, 5e-3, 0.0), 1e-2, 3.4, 6.0, 48),
+        ]
+    }
+
+    /// The curves through them, lifted by `lift` tolerances.
+    fn lifted(lift: f64) -> Vec<MeetingCurve> {
+        arcs()
+            .iter()
+            .map(|points| {
+                let up: Vec<Vec3> = points
+                    .iter()
+                    .map(|p| *p + Vec3::new(0.0, 0.0, lift * TOL))
+                    .collect();
+                through(&up, false)
+            })
+            .collect()
+    }
+
+    /// Where the checks find nothing, the proof holds, for a fraction of
+    /// their work; and it never holds where they find something: a
+    /// stretch given twice, a seed off the curves, a place of the answer
+    /// before that no curve passes.
+    #[test]
+    fn the_proof_holds_only_where_the_checks_do() {
+        let curves = lifted(0.0);
+        let on = |c: &MeetingCurve, share: f64| c.curve.eval(c.range.1 * share);
+        let seeds = [
+            (on(&curves[0], 0.31), 6.0 * TOL),
+            (on(&curves[1], 0.77), 6.0 * TOL),
+        ];
+        // The answer before: the same curves half a tolerance beside.
+        let before = lifted(0.5);
+        let room = 8.0 * TOL;
+        let (found, counted) = checks(&curves, &[], &seeds, &before, room);
+        assert_eq!(found, (0.0, 0, 0));
+        let (held, proving) = proved(&curves, &[], &seeds, &before, room);
+        assert!(held);
+        assert!(2 * proving < counted, "{proving} of {counted}");
+
+        // A third curve along the first, a tolerance beside it over some
+        // 320 tolerances: given twice.
+        let mut twice = curves.clone();
+        let along: Vec<Vec3> = (0..=6)
+            .map(|k| on(&curves[0], 0.4 + 0.002 * f64::from(k)) + Vec3::new(0.0, 0.0, TOL))
+            .collect();
+        twice.push(through(&along, false));
+        assert!(checks(&twice, &[], &[], &[], room).0.0 > 100.0 * TOL);
+        assert!(!proved(&twice, &[], &[], &[], room).0);
+        // Kept out about it, nothing is given twice, and it shows.
+        let about = [(on(&twice[2], 0.5), 400.0 * TOL)];
+        assert_eq!(checks(&twice, &about, &[], &[], room).0.0, 0.0);
+        assert!(proved(&twice, &about, &[], &[], room).0);
+
+        // A seed 20 tolerances off the curves, asked within 6.
+        let off = [(
+            on(&curves[0], 0.5) + Vec3::new(0.0, 0.0, 20.0 * TOL),
+            6.0 * TOL,
+        )];
+        assert_eq!(checks(&curves, &[], &off, &[], room).0.1, 1);
+        assert!(!proved(&curves, &[], &off, &[], room).0);
+
+        // An answer before with an arc the answer has not.
+        let mut more = before.clone();
+        more.push(through(
+            &arc(Vec3::new(3e-2, 0.0, 0.0), 2e-3, 0.0, 1.0, 9),
+            false,
+        ));
+        assert!(checks(&curves, &[], &[], &more, room).0.2 > 100);
+        assert!(!proved(&curves, &[], &[], &more, room).0);
+        // And one 20 tolerances beside the answer: lost where a place is
+        // allowed 8. Where it is allowed 30 the checks keep it; the
+        // proof, sure of a place only within eight, would have to ask
+        // every place, and leaves it to them.
+        let beside = lifted(20.0);
+        assert!(checks(&curves, &[], &[], &beside, room).0.2 > 100);
+        assert!(!proved(&curves, &[], &[], &beside, room).0);
+        assert_eq!(checks(&curves, &[], &[], &beside, 30.0 * TOL).0.2, 0);
+        assert!(!proved(&curves, &[], &[], &beside, 30.0 * TOL).0);
+    }
+
+    /// A closed curve is not given twice where it comes round to its
+    /// start, and one that goes round twice is: the proof holds for the
+    /// first and not for the second.
+    #[test]
+    fn a_loop_is_proved_once_round_and_not_twice() {
+        let turn = std::f64::consts::TAU;
+        let once = [through(&arc(Vec3::ZERO, 3e-3, 0.0, turn, 40), true)];
+        assert_eq!(checks(&once, &[], &[], &[], 8.0 * TOL).0.0, 0.0);
+        assert!(proved(&once, &[], &[], &[], 8.0 * TOL).0);
+        let again = [through(&arc(Vec3::ZERO, 3e-3, 0.0, 2.0 * turn, 80), true)];
+        assert!(checks(&again, &[], &[], &[], 8.0 * TOL).0.0 > 1000.0 * TOL);
+        assert!(!proved(&again, &[], &[], &[], 8.0 * TOL).0);
+    }
+
+    /// A curve that is no polynomial spline, and an answer of few places,
+    /// are left to the checks; and out of work, nothing is said.
+    #[test]
+    fn what_no_bound_is_made_for_is_left_to_the_checks() {
+        let line = MeetingCurve {
+            curve: Curve3::Line(crate::Line::through(Vec3::ZERO, Vec3::X).unwrap()),
+            range: (0.0, 1e-2),
+            closed: false,
+            tangent: false,
+            exact: true,
+            deviation: 0.0,
+        };
+        assert!(!proved(&[line], &[], &[], &[], 8.0 * TOL).0);
+        let short = [through(&arc(Vec3::ZERO, 1e-4, 0.0, 1.0, 8), false)];
+        assert!(!proved(&short, &[], &[], &[], 8.0 * TOL).0);
+        let curves = lifted(0.0);
+        let asked = Asked {
+            tol: TOL,
+            reach: sound::ROOM * TOL,
+            curves: &curves,
+            keep_out: &[],
+            seeds: &[],
+            before: &[],
+            both: &[],
+            asked: &|_| true,
+            room: &|_| None,
+            feet: 2,
+        };
+        // (Its two curves' lengths count 128: with less, the checks are
+        // left to say they cannot be read; with two more, the proof stops
+        // on its third part.)
+        assert_eq!(holds(&asked, &mut Work::new(100)), Some(false));
+        assert_eq!(holds(&asked, &mut Work::new(130)), None);
+        assert_eq!(holds(&asked, &mut Work::new(usize::MAX)), Some(true));
+    }
+}

@@ -1335,6 +1335,9 @@ fn family_held(
     detailed: &dyn Fn(&Pair) -> bool,
     strictly: bool,
 ) -> Vec<String> {
+    // Every check of an answer asked again that is proved to hold is made
+    // besides, and the two compared (`fails`).
+    craft3d_geom::intersect::check_proofs(true);
     let mut failed = Vec::new();
     let mut counted: BTreeMap<String, usize> = BTreeMap::new();
     for pair in pairs {
@@ -1413,6 +1416,13 @@ fn none(_: &Pair) -> bool {
 
 fn fails(name: &str, failed: &[String]) {
     say(&format!("REVIEW-NC-FAILED {name}: {}", failed.len()));
+    // (Every check proved to hold from its curves' control points was
+    // made besides: none may be refuted.)
+    let (proved, refuted) = craft3d_geom::intersect::proofs();
+    say(&format!(
+        "REVIEW-NC-PROOFS {name}: {proved} proved, {refuted} refuted"
+    ));
+    assert_eq!(refuted, 0, "{name}: checks proved to hold that do not");
     assert!(
         failed.is_empty(),
         "{name}: {} answers are not the crossing:\n{}",

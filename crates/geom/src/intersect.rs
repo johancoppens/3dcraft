@@ -48,6 +48,26 @@ pub fn bounded_marches() -> u64 {
     meet::bounded_marches()
 }
 
+/// Has every check of an answer asked again that is proved to hold from
+/// its curves' control points made all the same from here on (`on`), in
+/// this process: the checks' verdict stands, and the two are compared
+/// ([`proofs`]). For tests that hold the proof to the checks over many
+/// pairs (docs/design/booleans.md › *The checks of a long answer, proved
+/// from its control points*).
+#[doc(hidden)]
+pub fn check_proofs(on: bool) {
+    march::check_proofs(on);
+}
+
+/// How many checks of answers asked again were proved to hold so far in
+/// this process, and how many of those the checks themselves, made
+/// besides ([`check_proofs`]), did not bear out: none, or the proof is
+/// wrong.
+#[doc(hidden)]
+pub fn proofs() -> (u64, u64) {
+    march::proofs()
+}
+
 /// What the numeric intersections asked for so far took, process-wide, in
 /// evaluations of the walked surface: counted per question, whether it
 /// was marched or found among those kept, so the count is a function of
