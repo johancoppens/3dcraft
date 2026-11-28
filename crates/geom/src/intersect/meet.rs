@@ -299,8 +299,9 @@ fn still_off() -> GeomError {
 /// (`Marcher::arms_by_step`); whether an open curve ends inside the box
 /// neither on a crossing point nor on the chart's border
 /// (`Marcher::loose`); where asked, whether its answer is checked as a
-/// crossing (`Marcher::sound`); and whether a crossing point lies inside
-/// the box.
+/// crossing (`Marcher::sound`); whether a crossing point lies inside
+/// the box; and whether it did more work than it was allowed
+/// (`Marcher::out_of_work`).
 struct Marched {
     gave: Result<Option<Meeting>, GeomError>,
     off: Vec<(Vec3, f64)>,
@@ -310,6 +311,7 @@ struct Marched {
     loose: bool,
     sound: bool,
     crossing_inside: bool,
+    out_of_work: bool,
 }
 
 impl Marched {
@@ -324,6 +326,7 @@ impl Marched {
             loose: false,
             sound: false,
             crossing_inside: false,
+            out_of_work: false,
         }
     }
 
@@ -342,6 +345,95 @@ impl Marched {
             && self.off.is_empty()
             && !self.off_where_marched_through
             && (!m.curves.is_empty() || !self.crossing_inside)
+    }
+}
+
+/// The work the marches of a pair may do together, the first and those it
+/// is asked again by (`numeric`): what one march may
+/// (`march::MAX_EVALS`), in its evaluations and what the checks of an
+/// answer asked again read.
+const ALLOWANCE: u64 = super::march::MAX_EVALS as u64;
+
+/// What a pair comes to where a march it was asked again by ran out of
+/// the pair's allowance of work ([`ALLOWANCE`]): the refusal of a march
+/// out of work, in place of the answer that was asked again (what the
+/// march asked again gave was made past the allowance, and what was
+/// asked again could not be decided within it); where what was asked
+/// again was itself a refusal (`before`), that refusal as it was.
+fn out_of_work(
+    before: Option<Result<Option<Meeting>, GeomError>>,
+) -> Result<Option<Meeting>, GeomError> {
+    match before {
+        Some(Err(refused)) => Err(refused),
+        _ => Err(super::march::out_of_work()),
+    }
+}
+
+/// What stands of a march that named points (`start`: its curves end on a
+/// side of the box about them not as often as `f = 0` crosses it), asked
+/// again with those points marched through (`marched`: the march with
+/// these points marched through, checked against this answer and its
+/// zones) until no other is so named.
+///
+/// What a march asked again gives is taken where it is checked as a
+/// crossing ([`Marched::taken`]) and, with `before` not given, the ends
+/// on the sides of the box (within `cut` of their planes) about a point
+/// named are not where they were (what was named is what moved: an answer
+/// named by a count that was wrong keeps its bits). Where it refuses,
+/// names a point marched through, or is not taken, what stood stands:
+/// `before` (the answer of a march before `start`, where `start` was
+/// itself asked again), or `start`'s. Where [`THROUGH_MARCHES`] marches
+/// still name another point, `before`, or refused ([`still_off`]). Where
+/// a march runs out of the pair's allowance of work, refused
+/// ([`out_of_work`]).
+fn asked_again(
+    start: Marched,
+    before: Option<Result<Option<Meeting>, GeomError>>,
+    within: &Bbox3,
+    cut: f64,
+    marched: impl Fn(&[Vec3], &Meeting, &[(Vec3, f64)]) -> Result<Marched, GeomError>,
+) -> Result<Option<Meeting>, GeomError> {
+    let small = before.is_some();
+    let base = if let Ok(Some(m)) = &start.gave {
+        Some(m.clone())
+    } else {
+        None
+    };
+    let Some(base) = base else {
+        return before.unwrap_or(start.gave);
+    };
+    let mut named: Vec<(Vec3, f64)> = Vec::new();
+    let mut through: Vec<Vec3> = Vec::new();
+    let mut off = start.off;
+    // (Each march marches more points through than the last: those it
+    // named are no zones of the next.)
+    for _ in 0..THROUGH_MARCHES {
+        through.extend(off.iter().map(|o| o.0));
+        named.extend(off);
+        let next = marched(&through, &base, start.zones.as_slice())?;
+        if next.out_of_work {
+            return out_of_work(before);
+        }
+        if next.gave.is_ok() && !next.off_where_marched_through && !next.off.is_empty() {
+            off = next.off;
+            continue;
+        }
+        let moved = |m: &Meeting| {
+            named.iter().any(|&(p, r)| {
+                Marcher::ends_about(&base, within, p, 2.0 * r, cut)
+                    != Marcher::ends_about(m, within, p, 2.0 * r, cut)
+            })
+        };
+        let take = next.taken() && matches!(&next.gave, Ok(Some(m)) if small || moved(m));
+        return if take {
+            next.gave
+        } else {
+            before.unwrap_or(Ok(Some(base)))
+        };
+    }
+    match before {
+        Some(stands) => stands,
+        None => Err(still_off()),
     }
 }
 
@@ -386,10 +478,13 @@ fn numeric(
     {
         return Ok(SurfaceMeeting::Coincident { same_normal });
     }
+    // The work the marches of the pair may still do (below).
+    let left = std::cell::Cell::new(ALLOWANCE);
     // The march, with the crossing points `through` marched through, with
     // `small` the arms of crossing points seeded near them, and with
     // `checked` its answer checked as a crossing (against an answer before
-    // and its zones): what it gave, and what the march says of it.
+    // and its zones), held to the work that is left: what it gave, and
+    // what the march says of it.
     let marched = |bounded: bool,
                    through: &[Vec3],
                    small: bool,
@@ -415,6 +510,7 @@ fn numeric(
         if let Some((before, zones)) = checked {
             marcher = marcher.checked(&before.curves, zones);
         }
+        marcher = marcher.allowed(left.get());
         // A freeform surface the other is measured against has borders
         // that are edges: where they cross the walked surface a piece of
         // the curve may end. (Without a chart of it, nothing is added.)
@@ -425,6 +521,7 @@ fn numeric(
         }
         let gave = marcher.solve(within).map(Some);
         let _ = MARCHED.try_with(|n| n.set(n.get().saturating_add(marcher.evaluations())));
+        left.set(left.get().saturating_sub(marcher.evaluations()));
         Ok(Marched {
             gave,
             off: marcher.off().to_vec(),
@@ -434,6 +531,7 @@ fn numeric(
             loose: marcher.loose(),
             sound: marcher.sound(),
             crossing_inside: marcher.crossing_inside(),
+            out_of_work: marcher.out_of_work(),
         })
     };
     // What the march gave, as it gave it, but in two cases where it says
@@ -448,12 +546,7 @@ fn numeric(
     //   are a little apart at end on a side of the box not as often as
     //   `f = 0` crosses it there (the side passes between the point and
     //   where the crossing turns), once more with those points marched
-    //   through, until no other is so named: taken where, besides, the ends
-    //   on the sides about a point named are not where they were (what was
-    //   named is what moved: an answer named by a count that was wrong
-    //   keeps its bits); where it refuses, names a point marched through,
-    //   or is not taken, the answer as it was; where eight marches still
-    //   name another point, refused;
+    //   through, until no other is so named (`asked_again`);
     // - where the arms of a crossing point were seeded a hundredth of the
     //   longest step out, further than the zone needs, and it refused as
     //   not fitted or gave nothing, once more with the arms seeded near the
@@ -461,61 +554,34 @@ fn numeric(
     //   as above): taken where checked as a crossing; otherwise the refusal
     //   or the nothing stands.
     //
-    // `again`: the march `start` named points; `before` is what stands
-    // where nothing asked again is taken (`None`: `start`'s answer, which
-    // must then also have moved about the points named).
+    // All the marches of a pair asked so share one allowance of work, the
+    // one a march has (`MAX_EVALS`): each is held to what those before it
+    // left (`Marcher::allowed`), the checks of its answer counted with its
+    // evaluations. A march asked again that runs out of it is not
+    // believed, whatever it gave, and the pair is refused in the words of
+    // a march out of work; a first march that did is not asked again, and
+    // what it gave stands as it does where nothing is asked again
+    // (docs/design/booleans.md › *The work of a pair asked again, held to
+    // one allowance*).
     let again = |bounded: bool,
                  start: Marched,
                  before: Option<Result<Option<Meeting>, GeomError>>|
      -> Result<Option<Meeting>, GeomError> {
         let small = before.is_some();
-        let base = if let Ok(Some(m)) = &start.gave {
-            Some(m.clone())
-        } else {
-            None
-        };
-        let Some(base) = base else {
-            return before.unwrap_or(start.gave);
-        };
-        let cut = 0.25 * tol.linear;
-        let mut named: Vec<(Vec3, f64)> = Vec::new();
-        let mut through: Vec<Vec3> = Vec::new();
-        let mut off = start.off;
-        // (Each march marches more points through than the last: those it
-        // named are no zones of the next.)
-        for _ in 0..THROUGH_MARCHES {
-            through.extend(off.iter().map(|o| o.0));
-            named.extend(off);
-            let next = marched(
-                bounded,
-                &through,
-                small,
-                Some((&base, start.zones.as_slice())),
-            )?;
-            if next.gave.is_ok() && !next.off_where_marched_through && !next.off.is_empty() {
-                off = next.off;
-                continue;
-            }
-            let moved = |m: &Meeting| {
-                named.iter().any(|&(p, r)| {
-                    Marcher::ends_about(&base, within, p, 2.0 * r, cut)
-                        != Marcher::ends_about(m, within, p, 2.0 * r, cut)
-                })
-            };
-            let take = next.taken() && matches!(&next.gave, Ok(Some(m)) if small || moved(m));
-            return if take {
-                next.gave
-            } else {
-                before.unwrap_or(Ok(Some(base)))
-            };
-        }
-        match before {
-            Some(stands) => stands,
-            None => Err(still_off()),
-        }
+        asked_again(
+            start,
+            before,
+            within,
+            0.25 * tol.linear,
+            |through, base, zones| marched(bounded, through, small, Some((base, zones))),
+        )
     };
     let march = |bounded: bool| -> Result<Option<Meeting>, GeomError> {
+        left.set(ALLOWANCE);
         let first = marched(bounded, &[], false, None)?;
+        if first.out_of_work {
+            return first.gave;
+        }
         let short = match &first.gave {
             Ok(Some(m)) => m.curves.is_empty() && m.points.is_empty(),
             Ok(None) => true,
@@ -528,6 +594,9 @@ fn numeric(
             };
             let no_zones: &[(Vec3, f64)] = &[];
             let small = marched(bounded, &[], true, Some((&nothing, no_zones)))?;
+            if small.out_of_work {
+                return out_of_work(Some(first.gave));
+            }
             if small.gave.is_err() || small.off.is_empty() {
                 return if small.taken() {
                     small.gave
@@ -948,6 +1017,210 @@ mod tests {
             format!("{:?}", meet_surfaces_numeric(&roof, &ball, &smaller, &tol))
         );
         assert_ne!(format!("{other:?}"), format!("{made:?}"));
+    }
+
+    /// A march of the tests of the rule by which a pair is asked again
+    /// ([`asked_again`]): it gave `curves`, checked as a crossing, and
+    /// names `off`.
+    fn gave(curves: Vec<MeetingCurve>, off: Vec<(Vec3, f64)>) -> Marched {
+        Marched {
+            gave: Ok(Some(Meeting {
+                curves,
+                points: Vec::new(),
+            })),
+            off,
+            off_where_marched_through: false,
+            zones: Vec::new(),
+            by_step: false,
+            loose: false,
+            sound: true,
+            crossing_inside: false,
+            out_of_work: false,
+        }
+    }
+
+    /// The straight curve from `from` to `to`.
+    fn straight(from: Vec3, to: Vec3) -> MeetingCurve {
+        MeetingCurve {
+            curve: Curve3::Line(crate::Line::through(from, to).unwrap()),
+            range: (0.0, from.distance(to)),
+            closed: false,
+            tangent: false,
+            exact: true,
+            deviation: 0.0,
+        }
+    }
+
+    /// The box of those tests, and the `k`-th point a march names in it.
+    fn cube() -> Bbox3 {
+        Bbox3::from_points([Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)])
+    }
+
+    fn point(k: usize) -> (Vec3, f64) {
+        (Vec3::new(0.1 * k as f64, 0.0, 0.95), 0.05)
+    }
+
+    /// A pair whose every march names another crossing point is marched
+    /// again eight times, each time with one point more marched through,
+    /// and then refused in the words that say so; where the march that
+    /// named the first was itself asked again (with the arms near the
+    /// point), what stood before it stands. No figure of the reviews'
+    /// families comes to it (of their 26 009 questions none is marched
+    /// again more than twice, probe Check 46148487269): the rule is held
+    /// here with the march stood in for.
+    #[test]
+    fn a_pair_whose_every_march_names_another_point_is_refused_after_eight() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let another = |through: &[Vec3], _: &Meeting, _: &[(Vec3, f64)]| {
+            asked.borrow_mut().push(through.to_vec());
+            Ok(gave(Vec::new(), vec![point(through.len())]))
+        };
+        let said = asked_again(
+            gave(Vec::new(), vec![point(0)]),
+            None,
+            &cube(),
+            1e-7,
+            another,
+        );
+        assert_eq!(said, Err(still_off()));
+        assert_eq!(asked.borrow().len(), THROUGH_MARCHES);
+        for (k, through) in asked.borrow().iter().enumerate() {
+            let named: Vec<Vec3> = (0..=k).map(|i| point(i).0).collect();
+            assert_eq!(*through, named, "march {k}");
+        }
+        // Asked again with the arms near the point first: the refusal (or
+        // the nothing) before it stands.
+        for before in [
+            Err(super::super::march::not_fitted()),
+            Ok(None),
+            Ok(Some(Meeting {
+                curves: Vec::new(),
+                points: Vec::new(),
+            })),
+        ] {
+            asked.borrow_mut().clear();
+            let said = asked_again(
+                gave(Vec::new(), vec![point(0)]),
+                Some(before.clone()),
+                &cube(),
+                1e-7,
+                another,
+            );
+            assert_eq!(said, before);
+            assert_eq!(asked.borrow().len(), THROUGH_MARCHES);
+        }
+    }
+
+    /// A march asked again is taken where it is checked as a crossing and
+    /// the ends on the box about the point named moved; where they did
+    /// not, where it refuses, and where it names a point it marched
+    /// through, the answer that was asked again stands.
+    #[test]
+    fn a_march_asked_again_is_taken_only_where_what_was_named_moved() {
+        let within = cube();
+        let top = |x: f64| Vec3::new(x, 0.0, 1.0);
+        // The answer asked again: a curve that ends on the top of the box
+        // beside the point named.
+        let first = || {
+            gave(
+                vec![straight(Vec3::new(0.0, 0.0, 0.5), top(0.02))],
+                vec![point(0)],
+            )
+        };
+        let base = first().gave;
+        let ask = |next: Marched| {
+            let next = std::cell::RefCell::new(Some(next));
+            asked_again(first(), None, &within, 1e-7, |_, _, _| {
+                next.borrow_mut()
+                    .take()
+                    .ok_or(GeomError::InvalidParameter("asked once more"))
+            })
+        };
+        // The same end: named by a count that was wrong, the answer as it
+        // was, whatever else the march asked again gave.
+        let same = vec![
+            straight(Vec3::new(0.0, 0.0, 0.5), top(0.02)),
+            straight(Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+        ];
+        assert_eq!(ask(gave(same, Vec::new())), base);
+        // No end there any more: taken.
+        let moved = vec![straight(Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.5, 0.0, 0.5))];
+        let taken = ask(gave(moved.clone(), Vec::new()));
+        assert!(
+            matches!(&taken, Ok(Some(m)) if m.curves == moved),
+            "{taken:?}"
+        );
+        // Not checked as a crossing, a loose end, or a point marched
+        // through named: not taken.
+        for spoil in 0..3 {
+            let mut next = gave(moved.clone(), Vec::new());
+            match spoil {
+                0 => next.sound = false,
+                1 => next.loose = true,
+                _ => next.off_where_marched_through = true,
+            }
+            assert_eq!(ask(next), base, "{spoil}");
+        }
+        // A refusal: the answer as it was.
+        let mut refused = gave(Vec::new(), Vec::new());
+        refused.gave = Err(super::super::march::not_fitted());
+        assert_eq!(ask(refused), base);
+    }
+
+    /// A march asked again that runs out of the pair's allowance of work
+    /// is not believed, whatever it gave, and the pair is refused in the
+    /// words of a march out of work: never the answer that was asked
+    /// again, which could not be decided, and never what was made past the
+    /// allowance. A refusal that was asked again stays the refusal it was.
+    #[test]
+    fn a_march_asked_again_that_runs_out_of_work_refuses_the_pair() {
+        let within = cube();
+        let out = super::super::march::out_of_work();
+        let moved = vec![straight(Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.5, 0.0, 0.5))];
+        // What it gave: an answer that would be taken, its own refusal,
+        // another point named.
+        let spent = |kind: usize| {
+            let mut next = match kind {
+                0 => gave(moved.clone(), Vec::new()),
+                1 => gave(Vec::new(), Vec::new()),
+                _ => gave(Vec::new(), vec![point(1)]),
+            };
+            if kind == 1 {
+                next.gave = Err(super::super::march::out_of_work());
+            }
+            next.out_of_work = true;
+            next
+        };
+        for kind in 0..3 {
+            let first = gave(
+                vec![straight(
+                    Vec3::new(0.0, 0.0, 0.5),
+                    Vec3::new(0.02, 0.0, 1.0),
+                )],
+                vec![point(0)],
+            );
+            let said = asked_again(first, None, &within, 1e-7, |_, _, _| Ok(spent(kind)));
+            assert_eq!(said, Err(out.clone()), "{kind}");
+            // Asked again after a nothing: refused too; after a refusal:
+            // that refusal.
+            let nothing = asked_again(
+                gave(Vec::new(), vec![point(0)]),
+                Some(Ok(None)),
+                &within,
+                1e-7,
+                |_, _, _| Ok(spent(kind)),
+            );
+            assert_eq!(nothing, Err(out.clone()), "{kind}");
+            let refusal = Err(super::super::march::not_fitted());
+            let refused = asked_again(
+                gave(Vec::new(), vec![point(0)]),
+                Some(refusal.clone()),
+                &within,
+                1e-7,
+                |_, _, _| Ok(spent(kind)),
+            );
+            assert_eq!(refused, refusal, "{kind}");
+        }
     }
 
     /// The count of the marcher's work is per question: an intersection

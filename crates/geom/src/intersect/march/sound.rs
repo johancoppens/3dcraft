@@ -30,6 +30,17 @@
 //! eight tolerances, or within a zone, is not seen. A check that cannot be
 //! read (the curves not finite, or a tacnode's arms, which run within the
 //! tolerance of each other by design) does not hold.
+//!
+//! **The checks are work of the march, counted with its evaluations**
+//! ([`Work`]): a place read is one, and one more put on the grids, a look
+//! for the stretches about a place [`LOOK`] and the stretches it holds
+//! to the place, a foot of a place on a surface [`FOOT`] or
+//! [`FREE_FOOT`]. (Measured 2026-11-28 on the review's finer families,
+//! whose answers are read at 131 073 places: a march asked again of 5 000
+//! evaluations took half a second, all of it here and none of it counted.)
+//! They stop where the march's allowance ends (`Marcher::allowed`), and a
+//! check stopped is not read: it does not hold, and the march is out of
+//! work.
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -48,6 +59,47 @@ const NEAR: f64 = 2.0;
 /// The furthest, in tolerances, a seed or a place of the answer before is
 /// looked for on the curves.
 pub(super) const ROOM: f64 = 64.0;
+
+/// What a look for the stretches about a place counts
+/// ([`Places::passes`], one place of [`Places::twice`]) for the 27 cells
+/// about it, whatever is in them.
+pub(super) const LOOK: usize = 2;
+/// How many stretches held to a place in a look count as one more.
+pub(super) const STRETCHES: usize = 16;
+/// What the foot of a place on an analytic surface counts (a formula), as
+/// the march counts the foot of a place of a span.
+pub(super) const FOOT: usize = 1;
+/// What the foot of a place on a freeform surface counts: a look for the
+/// nearest of its grid's nodes and Newton's steps from it (2.6 µs the two
+/// of a place between two splines, where an evaluation is a third of
+/// one).
+pub(super) const FREE_FOOT: usize = 4;
+
+/// The work the checks of an answer may do, and have done, in the
+/// march's evaluations.
+pub(super) struct Work {
+    left: usize,
+    done: usize,
+}
+
+impl Work {
+    /// `left` units of work may be done.
+    pub(super) fn new(left: usize) -> Self {
+        Self { left, done: 0 }
+    }
+
+    /// Counts `units` of work; `None` where that is more than is left.
+    pub(super) fn charge(&mut self, units: usize) -> Option<()> {
+        self.done = self.done.saturating_add(units);
+        (self.done <= self.left).then_some(())
+    }
+
+    /// The work counted so far (past what was left, where a charge was
+    /// refused).
+    pub(super) fn done(&self) -> usize {
+        self.done
+    }
+}
 
 /// What the checks found of an answer.
 #[derive(Clone, Copy, Debug)]
@@ -118,24 +170,26 @@ impl Grid {
         Some((k(p.x)?, k(p.y)?, k(p.z)?))
     }
 
-    /// The places in the cell of `q` and the 26 about it, the cell of `q`
-    /// first.
+    /// The places in the cell of `q` and the 26 about it: column by column
+    /// of three cells along z (one walk of the map each, where 27 lookups
+    /// were most of a check's time, 2026-11-28), the column of `q` first.
     fn about(&self, q: Vec3) -> impl Iterator<Item = &(usize, usize)> + '_ {
         let at = Self::key(q, self.cell);
-        // (The 27 cells numbered 0 to 26 along z, then y, then x, from the
-        // one a cell below on every axis: 13 is the cell of `q`.)
-        (0..27_i64)
+        // (The nine columns numbered 0 to 8 along y, then x, from the one
+        // a cell below on both: 4 is the column of `q`.)
+        (0..9_i64)
             .filter_map(move |n| {
                 let c = match n {
-                    0 => 13,
-                    1..=13 => n - 1,
+                    0 => 4,
+                    1..=4 => n - 1,
                     _ => n,
                 };
                 let (i, j, k) = at?;
-                self.map
-                    .get(&(i + c / 9 - 1, j + (c / 3) % 3 - 1, k + c % 3 - 1))
+                let (i, j) = (i + c / 3 - 1, j + c % 3 - 1);
+                Some(self.map.range((i, j, k - 1)..=(i, j, k + 1)))
             })
             .flatten()
+            .flat_map(|(_, places)| places)
     }
 }
 
@@ -151,66 +205,109 @@ pub(super) struct Places {
     far: Grid,
 }
 
+/// The curves read a tolerance `tol` apart (further where together they
+/// would need more than [`MOST`] places), each place counted in `work`,
+/// and the longest chord between two places in a row. `None` where a
+/// curve's range or places are not finite, or the work runs out.
+fn read(curves: &[MeetingCurve], tol: f64, work: &mut Work) -> Option<(Vec<Run>, f64)> {
+    let mut lengths = Vec::with_capacity(curves.len());
+    for c in curves {
+        let (t0, t1) = c.range;
+        if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+            return None;
+        }
+        work.charge(64)?;
+        let mut length = 0.0;
+        let mut before = c.curve.eval(t0);
+        for k in 1..=64_u32 {
+            let p = c.curve.eval(t0 + (t1 - t0) * f64::from(k) / 64.0);
+            length += before.distance(p);
+            before = p;
+        }
+        if !length.is_finite() {
+            return None;
+        }
+        lengths.push(length);
+    }
+    let total: f64 = lengths.iter().sum();
+    let most = MOST as f64;
+    let spacing = tol.max(total / most);
+    if !(spacing > 0.0 && spacing.is_finite()) {
+        return None;
+    }
+    let mut runs = Vec::with_capacity(curves.len());
+    let mut longest = 0.0_f64;
+    for (c, length) in curves.iter().zip(&lengths) {
+        let (t0, t1) = c.range;
+        // (At most `MOST` + 2 a curve; all together about `MOST` and
+        // two a curve.)
+        let n = (length / spacing).ceil().clamp(2.0, most);
+        let count = n as u32;
+        work.charge(count as usize + 1)?;
+        let mut pts = Vec::with_capacity(count as usize + 1);
+        let mut along = Vec::with_capacity(count as usize + 1);
+        let mut s = 0.0;
+        for k in 0..=count {
+            let p = c.curve.eval(t0 + (t1 - t0) * f64::from(k) / n);
+            if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                return None;
+            }
+            if let Some(before) = pts.last() {
+                let chord = p.distance(*before);
+                longest = longest.max(chord);
+                s += chord;
+            }
+            pts.push(p);
+            along.push(s);
+        }
+        runs.push(Run {
+            pts,
+            along,
+            closed: c.closed,
+        });
+    }
+    Some((runs, longest))
+}
+
+/// The places of the curves of an answer before, read as [`Places`] reads
+/// its own and held to what its grids hold them to (every place in a cell
+/// of either), without the grids: nothing is looked for among them.
+pub(super) fn places_of(
+    curves: &[MeetingCurve],
+    tol: f64,
+    reach: f64,
+    work: &mut Work,
+) -> Option<Vec<Vec3>> {
+    let (runs, longest) = read(curves, tol, work)?;
+    let (near, far) = (NEAR * tol + longest, reach + longest);
+    if !(near > 0.0 && near.is_finite() && far > 0.0 && far.is_finite()) {
+        return None;
+    }
+    let mut places = Vec::new();
+    for run in &runs {
+        for p in &run.pts {
+            Grid::key(*p, near)?;
+            Grid::key(*p, far)?;
+            places.push(*p);
+        }
+    }
+    Some(places)
+}
+
 impl Places {
     /// The curves read a tolerance `tol` apart (further where together
     /// they would need more than [`MOST`] places), on grids for looks
-    /// within [`NEAR`] tolerances and within `reach`. `None` where a
-    /// curve's range or places are not finite.
-    pub(super) fn new(curves: &[MeetingCurve], tol: f64, reach: f64) -> Option<Self> {
-        let mut lengths = Vec::with_capacity(curves.len());
-        for c in curves {
-            let (t0, t1) = c.range;
-            if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
-                return None;
-            }
-            let mut length = 0.0;
-            let mut before = c.curve.eval(t0);
-            for k in 1..=64_u32 {
-                let p = c.curve.eval(t0 + (t1 - t0) * f64::from(k) / 64.0);
-                length += before.distance(p);
-                before = p;
-            }
-            if !length.is_finite() {
-                return None;
-            }
-            lengths.push(length);
-        }
-        let total: f64 = lengths.iter().sum();
-        let most = MOST as f64;
-        let spacing = tol.max(total / most);
-        if !(spacing > 0.0 && spacing.is_finite()) {
-            return None;
-        }
-        let mut runs = Vec::with_capacity(curves.len());
-        let mut longest = 0.0_f64;
-        for (c, length) in curves.iter().zip(&lengths) {
-            let (t0, t1) = c.range;
-            // (At most `MOST` + 2 a curve; all together about `MOST` and
-            // two a curve.)
-            let n = (length / spacing).ceil().clamp(2.0, most);
-            let count = n as u32;
-            let mut pts = Vec::with_capacity(count as usize + 1);
-            let mut along = Vec::with_capacity(count as usize + 1);
-            let mut s = 0.0;
-            for k in 0..=count {
-                let p = c.curve.eval(t0 + (t1 - t0) * f64::from(k) / n);
-                if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-                    return None;
-                }
-                if let Some(before) = pts.last() {
-                    let chord = p.distance(*before);
-                    longest = longest.max(chord);
-                    s += chord;
-                }
-                pts.push(p);
-                along.push(s);
-            }
-            runs.push(Run {
-                pts,
-                along,
-                closed: c.closed,
-            });
-        }
+    /// within [`NEAR`] tolerances and within `reach`, each place counted
+    /// in `work` (once read, once on the grids). `None` where a curve's
+    /// range or places are not finite, or the work runs out.
+    pub(super) fn new(
+        curves: &[MeetingCurve],
+        tol: f64,
+        reach: f64,
+        work: &mut Work,
+    ) -> Option<Self> {
+        let (runs, longest) = read(curves, tol, work)?;
+        work.charge(runs.iter().map(|r| r.pts.len()).sum())?;
         let near = Grid::new(&runs, NEAR * tol + longest)?;
         let far = Grid::new(&runs, reach + longest)?;
         Some(Self {
@@ -223,14 +320,24 @@ impl Places {
 
     /// Whether a stretch between two places of the curves that `counts`
     /// lets in (by its curve and its first place) lies within `radius` of
-    /// `q` (no further than the reach the grids were made for).
-    fn within(&self, q: Vec3, radius: f64, counts: impl Fn(usize, usize) -> bool) -> bool {
+    /// `q` (no further than the reach the grids were made for). The look
+    /// is counted in `work` ([`LOOK`], and the stretches held to `q`,
+    /// [`STRETCHES`] to one); `None` where that runs out.
+    fn within(
+        &self,
+        q: Vec3,
+        radius: f64,
+        counts: impl Fn(usize, usize) -> bool,
+        work: &mut Work,
+    ) -> Option<bool> {
         let grid = if radius + self.longest <= self.near.cell {
             &self.near
         } else {
             &self.far
         };
-        for &(r, s) in grid.about(q) {
+        let mut held = 0_usize;
+        let mut found = false;
+        'cells: for &(r, s) in grid.about(q) {
             let Some(run) = self.runs.get(r) else {
                 continue;
             };
@@ -238,25 +345,30 @@ impl Places {
                 let (Some(pa), Some(pb)) = (run.pts.get(a), run.pts.get(a + 1)) else {
                     continue;
                 };
+                held += 1;
                 if counts(r, a) && to_segment(q, *pa, *pb) <= radius {
-                    return true;
+                    found = true;
+                    break 'cells;
                 }
             }
         }
-        false
+        work.charge(LOOK + held / STRETCHES)?;
+        Some(found)
     }
 
     /// Whether a stretch of the curves lies within `radius` of `q` (no
-    /// further than the reach the grids were made for).
-    pub(super) fn passes(&self, q: Vec3, radius: f64) -> bool {
-        self.within(q, radius, |_, _| true)
+    /// further than the reach the grids were made for), the look counted
+    /// in `work`; `None` where that runs out.
+    pub(super) fn passes(&self, q: Vec3, radius: f64, work: &mut Work) -> Option<bool> {
+        self.within(q, radius, |_, _| true, work)
     }
 
     /// How long a stretch of the curves, in all, lies within [`NEAR`]
     /// tolerances of another curve, or of a stretch of its own curve more
     /// than four cells of the far grid along it, away from the places of
-    /// `keep_out` (within each radius of its point).
-    pub(super) fn twice(&self, tol: f64, keep_out: &[(Vec3, f64)]) -> f64 {
+    /// `keep_out` (within each radius of its point). Each place looked
+    /// about is counted in `work`; `None` where that runs out.
+    pub(super) fn twice(&self, tol: f64, keep_out: &[(Vec3, f64)], work: &mut Work) -> Option<f64> {
         let window = 4.0 * self.far.cell;
         let near = NEAR * tol;
         let mut twice = 0.0;
@@ -271,31 +383,30 @@ impl Places {
                 if keep_out.iter().any(|(c, radius)| p.distance(*c) <= *radius) {
                     continue;
                 }
-                let given = self.within(*p, near, |other, a| {
-                    if other != r {
-                        return true;
-                    }
-                    let Some(there) = run.along.get(a) else {
-                        return false;
-                    };
-                    let mut apart = (there - at).abs();
-                    if run.closed {
-                        apart = apart.min(length - apart);
-                    }
-                    apart > window
-                });
+                let given = self.within(
+                    *p,
+                    near,
+                    |other, a| {
+                        if other != r {
+                            return true;
+                        }
+                        let Some(there) = run.along.get(a) else {
+                            return false;
+                        };
+                        let mut apart = (there - at).abs();
+                        if run.closed {
+                            apart = apart.min(length - apart);
+                        }
+                        apart > window
+                    },
+                    work,
+                )?;
                 if given {
                     twice += at - was;
                 }
             }
         }
-        twice
-    }
-
-    /// Every place of the curves, for checking them against another
-    /// answer's.
-    pub(super) fn places(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.runs.iter().flat_map(|r| r.pts.iter().copied())
+        Some(twice)
     }
 }
 
@@ -332,6 +443,7 @@ mod tests {
         let tol = 1e-6;
         let reach = ROOM * tol;
         // Two curves over the same 400 tolerances, one a tolerance off.
+        let mut work = Work::new(usize::MAX);
         let twice = Places::new(
             &[
                 line(Vec3::ZERO, Vec3::new(4e-4, 0.0, 0.0)),
@@ -339,9 +451,10 @@ mod tests {
             ],
             tol,
             reach,
+            &mut work,
         )
         .unwrap();
-        let given = twice.twice(tol, &[]);
+        let given = twice.twice(tol, &[], &mut work).unwrap();
         assert!(given > 300.0 * tol, "{}", given / tol);
         // Two that cross at right angles: within two tolerances of each
         // other over about four tolerances each, nothing of it outside the
@@ -353,10 +466,14 @@ mod tests {
             ],
             tol,
             reach,
+            &mut work,
         )
         .unwrap();
-        assert!(crossing.twice(tol, &[]) <= 12.0 * tol);
-        assert_eq!(crossing.twice(tol, &[(Vec3::ZERO, 1e-5)]), 0.0);
+        assert!(crossing.twice(tol, &[], &mut work).unwrap() <= 12.0 * tol);
+        assert_eq!(
+            crossing.twice(tol, &[(Vec3::ZERO, 1e-5)], &mut work),
+            Some(0.0)
+        );
         // One curve that runs round a loop twice is given twice too.
         let round = |turns: f64| MeetingCurve {
             curve: Curve3::Circle(crate::Circle::new(craft3d_math::Frame::WORLD, 1e-4).unwrap()),
@@ -366,20 +483,77 @@ mod tests {
             exact: true,
             deviation: 0.0,
         };
-        let once = Places::new(&[round(1.0)], tol, reach).unwrap();
-        assert!(once.twice(tol, &[]) <= TWICE * tol);
-        let again = Places::new(&[round(2.0)], tol, reach).unwrap();
-        assert!(again.twice(tol, &[]) > 500.0 * tol);
+        let once = Places::new(&[round(1.0)], tol, reach, &mut work).unwrap();
+        assert!(once.twice(tol, &[], &mut work).unwrap() <= TWICE * tol);
+        let again = Places::new(&[round(2.0)], tol, reach, &mut work).unwrap();
+        assert!(again.twice(tol, &[], &mut work).unwrap() > 500.0 * tol);
         // A seed on a curve is found there, one 100 tolerances off is not.
-        assert!(crossing.passes(Vec3::new(1e-4, 0.0, 0.0), 1e-12));
-        assert!(!crossing.passes(Vec3::new(1e-4, 1e-4, 0.0), reach));
+        assert_eq!(
+            crossing.passes(Vec3::new(1e-4, 0.0, 0.0), 1e-12, &mut work),
+            Some(true)
+        );
+        assert_eq!(
+            crossing.passes(Vec3::new(1e-4, 1e-4, 0.0), reach, &mut work),
+            Some(false)
+        );
     }
 
     #[test]
     fn a_curve_that_is_not_finite_is_not_read() {
         let mut bad = line(Vec3::ZERO, Vec3::X);
         bad.range = (0.0, f64::NAN);
-        assert!(Places::new(&[bad], 1e-6, 64e-6).is_none());
+        let mut work = Work::new(usize::MAX);
+        assert!(Places::new(&[bad], 1e-6, 64e-6, &mut work).is_none());
         assert!(!Sound::unread().holds(1e-6));
+    }
+
+    /// The checks count what they read, and stop where no work is left:
+    /// two lines of 400 and 200 tolerances are 64 places each for their
+    /// lengths, their places a tolerance apart read and put on the grids,
+    /// and a look about each place but a curve's first, with the
+    /// stretches it holds to the place; with a unit less than any of
+    /// that, or none at all, nothing is read.
+    #[test]
+    fn the_checks_count_their_work_and_stop_where_none_is_left() {
+        let tol = 1e-6;
+        let reach = ROOM * tol;
+        let curves = [
+            line(Vec3::ZERO, Vec3::new(4e-4, 0.0, 0.0)),
+            line(Vec3::new(1e-4, 1e-6, 0.0), Vec3::new(3e-4, 1e-6, 0.0)),
+        ];
+        // The places alone, as those of an answer before: read once.
+        let mut alone = Work::new(usize::MAX);
+        let n = places_of(&curves, tol, reach, &mut alone).unwrap().len();
+        assert!((602..=604).contains(&n), "{n} places");
+        assert_eq!(alone.done(), 2 * 64 + n);
+        assert!(places_of(&curves, tol, reach, &mut Work::new(2 * 64 + n - 1)).is_none());
+        // On the grids: counted once more; and a look a place.
+        let mut work = Work::new(usize::MAX);
+        let places = Places::new(&curves, tol, reach, &mut work).unwrap();
+        let read = work.done();
+        assert_eq!(read, 2 * 64 + 2 * n);
+        assert!(places.twice(tol, &[], &mut work).is_some());
+        let all = work.done();
+        // (A look, and a unit for every sixteen stretches held to the
+        // place: here a few tens at most, the two lines' in its cells.)
+        let looks = all - read;
+        assert!(
+            (LOOK * (n - 2)..=(LOOK + 4) * (n - 2)).contains(&looks),
+            "{looks}"
+        );
+        // A unit short at each stage, and none at all.
+        for (left, reads) in [(0, false), (read - 1, false), (read, true), (all - 1, true)] {
+            let mut short = Work::new(left);
+            let places = Places::new(&curves, tol, reach, &mut short);
+            assert_eq!(places.is_some(), reads, "{left} left");
+            if let Some(places) = places {
+                assert!(places.twice(tol, &[], &mut short).is_none(), "{left} left");
+            }
+            assert!(short.done() > left, "{left} left: {}", short.done());
+        }
+        let mut enough = Work::new(all);
+        let places = Places::new(&curves, tol, reach, &mut enough).unwrap();
+        assert!(places.twice(tol, &[], &mut enough).is_some());
+        assert_eq!(enough.done(), all);
     }
 }
