@@ -10,11 +10,13 @@ Decisions that shape the project, newest first, each with its reason. An agent t
 
 ### 2026-11-28: A minor version every two to three weeks, the week before it without kernel changes (decided by the developer)
 
-On the coordinator's proposal, "quality and manageability first". At 0.3.0 the version commit was made before the kernel merges of 25 and 26 November had passed a full gate together; the first one, on 18002ccc (run 45967440745), found a regression among them, fixed on top of the version commit (c6b7609d, the march's stubs).
+On the coordinator's proposal, with quality and manageability kept under control as what matters most. At 0.3.0 the version commit was made before the kernel merges of 25 and 26 November had passed a full gate together; the first one, on 18002ccc (run 45967440745), found a regression among them, fixed on top of the version commit (c6b7609d, the march's stubs).
 
-- **A new minor version comes at most every two to three weeks.** The week before its tag takes no kernel changes, only fixes of what the candidate's own measurements find: the gate, the published documents, the fuzz against the previous candidate.
-- **The candidate is gated on its own commit before the version commit goes on top of it.**
+- **A new minor version comes at most every two to three weeks.**
+- **The week before its tag takes no kernel changes.**
 - **A patch release still comes at most once a week**, unless a bug blocks (2026-11-20).
+
+The coordinator's release steps add two rules of their own ([`development.md`](development.md) › *Releasing a version*, step 1): in that week only fixes of what the candidate's own measurements find go in (the gate, the published documents, the fuzz against the previous candidate), and the candidate is gated on its own commit before the version commit goes on top of it.
 
 ### 2026-11-28: After 0.3.0: fixes for 0.3 from `release/0.3`, and the 0.2 line ends (decided by the developer; amends 2026-11-19)
 
