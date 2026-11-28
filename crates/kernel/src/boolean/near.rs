@@ -147,13 +147,14 @@ use super::cover::Cover;
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
 use super::hits::speed_bound;
-use super::outline::{self, Outline, Sheet, Side, boxes_meet};
+use super::outline::{self, Outline, Sheet, Side};
 use super::regions::ANGLE_GUARD;
 use super::section::{self, Sections, Solid};
 use super::{BooleanResult, Operand, Reason};
 use craft3d_geom::{Cone, Curve3, Cylinder, NurbsCurve, Plane, Sphere, Surface};
+use craft3d_math::segment::{nearest_params, point_segment, segment_gap};
 use craft3d_math::{Bbox3, Portable, Vec3};
-use craft3d_topo::{Body, Edge, EdgeId, FaceId};
+use craft3d_topo::{Body, Edge, EdgeId, FaceId, common, share};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
@@ -496,23 +497,8 @@ impl<'r> Topo<'r> {
         if slot.is_some() {
             return;
         }
-        let mut out = Vec::new();
-        if let Some(face) = body.faces.get(f as usize) {
-            for l in &face.loops {
-                let Some(lp) = body.loop_(*l) else {
-                    continue;
-                };
-                for c in &lp.coedges {
-                    if let Some(edge) = body.edge(c.edge) {
-                        out.push(edge.start.0);
-                        out.push(edge.end.0);
-                    }
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        *slot = Some(out);
+        let out = craft3d_topo::face_vertices(body, FaceId(f));
+        *slot = Some(out.into_iter().map(|v| v.0).collect());
     }
 
     /// The vertices of an entity, ascending, each once.
@@ -544,17 +530,8 @@ impl<'r> Topo<'r> {
         if slot.is_some() {
             return;
         }
-        let mut out: Vec<u32> = body
-            .faces
-            .get(f as usize)
-            .into_iter()
-            .flat_map(|face| &face.loops)
-            .filter_map(|l| body.loop_(*l))
-            .flat_map(|lp| lp.coedges.iter().map(|c| c.edge.0))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        *slot = Some(out);
+        let out = craft3d_topo::face_edges(body, FaceId(f));
+        *slot = Some(out.into_iter().map(|e| e.0).collect());
     }
 
     /// The vertices of face `f`, once [`Topo::ensure_vertices`] made them.
@@ -945,7 +922,7 @@ impl<'r, 'x> Look<'r, 'x> {
             return false;
         }
         match topo.rim_box(f) {
-            Some(rim) if !boxes_meet(bx, &rim, reach) => {}
+            Some(rim) if !bx.meets(&rim, reach) => {}
             _ => return false,
         }
         let Some(away) = topo.away.get_mut(f as usize) else {
@@ -955,8 +932,7 @@ impl<'r, 'x> Look<'r, 'x> {
         if *away < HELD_AFTER {
             return false;
         }
-        topo.held_box(f)
-            .is_some_and(|held| !boxes_meet(bx, &held, reach))
+        topo.held_box(f).is_some_and(|held| !bx.meets(&held, reach))
     }
 
     /// The two sides: the entities on a face of A some pair of `met` holds,
@@ -1068,11 +1044,11 @@ impl<'r, 'x> Look<'r, 'x> {
         let (most_work, most_found) = caps();
         let mut found = Vec::new();
         for (done, it) in few.iter().enumerate() {
-            for k in tree.candidates(|bx| boxes_meet(bx, &it.bbox, near)) {
+            for k in tree.candidates(|bx| bx.meets(&it.bbox, near)) {
                 let Some(other) = many.get(k) else {
                     continue;
                 };
-                if other.who == it.who || !boxes_meet(&other.bbox, &it.bbox, near) {
+                if other.who == it.who || !other.bbox.meets(&it.bbox, near) {
                     continue;
                 }
                 if in_many.contains(&it.who) && in_few.contains(&other.who) && other.who < it.who {
@@ -1326,7 +1302,7 @@ impl<'r, 'x> Look<'r, 'x> {
         if let (Curve3::Line(_), Curve3::Line(_)) = (&e1.curve, &e2.curve) {
             let (p0, p1) = (work.eval(&e1.curve, r1.0), work.eval(&e1.curve, r1.1));
             let (q0, q1) = (work.eval(&e2.curve, r2.0), work.eval(&e2.curve, r2.1));
-            let (s, t) = segments(p0, p1, q0, q1)?;
+            let (s, t) = nearest_params(p0, p1, q0, q1)?;
             if s <= END || s >= 1.0 - END || t <= END || t >= 1.0 - END {
                 return None;
             }
@@ -1480,7 +1456,7 @@ impl<'r, 'x> Look<'r, 'x> {
         }
         let box_f = self.topos.get_mut(x.0)?.held_box(f)?;
         let box_g = self.topos.get_mut(y.0)?.held_box(g)?;
-        if !boxes_meet(&box_f, &box_g, near)
+        if !box_f.meets(&box_g, near)
             || far(&self.work, &box_f, &fg.surface)
             || far(&self.work, &box_g, &ff.surface)
         {
@@ -1504,13 +1480,6 @@ impl<'r, 'x> Look<'r, 'x> {
         let (p, q) = least_between(o1, o2, &box_f, &box_g, tol, near, &self.work)?;
         (p.distance(q) < near).then(|| Self::approach(x, y, p, q))
     }
-}
-
-/// Whether two ascending lists hold a value in common: the shorter looked
-/// up in the longer.
-fn share(a: &[u32], b: &[u32]) -> bool {
-    let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    few.iter().any(|v| many.binary_search(v).is_ok())
 }
 
 /// A stretch of an edge's curve, for [`edges_apart`]: every point of the
@@ -1639,42 +1608,6 @@ fn holding_points(spline: &NurbsCurve, range: (f64, f64)) -> Option<&[Vec3]> {
     points.get(first..=last)
 }
 
-/// The distance from `p` to the segment from `s0` to `s1` (a point where
-/// they are one). Where a product that gives its nearest point's parameter
-/// overflows (a segment or a point further than about 1.3e154 along it),
-/// the parameter is taken with both scaled to at most 1 in each
-/// coordinate, which moves no parameter (2026-11-28: unscaled it was 0, 1
-/// or not a number, wherever the nearest point lay; the review of
-/// [`edge_off_face`]). Not a number where a difference of the points is
-/// past the largest number, which no caller reads as far.
-fn point_segment(p: Vec3, s0: Vec3, s1: Vec3) -> f64 {
-    let (w, d) = (p - s0, s1 - s0);
-    if !(w.is_finite() && d.is_finite()) {
-        return f64::NAN;
-    }
-    let (wd, dd) = (w.dot(d), d.dot(d));
-    let t = if wd.is_finite() && dd.is_finite() {
-        if dd > 0.0 {
-            (wd / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    } else {
-        let m = [w.y, w.z, d.x, d.y, d.z]
-            .into_iter()
-            .fold(w.x.abs(), |most, v| most.max(v.abs()));
-        let scaled = |v: Vec3| Vec3::new(v.x / m, v.y / m, v.z / m);
-        let (w, d) = (scaled(w), scaled(d));
-        let dd = d.dot(d);
-        if dd > 0.0 {
-            (w.dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    };
-    p.distance(s0 + d * t)
-}
-
 /// Whether a spline edge's range runs past its curve's domain (an edge may:
 /// `NurbsCurve::eval` carries the end spans on as the polynomials or
 /// rational functions they are, and `craft3d_topo`'s regions read such an
@@ -1761,43 +1694,6 @@ fn edges_apart(e1: &Edge, e2: &Edge, near: f64, work: &Work) -> bool {
         }
     }
     true
-}
-
-/// A bound from below of the distance between the segments `a0 a1` and
-/// `b0 b1` (either may be a point), to rounding: the least of each end's
-/// distance to the other segment and, unless the two are parallel, of the
-/// distance between the lines through them less what rounding could add
-/// to it. The distance is one of these (at an end of one segment, or
-/// between the insides of both, where it is the lines'), and the lines'
-/// distance is never more than the segments'. Zero for points that are
-/// not finite, and where an end's distance is not a number (which
-/// `f64::min` would drop).
-fn segment_gap(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f64 {
-    if !(a0.is_finite() && a1.is_finite() && b0.is_finite() && b1.is_finite()) {
-        return 0.0;
-    }
-    let to = point_segment;
-    let ends = [
-        to(a0, b0, b1),
-        to(a1, b0, b1),
-        to(b0, a0, a1),
-        to(b1, a0, a1),
-    ];
-    if ends.iter().any(|d| d.is_nan()) {
-        return 0.0;
-    }
-    let [e0, e1, e2, e3] = ends;
-    let mut gap = e0.min(e1).min(e2).min(e3);
-    let (d1, d2) = (a1 - a0, b1 - b0);
-    let n = d1.cross(d2);
-    let length = n.length();
-    if length > 0.0 {
-        let r = a0 - b0;
-        let error = 16.0 * f64::EPSILON * r.length() * d1.length() * d2.length();
-        let lines = (r.dot(n).abs() - error) / length;
-        gap = gap.min(lines.max(0.0));
-    }
-    if gap.is_finite() { gap } else { 0.0 }
 }
 
 /// Whether an edge is proven further than `near` from every point the
@@ -2151,14 +2047,7 @@ fn box_gap(a: Vec3, b: Vec3, lo: Vec3, hi: Vec3) -> f64 {
     if !(a.is_finite() && b.is_finite() && lo.is_finite() && hi.is_finite()) {
         return 0.0;
     }
-    let (s_lo, s_hi) = (a.min(b), a.max(b));
-    let apart = |s0: f64, s1: f64, b0: f64, b1: f64| (b0 - s1).max(s0 - b1).max(0.0);
-    let gap = Vec3::new(
-        apart(s_lo.x, s_hi.x, lo.x, hi.x),
-        apart(s_lo.y, s_hi.y, lo.y, hi.y),
-        apart(s_lo.z, s_hi.z, lo.z, hi.z),
-    )
-    .length();
+    let gap = Bbox3::from_corners(a.min(b), a.max(b)).gap(&Bbox3::from_corners(lo, hi));
     if gap.is_finite() { gap } else { 0.0 }
 }
 
@@ -2740,23 +2629,6 @@ fn two_cylinders(c1: &Cylinder, c2: &Cylinder) -> Vec<(Vec3, Vec3)> {
     out
 }
 
-/// The ids both ascending lists hold.
-fn common(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let (mut i, mut j, mut out) = (0, 0, Vec::new());
-    while let (Some(&x), Some(&y)) = (a.get(i), b.get(j)) {
-        match x.cmp(&y) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                out.push(x);
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    out
-}
-
 /// The points of two faces' surfaces nearest each other about `p` on the
 /// first (and `q` on the second): golden sections along two directions
 /// across the first surface at `p`, `reach` either way, twice over, each
@@ -2908,37 +2780,6 @@ fn least_along(
         found.push(golden(lo, hi, &mut at));
     }
     found
-}
-
-/// The parameters of the points of two segments nearest each other, each
-/// a share of its segment.
-fn segments(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> Option<(f64, f64)> {
-    let d1 = p1 - p0;
-    let d2 = q1 - q0;
-    let r = p0 - q0;
-    let a = d1.dot(d1);
-    let e = d2.dot(d2);
-    let f = d2.dot(r);
-    if !(a > 0.0 && e > 0.0) {
-        return None;
-    }
-    let c = d1.dot(r);
-    let b = d1.dot(d2);
-    let denom = a * e - b * b;
-    let mut s = if denom > 1e-14 * a * e {
-        ((b * f - c * e) / denom).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let mut t = (b * s + f) / e;
-    if t < 0.0 {
-        t = 0.0;
-        s = (-c / a).clamp(0.0, 1.0);
-    } else if t > 1.0 {
-        t = 1.0;
-        s = ((b - c) / a).clamp(0.0, 1.0);
-    }
-    (s.is_finite() && t.is_finite()).then_some((s, t))
 }
 
 #[cfg(test)]

@@ -54,8 +54,9 @@ pub(super) const NOT_CROSSED: Reason = "a part of the solid that the sheet does 
 pub(super) const TANGENT_CUT: Reason = "the sheet meets a face of the solid tangentially along a curve: which side is which cannot be told there";
 
 /// Below this the direction into a region and the sheet's normal are
-/// taken to be square to each other (radians, as a sine).
-const SQUARE: f64 = 1e-6;
+/// taken to be square to each other (radians, as a sine); a tool sheet's
+/// too (`two_sheets`).
+pub(super) const SQUARE: f64 = 1e-6;
 
 /// A region of a face of the solid: the face, its loops of arcs, and its
 /// class and the face of the sheet it lies on when it lies on the sheet

@@ -123,7 +123,7 @@ fn move_faces_at(
     // How far the farthest vertex of a moved face goes.
     let mut largest = 0.0_f64;
     for face in faces {
-        for vertex in tweak::face_vertices(body, *face) {
+        for vertex in craft3d_topo::face_vertices(body, *face) {
             if let Some(point) = body.vertex(vertex).map(|v| v.point) {
                 largest = largest.max(whole.point(point).distance(point));
             }

@@ -9,7 +9,7 @@ use super::{
     on_the_other, outline,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_math::{Tolerance, Vec3};
 use craft3d_topo::{Body, FaceId};
 use std::collections::BTreeSet;
 
@@ -241,16 +241,11 @@ fn interference_held(
 /// box (not finite) is taken to meet everything, so that the boolean
 /// decides and reports it.
 fn boxes_meet(a: &Body, b: &Body, margin: f64) -> bool {
-    let corners = |body: &Body| body.bbox().ok().as_ref().and_then(Bbox3::corners);
-    let (Some((alo, ahi)), Some((blo, bhi))) = (corners(a), corners(b)) else {
+    let boxed = |body: &Body| body.bbox().ok().filter(|b| !b.is_empty());
+    let (Some(a), Some(b)) = (boxed(a), boxed(b)) else {
         return true;
     };
-    alo.x <= bhi.x + margin
-        && blo.x <= ahi.x + margin
-        && alo.y <= bhi.y + margin
-        && blo.y <= ahi.y + margin
-        && alo.z <= bhi.z + margin
-        && blo.z <= ahi.z + margin
+    a.meets(&b, margin)
 }
 
 /// Where two solids that have no volume in common meet.

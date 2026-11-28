@@ -207,7 +207,7 @@ fn draft_at(body: &Body, draft: &Draft, tolerance: &Tolerance) -> Result<Offset,
     // plane: the angle times that is how far it moves, about.
     let mut reach = 0.0_f64;
     for face in &draft.faces {
-        for vertex in tweak::face_vertices(body, *face) {
+        for vertex in craft3d_topo::face_vertices(body, *face) {
             if let Some(at) = body.vertex(vertex).map(|v| v.point) {
                 reach = reach.max((at - draft.point).dot(pull).abs());
             }

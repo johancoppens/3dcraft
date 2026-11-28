@@ -82,7 +82,8 @@
 
 use crate::{BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface};
 use craft3d_math::Portable;
-use craft3d_math::Vec3;
+use craft3d_math::segment::nearest_points_unbranched;
+use craft3d_math::{Bbox3, Vec3};
 
 /// Orders of derivative carried: 0 to 4, what the error of cubic Hermite
 /// interpolation needs.
@@ -1704,37 +1705,6 @@ pub enum Apart {
     Unknown,
 }
 
-/// The distance between the segments from `a0` to `a1` and from `b0` to
-/// `b1`, with the parameters (0 to 1) of the nearest points.
-fn segments(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (f64, f64, f64) {
-    let (d1, d2, r) = (a1 - a0, b1 - b0, a0 - b0);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let (c, b) = (d1.dot(r), d1.dot(d2));
-    let denominator = a * e - b * b;
-    let mut s = if denominator > 0.0 {
-        ((b * f - c * e) / denominator).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let mut t = if e > 0.0 { (b * s + f) / e } else { 0.0 };
-    if t < 0.0 {
-        t = 0.0;
-        s = if a > 0.0 {
-            (-c / a).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-    } else if t > 1.0 {
-        t = 1.0;
-        s = if a > 0.0 {
-            ((b - c) / a).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-    }
-    ((a0 + d1 * s).distance(b0 + d2 * t), s, t)
-}
-
 /// A piece of a curve for [`curves_apart`]: its range, its ends, and how
 /// far it can be from the chord between them.
 #[derive(Clone, Copy)]
@@ -1792,13 +1762,7 @@ fn capsule_box(span: &Span) -> (Vec3, Vec3) {
 
 /// The distance between two boxes (0 where they overlap).
 fn box_distance((a0, a1): (Vec3, Vec3), (b0, b1): (Vec3, Vec3)) -> f64 {
-    let gap = |lo_a: f64, hi_a: f64, lo_b: f64, hi_b: f64| (lo_b - hi_a).max(lo_a - hi_b).max(0.0);
-    Vec3::new(
-        gap(a0.x, a1.x, b0.x, b1.x),
-        gap(a0.y, a1.y, b0.y, b1.y),
-        gap(a0.z, a1.z, b0.z, b1.z),
-    )
-    .length()
+    Bbox3::from_corners(a0, a1).gap(&Bbox3::from_corners(b0, b1))
 }
 
 /// A node of a [`Tree`]: the pieces it holds, its box, its children.
@@ -1945,7 +1909,7 @@ pub fn curves_apart(
         if let (Some(px), Some(py)) = (as_piece(&ta, &x), as_piece(&tb, &y)) {
             let [x0, x1] = px.ends;
             let [y0, y1] = py.ends;
-            let (chords, s, t) = segments(x0, x1, y0, y1);
+            let (s, t, chords) = nearest_points_unbranched(x0, x1, y0, y1);
             // For nearly parallel chords the closest points are found
             // through `a e − b²`, which cancels: the distance is taken as
             // up to √ε of the chords' lengths less than computed.

@@ -3,7 +3,7 @@
 
 use super::hits::{MISSED, curve_hits, signed_distance};
 use super::outline::{
-    Outline, SLIVER, Side, boxes_meet, line_in_box, nearest, onto, outward_normal, surface_distance,
+    Outline, SLIVER, Side, line_in_box, nearest, onto, outward_normal, surface_distance,
 };
 use super::regions::{self, ANGLE_GUARD, Half};
 use super::section::Solid;
@@ -699,7 +699,7 @@ pub(super) fn face_regions<'o>(
         && own
             .boxes
             .get(face)
-            .is_some_and(|own_box| !boxes_meet(own_box, other_box, 4.0 * tol));
+            .is_some_and(|own_box| !own_box.meets(other_box, 4.0 * tol));
     let outline = if apart {
         None
     } else {

@@ -33,6 +33,7 @@ use super::{
     shifted, unit,
 };
 use crate::profile::{Loop2, Segment, Shape, distance, dot, sub};
+use craft3d_math::planar::nearest_on_segment_unscaled;
 use craft3d_math::{Portable, Tolerance, Transform};
 
 /// A jog as the caller gives it.
@@ -139,16 +140,7 @@ pub(super) fn holds(flat: &Flat, lift: P2, p: P2, tol: f64) -> bool {
 /// nothing (only used to keep a line's middle off the outline, where a
 /// spline outline is refused by [`split`] if the line comes near it).
 fn segment_distance(seg: &Segment, p: P2) -> f64 {
-    let leg = |a: P2, b: P2| {
-        let ab = sub(b, a);
-        let l2 = dot(ab, ab);
-        let t = if l2 > 0.0 {
-            (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        distance(p, add(a, scale(ab, t)))
-    };
+    let leg = |a: P2, b: P2| nearest_on_segment_unscaled(p, a, b).0;
     match &seg.shape {
         Shape::Line => leg(seg.start, seg.end),
         Shape::Circle { center, radius } => (distance(p, *center) - radius).abs(),

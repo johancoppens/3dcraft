@@ -84,7 +84,7 @@ impl FaceTree {
 
 #[cfg(test)]
 mod tests {
-    use super::super::outline::{boxes_meet, line_in_box};
+    use super::super::outline::line_in_box;
     use super::*;
     use craft3d_math::Vec3;
 
@@ -141,7 +141,7 @@ mod tests {
             let all = boxes(&mut state, n);
             let tree = FaceTree::new(&all);
             for q in all.iter().take(60) {
-                same(&tree, &all, |b| boxes_meet(q, b, 0.25));
+                same(&tree, &all, |b| q.meets(b, 0.25));
                 if let Some((lo, hi)) = q.corners() {
                     same(&tree, &all, |b| b.contains(lo, 0.5));
                     let direction = Vec3::new(0.577, 0.211, 0.789);

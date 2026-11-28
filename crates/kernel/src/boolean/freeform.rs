@@ -857,19 +857,6 @@ pub fn span_count(surface: &Surface) -> Option<usize> {
     }
 }
 
-/// The distance from `p` to the box; zero inside it.
-fn box_distance(bbox: &Bbox3, p: Vec3) -> f64 {
-    let Some((lo, hi)) = bbox.corners() else {
-        return f64::INFINITY;
-    };
-    let d = Vec3::new(
-        (lo.x - p.x).max(p.x - hi.x).max(0.0),
-        (lo.y - p.y).max(p.y - hi.y).max(0.0),
-        (lo.z - p.z).max(p.z - hi.z).max(0.0),
-    );
-    d.length()
-}
-
 /// The distance from the segment `a`–`b` to the box; zero where they
 /// meet. Between the parameters where a coordinate of the segment crosses
 /// a side of the box, each coordinate stays on one side of it, so the
@@ -1022,7 +1009,7 @@ impl Slab {
 /// The distance from the origin to the box around some vectors; zero when
 /// the box holds the origin.
 fn clearance_of(vectors: &[Vec3]) -> f64 {
-    box_distance(&Bbox3::from_points(vectors.iter().copied()), Vec3::ZERO)
+    Bbox3::from_points(vectors.iter().copied()).gap_to(Vec3::ZERO)
 }
 
 /// Below this fraction of the product of the longest derivatives, the
@@ -3221,7 +3208,7 @@ impl PatchTree {
     }
 
     /// The places in [`Self::roots`] of the spans whose box is within
-    /// `reach` of `p` (`box_distance(bbox, p) <= reach`), in order, found
+    /// `reach` of `p` (`bbox.gap_to(p) <= reach`), in order, found
     /// through the groups; `None` for a tree without groups.
     fn spans_within(&self, p: Vec3, reach: f64) -> Option<Vec<usize>> {
         let top = self.groups.len().checked_sub(1)?;
@@ -3232,14 +3219,14 @@ impl PatchTree {
             // (A span outside a group's reach is outside its own: the
             // group's box holds the span's, and the distance to a box
             // never grows as the box does, in floating point too.)
-            if !(box_distance(&group.bbox, p) <= reach) {
+            if !(group.bbox.gap_to(p) <= reach) {
                 continue;
             }
             for &member in group.members.iter().take(usize::from(group.count)) {
                 let member = member as usize;
                 if group.spans {
                     let node = self.roots.get(member).and_then(|&r| self.nodes.get(r))?;
-                    if box_distance(&node.bbox, p) <= reach {
+                    if node.bbox.gap_to(p) <= reach {
                         found.push(member);
                     }
                 } else {
@@ -3529,7 +3516,7 @@ impl PatchTree {
             if node.floor >= least {
                 continue;
             }
-            if !(box_distance(&node.bbox, p) <= reach) {
+            if !(node.bbox.gap_to(p) <= reach) {
                 continue;
             }
             // A piece wholly within reach takes its own bound (a bound
@@ -3740,7 +3727,7 @@ impl PatchTree {
                 at,
             ))
         };
-        let near = |piece: &FinePiece| box_distance(&piece.bbox, p) <= reach;
+        let near = |piece: &FinePiece| piece.bbox.gap_to(p) <= reach;
         if let Some(piece) = nodes.get(root).filter(|piece| near(piece)) {
             heap.push(key(piece, root));
         }
@@ -4198,7 +4185,7 @@ impl PatchTree {
             threshold.to_bits(),
         ];
         let search = || {
-            let distance = |slab: &Slab| box_distance(&slab.local, slab.to_local(p));
+            let distance = |slab: &Slab| slab.local.gap_to(slab.to_local(p));
             // A group's box in the world's axes, as a span's is queued.
             let group = |bbox: &Bbox3| distance(&Slab::axis_aligned(*bbox));
             self.bound_by(
@@ -4608,8 +4595,8 @@ impl PatchTree {
             return None;
         }
         let mut heap = BinaryHeap::new();
-        let group_key = |bbox: &Bbox3| box_distance(bbox, p);
-        let span_key = |node: &Node| box_distance(&node.bbox, p);
+        let group_key = |bbox: &Bbox3| bbox.gap_to(p);
+        let span_key = |node: &Node| node.bbox.gap_to(p);
         match self.groups.last() {
             Some(top) => heap.push(Queued::group(group_key(&top.bbox), self.groups.len() - 1)),
             None => {
@@ -4630,8 +4617,8 @@ impl PatchTree {
         // reach nearer than the nearest point found form a ring that
         // would all be descended from.
         let key = |node: &Node| match &node.slab {
-            Some(slab) => box_distance(&slab.local, slab.to_local(p)),
-            None => box_distance(&node.bbox, p),
+            Some(slab) => slab.local.gap_to(slab.to_local(p)),
+            None => node.bbox.gap_to(p),
         };
         while let Some(Queued {
             distance: d,
@@ -5893,7 +5880,7 @@ mod tests {
             let exact = segment_box_distance(&bbox, a, b);
             let n = 100_000;
             let sampled = (0..=n)
-                .map(|k| box_distance(&bbox, a + (b - a) * (k as f64 / n as f64)))
+                .map(|k| bbox.gap_to(a + (b - a) * (k as f64 / n as f64)))
                 .fold(f64::INFINITY, f64::min);
             // Sampling never finds a point nearer than the least, and
             // misses it by no more than a sample step.
