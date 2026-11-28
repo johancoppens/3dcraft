@@ -29,7 +29,10 @@
 //!   allow any place (eight tolerances, where the surfaces cross
 //!   squarely), every place of the part is on a curve. Parts for which
 //!   that does not show are halved, down to a few places read and asked
-//!   as the checks ask them.
+//!   as the checks ask them. And a span of the answer before that the
+//!   answer has too (a march asked again steps as the first did wherever
+//!   nothing changed for it, and its fit has the same control points
+//!   there) needs none of that: its pieces are one curve.
 //!
 //! Every place read here is a place the checks read, bit for bit (the
 //! same parameter, the same evaluation), and every stretch held to a
@@ -43,18 +46,19 @@
 
 use super::super::meet::MeetingCurve;
 use super::sound::{self, Work, to_segment};
-use crate::{Curve3, NurbsCurve, piece_points_over};
+use crate::{Curve3, CurvePiece, NurbsCurve, piece_points_over};
 use craft3d_math::Vec3;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// The most places of a part that is read place by place.
 const LEAF: usize = 8;
 /// The most knot spans a part reaches over whose pieces are cut to it;
 /// over more, the control points of all of them stand for it.
-const CUT_SPANS: usize = 32;
+const CUT_SPANS: usize = 8;
 /// The most spans a run that keeps one way is followed over.
-const RUN: usize = 64;
+const RUN: usize = 24;
 /// How near, in tolerances, a curve passes a place of the answer before
 /// for the place to be on it whatever the angle of the surfaces there:
 /// the checks allow `4 + 4 / sin θ`, eight at the least.
@@ -66,6 +70,13 @@ const SLACK: f64 = 1e-3;
 /// seed is looked for down the boxes, some five times a place's cost).
 const WORTH: usize = 512;
 const PLACES_A_SEED: usize = 8;
+/// How many places either way of a stretch found within reach of a point
+/// the nearest stretch to the point is looked for ([`Proof::beside`]).
+const WINDOW: usize = 16;
+
+/// The most spans of the answer a chord beside one of its spans is
+/// looked for in ([`Line::sag_about`]).
+const BESIDE_SPANS: usize = 16;
 
 /// A box: its least and its greatest corner.
 type Box3 = (Vec3, Vec3);
@@ -125,6 +136,8 @@ struct Line<'a> {
     run: Vec<usize>,
     /// The boxes of the parts asked for so far.
     boxes: RefCell<BTreeMap<(usize, usize), Option<Box3>>>,
+    /// The Bézier pieces of the spans asked for so far.
+    pieces: RefCell<BTreeMap<usize, Option<Rc<CurvePiece>>>>,
 }
 
 impl<'a> Line<'a> {
@@ -168,7 +181,57 @@ impl<'a> Line<'a> {
             count: count as usize,
             run,
             boxes: RefCell::new(BTreeMap::new()),
+            pieces: RefCell::new(BTreeMap::new()),
         })
+    }
+
+    /// The Bézier piece of knot span `k` (`None` for a span of no width),
+    /// kept for the next time it is asked.
+    fn piece(&self, k: usize) -> Option<Rc<CurvePiece>> {
+        if let Some(known) = self.pieces.borrow().get(&k) {
+            return known.clone();
+        }
+        let made = self.curve.bezier_piece(k).map(Rc::new);
+        self.pieces.borrow_mut().insert(k, made.clone());
+        made
+    }
+
+    /// How far the curve strays from the chord between two of its places
+    /// in a row, at the most, where the chord has a place on span `k` or
+    /// ends within a chord's width of it: an eighth of the square of a
+    /// chord's width in the parameter, times the greatest second
+    /// derivative of the spans there (a cubic piece's is at most six times
+    /// its control points' second differences over the square of its
+    /// width). `None` where that is not had (too many spans there).
+    fn sag_about(&self, k: usize) -> Option<f64> {
+        let (t0, t1) = self.of.range;
+        let width = (t1 - t0) / self.n;
+        let (a, b) = self.piece(k)?.0;
+        let (first, last) = (
+            self.curve.span_at((a - width).max(t0)),
+            self.curve.span_at((b + width).min(t1)),
+        );
+        if last.saturating_sub(first) > BESIDE_SPANS {
+            return None;
+        }
+        let degree = self.curve.degree() as f64;
+        let mut bend = 0.0_f64;
+        for j in first..=last {
+            let Some(piece) = self.piece(j) else {
+                continue;
+            };
+            let ((lo, hi), points) = &*piece;
+            let second = points
+                .windows(3)
+                .filter_map(|w| match w {
+                    [x, y, z] => Some((x.0 - y.0 * 2.0 + z.0).length()),
+                    _ => None,
+                })
+                .fold(0.0, f64::max);
+            bend = bend.max(degree * (degree - 1.0) * second / ((hi - lo) * (hi - lo)));
+        }
+        let sag = 0.125 * width * width * bend;
+        sag.is_finite().then_some(sag)
     }
 
     /// The parameter of place `k`, as the checks have it.
@@ -229,7 +292,7 @@ impl<'a> Line<'a> {
         }
         let mut points = Vec::new();
         for k in first..=last {
-            let Some(piece) = self.curve.bezier_piece(k) else {
+            let Some(piece) = self.piece(k) else {
                 continue;
             };
             let (a, b) = piece.0;
@@ -332,10 +395,14 @@ struct Proof<'a> {
     lines: Vec<Line<'a>>,
     slack: f64,
     /// The work counted at which the proof is given up for the checks:
-    /// twice the places' number past where it began (the checks count
+    /// half the places' number past where it began (the checks count
     /// some eight a place; a proof that comes to anything counts a
     /// hundredth of that).
     limit: usize,
+    /// For each curve of the answer before, by knot span, how many spans
+    /// before it are not spans of the answer too ([`Proof::same_spans`]):
+    /// a part whose spans all are needs nothing shown.
+    other: Vec<Vec<usize>>,
     /// Where the places of the answer before asked for so far lie on the
     /// answer: by the curve before and the place, the answer's curve, the
     /// first place of a stretch of it within [`SURE`] tolerances, and how
@@ -451,6 +518,17 @@ impl Proof<'_> {
         if work.done() > self.limit {
             return Some(false);
         }
+        // Spans the answer has too.
+        let (first, last) = (
+            before.curve.span_at(before.t(lo)),
+            before.curve.span_at(before.t(hi)),
+        );
+        if let Some(other) = self.other.get(which)
+            && let (Some(from), Some(to)) = (other.get(first), other.get(last + 1))
+            && from == to
+        {
+            return Some(true);
+        }
         let sure = SURE * self.q.tol;
         if let Some(hull) = before.hull(lo, hi) {
             // Wholly within a zone: none of its places is asked.
@@ -519,10 +597,108 @@ impl Proof<'_> {
         if let Some(known) = self.found.borrow().get(&(which, place)) {
             return Some(*known);
         }
-        let found = self.passes(p, SURE * self.q.tol, work)?;
+        // (The stretch found is the first within reach, which may be
+        // some way along the curve from the nearest: a chord's two ends
+        // are held to where the answer passes them, so the nearest of the
+        // stretches about the one found is taken.)
+        let mut found = self.passes(p, SURE * self.q.tol, work)?;
+        if let Some((line, first, near)) = found
+            && let Some(read) = self.lines.get(line)
+        {
+            let lo = first.saturating_sub(WINDOW);
+            let hi = first.saturating_add(WINDOW + 1).min(read.count);
+            let places = read.places(lo, hi);
+            work.charge(places.len())?;
+            let mut best = (first, near);
+            for (j, w) in places.windows(2).enumerate() {
+                if let [x, y] = w {
+                    let d = to_segment(p, *x, *y);
+                    if d < best.1 {
+                        best = (lo + j, d);
+                    }
+                }
+            }
+            found = Some((line, best.0, best.1));
+        }
         self.found.borrow_mut().insert((which, place), found);
         Some(found)
     }
+}
+
+/// For each curve of the answer before, by knot span, how many of the
+/// spans before it are not shown to be spans of the answer too: a span of
+/// width is one where a span of the answer has its control points bit for
+/// bit, the two spans' Bézier pieces are within `sure` of each other
+/// together with how far the answer strays from the chords between its
+/// places there, and the answer is read over all of its span. Every place
+/// of the answer before on such a span is then within `sure` of a stretch
+/// of the answer: its piece and the answer's are one curve to the
+/// distance of their control points, at the same share of the span.
+fn same_spans(lines: &[Line], old: &[Line], sure: f64, work: &mut Work) -> Option<Vec<Vec<usize>>> {
+    let bits = |points: &[Vec3]| -> Vec<[u64; 3]> {
+        points
+            .iter()
+            .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .collect()
+    };
+    let wide = |line: &Line, k: usize| {
+        let knots = line.curve.knots();
+        matches!((knots.get(k), knots.get(k + 1)), (Some(a), Some(b)) if b > a)
+    };
+    let mut spans: BTreeMap<Vec<[u64; 3]>, (usize, usize)> = BTreeMap::new();
+    for (which, line) in lines.iter().enumerate() {
+        let (degree, ctrl) = (line.curve.degree(), line.curve.control_points());
+        work.charge(ctrl.len())?;
+        for k in degree..ctrl.len() {
+            if wide(line, k)
+                && let Some(points) = ctrl.get(k - degree..=k)
+            {
+                spans.insert(bits(points), (which, k));
+            }
+        }
+    }
+    let mut other = Vec::with_capacity(old.len());
+    for before in old {
+        let (degree, ctrl) = (before.curve.degree(), before.curve.control_points());
+        work.charge(ctrl.len())?;
+        let mut count = vec![0_usize; ctrl.len() + 2];
+        let mut unlike = 0_usize;
+        for k in 0..=ctrl.len() {
+            if let Some(slot) = count.get_mut(k) {
+                *slot = unlike;
+            }
+            if k < degree || k >= ctrl.len() || !wide(before, k) {
+                continue;
+            }
+            let same = ctrl
+                .get(k - degree..=k)
+                .and_then(|points| spans.get(&bits(points)))
+                .and_then(|&(which, span)| {
+                    let line = lines.get(which)?;
+                    let (mine, theirs) = (before.piece(k)?, line.piece(span)?);
+                    let (a, b) = theirs.0;
+                    let (t0, t1) = line.of.range;
+                    if !(a >= t0 && b <= t1) || mine.1.len() != theirs.1.len() {
+                        return None;
+                    }
+                    let apart = mine
+                        .1
+                        .iter()
+                        .zip(&theirs.1)
+                        .map(|(x, y)| x.0.distance(y.0))
+                        .fold(0.0, f64::max);
+                    (apart + line.sag_about(span)? <= sure).then_some(())
+                });
+            if same.is_none() {
+                unlike += 1;
+            }
+        }
+        if let Some(slot) = count.get_mut(ctrl.len() + 1) {
+            *slot = unlike;
+        }
+        other.push(count);
+    }
+    Some(other)
 }
 
 /// Whether the checks of an answer hold for sure: nothing given twice,
@@ -558,11 +734,12 @@ pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
     if places < WORTH || q.seeds.len().saturating_mul(PLACES_A_SEED) > places {
         return Some(false);
     }
-    let proof = Proof {
+    let mut proof = Proof {
         q,
         slack: SLACK * q.tol,
-        limit: work.done().saturating_add(places.saturating_mul(2)),
+        limit: work.done().saturating_add(places / 2),
         lines,
+        other: Vec::new(),
         found: RefCell::new(BTreeMap::new()),
     };
     for (i, a) in proof.lines.iter().enumerate() {
@@ -576,6 +753,9 @@ pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
         if work.done() > proof.limit || proof.passes(*p, *room, work)?.is_none() {
             return Some(false);
         }
+    }
+    if !old.is_empty() {
+        proof.other = same_spans(&proof.lines, &old, (SURE - SLACK) * q.tol, work)?;
     }
     for (which, before) in old.iter().enumerate() {
         if !proof.kept(before, which, (0, before.count), work)? {
@@ -697,11 +877,11 @@ mod tests {
     }
 
     /// The points of two arcs of 27 000 and 26 000 tolerances that keep
-    /// 60 tolerances and more clear of each other, 48 chords each.
+    /// 60 tolerances and more clear of each other, 192 chords each.
     fn arcs() -> [Vec<Vec3>; 2] {
         [
-            arc(Vec3::ZERO, 1e-2, 0.2, 2.9, 48),
-            arc(Vec3::new(0.0, 5e-3, 0.0), 1e-2, 3.4, 6.0, 48),
+            arc(Vec3::ZERO, 1e-2, 0.2, 2.9, 192),
+            arc(Vec3::new(0.0, 5e-3, 0.0), 1e-2, 3.4, 6.0, 192),
         ]
     }
 
@@ -737,8 +917,12 @@ mod tests {
         let (found, counted) = checks(&curves, &[], &seeds, &before, room);
         assert_eq!(found, (0.0, 0, 0));
         let (held, proving) = proved(&curves, &[], &seeds, &before, room);
-        assert!(held);
+        assert!(held, "{proving} counted");
         assert!(2 * proving < counted, "{proving} of {counted}");
+        // And the answer before the answer itself, span for span: nothing
+        // of it is looked for at all.
+        let (same, at_once) = proved(&curves, &[], &seeds, &curves, room);
+        assert!(same && 2 * at_once < proving, "{at_once} of {proving}");
 
         // A third curve along the first, a tolerance beside it over some
         // 320 tolerances: given twice.

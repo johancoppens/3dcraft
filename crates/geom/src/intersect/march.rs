@@ -511,9 +511,11 @@ impl Grid {
     }
 }
 
-/// The checks proved to hold from their curves' control points
-/// ([`proof::holds`]) in this process, and those of them the checks
-/// themselves, asked besides ([`check_proofs`]), did not bear out.
+/// The checks of answers asked in this process, those of them proved to
+/// hold from their curves' control points ([`proof::holds`]), and those
+/// of these the checks themselves, made besides ([`check_proofs`]), did
+/// not bear out.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 static PROVED: AtomicU64 = AtomicU64::new(0);
 static REFUTED: AtomicU64 = AtomicU64::new(0);
 /// Whether a check that is proved to hold is made all the same.
@@ -531,10 +533,12 @@ fn proofs_are_checked() -> bool {
     CHECKED.load(AtomicOrdering::Relaxed)
 }
 
-/// How many checks were proved to hold so far in this process, and how
-/// many of those the checks made besides ([`check_proofs`]) refuted.
-pub(super) fn proofs() -> (u64, u64) {
+/// How many checks of answers were asked so far in this process, how
+/// many of them were proved to hold, and how many of those the checks
+/// made besides ([`check_proofs`]) refuted.
+pub(super) fn proofs() -> (u64, u64, u64) {
     (
+        ASKED.load(AtomicOrdering::Relaxed),
         PROVED.load(AtomicOrdering::Relaxed),
         REFUTED.load(AtomicOrdering::Relaxed),
     )
@@ -5378,6 +5382,7 @@ impl Marcher {
     ) -> Option<sound::Sound> {
         let t = self.tol.linear;
         let reach = sound::ROOM * t;
+        ASKED.fetch_add(1, AtomicOrdering::Relaxed);
         if !self.tacnodes.is_empty() {
             return None;
         }

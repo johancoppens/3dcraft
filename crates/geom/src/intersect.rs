@@ -59,12 +59,12 @@ pub fn check_proofs(on: bool) {
     march::check_proofs(on);
 }
 
-/// How many checks of answers asked again were proved to hold so far in
-/// this process, and how many of those the checks themselves, made
-/// besides ([`check_proofs`]), did not bear out: none, or the proof is
-/// wrong.
+/// How many checks of answers asked again were made so far in this
+/// process, how many of them were proved to hold, and how many of those
+/// the checks themselves, made besides ([`check_proofs`]), did not bear
+/// out: none, or the proof is wrong.
 #[doc(hidden)]
-pub fn proofs() -> (u64, u64) {
+pub fn proofs() -> (u64, u64, u64) {
     march::proofs()
 }
 

@@ -1418,9 +1418,9 @@ fn fails(name: &str, failed: &[String]) {
     say(&format!("REVIEW-NC-FAILED {name}: {}", failed.len()));
     // (Every check proved to hold from its curves' control points was
     // made besides: none may be refuted.)
-    let (proved, refuted) = craft3d_geom::intersect::proofs();
+    let (asked, proved, refuted) = craft3d_geom::intersect::proofs();
     say(&format!(
-        "REVIEW-NC-PROOFS {name}: {proved} proved, {refuted} refuted"
+        "REVIEW-NC-PROOFS {name}: {asked} checks, {proved} proved, {refuted} refuted"
     ));
     assert_eq!(refuted, 0, "{name}: checks proved to hold that do not");
     assert!(
