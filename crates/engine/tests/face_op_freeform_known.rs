@@ -20,14 +20,18 @@
 //! freeform faces asked again, 0.0005 and 0.002 mm past were built with
 //! status ok, and from 0.02 mm the refusal said a distance 0.016 mm too far).
 //!
-//! **Known wrong, owed** (the same review): a face moved a little way into
-//! the inside of a freeform face, with no vertex of the body in its way and
-//! no edge made again through a face, is built with status ok and passes
-//! `document.check` with `deep` ([`KNOWN_INTO_FREEFORM`]): a block's bottom
-//! moved past the pole of a turned bowl in its top, a spline face moved up
-//! into a flat arm over it, and into a spline arm. Each is shown wrong by
-//! its volume against the body the boolean makes of the same parts. The
-//! day one is refused its test fails until it is taken off the list.
+//! A face moved a little way into the inside of a freeform face, with no
+//! vertex of the body in its way and no edge made again through a face (a
+//! block's bottom moved past the pole of a turned bowl in its top, a spline
+//! face moved up into a flat arm over it, and into a spline arm): refused
+//! as too far, with what fits, and built short of it as the boolean builds
+//! the same parts. Until 2026-11-26 the three were **known wrong**
+//! (`KNOWN_INTO_FREEFORM`, the same review): built with status ok and
+//! passing `document.check` with `deep`, each shown wrong by its volume
+//! against the body the boolean makes of the same parts; taken off when the
+//! face operations began to ask where the faces they changed meet the
+//! faces they do not border (`docs/design/face-operations.md` › *A face
+//! moved into a face it does not border*).
 
 #![allow(
     clippy::unwrap_used,
@@ -517,80 +521,169 @@ fn gap_to_spline_arm() -> f64 {
         .fold(f64::MAX, f64::min)
 }
 
-/// **Known wrong, owed**: the cases built with status ok and passing the
-/// deep check though the moved face has gone into a freeform face (or a
-/// freeform face into a flat one) between its edges, with no vertex in
-/// its way and no edge made again through a face: nothing says where to
-/// ask (`docs/design/face-operations.md` › *What stays wrong*). Finding
-/// them is finding where two faces of one body intersect.
-const KNOWN_INTO_FREEFORM: [&str; 3] = [
-    "the bottom 0.01 past the bowl's pole",
-    "the bump 0.002 into the flat arm",
-    "the bump 0.005 into the spline arm",
-];
+/// The move said to fit in a refusal of a move face: *what fits is below
+/// … of it, translate (x, y, z) mm*.
+fn fits_translate(error: &str) -> Option<[f64; 3]> {
+    let rest = error.split("what fits is below ").nth(1)?;
+    let inside = rest.split("translate (").nth(1)?.split(')').next()?;
+    let mut parts = inside.split(',').map(|p| p.trim().parse::<f64>().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
+}
 
+/// A body with a face to move straight up into the inside of a face it
+/// does not border, with no vertex and no edge in its way.
+struct Rise {
+    what: &'static str,
+    /// The axis the face moves along.
+    axis: usize,
+    /// How far it can move before it reaches the other face, in closed
+    /// form.
+    limit: f64,
+    /// How far past that it is moved.
+    past: f64,
+    /// The session and the name of the face that moves.
+    made: fn() -> (Session, String),
+    /// The volume of the body the boolean makes of the same parts, the face
+    /// that much higher.
+    direct: fn(f64) -> Option<f64>,
+}
+
+/// The document's tolerance (`new_document` at 1).
+const TOL: f64 = 1e-6;
+
+/// Moves the face of `case` by `d` along its axis: what the feature gave,
+/// the deep check, and the body's volume.
+fn moved(case: &Rise, d: f64) -> (Value, Value, Option<f64>, String) {
+    let (mut s, face) = (case.made)();
+    let mut translate = [0.0; 3];
+    translate[case.axis] = d;
+    let made = run(
+        &mut s,
+        "feature.moveFace",
+        json!({"faces": [face.clone()], "translate": translate, "name": "Moved"}),
+    );
+    let check = run(&mut s, "document.check", json!({"deep": true}));
+    let volume = the_body(&mut s, "Moved").and_then(|b| b["volume"].as_f64());
+    (made, check, volume, face)
+}
+
+/// Whether `d` builds the body the boolean makes of the same parts.
+fn built_right(case: &Rise, d: f64) -> Result<(), String> {
+    let (made, check, volume, _) = moved(case, d);
+    let direct = (case.direct)(d);
+    match (volume, direct) {
+        (Some(v), Some(w))
+            if made["status"] == "ok" && check["ok"] == true && (v - w).abs() <= 1e-9 * w.abs() =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "{}, moved {d}: status {} ({}), deep check {}, volume {volume:?} for the boolean's {direct:?}",
+            case.what, made["status"], made["error"], check["ok"]
+        )),
+    }
+}
+
+/// A block's bottom moved past the pole of a turned bowl in its top, a
+/// spline face moved up into a flat arm over it, and into a spline arm:
+/// refused as too far, naming the face, with what fits; short of the other
+/// face, and at what fits where the search was cut short of the limit,
+/// built as the boolean builds the same parts.
+///
+/// Until 2026-11-26 the three moves past (the bottom 0.01 past the pole,
+/// the bump 0.002 into the flat arm and 0.005 into the spline arm) were
+/// **known wrong** (`KNOWN_INTO_FREEFORM`): built with status ok, passing
+/// the deep check, their volumes off the boolean's body of the same parts
+/// by 1e-3 to 3e-2 mm³. The expectation changed with the repair (the face
+/// operations ask where the faces they changed meet the faces they do not
+/// border, `boolean::meets_itself`), on these grounds: past `limit` the
+/// moved face lies inside the other face between its edges (the bowl's
+/// pole is at 10 over the bottom, the flat arm 2 over the bump's peak by
+/// construction, the spline arm [`gap_to_spline_arm`] over the bump), so
+/// the body would pass through itself and *too far* is the right answer;
+/// what fits is then at most the limit, give or take the two tolerances
+/// within which two points are not told apart, and not more than a
+/// hundred-thousandth under it where the search closed in (where its words
+/// say it was cut short, *and more may*, a hundredth). Held independently
+/// of the code by the closed forms of the limits and by the boolean's body
+/// of the same parts, short of the limit.
 #[test]
-fn a_face_moved_a_little_way_into_a_freeform_face_is_known_wrong() {
+fn a_face_moved_a_little_way_into_a_freeform_face_is_refused_with_what_fits() {
+    let cases = [
+        Rise {
+            what: "the bottom past the bowl's pole",
+            axis: 2,
+            limit: 10.0,
+            past: 0.01,
+            made: || (bowled(0.0), "F4:copy(0)/F1:face(0)".to_string()),
+            direct: |d| the_body(&mut bowled(d), "Bowled").and_then(|b| b["volume"].as_f64()),
+        },
+        Rise {
+            what: "the bump into the flat arm",
+            axis: 1,
+            limit: 2.0,
+            past: 0.002,
+            made: || under_arm(0.0, false),
+            direct: |d| {
+                the_body(&mut under_arm(d, false).0, "Armed").and_then(|b| b["volume"].as_f64())
+            },
+        },
+        Rise {
+            what: "the bump into the spline arm",
+            axis: 1,
+            limit: gap_to_spline_arm(),
+            past: 0.005,
+            made: || under_arm(0.0, true),
+            direct: |d| {
+                the_body(&mut under_arm(d, true).0, "Armed").and_then(|b| b["volume"].as_f64())
+            },
+        },
+    ];
     let mut unexpected = Vec::new();
-    let cases: Vec<(&str, Session, Value, Option<f64>)> = {
-        let mut found = Vec::new();
-        // A block's bottom moved up 10.01, 0.01 past the pole of the bowl
-        // in its top: against the block from 10.01 up with the bowl taken
-        // out.
-        let mut s = bowled(0.0);
-        let made = run(
-            &mut s,
-            "feature.moveFace",
-            json!({"faces": ["F4:copy(0)/F1:face(0)"], "translate": [0.0, 0.0, 10.01], "name": "Moved"}),
-        );
-        let direct = the_body(&mut bowled(10.01), "Bowled").and_then(|b| b["volume"].as_f64());
-        found.push((KNOWN_INTO_FREEFORM[0], s, made, direct));
-        // The bump moved up 2.002, 0.002 into the flat arm 2 over its
-        // peak: against the union of the bump that much higher and the arm.
-        let (mut s, face) = under_arm(0.0, false);
-        let made = run(
-            &mut s,
-            "feature.moveFace",
-            json!({"faces": [face], "translate": [0.0, 2.002, 0.0], "name": "Moved"}),
-        );
-        let direct =
-            the_body(&mut under_arm(2.002, false).0, "Armed").and_then(|b| b["volume"].as_f64());
-        found.push((KNOWN_INTO_FREEFORM[1], s, made, direct));
-        // The bump moved up 0.005 past where it touches the spline arm.
-        let d = gap_to_spline_arm() + 0.005;
-        let (mut s, face) = under_arm(0.0, true);
-        let made = run(
-            &mut s,
-            "feature.moveFace",
-            json!({"faces": [face], "translate": [0.0, d, 0.0], "name": "Moved"}),
-        );
-        let direct =
-            the_body(&mut under_arm(d, true).0, "Armed").and_then(|b| b["volume"].as_f64());
-        found.push((KNOWN_INTO_FREEFORM[2], s, made, direct));
-        found
-    };
-    for (what, mut s, made, direct) in cases {
-        let check = run(&mut s, "document.check", json!({"deep": true}));
-        let volume = the_body(&mut s, "Moved").and_then(|b| b["volume"].as_f64());
-        let known = KNOWN_INTO_FREEFORM.contains(&what);
-        let wrong = match (volume, direct) {
-            (Some(v), Some(d)) => (v - d).abs() > 1e-9 * d.abs(),
-            _ => false,
-        };
-        if made["status"] == "ok" && check["ok"] == true && wrong && known {
-            println!(
-                "{what}: known wrong: status ok, deep check ok, volume {volume:?} for the boolean's {direct:?}"
-            );
-        } else if made["status"] == "failed" && known {
-            unexpected.push(format!(
-                "{what}: fails now ({}): take it off KNOWN_INTO_FREEFORM",
-                made["error"]
-            ));
+    for case in &cases {
+        // A hundredth short of the other face: built right.
+        let short = case.limit - 0.01;
+        match built_right(case, short) {
+            Ok(()) => println!("{}, moved {short}: built right", case.what),
+            Err(e) => unexpected.push(e),
+        }
+        // Past it: too far, with the face that moves and what fits.
+        let d = case.limit + case.past;
+        let (made, _, _, face) = moved(case, d);
+        let error = made["error"].as_str().unwrap_or_default().to_string();
+        let cut_short = error.contains("and more may");
+        let band = if cut_short { 1e-2 } else { 1e-5 };
+        let fits = fits_translate(&error);
+        let along = fits.and_then(|t| t.get(case.axis).copied());
+        let across = fits.is_some_and(|t| {
+            t.iter()
+                .enumerate()
+                .all(|(i, x)| i == case.axis || *x == 0.0)
+        });
+        let refused = made["status"] == "failed"
+            && error.contains("the face would pass through another part of the body: two faces that do not border each other would cross")
+            && error.contains(&format!("(the faces {face} and "))
+            && across
+            && along.is_some_and(|a| a >= case.limit - band && a <= case.limit + 2.0 * TOL);
+        if refused {
+            println!("{}, moved {d}: refused: {error}", case.what);
         } else {
             unexpected.push(format!(
-                "{what}: status {} ({}), deep check {}, volume {volume:?} for {direct:?}",
-                made["status"], made["error"], check["ok"]
+                "{}, moved {d}: status {} ({error}), what fits {along:?} for the limit {}",
+                case.what, made["status"], case.limit
             ));
+            continue;
+        }
+        // Where the search was cut short, what it says fits does: built
+        // right there, where that is clear of the other face.
+        if let Some(a) = along
+            && cut_short
+            && a < case.limit - 1e-4
+        {
+            match built_right(case, a) {
+                Ok(()) => println!("{}, moved {a} (said to fit): built right", case.what),
+                Err(e) => unexpected.push(e),
+            }
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
