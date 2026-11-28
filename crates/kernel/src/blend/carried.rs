@@ -40,9 +40,11 @@
 //! allowed, nothing is held.
 //!
 //! **What is not held is not built.** Where the face beyond goes on smoothly
-//! and its trace is not worked out here (a cone, a spline face that is not
-//! extruded along the edge, whose sections change along it; a spline
-//! beyond whose foot or rules are not decided), the chamfer is refused as
+//! and its trace is not worked out here (a cone; a spline face not
+//! recognised as extruded along the edge, one whose sections change along
+//! it or an extrusion with more than two rows along it, which
+//! `rolling::extrusion` does not recognise yet; a spline beyond whose foot
+//! or rules are not decided), the chamfer is refused as
 //! not held (`Reason::CarriedUnheld`, naming the face beyond): until
 //! 2026-11-26 it was left to the construction's own checks, none of which
 //! holds the chamfer's line where a foot leaves its face, and a spline
