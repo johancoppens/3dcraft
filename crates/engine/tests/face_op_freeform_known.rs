@@ -660,6 +660,13 @@ fn a_face_moved_a_little_way_into_a_freeform_face_is_refused_with_what_fits() {
                 .enumerate()
                 .all(|(i, x)| i == case.axis || *x == 0.0)
         });
+        // The upper band, two tolerances past the limit, is not a claim
+        // that the limit is told to within them: it lets through the
+        // freeform shortfall that is owed (a touch within the tolerance
+        // the surfaces' intersection does not mark; the bowl's bottom is
+        // built 0.87 of a tolerance past its pole, the bump 1 to 3
+        // tolerances into the spline arm: `docs/design/face-operations.md`
+        // › *A face moved into a face it does not border* › *Owed*).
         let refused = made["status"] == "failed"
             && error.contains("the face would pass through another part of the body: two faces that do not border each other would cross")
             && error.contains(&format!("(the faces {face} and "))

@@ -308,6 +308,8 @@ fn flat_apart(flat: &Surface, freeform: &Surface, margin: f64) -> bool {
     if !freeform.is_freeform() || crate::offset_face::spans(freeform) > FLAT_SPANS {
         return false;
     }
+    // The nets are made again for every pair the face is in, and counted
+    // nowhere (at most 64 spans): owed, made once per face of a look.
     let Ok(nets) = SurfaceNets::of(freeform) else {
         return false;
     };
@@ -383,6 +385,8 @@ impl<'s> Netted<'s> {
         if !surface.is_freeform() || crate::offset_face::spans(surface) > FLAT_SPANS {
             return None;
         }
+        // Made again for every pair, and counted nowhere, as in
+        // [`flat_apart`]: owed, made once per face of a look.
         let nets = SurfaceNets::of(surface).ok()?;
         Some(Netted { surface, nets })
     }
@@ -532,6 +536,18 @@ impl Two<'_> {
     /// and three places between of every piece of it) inside the other.
     /// Two faces that overlap with no such place (one covers the other
     /// exactly) are not told.
+    ///
+    /// **What it does not see (owed, the review of 2026-11-28).** Only
+    /// those places are asked, and where every one of them misses, the
+    /// answer is nothing, not untold: two faces whose overlap lies between
+    /// the places asked of both boundaries pass. Two crossing channels
+    /// whose floors come to lie in one plane, on a turned frame, the cross
+    /// of their overlap clear of every quarter point, are built with the
+    /// two floors over each other (by the base as well). Owed: ask where
+    /// the boundaries cross (as the section does for faces in one surface,
+    /// `edge_crossings` and `lying_edges`), or count such a pair as untold
+    /// (`docs/design/face-operations.md` › *A face moved into a face it
+    /// does not border* › *Owed*).
     fn lying(&self) -> Result<Option<Met>, Stopped> {
         let near = INSIDE * self.tol;
         let mut unsure = false;
