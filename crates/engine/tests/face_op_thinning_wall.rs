@@ -109,7 +109,7 @@ fn refuses(name: &str, last: &str, words: &str) -> String {
 fn a_face_moved_beside_a_wall_that_thins_to_nothing_is_built() {
     // 20 x 20 x 31 less the disk of radius 12 about x = -2 within the
     // section, 402.829 629 6, times 6.
-    builds("graze_top", "O", 9983.022_226_989_151);
+    builds("graze_top", "O", 9_983.022_226_989_151);
     // 7.5 x 13.5 x 7.5 less the disk of radius 5 within x -5..2.5,
     // z -3.75..3.75, times 2.5.
     builds("seed_back", "O", 628.491_221_887_119_3);
@@ -124,7 +124,7 @@ fn random_designs_with_such_a_wall_move_their_faces_as_0_3_0_did() {
     builds("s20792406_n7_0_5", "N7", 538.157_828_874_943_2);
     builds("s20792406_n7_0_1", "N7", 554.542_307_163_676_5);
     // 0.3.0's body.
-    builds("s20813969", "N8", 7990.183_497_126_206);
+    builds("s20813969", "N8", 7_990.183_497_126_206);
     // Further, the bottom comes to the cylinder's wall: refused, saying
     // what fits (0.3.0 said above -0.78509 mm, which did not fit).
     refuses(
