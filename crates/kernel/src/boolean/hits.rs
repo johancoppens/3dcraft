@@ -102,7 +102,13 @@ pub(crate) fn speed_bound(curve: &Curve3, range: (f64, f64)) -> f64 {
     }
 }
 
-/// [`speed_bound`] of a spline over its domain.
+/// [`speed_bound`] of a spline over its domain. Infinite where a number it
+/// is made of is not finite (2026-11-28, the re-review of the near look's
+/// bound of an edge against a face: a control polygon wider than about
+/// 1.3e154 has a box whose diagonal overflows, `0 × ∞` was not a number in
+/// every span, `f64::max` dropped it, and a straight spline from 0 to 2e154
+/// was said to have no speed), and where a weight is not a positive
+/// number: never a smaller bound.
 fn spline_speed_bound(c: &NurbsCurve) -> f64 {
     // The derivative of a B-spline is a B-spline over the scaled
     // differences of its control points; for a rational curve the
@@ -111,6 +117,9 @@ fn spline_speed_bound(c: &NurbsCurve) -> f64 {
     let degree = c.degree();
     let (knots, points, weights) = (c.knots(), c.control_points(), c.weights());
     let size = Bbox3::from_points(points.iter().copied()).diagonal();
+    if !size.is_finite() || !weights.iter().all(|w| w.is_finite() && *w > 0.0) {
+        return f64::INFINITY;
+    }
     let (mut lightest, mut heaviest) = (f64::INFINITY, 0.0_f64);
     for &w in weights {
         lightest = lightest.min(w);
@@ -126,10 +135,19 @@ fn spline_speed_bound(c: &NurbsCurve) -> f64 {
         };
         if hi > lo {
             let reach = heaviest * a.distance(b) + (wb - wa).abs() * size;
-            bound = bound.max(degree as f64 * reach / (hi - lo));
+            let span = degree as f64 * reach / (hi - lo);
+            if !span.is_finite() {
+                return f64::INFINITY;
+            }
+            bound = bound.max(span);
         }
     }
-    bound / lightest
+    let speed = bound / lightest;
+    if speed.is_finite() {
+        speed
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// Near the surface the signed distance along the curve bends by no more
@@ -2842,6 +2860,32 @@ mod tests {
         assert!(
             compared > 2000 && by_quartic_path > 1000,
             "{compared}, {by_quartic_path}"
+        );
+    }
+
+    /// A straight polynomial spline from the origin to 2e154 along x (the
+    /// re-review's case, 2026-11-28): its control polygon's box has a
+    /// diagonal past the largest number, which made every span's term not
+    /// a number and the bound 0. Its speed is 2e154; the bound is never
+    /// below it. A spline of the same shape a millionth of that size keeps
+    /// the bound it had, its speed to rounding.
+    #[test]
+    fn the_speed_bound_of_a_spline_wider_than_1e154_is_never_below_its_speed() {
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let straight = |length: f64| {
+            let control = vec![
+                Vec3::ZERO,
+                Vec3::new(0.5 * length, 0.0, 0.0),
+                Vec3::new(length, 0.0, 0.0),
+            ];
+            Curve3::Nurbs(NurbsCurve::polynomial(2, knots.clone(), control).unwrap())
+        };
+        let speed = speed_bound(&straight(2e154), (0.0, 1.0));
+        assert!(speed >= 2e154, "a spline 2e154 long bounded at {speed:e}");
+        let speed = speed_bound(&straight(2e148), (0.0, 1.0));
+        assert!(
+            (speed / 2e148 - 1.0).abs() < 1e-12,
+            "a spline 2e148 long bounded at {speed:e}"
         );
     }
 }

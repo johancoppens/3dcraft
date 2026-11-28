@@ -113,14 +113,30 @@ fn wrap(a: f64) -> f64 {
     if w >= TAU { 0.0 } else { w }
 }
 
-/// The distance from `p` to the segment from `a` to `b`.
+/// The distance from `p` to the segment from `a` to `b`. Where a product
+/// that gives its nearest point's parameter overflows (a segment or a
+/// point further than about 1.3e154 along it), the parameter is taken with
+/// both scaled to at most 1 in each coordinate, which moves no parameter
+/// (2026-11-28, as `boolean::near`'s: unscaled it was 0, measured from the
+/// start, or not a number).
 fn point_segment(p: P2, a: P2, b: P2) -> f64 {
-    let d = sub(b, a);
-    let l2 = dot(d, d);
-    let t = if l2 > 0.0 {
-        (dot(sub(p, a), d) / l2).clamp(0.0, 1.0)
+    let (w, d) = (sub(p, a), sub(b, a));
+    let (wd, l2) = (dot(w, d), dot(d, d));
+    let t = if wd.is_finite() && l2.is_finite() {
+        if l2 > 0.0 {
+            (wd / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     } else {
-        0.0
+        let m = w[0].abs().max(w[1].abs()).max(d[0].abs()).max(d[1].abs());
+        let (w, d) = ([w[0] / m, w[1] / m], [d[0] / m, d[1] / m]);
+        let l2 = dot(d, d);
+        if l2 > 0.0 {
+            (dot(w, d) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     };
     distance(p, lerp(a, b, t))
 }
@@ -1583,5 +1599,18 @@ mod tests {
         double.knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0];
         assert_eq!(double.fault(), None);
         assert_eq!(clamped(1, &WAVE[..2]).fault(), None);
+    }
+
+    /// The distance from a point to a segment longer than about 1.3e154,
+    /// whose length's square overflows (2026-11-28): a unit from the middle
+    /// of one 2e200 long (its parameter was not a number), and a unit from
+    /// one 1.4e154 long near its start (its parameter was 0, the distance
+    /// measured from the start, 1e150).
+    #[test]
+    fn the_distance_to_a_segment_longer_than_1e154_is_measured_square_to_it() {
+        let d = point_segment([0.0, 1.0], [-1e200, 0.0], [1e200, 0.0]);
+        assert!((d - 1.0).abs() < 1e-12, "{d:e}");
+        let d = point_segment([1e150, 1.0], [0.0, 0.0], [1.4e154, 0.0]);
+        assert!(d < 1e140, "{d:e}");
     }
 }
