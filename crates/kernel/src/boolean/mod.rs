@@ -83,6 +83,8 @@ pub use freeform::{
 };
 pub(crate) use hits::speed_bound;
 pub use knit::sew_sheets;
+pub(crate) use section::Halt;
+pub use section::SelfMeet;
 pub use verify::{Verification, VerifyOptions, Violation, VolumeRule, Volumes, verify};
 
 use crate::{KernelError, MAX_REPORTED};
@@ -1894,6 +1896,130 @@ fn parts_touch_held(body: &Body, tolerance: &Tolerance) -> Result<Option<PartsTo
         }
     }
     Ok(None)
+}
+
+/// Where two faces of a solid that share no vertex meet, inside both
+/// ([`meets_itself`]): `at` is a place of both faces, further than twice
+/// the tolerance from the boundary of each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeetsItself {
+    pub at: Vec3,
+    /// The two faces, as indices into the body's faces: the lower first,
+    /// or, asked of the faces an operation changed, the changed one.
+    pub faces: [FaceId; 2],
+    pub how: SelfMeet,
+}
+
+/// What the look for faces that meet is called where it is refused.
+const SELF_MEETING: &str = "the look for faces of one body that meet";
+/// The look reached the work bound in force.
+const SELF_SPENT: Reason = "it needs more work than one operation is allowed";
+/// The look reached one of its caps, or what one operation may hold of
+/// freeform faces' indexes.
+const SELF_CAPPED: Reason = "too many faces of the body lie near each other to be asked within what one operation is allowed, or their freeform faces need more memory for their indexes than one operation may take";
+
+/// The first place, if any, where two faces of the solid `body` that
+/// share no vertex meet inside both: they pass through each other, touch,
+/// or lie in one surface one over the other (`section::itself`, the
+/// module's documentation: the curves and points in which the two
+/// surfaces meet, cut where the faces' edges meet the other surface, asked
+/// whether they lie in both faces). A solid has no such place: where its
+/// faces meet they border each other. In face order, so the answer does
+/// not depend on threads or runs.
+///
+/// What is not found: faces that share a vertex and cross away from it, a
+/// face that crosses itself, and a pair whose surfaces cannot be met or
+/// whose outline cannot be asked (counted, `crate::work::self_meeting`).
+/// So `None` is no proof of a body that does not pass through itself; a
+/// place found is a proof of one that does.
+///
+/// **Errors.** [`KernelError::InvalidSize`] for a tolerance that is not
+/// positive and finite; [`KernelError::InvalidBody`] for a body that
+/// fails the checker; [`KernelError::Unsupported`] for a sheet, and where
+/// the look reaches its caps or the work bound in force (it never passes
+/// a body it did not finish looking at).
+pub fn meets_itself(
+    body: &Body,
+    tolerance: &Tolerance,
+) -> Result<Option<MeetsItself>, KernelError> {
+    let tol = tolerance.linear;
+    if !(tol.is_finite() && tol > 0.0 && tolerance.angular.is_finite() && tolerance.angular > 0.0) {
+        return Err(KernelError::InvalidSize {
+            name: "tolerance",
+            value: tol,
+        });
+    }
+    let refused = |reason: Reason| KernelError::Unsupported {
+        operation: SELF_MEETING,
+        reason,
+        faces: Vec::new(),
+    };
+    if body.kind != BodyKind::Solid {
+        return Err(refused(NOT_SOLID));
+    }
+    let mut defects = checked(body, tolerance);
+    if !defects.is_empty() {
+        defects.truncate(MAX_REPORTED);
+        return Err(KernelError::InvalidBody {
+            operation: SELF_MEETING,
+            defects,
+        });
+    }
+    let all: BTreeSet<usize> = (0..body.faces.len()).collect();
+    match freeform::holding_as(SELF_MEETING, || Ok(faces_meet(body, &all, tolerance)))? {
+        Ok(found) => Ok(found),
+        Err(Halt::Spent) => Err(refused(SELF_SPENT)),
+        Err(Halt::Capped) => Err(refused(SELF_CAPPED)),
+    }
+}
+
+/// [`meets_itself`] asked of the faces `changed` alone, each against
+/// every face it shares no vertex with: for an operation that changed
+/// those faces of a body that did not meet itself (a pair of faces neither
+/// of which changed is the two sets of points it was). `body` passed the
+/// checker. `Err` where the look did not run to its end: at the work
+/// bound in force ([`Halt::Spent`]), or at its caps or what one operation
+/// may hold of freeform faces' indexes ([`Halt::Capped`]).
+pub(crate) fn changed_faces_meet(
+    body: &Body,
+    changed: &BTreeSet<FaceId>,
+    tolerance: &Tolerance,
+) -> Result<Option<MeetsItself>, Halt> {
+    let changed: BTreeSet<usize> = changed.iter().map(|face| face.0 as usize).collect();
+    match freeform::holding_as(SELF_MEETING, || Ok(faces_meet(body, &changed, tolerance))) {
+        Ok(found) => found,
+        Err(_) => Err(Halt::Capped),
+    }
+}
+
+/// [`changed_faces_meet`], its trees held to a budget
+/// ([`freeform::holding`]).
+fn faces_meet(
+    body: &Body,
+    changed: &BTreeSet<usize>,
+    tolerance: &Tolerance,
+) -> Result<Option<MeetsItself>, Halt> {
+    // Nothing near any face that changed but its neighbours: no pair to
+    // ask, and the body is not made ready (the hull of every face).
+    if !section::any_near(body, changed, tolerance.linear) {
+        return Ok(None);
+    }
+    // The vertices are merged with nothing here: a guard of a thousandth
+    // of the tolerance only gives them a grid to be found in (without one
+    // every vertex is held against every other).
+    let mut vertices = Vertices::new(0.0, 1e-3 * tolerance.linear);
+    let Ok(solid) = section::prepare(body, Operand::A, &mut vertices, tolerance, true) else {
+        // Not told, as a pair that cannot be asked is not.
+        crate::work::self_meeting_looked(0, 1);
+        return Ok(None);
+    };
+    let looked = section::look(&solid, changed, tolerance)?;
+    crate::work::self_meeting_looked(looked.pairs, looked.untold);
+    Ok(looked.met.map(|met| MeetsItself {
+        at: met.at,
+        faces: [face_id(met.faces.0), face_id(met.faces.1)],
+        how: met.meets,
+    }))
 }
 
 /// Boxes in a grid of cells, about as many cells as boxes, each box in

@@ -1847,3 +1847,88 @@ fn a_deletion_added_while_rolled_back_goes_in_at_the_marker() {
     let other = names.iter().position(|n| n == "Other").unwrap();
     assert!(plain < other, "{names:?}");
 }
+
+// ------------------------------------- a face into a face it does not border
+
+/// A block of 40 x 30 x 20 with a dimple in its top, a ball of radius 6
+/// about a point 3 over the middle of the top taken out: `Dimpled` (F3).
+/// The dimple's lowest point is 17 over the bottom.
+fn dimpled(session: &mut Session, k: f64) {
+    built(
+        session,
+        "feature.block",
+        json!({"name": "Slab", "size": [40.0 * k, 30.0 * k, 20.0 * k]}),
+    );
+    built(
+        session,
+        "feature.sphere",
+        json!({"name": "Ball", "radius": 6.0 * k,
+               "position": [20.0 * k, 15.0 * k, 23.0 * k]}),
+    );
+    built(
+        session,
+        "feature.boolean",
+        json!({"op": "subtract", "target": "Slab", "tool": "Ball", "name": "Dimpled"}),
+    );
+}
+
+const UNDER: &str = "F3:copy(0)/F1:face(0)";
+const DIMPLE: &str = "F3:copy(1)/F2:face(0)";
+
+/// The bottom moved up into the dimple, where no vertex and no edge of
+/// the body lies in its way: refused as too far, with the bottom, the
+/// dimple's face and what fits, by an offset of the face and by a move of
+/// it. Until 2026-11-26 an offset 0.002, 0.005 and 0.1 into the dimple had
+/// status ok and passed `document.check` with `deep` (0.01 and 1 failed by
+/// the regeneration's mesh), the body short of its volume by the cap of
+/// the ball under the moved bottom (`docs/design/face-operations.md` › *A
+/// face moved into a face it does not border*). Half a unit under the
+/// dimple it is built: the block 3.5 thick, less the dimple.
+#[test]
+fn a_bottom_moved_into_a_dimple_of_the_top_is_refused_with_both_faces() {
+    let cap = PI * 9.0 * (18.0 - 3.0) / 3.0;
+    for k in SCALES {
+        let mut s = session();
+        new_document(&mut s, k);
+        dimpled(&mut s, k);
+        built(
+            &mut s,
+            "feature.offsetFace",
+            json!({"faces": [UNDER], "distance": -16.5 * k, "name": "Thin"}),
+        );
+        assert_solid(&mut s, "Thin", 1200.0 * 3.5 - cap, None, k);
+        for depth in [0.002, 0.005, 0.01, 0.1, 1.0] {
+            for by_move in [false, true] {
+                let mut s = session();
+                new_document(&mut s, k);
+                dimpled(&mut s, k);
+                let rise = (17.0 + depth) * k;
+                let reason = if by_move {
+                    failed(
+                        &mut s,
+                        "feature.moveFace",
+                        json!({"faces": [UNDER], "translate": [0.0, 0.0, rise], "name": "Through"}),
+                    )
+                } else {
+                    failed(
+                        &mut s,
+                        "feature.offsetFace",
+                        json!({"faces": [UNDER], "distance": -rise, "name": "Through"}),
+                    )
+                };
+                let what =
+                    format!("scale {k}, {depth} into the dimple, by move: {by_move}: {reason}");
+                assert!(reason.contains("is too far"), "{what}");
+                assert!(
+                    reason.contains("would pass through another part of the body")
+                        && reason.contains("do not border each other"),
+                    "{what}"
+                );
+                assert!(reason.contains(UNDER) && reason.contains(DIMPLE), "{what}");
+                if k == 1.0 && !by_move {
+                    assert!(reason.contains("what fits is above -16.9999"), "{what}");
+                }
+            }
+        }
+    }
+}

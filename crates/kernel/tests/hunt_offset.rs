@@ -1002,7 +1002,21 @@ const KNOWN_CRITICAL: [usize; 0] = [];
 
 /// What the critical offsets' gate cases did when the hunt was written;
 /// recorded on 2026-11-14.
-const PINNED_CRITICAL: &str = "RRRNNRRRRRRRRRRNNBNBRNNNRRRRBRRRRRRBNRRRRNNBRBBRBRRRRNNNNBBR";
+///
+/// Case 28 was `B` (built, and held by every oracle of the hunt) until
+/// 2026-11-26 and is `R` since: a block 40 x 30 x 20 with a ring of radii
+/// 7.667 and 2.215 about a point 20.760 up taken out of its top, its
+/// bottom offset inward by 19.8. The groove's lowest circle is
+/// 20.760 - 2.215 = 18.545 over the bottom, so a bottom 19.8 up has gone
+/// 1.255 through the groove's face, which it does not border: no body
+/// that keeps every face is right there, and what was built passed
+/// through itself (no vertex and no edge in the bottom's way, the volume
+/// positive, the mesh none the wiser: the wrong body of
+/// `a_bottom_moved_into_a_dimple_of_the_top_is_refused`, with a ring).
+/// It is refused as too far, what fits said as below 18.5449
+/// (`docs/design/face-operations.md` › *A face moved into a face it does
+/// not border*).
+const PINNED_CRITICAL: &str = "RRRNNRRRRRRRRRRNNBNBRNNNRRRRRRRRRRRBNRRRRNNBRBBRBRRRRNNNNBBR";
 
 /// One offset case at a critical distance again (`HUNT_CRITICAL=n`), told
 /// in detail: what the checker, the measure, the mesh and the self-check
@@ -1274,40 +1288,34 @@ fn dimple(k: f64, depth: f64) -> Result<bool, String> {
     }
 }
 
-/// **Known wrong, owed** (the review of 2026-11-14): a face moved a little
-/// way into a smooth face far from it is built, by the kernel and through
-/// the commands alike (a bottom moved 2 thousandths into this dimple:
-/// status ok, `document.check` deep ok). No vertex and no edge lies in the
-/// bottom's way, the volume stays positive, and from that depth the mesh
-/// the regeneration looks at shows nothing either (it finds the crossing
-/// from 0.017 on in this dimple; the kernel returns the body at every
-/// depth short of turning it inside out). The repair is the faces'
-/// intersection on one body (`docs/design/face-operations.md` › *A face
-/// moved up to or past what ends its neighbours* › what is still not
-/// found); it has to take the depths off [`DIMPLE_KNOWN`].
+/// A face moved a little way into a smooth face far from it is refused:
+/// the bottom moved 2 thousandths, 17 thousandths, a tenth and 1 into the
+/// dimple, where no vertex and no edge lies in its way and the volume
+/// stays positive. Since 2026-11-26 the operation asks where the faces it
+/// changed meet the faces they do not border, by the booleans'
+/// intersection of two faces (`craft3d_kernel::boolean::meets_itself`,
+/// `docs/design/face-operations.md` › *A face moved into a face it does
+/// not border*; more hollows, scales and frames in `face_self_cross.rs`).
+///
+/// Until then the kernel built the body at every depth short of turning
+/// it inside out, and through the commands a bottom 2 thousandths in was
+/// status ok and `document.check` deep ok (the review of 2026-11-14; the
+/// mesh the regeneration looks at shows the crossing from 0.017 on in this
+/// dimple): pinned here as known wrong (`DIMPLE_KNOWN`: 0.002, 0.017, 0.1
+/// and 1.0) until the repair took the depths off the list.
 #[test]
 fn a_bottom_moved_into_a_dimple_of_the_top_is_refused() {
     let mut unexpected = Vec::new();
     for k in [1e-3, 1.0, 1e3] {
         for depth in [-0.5, 0.002, 0.017, 0.1, 1.0] {
-            let known = DIMPLE_KNOWN.contains(&depth);
             match dimple(k, depth) {
                 Err(e) => unexpected.push(format!("scale {k}, {depth} into the dimple: {e}")),
-                Ok(true) if !known => {
+                Ok(true) => {
                     unexpected.push(format!("scale {k}, {depth} into the dimple: built wrong"));
                 }
-                Ok(false) if known => unexpected.push(format!(
-                    "scale {k}, {depth} into the dimple: refused or built right now: take it off DIMPLE_KNOWN"
-                )),
-                Ok(wrong) => println!(
-                    "scale {k}, {depth} into the dimple: {}",
-                    if wrong { "known wrong" } else { "refused or right" }
-                ),
+                Ok(false) => println!("scale {k}, {depth} into the dimple: refused or right"),
             }
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
-
-/// The depths into the dimple at which the bottom is built through it.
-const DIMPLE_KNOWN: [f64; 4] = [0.002, 0.017, 0.1, 1.0];

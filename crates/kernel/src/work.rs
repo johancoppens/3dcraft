@@ -19,6 +19,28 @@ static BLEND_SECTIONS: AtomicU64 = AtomicU64::new(0);
 static HELPER_PANICS: AtomicU64 = AtomicU64::new(0);
 static NEAR_LEFT: AtomicU64 = AtomicU64::new(0);
 static NEAR_WORK: AtomicU64 = AtomicU64::new(0);
+static SELF_PAIRS: AtomicU64 = AtomicU64::new(0);
+static SELF_UNTOLD: AtomicU64 = AtomicU64::new(0);
+
+/// The pairs of faces of one body whose surfaces the looks for faces that
+/// meet (`boolean/section/itself.rs`: a face operation's check that the
+/// faces it changed pass through no face they do not border, and
+/// `boolean::meets_itself`) met, and the pairs they could not tell (the
+/// surfaces could not be met, an outline could not be asked, or the
+/// body could not be made ready: such a pair says nothing, and the body is
+/// judged by what else looks at it). Added once per look. Not part of
+/// [`KernelWork`] (the benchmark's counts).
+pub fn self_meeting() -> (u64, u64) {
+    (
+        SELF_PAIRS.load(Ordering::Relaxed),
+        SELF_UNTOLD.load(Ordering::Relaxed),
+    )
+}
+
+pub(crate) fn self_meeting_looked(pairs: usize, untold: usize) {
+    SELF_PAIRS.fetch_add(u64::try_from(pairs).unwrap_or(u64::MAX), Ordering::Relaxed);
+    SELF_UNTOLD.fetch_add(u64::try_from(untold).unwrap_or(u64::MAX), Ordering::Relaxed);
+}
 
 /// Entities a boolean's look for near approaches (`boolean/near.rs`) left
 /// with pairs not measured, at its caps on the pairs it measures and looks

@@ -1211,6 +1211,8 @@ fn bounded_fitting(
     let at_least_reason = match reason {
         tweak::EDGE_GONE => Some(tweak::EDGE_GONE_AT_LEAST),
         tweak::THROUGH => Some(tweak::THROUGH_AT_LEAST),
+        tweak::CROSSES => Some(tweak::CROSSES_AT_LEAST),
+        tweak::TOUCHES => Some(tweak::TOUCHES_AT_LEAST),
         tweak::CROSSED => Some(tweak::CROSSED_AT_LEAST),
         tweak::OUTLINE => Some(tweak::OUTLINE_AT_LEAST),
         tweak::RIMS => Some(tweak::RIMS_AT_LEAST),

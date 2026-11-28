@@ -1,0 +1,1100 @@
+//! Where two faces of one solid that do not border each other meet: the
+//! section's means asked of one body.
+//!
+//! **Why** (docs/design/face-operations.md › *A face moved into a face it
+//! does not border*, 2026-11-26). A face operation gives faces new
+//! surfaces and closes the body round them again, every face, edge and
+//! vertex keeping its number. Its checks ask where a vertex or an edge is
+//! in the way of a face that moved; a face moved into the middle of a
+//! smooth face far from it (a block's bottom into a dimple of its top)
+//! has neither, and was built: a body that passes through itself.
+//!
+//! **What is asked.** Of every pair of faces of which one changed (it got
+//! a new surface, or an edge of it was made again) and that share no
+//! vertex: the curves and points in which their surfaces meet
+//! (`craft3d_geom::intersect::meet_surfaces`, in the box the two faces
+//! share, by the section's own tests of which pairs to meet, [`to_meet`]),
+//! each curve cut where an edge of either face meets the other's surface
+//! ([`edge_cuts`]), and of every stretch between two cuts three places:
+//! whether they lie in both faces.
+//!
+//! **What proves a meeting.** One place: a point of a curve (or a point
+//! of touch) that lies inside both faces and further than
+//! [`INSIDE`] tolerances from the boundary of each. Two faces of a solid
+//! have such a point in common only where the body meets itself, so what
+//! is found is never a right body, whatever the cuts missed; the cuts are
+//! what makes the look complete (between two of them a curve leaves
+//! neither face), not what makes it sound. Whether the faces pass through
+//! each other there or only touch is read as the section reads it
+//! ([`passage`]: through by twice the tolerance or more is a crossing).
+//!
+//! **What is not told.** A pair whose surfaces cannot be met (a march
+//! that gives up), whose outline cannot be made or asked, or whose edges
+//! cannot be cut says nothing, as before this look: it is counted
+//! ([`Looked::untold`]) and the body judged by the checks there were.
+//! Faces that share a vertex are not asked (they meet rightly where they
+//! border each other; a crossing away from there is owed), nor is a face
+//! against itself.
+//!
+//! **Bounded.** Pairs in the order of the faces, on the calling thread;
+//! at most [`MOST_ASKED`] pairs whose boxes meet, [`MOST_MET`] whose
+//! surfaces are met and [`MOST_PLACES`] places along a curve; the work of
+//! freeform surfaces counts against the operation's bound
+//! (`craft3d_geom::allowance`), asked at every pair and curve. A look
+//! that reaches a cap or the bound says so ([`Halt`]): it never passes a
+//! body it did not finish looking at.
+
+use super::super::outline::{Outline, Side, boxes_meet, nearest, onto};
+use super::{
+    Cut, FaceTree, Outlines, Pair, Passage, Solid, candidates, edge_cuts, face_id,
+    meet_once_then_again, overlap, passage, to_meet,
+};
+use craft3d_geom::Surface;
+use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once};
+use craft3d_geom::support::{Piece, SurfaceNets, surface_piece};
+use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_topo::{Body, VertexId};
+use std::collections::BTreeSet;
+
+/// The most pairs of faces whose boxes meet that one look asks.
+pub(crate) const MOST_ASKED: usize = 1 << 18;
+
+/// The most pairs of faces whose surfaces one look meets: the pairs its
+/// tests of boxes, hulls and covers do not prove apart. A closed form
+/// takes about a tenth of a millisecond, so the cap is about a second of
+/// analytic pairs; freeform pairs are held by the operation's work bound.
+pub(crate) const MOST_MET: usize = 1 << 13;
+
+/// The most places along one curve, or along the boundaries of two faces
+/// on one surface, that one pair is asked at.
+pub(crate) const MOST_PLACES: usize = 1 << 12;
+
+/// How far inside a face, in tolerances, a place has to lie from the
+/// face's boundary to count as inside it: the distance within which two
+/// points are not told apart (the section's guard). Nearer the boundary
+/// a place says nothing: there the checks of edges and vertices ask.
+const INSIDE: f64 = 2.0;
+
+/// The places a curve is asked at where its cuts could not be found: so
+/// many, evenly along it. What they find is a meeting; what they miss is
+/// not told.
+const BLIND: u32 = 16;
+
+/// The most spans of a freeform surface that [`flat_apart`] holds against
+/// a plane, and the most pieces of it that it looks at.
+const FLAT_SPANS: u64 = 64;
+const FLAT_PIECES: u64 = 128;
+
+/// The most pairs of pieces of two freeform surfaces that
+/// [`freeform_apart`] looks at.
+const FREE_PAIRS: u64 = 1024;
+
+/// How two faces of one solid that share no vertex meet, inside both
+/// (`craft3d_kernel::boolean::meets_itself`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelfMeet {
+    /// They pass through each other, along a curve inside both, by twice
+    /// the tolerance or more.
+    Crossing,
+    /// They touch inside both: in a point, along a curve, or through each
+    /// other by less than twice the tolerance.
+    Touching,
+    /// They lie on one surface, a place of the one's boundary inside the
+    /// other.
+    Lying,
+}
+
+/// A place where two faces of one solid meet, inside both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Met {
+    /// The face that changed, and the face it meets.
+    pub faces: (usize, usize),
+    pub at: Vec3,
+    pub meets: SelfMeet,
+}
+
+/// What a look that ran to its end found.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Looked {
+    /// The first meeting, in the order of the faces; `None` when no pair
+    /// asked meets.
+    pub met: Option<Met>,
+    /// The pairs whose surfaces were met.
+    pub pairs: usize,
+    /// The pairs that could not be told.
+    pub untold: usize,
+}
+
+/// Why a look did not run to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// The operation's work bound was reached.
+    Spent,
+    /// One of the look's caps was reached.
+    Capped,
+}
+
+/// Why one pair gave no answer.
+enum Stopped {
+    /// It cannot be told: the pair says nothing.
+    Untold,
+    /// A cap was reached: the look ends.
+    Capped,
+}
+
+fn most_asked() -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::AT_MOST_ASKED.with(std::cell::Cell::get) {
+        return most;
+    }
+    MOST_ASKED
+}
+
+fn most_met() -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::AT_MOST_MET.with(std::cell::Cell::get) {
+        return most;
+    }
+    MOST_MET
+}
+
+/// The first place where a face of `changed` meets a face of `solid` it
+/// shares no vertex with, inside both (see the module documentation).
+/// `changed` are indices of the body's faces; one that is not a face of
+/// it is passed over.
+pub(crate) fn look(
+    solid: &Solid,
+    changed: &BTreeSet<usize>,
+    tolerance: &Tolerance,
+) -> Result<Looked, Halt> {
+    let tol = tolerance.linear;
+    let corners = corners(solid.body);
+    let mut looked = Looked::default();
+    let mut asked = 0_usize;
+    for &fa in changed {
+        let Some(box_a) = solid.boxes.get(fa) else {
+            continue;
+        };
+        for fb in candidates(solid, box_a, tol) {
+            // Each pair once: two faces that both changed, from the lower.
+            if fb == fa || (fb < fa && changed.contains(&fb)) {
+                continue;
+            }
+            let Some(box_b) = solid.boxes.get(fb) else {
+                continue;
+            };
+            if !boxes_meet(box_a, box_b, 2.0 * tol) || share(&corners, fa, fb) {
+                continue;
+            }
+            asked = asked.saturating_add(1);
+            if asked > most_asked() {
+                return Err(Halt::Capped);
+            }
+            if craft3d_geom::allowance::pass() {
+                return Err(Halt::Spent);
+            }
+            let found = pair(solid, (fa, box_a), fb, tolerance, &mut looked.pairs);
+            // A pair during which the bound was reached is not believed,
+            // whatever it gave.
+            if craft3d_geom::allowance::exhausted() {
+                return Err(Halt::Spent);
+            }
+            match found {
+                Ok(None) => {}
+                Ok(Some(met)) => {
+                    looked.met = Some(met);
+                    return Ok(looked);
+                }
+                Err(Stopped::Untold) => looked.untold = looked.untold.saturating_add(1),
+                Err(Stopped::Capped) => return Err(Halt::Capped),
+            }
+            if looked.pairs > most_met() {
+                return Err(Halt::Capped);
+            }
+        }
+    }
+    Ok(looked)
+}
+
+/// Whether a face of `changed` has a face near it that it shares no
+/// vertex with: one whose box comes within twice the tolerance `tol` of
+/// its own, by boxes that certainly hold the faces (`Body::face_bbox`; a
+/// face without one counts as near everything). Where none has, [`look`]
+/// would ask no pair (faces further apart than that neither cross nor
+/// touch), and the body need not be made ready for it: every face's hull
+/// is what a look costs a body none of whose changed faces has anything
+/// near, a plate with a thousand holes whose top moves.
+pub(crate) fn any_near(body: &Body, changed: &BTreeSet<usize>, tol: f64) -> bool {
+    let everywhere = Bbox3::from_corners(
+        Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+        Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+    );
+    let boxes: Vec<Bbox3> = (0..body.faces.len())
+        .map(|face| body.face_bbox(face_id(face)).unwrap_or(everywhere))
+        .collect();
+    let corners = corners(body);
+    let tree = FaceTree::new(&boxes);
+    let near = 2.0 * tol;
+    changed.iter().any(|&fa| {
+        let Some(box_a) = boxes.get(fa) else {
+            return false;
+        };
+        tree.candidates(|b| boxes_meet(box_a, b, near))
+            .into_iter()
+            .any(|fb| {
+                fb != fa
+                    && boxes
+                        .get(fb)
+                        .is_some_and(|box_b| boxes_meet(box_a, box_b, near))
+                    && !share(&corners, fa, fb)
+            })
+    })
+}
+
+/// Per face of the body, its vertices, ascending and each once.
+fn corners(body: &Body) -> Vec<Vec<VertexId>> {
+    body.faces
+        .iter()
+        .map(|face| {
+            let mut found: Vec<VertexId> = face
+                .loops
+                .iter()
+                .filter_map(|&l| body.loop_(l))
+                .flat_map(|l| &l.coedges)
+                .filter_map(|c| body.edge(c.edge))
+                .flat_map(|e| [e.start, e.end])
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        })
+        .collect()
+}
+
+/// Whether faces `a` and `b` have a vertex in common.
+fn share(corners: &[Vec<VertexId>], a: usize, b: usize) -> bool {
+    let (Some(a), Some(b)) = (corners.get(a), corners.get(b)) else {
+        return false;
+    };
+    let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    few.iter().any(|v| many.binary_search(v).is_ok())
+}
+
+/// Whether the plane `flat` and the freeform surface `freeform` are proven
+/// further apart than `margin`: every piece of the freeform surface lies
+/// to one side of the plane by more than that, by the least and the most
+/// of its height over the plane on the piece's Bézier nets
+/// (`craft3d_geom::support`: a rational Bézier piece with positive weights
+/// lies in the hull of its net). A piece that does not say is halved, the
+/// way (along u or along v) whose worse half lies further off the plane;
+/// [`FLAT_PIECES`] pieces at most. `false` where it is not proven, and for
+/// any other two surfaces.
+///
+/// Asked before the pair's outlines are, because the outline of a
+/// freeform face needs the index of its surface, which is counted at some
+/// ten thousand units of work a face: a bottom moved up under 240 spline
+/// faces, 0.05 clear of the lowest, counted 2.9 million units with every
+/// one of the 144 faces whose control points reach below it indexed, for
+/// 1.4 million before the look (2026-11-26); so proven, a face costs a
+/// few pieces. What it proves is what the section's own test of a hull
+/// against a surface proves (`to_meet`), more sharply: two surfaces
+/// further apart than twice the tolerance meet nowhere, and their faces
+/// neither. (Pieces of one surface that are each proven clear lie on one
+/// side of the plane: the surface is in one piece.)
+fn flat_apart(flat: &Surface, freeform: &Surface, margin: f64) -> bool {
+    let Surface::Plane(plane) = flat else {
+        return false;
+    };
+    if !freeform.is_freeform() || crate::offset_face::spans(freeform) > FLAT_SPANS {
+        return false;
+    }
+    // The nets are made again for every pair the face is in, and counted
+    // nowhere (at most 64 spans): owed, made once per face of a look.
+    let Ok(nets) = SurfaceNets::of(freeform) else {
+        return false;
+    };
+    let normal = plane.frame().z();
+    let level = plane.frame().origin().dot(normal);
+    // How far the piece over `u` and `v` is proven to lie off the plane:
+    // not positive where it may reach it.
+    let off = |(u, v): Uv| {
+        surface_piece(freeform, &nets, u, v).map(|piece| {
+            let (low, high) = (piece.least(normal) - level, piece.most(normal) - level);
+            low.max(-high)
+        })
+    };
+    let mut left = vec![freeform.domain()];
+    let mut asked = 0_u64;
+    let mut proven = true;
+    while let Some((u, v)) = left.pop() {
+        asked = asked.saturating_add(1);
+        if asked > FLAT_PIECES {
+            proven = false;
+            break;
+        }
+        match off((u, v)) {
+            Some(clear) if clear > margin => continue,
+            Some(_) => {}
+            None => {
+                proven = false;
+                break;
+            }
+        }
+        let (um, vm) = (0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        let ways = [
+            [((u.0, um), v), ((um, u.1), v)],
+            [(u, (v.0, vm)), (u, (vm, v.1))],
+        ];
+        // The worse half of each way; a half that says nothing is the
+        // worst there is.
+        let worse = |way: &[Uv; 2]| {
+            way.iter()
+                .map(|half| {
+                    off(*half)
+                        .filter(|o| !o.is_nan())
+                        .unwrap_or(f64::NEG_INFINITY)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let [along_u, along_v] = ways;
+        left.extend(if worse(&along_v) > worse(&along_u) {
+            along_v
+        } else {
+            along_u
+        });
+    }
+    // A piece and its halves: five pieces cut and held against the plane.
+    craft3d_geom::allowance::charge(asked.saturating_mul(5));
+    proven
+}
+
+/// A box of a surface's parameters: its range in u and in v.
+type Uv = ((f64, f64), (f64, f64));
+
+/// A freeform surface with its Bézier nets, to cut pieces from
+/// ([`freeform_apart`]).
+struct Netted<'s> {
+    surface: &'s Surface,
+    nets: SurfaceNets,
+}
+
+impl<'s> Netted<'s> {
+    /// `None` for a surface that is not freeform, has more than
+    /// [`FLAT_SPANS`] spans, or has no nets.
+    fn of(surface: &'s Surface) -> Option<Self> {
+        if !surface.is_freeform() || crate::offset_face::spans(surface) > FLAT_SPANS {
+            return None;
+        }
+        // Made again for every pair, and counted nowhere, as in
+        // [`flat_apart`]: owed, made once per face of a look.
+        let nets = SurfaceNets::of(surface).ok()?;
+        Some(Netted { surface, nets })
+    }
+
+    fn piece(&self, (u, v): Uv) -> Option<Piece> {
+        surface_piece(self.surface, &self.nets, u, v)
+    }
+
+    /// The unit normal at the middle of the box, where there is one.
+    fn normal(&self, (u, v): Uv) -> Option<Vec3> {
+        self.surface
+            .normal(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1))
+            .and_then(Vec3::normalized)
+    }
+
+    /// The box halved along the parameter the surface runs further along
+    /// in space there (by the chords across the box's middle).
+    fn halves(&self, (u, v): Uv) -> [Uv; 2] {
+        let (um, vm) = (0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        let chord = |from: (f64, f64), to: (f64, f64)| {
+            self.surface
+                .eval(from.0, from.1)
+                .distance(self.surface.eval(to.0, to.1))
+        };
+        if chord((um, v.0), (um, v.1)) > chord((u.0, vm), (u.1, vm)) {
+            [(u, (v.0, vm)), (u, (vm, v.1))]
+        } else {
+            [((u.0, um), v), ((um, u.1), v)]
+        }
+    }
+}
+
+/// Whether the freeform surfaces `a` and `b` are proven further apart
+/// than `margin`: every piece of the one lies beyond every piece of the
+/// other along some direction by more than that. For a unit direction
+/// `d` and points `p`, `q`, `|q − p| ≥ d · (q − p)`; so where the least of
+/// `d · x` over one piece exceeds the most over the other by `g > 0`, the
+/// pieces are at least `g` apart (the least and the most proven on the
+/// pieces' Bézier nets, `craft3d_geom::support`). Asked along the three
+/// axes and the two surfaces' normals at the middles of the pieces; a pair
+/// no direction parts has its larger piece halved, [`FREE_PAIRS`] pairs at
+/// most. `false` where it is not proven, and for any other two surfaces.
+///
+/// Asked, as [`flat_apart`] is, before the pair's outlines and covers
+/// are: the top of a plate with twelve slots between wavy spline walls
+/// 0.3 apart, offset by 1, took 1.7 s for 0.6 s before the look
+/// (2026-11-26, the Strix, release), all of it in proving 23 pairs of
+/// walls apart by the section's own means.
+fn freeform_apart(a: &Surface, b: &Surface, margin: f64) -> bool {
+    let (Some(a), Some(b)) = (Netted::of(a), Netted::of(b)) else {
+        return false;
+    };
+    let parted_along = |pa: &Piece, pb: &Piece, d: Vec3| {
+        pb.least(d) - pa.most(d) > margin || pa.least(d) - pb.most(d) > margin
+    };
+    let mut left = vec![(a.surface.domain(), b.surface.domain())];
+    let mut asked = 0_u64;
+    let mut proven = true;
+    while let Some((at_a, at_b)) = left.pop() {
+        asked = asked.saturating_add(1);
+        let (Some(pa), Some(pb)) = (a.piece(at_a), b.piece(at_b)) else {
+            proven = false;
+            break;
+        };
+        if asked > FREE_PAIRS {
+            proven = false;
+            break;
+        }
+        // Along the axes: whether one parts them, and how large each is.
+        let mut parted = false;
+        let mut sizes = (0.0_f64, 0.0_f64);
+        for d in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let (la, ma, lb, mb) = (pa.least(d), pa.most(d), pb.least(d), pb.most(d));
+            parted |= lb - ma > margin || la - mb > margin;
+            sizes = (sizes.0.max(ma - la), sizes.1.max(mb - lb));
+        }
+        if !parted {
+            parted = [a.normal(at_a), b.normal(at_b)]
+                .into_iter()
+                .flatten()
+                .any(|d| parted_along(&pa, &pb, d));
+        }
+        if parted {
+            continue;
+        }
+        if sizes.1 > sizes.0 {
+            left.extend(b.halves(at_b).map(|half| (at_a, half)));
+        } else {
+            left.extend(a.halves(at_a).map(|half| (half, at_b)));
+        }
+    }
+    // Two pieces cut and held against each other along five directions.
+    craft3d_geom::allowance::charge(asked.saturating_mul(2));
+    proven
+}
+
+/// Two faces of one solid, each with its outline and its box.
+#[derive(Clone, Copy)]
+struct Two<'s> {
+    solid: &'s Solid<'s>,
+    faces: (usize, usize),
+    outlines: (&'s Outline, &'s Outline),
+    boxes: (&'s Bbox3, &'s Bbox3),
+    tol: f64,
+}
+
+impl Two<'_> {
+    /// Whether the place whose points on the two faces' surfaces are `pa`
+    /// and `pb` lies inside both faces, further than [`INSIDE`] tolerances
+    /// from the boundary of each; `None` where a face cannot say.
+    fn holds(&self, pa: Vec3, pb: Vec3) -> Option<bool> {
+        let near = INSIDE * self.tol;
+        let each = [
+            (self.faces.0, self.outlines.0, self.boxes.0, pa),
+            (self.faces.1, self.outlines.1, self.boxes.1, pb),
+        ];
+        // What is cheap first, of both faces: outside a face's box, or
+        // further from it than its cover, is outside the face.
+        for (face, _, bbox, p) in each {
+            if !(p.is_finite() && bbox.contains(p, near) && self.solid.may_hold(face, p, self.tol))
+            {
+                return Some(false);
+            }
+        }
+        for (_, outline, _, p) in each {
+            if outline.within(p, near) {
+                return Some(false);
+            }
+            match outline.side(p, self.tol) {
+                Ok(Side::In) => {}
+                Ok(Side::On | Side::Out) => return Some(false),
+                Err(_) => return None,
+            }
+        }
+        Some(true)
+    }
+
+    fn met(&self, at: Vec3, meets: SelfMeet) -> Met {
+        Met {
+            faces: self.faces,
+            at,
+            meets,
+        }
+    }
+
+    /// Faces on one surface: a place of the boundary of either (the ends
+    /// and three places between of every piece of it) inside the other.
+    /// Two faces that overlap with no such place (one covers the other
+    /// exactly) are not told.
+    ///
+    /// **What it does not see (owed, the review of 2026-11-28).** Only
+    /// those places are asked, and where every one of them misses, the
+    /// answer is nothing, not untold: two faces whose overlap lies between
+    /// the places asked of both boundaries pass. Two crossing channels
+    /// whose floors come to lie in one plane, on a turned frame, the cross
+    /// of their overlap clear of every quarter point, are built with the
+    /// two floors over each other (by the base as well). Owed: ask where
+    /// the boundaries cross (as the section does for faces in one surface,
+    /// `edge_crossings` and `lying_edges`), or count such a pair as untold
+    /// (`docs/design/face-operations.md` › *A face moved into a face it
+    /// does not border* › *Owed*).
+    fn lying(&self) -> Result<Option<Met>, Stopped> {
+        let near = INSIDE * self.tol;
+        let mut unsure = false;
+        let mut asked = 0_usize;
+        let both = [
+            (self.outlines.0, self.outlines.1, self.boxes.1),
+            (self.outlines.1, self.outlines.0, self.boxes.0),
+        ];
+        for (own, other, other_box) in both {
+            for seg in own.loops.iter().flatten() {
+                for p in [seg.a, seg.at(0.25), seg.at(0.5), seg.at(0.75)] {
+                    if !(p.is_finite() && other_box.contains(p, near)) {
+                        continue;
+                    }
+                    asked = asked.saturating_add(1);
+                    if asked > MOST_PLACES {
+                        return Err(Stopped::Capped);
+                    }
+                    if other.within(p, near) {
+                        continue;
+                    }
+                    match other.side(p, self.tol) {
+                        Ok(Side::In) => return Ok(Some(self.met(p, SelfMeet::Lying))),
+                        Ok(Side::On | Side::Out) => {}
+                        Err(_) => unsure = true,
+                    }
+                }
+            }
+        }
+        if unsure {
+            Err(Stopped::Untold)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// How faces `fa` and `fb` of `solid` meet, inside both: `Ok(None)` when
+/// they are proven apart or their surfaces meet in neither of them.
+/// `met` counts the pairs whose surfaces were met.
+fn pair(
+    solid: &Solid,
+    (fa, box_a): (usize, &Bbox3),
+    fb: usize,
+    tolerance: &Tolerance,
+    met: &mut usize,
+) -> Result<Option<Met>, Stopped> {
+    let tol = tolerance.linear;
+    // A flat face and a freeform one, or two freeform ones, proven apart
+    // by their surfaces alone, before the outline of a freeform face is
+    // asked for ([`flat_apart`], [`freeform_apart`]).
+    let surface = |face: usize| solid.body.faces.get(face).map(|f| &f.surface);
+    if let (Some(sa), Some(sb)) = (surface(fa), surface(fb))
+        && (flat_apart(sa, sb, 2.0 * tol)
+            || flat_apart(sb, sa, 2.0 * tol)
+            || freeform_apart(sa, sb, 2.0 * tol))
+    {
+        return Ok(None);
+    }
+    let covers = (solid.covers.as_slice(), solid.covers.as_slice());
+    let Some(Pair {
+        box_b,
+        within,
+        room,
+        oa,
+        ob,
+    }) = to_meet((solid, fa, box_a), (solid, fb), covers, Outlines::Make, tol)
+        .map_err(|_| Stopped::Untold)?
+    else {
+        return Ok(None);
+    };
+    *met = met.saturating_add(1);
+    let two = Two {
+        solid,
+        faces: (fa, fb),
+        outlines: (oa, ob),
+        boxes: (box_a, box_b),
+        tol,
+    };
+    let near = (solid.near.get(fa), solid.near.get(fb));
+    // As the section meets a pair: by the march as it is first made in
+    // every box, and only where that refuses in all of them by the march
+    // that takes a branch up again.
+    let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
+    let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
+    let meeting =
+        match meet_once_then_again((box_a, box_b), near, (&within, room), tol, once, again) {
+            Ok(SurfaceMeeting::None) => return Ok(None),
+            Ok(SurfaceMeeting::Coincident { .. }) => return two.lying(),
+            Ok(SurfaceMeeting::Meets(meeting)) => meeting,
+            Err(_) => return Err(Stopped::Untold),
+        };
+    let mut unsure = false;
+    // A point where the surfaces only touch is one where they are within
+    // the tolerance of each other: inside both faces, the body has no
+    // thickness there.
+    for &p in &meeting.points {
+        let (Some(qa), Some(qb)) = (onto(oa.sheet(), p), onto(ob.sheet(), p)) else {
+            unsure = true;
+            continue;
+        };
+        match two.holds(qa, qb) {
+            Some(true) => return Ok(Some(two.met(p, SelfMeet::Touching))),
+            Some(false) => {}
+            None => unsure = true,
+        }
+    }
+    if meeting.curves.is_empty() {
+        return if unsure {
+            Err(Stopped::Untold)
+        } else {
+            Ok(None)
+        };
+    }
+    // Where the edges of either face meet the other's surface: between two
+    // of those places a curve leaves neither face.
+    let mut cuts: Vec<Cut> = Vec::new();
+    let shared = overlap(box_a, box_b, 2.0 * tol).unwrap_or(within);
+    let named = [solid.name(fa), solid.name(fb)];
+    let (ca, cb) = (solid.cover(fa, tol), solid.cover(fb, tol));
+    let of_a = edge_cuts(
+        solid, fa, ob, &shared, cb, &named, tolerance, None, &mut cuts,
+    );
+    let of_b = edge_cuts(
+        solid, fb, oa, &shared, ca, &named, tolerance, None, &mut cuts,
+    );
+    // (Where they cannot all be found, the curves are asked at places
+    // along them, and what those do not find is not told.)
+    let all_cut = of_a.is_ok() && of_b.is_ok();
+    if !all_cut {
+        unsure = true;
+    }
+    let reach = box_a.diagonal().max(box_b.diagonal());
+    for curve in &meeting.curves {
+        if craft3d_geom::allowance::pass() {
+            // (The look asks whether the bound was reached, and says so.)
+            return Err(Stopped::Untold);
+        }
+        let (first, last) = curve.range;
+        if !(first.is_finite() && last.is_finite() && last > first) {
+            unsure = true;
+            continue;
+        }
+        let mut places: Vec<f64> = vec![first, last];
+        for cut in &cuts {
+            if let Some((t, d)) = nearest(&curve.curve, (first, last), cut.point)
+                && d <= tol
+                && t > first
+                && t < last
+            {
+                places.push(t);
+            }
+        }
+        if !all_cut {
+            places.extend(
+                (1..BLIND).map(|k| first + (last - first) * f64::from(k) / f64::from(BLIND)),
+            );
+        }
+        if places.len() > MOST_PLACES {
+            return Err(Stopped::Capped);
+        }
+        places.sort_by(f64::total_cmp);
+        places.dedup();
+        for (&lo, &hi) in places.iter().zip(places.iter().skip(1)) {
+            for k in [0.5, 0.25, 0.75] {
+                let (p, tangent) = curve.curve.derivatives(lo + (hi - lo) * k);
+                match two.holds(p, p) {
+                    Some(true) => {
+                        // A curve geometry calls a touch is one; any other
+                        // is read as the section reads it.
+                        let meets = if curve.tangent {
+                            SelfMeet::Touching
+                        } else {
+                            match passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol) {
+                                Passage::Crossing => SelfMeet::Crossing,
+                                Passage::Lens(_) | Passage::Touch => SelfMeet::Touching,
+                            }
+                        };
+                        return Ok(Some(two.met(p, meets)));
+                    }
+                    Some(false) => {}
+                    None => unsure = true,
+                }
+            }
+        }
+    }
+    if unsure {
+        Err(Stopped::Untold)
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+pub(in crate::boolean) mod tests {
+    use super::super::super::{BooleanOp, Operand, Vertices, boolean};
+    use super::super::prepare;
+    use super::*;
+    use crate::primitives;
+    use craft3d_geom::{Plane, Surface};
+    use craft3d_math::Frame;
+
+    thread_local! {
+        /// In place of [`super::MOST_ASKED`] and [`super::MOST_MET`] on
+        /// this thread, when set.
+        pub(in crate::boolean) static AT_MOST_ASKED: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+        pub(in crate::boolean) static AT_MOST_MET: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// A block 40 x 30 x 20 less a ball of radius 6 about a point 3 over
+    /// the middle of its top (a dimple whose lowest point is 17 over the
+    /// bottom), with its bottom's plane put at the height `z`: the body a
+    /// face operation would make by moving the bottom there, every edge
+    /// and vertex of the bottom left where it was (the look reads the
+    /// faces' surfaces and loops; that the loop lies in another plane only
+    /// puts the outline's points beside it). The bottom's index.
+    fn dimpled(z: f64) -> (Body, usize) {
+        let centre = Frame::WORLD.at(Vec3::new(20.0, 15.0, 23.0)).unwrap();
+        raised(&primitives::sphere(&centre, 6.0).unwrap(), z)
+    }
+
+    /// The same block less a pocket 10 x 10 from its top down to 12 over
+    /// the bottom, its bottom's plane put at the height `z`.
+    fn pocketed(z: f64) -> (Body, usize) {
+        let corner = Frame::WORLD.at(Vec3::new(15.0, 10.0, 12.0)).unwrap();
+        raised(&primitives::block(&corner, 10.0, 10.0, 10.0).unwrap(), z)
+    }
+
+    /// The block 40 x 30 x 20 less `tool`, its bottom's plane put at the
+    /// height `z` (see [`dimpled`]). The bottom's index.
+    fn raised(tool: &Body, z: f64) -> (Body, usize) {
+        let tolerance = Tolerance::default();
+        let block = primitives::block(&Frame::WORLD, 40.0, 30.0, 20.0).unwrap();
+        let mut body = boolean(&block, tool, BooleanOp::Subtract, &tolerance)
+            .unwrap()
+            .body;
+        let bottom = body
+            .faces
+            .iter()
+            .position(|f| match &f.surface {
+                Surface::Plane(p) => {
+                    p.frame().origin().z.abs() < 1e-9 && p.frame().z().z.abs() > 0.5
+                }
+                _ => false,
+            })
+            .unwrap();
+        // The block as high as the bottom was moved: its side faces'
+        // lower edges and the bottom's vertices at the new height.
+        for vertex in &mut body.vertices {
+            if vertex.point.z.abs() < 1e-9 {
+                vertex.point.z = z;
+            }
+        }
+        for edge in &mut body.edges {
+            if !matches!(edge.curve, craft3d_geom::Curve3::Line(_)) {
+                continue;
+            }
+            let lift = |p: Vec3| {
+                if p.z.abs() < 1e-9 {
+                    Vec3::new(p.x, p.y, z)
+                } else {
+                    p
+                }
+            };
+            let a = lift(edge.curve.eval(edge.range.0));
+            let b = lift(edge.curve.eval(edge.range.1));
+            let through = craft3d_geom::Line::through(a, b).unwrap();
+            edge.range = (0.0, a.distance(b));
+            edge.curve = craft3d_geom::Curve3::Line(through);
+        }
+        let at = match &body.faces[bottom].surface {
+            Surface::Plane(p) => {
+                let origin = p.frame().origin();
+                p.frame().at(Vec3::new(origin.x, origin.y, z)).unwrap()
+            }
+            other => panic!("the bottom is flat, not a {}", other.kind()),
+        };
+        body.faces[bottom].surface = Surface::Plane(Plane::new(at));
+        assert!(
+            craft3d_topo::check(&body, &tolerance).is_empty(),
+            "the body with its bottom at {z} is one the checker passes"
+        );
+        (body, bottom)
+    }
+
+    fn looked(body: &Body, changed: &[usize]) -> Result<Looked, Halt> {
+        let tolerance = Tolerance::default();
+        let mut vertices = Vertices::new(0.0, 0.0);
+        let solid = prepare(body, Operand::A, &mut vertices, &tolerance, true).unwrap();
+        look(&solid, &changed.iter().copied().collect(), &tolerance)
+    }
+
+    /// The bottom under the dimple, in it, and on it: clear by ten
+    /// tolerances nothing is met; ten tolerances and a thousandth in, the
+    /// two cross along a circle inside both; one tolerance in and on the
+    /// lowest point they touch. The ball's face is the one met, and the
+    /// place lies on the circle the closed form gives.
+    #[test]
+    fn a_plane_into_a_dimple_is_met_as_crossing_or_touching_and_under_it_as_nothing() {
+        let tol = Tolerance::default().linear;
+        for (depth, want) in [
+            (-1.0, None),
+            (-10.0 * tol, None),
+            (0.0, Some(SelfMeet::Touching)),
+            (tol, Some(SelfMeet::Touching)),
+            (10.0 * tol, Some(SelfMeet::Crossing)),
+            (1e-3, Some(SelfMeet::Crossing)),
+            (1.0, Some(SelfMeet::Crossing)),
+        ] {
+            let (body, bottom) = dimpled(17.0 + depth);
+            let found = looked(&body, &[bottom]).unwrap();
+            assert_eq!(found.untold, 0, "{depth:e} in");
+            assert_eq!(found.met.map(|m| m.meets), want, "{depth:e} in");
+            let Some(met) = found.met else {
+                continue;
+            };
+            assert_eq!(met.faces.0, bottom);
+            assert!(
+                matches!(body.faces[met.faces.1].surface, Surface::Sphere(_)),
+                "{depth:e} in: the face met is the ball's"
+            );
+            // On the plane, and on the circle it cuts the ball in (a
+            // touch: on it or at the point within it).
+            let radius = (36.0 - (6.0 - depth) * (6.0 - depth)).max(0.0).sqrt();
+            let (dx, dy) = (met.at.x - 20.0, met.at.y - 15.0);
+            let off = (dx * dx + dy * dy).sqrt();
+            assert!((met.at.z - 17.0 - depth).abs() <= 2.0 * tol, "{depth:e} in");
+            if met.meets == SelfMeet::Crossing {
+                assert!(
+                    (off - radius).abs() <= 2.0 * tol + 1e-3 * radius,
+                    "{depth:e} in: {off} from the axis for {radius}"
+                );
+            } else {
+                assert!(off <= radius + 2.0 * tol, "{depth:e} in: {off} off");
+            }
+        }
+    }
+
+    /// Faces on one surface. The bottom put at the height of a pocket's
+    /// floor lies in the floor's plane, the floor inside it: lying, met
+    /// with the floor's face. A unit under the floor nothing is met; a
+    /// unit over it the bottom's plane cuts the pocket's walls, which it
+    /// does not border: crossing.
+    #[test]
+    fn a_plane_put_in_the_plane_of_a_pocket_floor_lies_in_it() {
+        let flat_at = |body: &Body, face: usize, z: f64| match &body.faces[face].surface {
+            Surface::Plane(p) => {
+                p.frame().z().z.abs() > 0.5 && (p.frame().origin().z - z).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let (body, bottom) = pocketed(12.0);
+        let found = looked(&body, &[bottom]).unwrap();
+        let met = found.met.unwrap();
+        assert_eq!(met.meets, SelfMeet::Lying);
+        assert_eq!(met.faces.0, bottom);
+        // The floor: the other flat face at 12.
+        assert!(met.faces.1 != bottom && flat_at(&body, met.faces.1, 12.0));
+        assert!((met.at.z - 12.0).abs() < 1e-9, "{:?}", met.at);
+
+        let (body, bottom) = pocketed(11.0);
+        let found = looked(&body, &[bottom]).unwrap();
+        assert_eq!((found.met, found.untold), (None, 0));
+
+        let (body, bottom) = pocketed(13.0);
+        let met = looked(&body, &[bottom]).unwrap().met.unwrap();
+        assert_eq!(met.meets, SelfMeet::Crossing);
+        // A wall of the pocket: a flat face that stands.
+        assert!(
+            matches!(&body.faces[met.faces.1].surface, Surface::Plane(p) if p.frame().z().z.abs() < 0.5)
+        );
+    }
+
+    /// Before a body is made ready: whether anything lies near a face
+    /// that changed. The bottom a unit under the dimple has nothing near
+    /// it but its neighbours; in the dimple, the ball's face; and a face
+    /// the body does not have, nothing.
+    #[test]
+    fn a_changed_face_with_only_its_neighbours_near_asks_nothing() {
+        let tol = Tolerance::default().linear;
+        let (body, bottom) = dimpled(16.0);
+        assert!(!any_near(&body, &[bottom].into_iter().collect(), tol));
+        assert!(!any_near(&body, &BTreeSet::new(), tol));
+        assert!(!any_near(&body, &[usize::MAX].into_iter().collect(), tol));
+        let (body, bottom) = dimpled(17.5);
+        assert!(any_near(&body, &[bottom].into_iter().collect(), tol));
+        // Every face of it against every other: the ball's face and the
+        // bottom are the pair.
+        let all: BTreeSet<usize> = (0..body.faces.len()).collect();
+        assert!(any_near(&body, &all, tol));
+    }
+
+    /// Asked from the ball's face, the same pair is met; asked of a face
+    /// that borders the bottom alone, nothing: faces that share a vertex
+    /// are not asked.
+    #[test]
+    fn the_pair_is_met_from_either_face_and_neighbours_are_not_asked() {
+        let (body, bottom) = dimpled(17.5);
+        let ball = body
+            .faces
+            .iter()
+            .position(|f| matches!(f.surface, Surface::Sphere(_)))
+            .unwrap();
+        let from_ball = looked(&body, &[ball]).unwrap().met.unwrap();
+        assert_eq!(from_ball.faces, (ball, bottom));
+        assert_eq!(from_ball.meets, SelfMeet::Crossing);
+        let both = looked(&body, &[bottom, ball]).unwrap();
+        assert_eq!(both.pairs, 1, "the pair is asked once");
+        // A side of the block: it borders the bottom and the top, and its
+        // box meets the ball's face's box nowhere near.
+        let side = body
+            .faces
+            .iter()
+            .position(|f| match &f.surface {
+                Surface::Plane(p) => p.frame().z().x.abs() > 0.5,
+                _ => false,
+            })
+            .unwrap();
+        let found = looked(&body, &[side]).unwrap();
+        assert_eq!((found.met, found.pairs, found.untold), (None, 0, 0));
+    }
+
+    /// At its caps the look says so, and passes nothing: with no pair
+    /// allowed it stops at the first whose boxes meet, crossing or not.
+    #[test]
+    fn a_look_at_its_cap_stops_and_says_so() {
+        let (body, bottom) = dimpled(17.5);
+        AT_MOST_ASKED.with(|m| m.set(Some(0)));
+        let asked = looked(&body, &[bottom]);
+        AT_MOST_ASKED.with(|m| m.set(None));
+        assert_eq!(asked, Err(Halt::Capped));
+        // Clear of the dimple, its pair is not met (the hulls prove the
+        // two apart), so a cap on the pairs met is not reached.
+        let (clear, bottom) = dimpled(16.0);
+        AT_MOST_MET.with(|m| m.set(Some(0)));
+        let met = looked(&clear, &[bottom]);
+        let crossing = {
+            let (body, bottom) = dimpled(17.5);
+            looked(&body, &[bottom])
+        };
+        AT_MOST_MET.with(|m| m.set(None));
+        assert_eq!(met.map(|l| (l.met, l.pairs)), Ok((None, 0)));
+        // The crossing is found before the cap is asked about.
+        assert!(crossing.is_ok_and(|l| l.met.is_some()));
+    }
+
+    /// Under the operation's work bound, spent: the look stops and says
+    /// that, not that nothing meets.
+    #[test]
+    fn a_look_under_a_spent_bound_says_spent() {
+        let (body, bottom) = dimpled(17.5);
+        let found = craft3d_geom::allowance::within(0, || looked(&body, &[bottom]));
+        assert_eq!(found, Err(Halt::Spent));
+    }
+
+    /// A cubic sheet over the square from the origin to (4, 4) that dips
+    /// from the height 1 at its borders towards `low` in the middle (its
+    /// inner control points lie at `low`: the surface stays above it).
+    fn dip(low: f64) -> Surface {
+        dip_lifted(low, 0.0)
+    }
+
+    /// [`dip`], all of it `lift` higher.
+    fn dip_lifted(low: f64, lift: f64) -> Surface {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let mut ctrl = Vec::new();
+        for i in 0..4_u32 {
+            for j in 0..4_u32 {
+                let inner = (1..3).contains(&i) && (1..3).contains(&j);
+                let z = lift + if inner { low } else { 1.0 };
+                ctrl.push(Vec3::new(
+                    4.0 * f64::from(i) / 3.0,
+                    4.0 * f64::from(j) / 3.0,
+                    z,
+                ));
+            }
+        }
+        Surface::Nurbs(
+            craft3d_geom::NurbsSurface::new(3, 3, knots.clone(), knots, 4, 4, ctrl, vec![1.0; 16])
+                .unwrap(),
+        )
+    }
+
+    /// A plane under a dipping sheet is proven apart from it where it is:
+    /// the sheet's lowest point is at 1 - 9/16 of its dip (the middle of a
+    /// bicubic patch weighs its four inner control points 9/16 together),
+    /// well above its lowest control points. Under that by a fifth it is
+    /// proven, though the net of the whole sheet reaches far below the
+    /// plane; within the margin of it, through it, and for surfaces
+    /// that are not a plane and a freeform one, nothing is proven.
+    #[test]
+    fn a_plane_is_proven_clear_of_a_sheet_it_lies_under_and_of_nothing_else() {
+        let sheet = dip(-1.0);
+        // 1 - (9/16) 2 = -0.125.
+        let lowest = sheet.eval(0.5, 0.5).z;
+        assert!((lowest + 0.125).abs() < 1e-12, "{lowest}");
+        let plane =
+            |z: f64| Surface::Plane(Plane::new(Frame::WORLD.at(Vec3::new(0.0, 0.0, z)).unwrap()));
+        let margin = 2e-6;
+        assert!(flat_apart(&plane(-2.0), &sheet, margin));
+        assert!(flat_apart(&plane(2.0), &sheet, margin));
+        // Between the lowest control points and the surface.
+        assert!(flat_apart(&plane(lowest - 0.2), &sheet, margin));
+        assert!(!flat_apart(&plane(lowest - 1e-6), &sheet, margin));
+        assert!(!flat_apart(&plane(lowest + 0.01), &sheet, margin));
+        assert!(!flat_apart(&plane(0.5), &sheet, margin));
+        // Not a plane and a freeform surface, either way round.
+        assert!(!flat_apart(&sheet, &plane(-2.0), margin));
+        assert!(!flat_apart(&plane(-2.0), &plane(2.0), margin));
+        assert!(!flat_apart(&sheet, &dip(5.0), margin));
+        // Numbers that are none prove nothing.
+        assert!(!flat_apart(&plane(-2.0), &sheet, f64::NAN));
+    }
+
+    /// Two dipping sheets, the one the other moved straight down: 1.5
+    /// down, the nets of the two whole sheets overlap (the upper one's
+    /// reaches down to -1, the lower sheet's borders stand at -0.5) and
+    /// the sheets are proven apart once the upper is cut small enough for
+    /// its nets to follow it; a millionth down, and where one sheet's
+    /// borders lie in the other, nothing is proven, nor of surfaces that
+    /// are not both freeform.
+    #[test]
+    fn two_sheets_are_proven_apart_where_their_pieces_part_and_not_where_they_meet() {
+        let margin = 2e-6;
+        let upper = dip(-1.0);
+        assert!(freeform_apart(&upper, &dip_lifted(-1.0, -1.5), margin));
+        assert!(freeform_apart(&dip_lifted(-1.0, -1.5), &upper, margin));
+        assert!(freeform_apart(&upper, &dip_lifted(-1.0, -5.0), margin));
+        assert!(!freeform_apart(&upper, &dip_lifted(-1.0, -1e-6), margin));
+        assert!(!freeform_apart(&upper, &upper, margin));
+        // A flat sheet at the height of the other's borders.
+        assert!(!freeform_apart(&upper, &dip(1.0), margin));
+        let plane = Surface::Plane(Plane::new(
+            Frame::WORLD.at(Vec3::new(0.0, 0.0, -9.0)).unwrap(),
+        ));
+        assert!(!freeform_apart(&upper, &plane, margin));
+        assert!(!freeform_apart(&upper, &dip_lifted(-1.0, -5.0), f64::NAN));
+    }
+
+    /// Hostile input: a face that is not one of the body's, and no face
+    /// at all, are looked at without a word.
+    #[test]
+    fn faces_the_body_does_not_have_are_passed_over() {
+        let (body, _) = dimpled(17.5);
+        assert_eq!(looked(&body, &[]).unwrap().met, None);
+        assert_eq!(looked(&body, &[usize::MAX, 4096]).unwrap().met, None);
+    }
+}

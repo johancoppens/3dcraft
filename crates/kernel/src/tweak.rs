@@ -39,10 +39,15 @@
 //! to meet where they did not, a vertex a moved face went through and an
 //! edge made again that goes through a face not its own ([`passes`]:
 //! faces moved up to or past what ends their neighbours, 2026-11-14).
-//! What these cannot see, a moved face running into a smooth face far
-//! from it with no vertex and no edge in the way, is left to the caller's
-//! check on the whole body (regeneration meshes the result and looks for
-//! places where it passes through itself).
+//! A moved face running into a smooth face far from it, with no vertex
+//! and no edge in the way, is found where the two faces' surfaces meet:
+//! every face that changed against every face it shares no vertex with,
+//! by the booleans' intersection (`crate::boolean::changed_faces_meet`,
+//! 2026-11-26); a place inside both is an error that names the two faces.
+//! What that cannot see (faces that share a vertex and cross away from
+//! it, a face through itself, a pair whose surfaces cannot be met) is left
+//! to the caller's check on the whole body (regeneration meshes the result
+//! and looks for places where it passes through itself).
 
 use crate::KernelError;
 use crate::profile::{Curve2, SketchCurve, detect_profiles};
@@ -110,6 +115,15 @@ pub(crate) const LOST_AT_LEAST: &str = "the edge could not be found again where 
 pub(crate) const FREEFORM_AT_LEAST: &str = "a freeform face next to a face that moves cannot be continued past its edge, and the faces no longer meet in the vertex there (how far the faces can go before they do not was not found: what is said to fit here does, and more may)";
 pub(crate) const TURNED_AT_LEAST: &str = "the face would be turned inside out: it would vanish (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
 pub(crate) const CROSSED: &str = "two edges of one face would cross or touch: a face that moves would reach or pass the face that ends its neighbour there";
+/// Two faces that share no vertex meet inside both
+/// (`crate::boolean::changed_faces_meet`): they pass through each other,
+/// or touch.
+pub(crate) const CROSSES: &str = "the face would pass through another part of the body: two faces that do not border each other would cross";
+pub(crate) const CROSSES_AT_LEAST: &str = "the face would pass through another part of the body: two faces that do not border each other would cross (how far it can go before they do was not found: what is said to fit here does, and more may)";
+pub(crate) const TOUCHES: &str = "the face would touch another part of the body: two faces that do not border each other would meet with no thickness between them";
+pub(crate) const TOUCHES_AT_LEAST: &str = "the face would touch another part of the body: two faces that do not border each other would meet with no thickness between them (how far it can go before they do was not found: what is said to fit here does, and more may)";
+/// The look for such faces did not run to its end.
+pub(crate) const MEETING_CAPPED: &str = "whether the faces that move would pass through another part of the body could not be told within what one operation is allowed: too many faces of the body lie near them, or their freeform faces need more memory to be asked than one operation may take";
 pub(crate) const INSIDE_OUT: &str = "the body would be turned inside out: a face that moves would pass right through the rest of it (how far it can go before it first does was not found: try a smaller distance)";
 
 /// The signed distance from `point` to `surface` and the direction it
@@ -2348,6 +2362,42 @@ fn resurface_with(
                 edge: None,
                 reason: INSIDE_OUT,
             });
+        }
+        // Faces that do not border each other and meet inside both: a
+        // face moved into the middle of a smooth face far from it, with no
+        // vertex and no edge in its way (a bottom into a dimple of the
+        // top). The booleans' intersection of two faces, asked of the
+        // faces that changed (those with a new surface and those with an
+        // edge made again) against every face they share no vertex with
+        // (`boolean::changed_faces_meet`). Too far: the search for the
+        // largest size that fits asks it of every try. Last of the checks:
+        // what any of them refuses is refused in its words, as before.
+        let mut changed: BTreeSet<FaceId> = surfaces.keys().copied().collect();
+        changed.extend(faces_with(&uses_made, &remade));
+        if craft3d_geom::allowance::pass() {
+            return Err(spent());
+        }
+        match crate::boolean::changed_faces_meet(&made, &changed, tolerance) {
+            Ok(None) => {}
+            Ok(Some(met)) => {
+                return Err(TweakError::Vanishes {
+                    faces: met.faces.to_vec(),
+                    edge: None,
+                    reason: match met.how {
+                        crate::boolean::SelfMeet::Crossing => CROSSES,
+                        crate::boolean::SelfMeet::Touching => TOUCHES,
+                        crate::boolean::SelfMeet::Lying => THROUGH,
+                    },
+                });
+            }
+            Err(crate::boolean::Halt::Spent) => return Err(spent()),
+            Err(crate::boolean::Halt::Capped) => {
+                return Err(TweakError::Unsupported {
+                    faces: surfaces.keys().copied().take(crate::MAX_REPORTED).collect(),
+                    edge: None,
+                    reason: MEETING_CAPPED,
+                });
+            }
         }
     }
     Ok(made)

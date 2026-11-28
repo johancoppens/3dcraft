@@ -1014,6 +1014,14 @@ impl Tally {
             self.count('N'),
         );
         println!("{name}: outcomes from {start}: {}", self.outcomes);
+        // What the operations' looks for faces that meet where they do not
+        // border each other asked in this process so far, and could not
+        // tell (`craft3d_kernel::work::self_meeting`; such a pair says
+        // nothing, and the body is judged by the other checks).
+        let (pairs, untold) = craft3d_kernel::work::self_meeting();
+        println!(
+            "{name}: the looks for faces that meet (the process so far): {pairs} pairs met, {untold} not told"
+        );
         for line in &self.wrong {
             println!("  {line}");
         }
