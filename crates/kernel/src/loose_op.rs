@@ -2,7 +2,7 @@
 //! operations, shell, thicken): the decision of 2026-10-18, option (4),
 //! as the boolean has it since slice 1 (`boolean/loose.rs`), for the
 //! operations that change one body (slice 2, 2026-10-22;
-//! `docs/design/booleans.md`, *Tolerant modelling, slice 2*).
+//! `docs/design/booleans.md`, *Tolerant modelling, the second slice*).
 //!
 //! - **The body given** is checked first at the document's tolerance with
 //!   its own table: a gap no entity records is refused, never hidden by
