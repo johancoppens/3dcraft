@@ -1925,8 +1925,14 @@ fn a_bottom_moved_into_a_dimple_of_the_top_is_refused_with_both_faces() {
                     "{what}"
                 );
                 assert!(reason.contains(UNDER) && reason.contains(DIMPLE), "{what}");
+                // What fits is the dimple's lowest point, 17 (within the
+                // band in which the plane and the ball touch): there the
+                // floor thins to nothing in a point within one shell, the
+                // wall the developer's rule of 2026-10-18 keeps, which the
+                // face operations read as the boolean does since
+                // 2026-11-28 (said -16.9999 when every touch was refused).
                 if k == 1.0 && !by_move {
-                    assert!(reason.contains("what fits is above -16.9999"), "{what}");
+                    assert!(reason.contains("what fits is above -17 mm"), "{what}");
                 }
             }
         }
