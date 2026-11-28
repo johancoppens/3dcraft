@@ -3004,17 +3004,31 @@ mod tests {
     /// ([`Shell::converging`]), a frame that waits for the average takes
     /// more than one pass; where it says it does not, the test prints the
     /// reason the shell gives ([`why_it_does_not_average`]), and a shell
-    /// that gives none fails it. By then the first recording's frames have
-    /// prepared the studio look's environment (`ui.advance` waits for it,
-    /// as a picture of the window does). Before they did, they were drawn
-    /// in the plain look while a thread prepared it, and the averaging half
-    /// could meet a viewport still drawn plain, which averages nothing: one
-    /// pass a frame on the public CI's macOS runner (Apple's Paravirtual
-    /// device, 2026-11-28; the cause read from the code:
-    /// docs/design/rendering.md › *The same in a frame-exact recording*),
-    /// while the Strix, quicker, had it prepared in time.
+    /// that gives none fails it. Before `ui.advance` prepared the studio
+    /// look's environment, the frames were drawn in the plain look while a
+    /// thread prepared it, and the averaging half could meet a viewport
+    /// still drawn plain, which averages nothing: one pass a frame on the
+    /// public CI's macOS runner (Apple's Paravirtual device, 2026-11-28;
+    /// the cause read from the code: docs/design/rendering.md › *The same
+    /// in a frame-exact recording*), while the Strix, quicker, had it
+    /// prepared in time.
+    ///
+    /// What is counted is passes a frame, not what the studio look costs
+    /// once on a device, so the test prepares the environment and draws two
+    /// passes of the look before the timed recordings, and prints what each
+    /// took: the first on a device makes the look's pipelines and uploads
+    /// its environment. On WARP that one-time cost was most of the 131.7 s
+    /// the first frame-exact frame took in public CI 46168552630 (one pass,
+    /// past the advance's 110 s, which answered rightly with the one frame
+    /// it drew), doubled by [`a_frame_exact_frame_waits_for_the_studio_looks_environment`]
+    /// doing the same on its own device at the same time (the two ended
+    /// 0.12 s apart; the whole of this test, with at least six studio
+    /// passes, took 106 s in 46142682679, alone). That `ui.advance`
+    /// prepares the environment itself is the other test's to show; the
+    /// two hold [`STUDIO_ON_A_DEVICE`], one at a time.
     #[test]
     fn a_frame_exact_frame_is_one_pass_unless_it_waits_for_the_average() {
+        let _one = studio_on_a_device();
         let Ok(state) = craft3d_ui_egui::direct::headless_render_state() else {
             println!("SKIPPED: no graphics adapter");
             return;
@@ -3086,7 +3100,22 @@ mod tests {
         ] {
             assert_eq!(serve(&mut desk, line)["ok"], true, "{line}");
         }
-        desk.offscreen_pass(&ctx, 0.0, Vec::new(), false).unwrap();
+        // The look made ready before anything is timed: its environment,
+        // then a first pass on this device (its pipelines made, the
+        // environment uploaded) and a second, a pass alone.
+        desk.host.shell.prepare_look().unwrap();
+        let mut warm = [0.0_f64; 2];
+        for took in &mut warm {
+            let began = Instant::now();
+            desk.offscreen_pass(&ctx, 0.0, Vec::new(), false).unwrap();
+            *took = began.elapsed().as_secs_f64();
+        }
+        let warmed = format!(
+            "at {width} x {height} the first studio pass on this device took {:.0} ms, the second {:.0} ms",
+            warm[0] * 1e3,
+            warm[1] * 1e3
+        );
+        println!("{warmed}");
         for (accumulate, path, view) in [(1, "one", "top"), (average, "average", "front")] {
             // Another view: the viewport starts its average again.
             let view = format!(r#"{{"id":4,"method":"ui.set","params":{{"view":"{view}"}}}}"#);
@@ -3113,7 +3142,7 @@ mod tests {
                 took * 1e3,
                 result["timing"]
             );
-            assert_eq!(result["frames"], frames, "{reply}");
+            assert_eq!(result["frames"], frames, "{warmed}: {reply}");
             assert_eq!(result["complete"], true);
             let passes = result["timing"]["passesPerFrame"].as_f64().unwrap();
             if accumulate == 1 {
@@ -3161,6 +3190,21 @@ mod tests {
         );
     }
 
+    /// The tests of this binary that draw the studio look on a device of
+    /// their own, one at a time: on a software adapter two at once share
+    /// the processor, each up to twice as slow (WARP, public CI
+    /// 46168552630: the first studio pass of each, 131.7 s, ended 0.12 s
+    /// apart, the binary's other tests long done), past what an advance
+    /// waits.
+    static STUDIO_ON_A_DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// [`STUDIO_ON_A_DEVICE`], held until dropped.
+    fn studio_on_a_device() -> std::sync::MutexGuard<'static, ()> {
+        STUDIO_ON_A_DEVICE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Why `shell` says its viewport does not average its still, in its
     /// own words: it has no path that draws on the window's device
     /// ([`Shell::draws_directly`]; a picture drawn another way is one
@@ -3200,6 +3244,7 @@ mod tests {
     /// environment prepared before, this test would fail there).
     #[test]
     fn a_frame_exact_frame_waits_for_the_studio_looks_environment() {
+        let _one = studio_on_a_device();
         let Ok(state) = craft3d_ui_egui::direct::headless_render_state() else {
             println!("SKIPPED: no graphics adapter");
             return;

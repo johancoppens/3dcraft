@@ -695,7 +695,14 @@ makes the look at once and never says it (`announce_step_recorded`, `Shell::fram
 window's thread and the thread `prepared_if_ready` started could both prepare one environment, the
 later replacing the cached `Arc`, so a frame after it started its average again and uploaded the
 environment once more (`ProgressKey::same` and `ensure_env` compare by `Arc::ptr_eq`): `bundled::register`
-keeps an environment that is kept already.
+keeps an environment that is kept already. On WARP the first studio pass on a device is mostly a one-time
+cost (its pipelines made, the environment uploaded): in public CI 46168552630 one such pass at 800 × 500
+took 131.7 s while a second test did the same on its own device (the two ended 0.12 s apart), where the
+whole frame test with at least six studio passes had taken 106 s alone (46142682679, a runner of the same
+kind); with the two sharing the machine at most evenly, at least about 58 s of a first pass is that cost
+and a pass alone at most about 8 s. The frame test now draws its first studio
+passes before the timed recordings and prints them, and the two app tests that draw the studio look on
+a device run one at a time.
 
 ### Layer 3: materials (2026-10-30)
 
