@@ -26,19 +26,20 @@
 //! with that volume. Within a tolerance of touching, short of it or past
 //! it, the faces touch (the band in which the surfaces' intersection calls
 //! a plane and a ball, a ring, a rod or a cone's point touching), and the
-//! touch is read as the boolean reads it (2026-11-28): the floor under the
-//! dimple, the blind groove and the drill's point is a wall of one shell
-//! that thins to nothing there, in a point or along a line that ends
-//! inside the bottom, which the developer's rule of 2026-10-18 keeps:
-//! built at the touch for the dimple and the groove, with the block that
-//! much thinner less the hollow; under the ring groove the island inside
-//! the ring and the block outside it meet only along the circle, two parts
-//! that touch (2026-10-15): refused. Half a tolerance either side of the
-//! touch, and at the drill's point, which the reading may not tell, either
-//! is allowed, and a body built there must be right; through the hollow's
-//! face by a tolerance and a half, a lens deeper than the half tolerance
-//! the section counts as a touch, refused; a tolerance and a half clear,
-//! built.
+//! touch is read as the boolean reads it (2026-11-28). Within half the
+//! tolerance of each other, apart or through (what the section counts a
+//! touch), the floor under the dimple, the blind groove and the drill's
+//! point is a wall of one shell that thins to nothing there, in a point or
+//! along a line with a free end (no other curve of touch at the groove's
+//! flat ends), which the developer's rule of 2026-10-18 keeps: built, with
+//! the block that much thinner less the hollow; under the ring groove the
+//! island inside the ring and the block outside it meet only along the
+//! circle, two parts that touch (2026-10-15): refused. Between half a
+//! tolerance and one apart or through, the band of 2026-10-22: refused as
+//! before, as is a lens of a tolerance and a half. At half a tolerance
+//! (the band's edge) and one tolerance under (the edge of the closed
+//! form's touch) either is allowed, and a body built there must be right;
+//! a tolerance and a half clear, built.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -353,11 +354,9 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                     // apart or through, up to a tolerance and a half, the
                     // band of 2026-10-22: refused, as before. Half a
                     // tolerance (the band's own edge) and one tolerance
-                    // under (the edge of the closed form's touch), and the
-                    // groove and the drill 0.4 past (where the groove's
-                    // flat ends dip into the bottom too, a second curve of
-                    // touch at the end of the first, and the cone cuts a
-                    // circle), either. Clear by a tolerance and a half
+                    // under (the edge of the closed form's touch), either:
+                    // at both, some scales and frames build and some
+                    // refuse (Check 46168213769). Clear by a tolerance and a half
                     // and more, the wall under the hollow is one the
                     // tolerance tells from none: built, the block that
                     // much thinner (the mesh is not asked of a wall so
@@ -368,11 +367,7 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                     for depth in depths.map(|d| d * t) {
                         let d = depth / t;
                         let wall = hollow != Hollow::Ring;
-                        // Past the touch the groove's flat ends and the
-                        // drill's cone dip into the bottom too: either.
-                        let past = d > 0.1 && matches!(hollow, Hollow::Groove | Hollow::Drill);
-                        let must_build =
-                            d < -1.25 || (wall && (-0.45..=0.45).contains(&d) && !past);
+                        let must_build = d < -1.25 || (wall && (-0.45..=0.45).contains(&d));
                         let must_refuse = !must_build
                             && ((-0.95..=-0.55).contains(&d)
                                 || d > 0.55

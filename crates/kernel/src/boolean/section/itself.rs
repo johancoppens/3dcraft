@@ -29,24 +29,31 @@
 //! ([`passage`]: through by twice the tolerance or more is a crossing).
 //!
 //! **A touch is read as the boolean reads it** (2026-11-28). Where the
-//! faces only touch (a point of touch, a curve geometry calls tangent, or
-//! one along which they stay on one side of each other or go through each
-//! other by half the tolerance at most, as the section counts a touch),
-//! the boolean's own rule decides, asked through
+//! faces only touch as the section counts a touch (within half the
+//! tolerance of each other, apart or through: a point of touch or a curve
+//! geometry calls tangent with the two that near, or a curve along which
+//! they stay on one side of each other or go through each other by half
+//! the tolerance at most), the boolean's own rule decides, asked through
 //! [`crate::boolean::Contacts`], not a copy of it: faces of two shells
 //! touch (2026-10-15); two faces of one shell with the material between
 //! them, thinning to nothing at the touch, are a wall the developer's rule
 //! of 2026-10-18 keeps (`within_a_shell`, `walls_apart`), and the look
-//! goes on past it. The boolean tells parts that rest on each other along
-//! a curve from such a wall by its shells, the curve imprinted; here the
-//! faces stay whole, so a curve of touch is read so only where it ends
-//! (`Two::free_end`): at an end inside one of the two faces and on the
-//! border of the other, beyond which nothing but that face lies within
-//! twice the tolerance, the material on the curve's two sides joins round
-//! the end, and the curve divides nothing. A closed curve of touch, or one
-//! that runs from border to border, is refused as a touch as before (a
-//! ring groove whose floor touches the bottom along a circle leaves two
-//! parts that meet only there). A point of touch divides nothing.
+//! goes on past it. Further apart or through (the band of 2026-10-22) the
+//! touch is refused as before. The boolean tells parts that rest on each
+//! other along a curve from such a wall where it meets the curve's ends;
+//! here the question is whether the material, the curves of touch taken
+//! as cuts, falls into parts. A curve of touch with a free end cannot cut
+//! it (`Two::free_end`): an end inside one of the two faces and on the
+//! border of the other at which no other curve of touch of the body
+//! passes or ends (no two other faces there, sharing no vertex, meet along
+//! a curve through it that lies in both, `meet_along_through`): past it
+//! the faces part, and the material on the curve's two sides joins round
+//! the end. A curve without one (closed, from border to border, or carried
+//! on at both ends by another curve of touch: a ring groove whose floor
+//! touches the bottom along a circle; four grooves round an island, each
+//! running into the next at a corner) is refused as a touch as before,
+//! also where the material would join elsewhere (conservative). A point of
+//! touch divides nothing.
 //!
 //! **What is not told.** A pair whose surfaces cannot be met (a march
 //! that gives up), whose outline cannot be made or asked, or whose edges

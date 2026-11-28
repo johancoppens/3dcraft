@@ -2088,10 +2088,11 @@ const SELF_CAPPED: Reason = "too many faces of the body lie near each other to b
 /// whether they lie in both faces). A solid has no such place: where its
 /// faces meet they border each other. In face order, so the answer does
 /// not depend on threads or runs. A touch is read by the boolean's rule
-/// for zero thickness ([`Contacts`]): two faces of one shell with the
-/// material between them thinning to nothing at the touch, along a curve
-/// with a free end or at a point, are a wall the rule of 2026-10-18 keeps,
-/// and no place (2026-11-28).
+/// for zero thickness ([`Contacts`]): two faces of one shell within half
+/// the tolerance of each other, the material between them thinning to
+/// nothing at the touch, along a curve with a free end or at a point, are
+/// a wall the rule of 2026-10-18 keeps, and no place (2026-11-28;
+/// `section::itself`'s documentation).
 ///
 /// What is not found: faces that share a vertex and cross away from it, a
 /// face that crosses itself, and a pair whose surfaces cannot be met or
