@@ -74,6 +74,29 @@
 //! cone) have 93 of 768 and 20 of 360 so (156 and 79 on the base): three
 //! tests, ignored as owed. No answer the five take for the crossing on the
 //! base is otherwise with the repair (Checks 45763928388, 45763931681).
+//!
+//! Those owed, traced and repaired (2026-11-26, docs/design/booleans.md ›
+//! *A box whose side passes between a crossing point and where the
+//! crossing turns* and *A crossing point's arms seeded beyond the
+//! figure*): where the curves end on a side that cuts a zone's arms not as
+//! often as `f = 0` crosses it there, the march is asked again with the
+//! point marched through; where arms seeded a hundredth of the longest
+//! step out left nothing the fit could fit, or nothing at all, again with
+//! the arms seeded near the point. Of the 5 752 pairs, every answer the
+//! five took for the crossing on the base has its bits; 152 more are the
+//! crossing (the 17 boxes, 90 of 93 fine insets, 19 of 20 tori and cones,
+//! 26 of the 28 in huge boxes). What stays wrong is owed below, each for
+//! a reason of its own.
+//!
+//! The review of that repair (2026-11-26) added five families and found
+//! three answers worse than on the base; the repair of its findings
+//! (2026-11-26, docs/design/booleans.md › *An answer asked again, checked
+//! as a crossing*) takes what a march asked again gives only where it is
+//! checked as a crossing, and counts the sides about a point together and
+//! once. Of the 12 622 answers compared with the base (Check 45807197545)
+//! pair by pair (probe Check 45817554004), every one the oracles take for
+//! the crossing on the base has the base's bits; 759 not the crossing and
+//! 364 refused on the base are the crossing; none is worse.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -1312,6 +1335,9 @@ fn family_held(
     detailed: &dyn Fn(&Pair) -> bool,
     strictly: bool,
 ) -> Vec<String> {
+    // Every check of an answer asked again that is proved to hold is made
+    // besides, and the two compared (`fails`).
+    craft3d_geom::intersect::check_proofs(true);
     let mut failed = Vec::new();
     let mut counted: BTreeMap<String, usize> = BTreeMap::new();
     for pair in pairs {
@@ -1390,6 +1416,17 @@ fn none(_: &Pair) -> bool {
 
 fn fails(name: &str, failed: &[String]) {
     say(&format!("REVIEW-NC-FAILED {name}: {}", failed.len()));
+    // (Every check proved to hold from its curves' control points was
+    // made besides: none may be refuted, nor fail to be read.)
+    let (asked, proved, refuted, unread) = craft3d_geom::intersect::proofs();
+    say(&format!(
+        "REVIEW-NC-PROOFS {name}: {asked} checks, {proved} proved, {refuted} refuted, {unread} not read"
+    ));
+    assert_eq!(
+        (refuted, unread),
+        (0, 0),
+        "{name}: checks proved to hold that do not, or that cannot be read"
+    );
     assert!(
         failed.is_empty(),
         "{name}: {} answers are not the crossing:\n{}",
@@ -1503,8 +1540,21 @@ fn a_plane_beside_the_inner_equator_of_a_torus_is_its_crossing() {
 /// draws its curves straight, and the surfaces are within the tolerance
 /// of each other there: whether the oracle or the zone is to give is not
 /// this review's to settle.
+///
+/// Traced (2026-11-26, probe Check 45801506816): the curve's deviation, the
+/// room `held` gives it (8.5 = 4 + 2 × 0.028 / 0.0125), is measured at three
+/// places of each span, and the span drawn from the point (where the plane
+/// is 0.3 tolerances from the torus) to its arm's seed 98 tolerances out
+/// has those places where the arm lies on the torus within 0.02; between
+/// the point and the turn, 24.5 tolerances out, the curve is 0.3 off the
+/// torus. A deviation that held the curve's ends too would give the room
+/// 76 and the pair the crossing, but it moves the bits of every curve that
+/// ends on such a point: in 951 of the 5 752 pairs a curve ends further
+/// from the surfaces than its deviation (0.01 to 0.3 tolerances), 910 of
+/// them the crossing.
+/// Which is the developer's to decide.
 #[test]
-#[ignore = "owed, as on main (Check 45711338836, the same bits as Check 45711343773): a curve drawn straight into the point 12 tolerances off the crossing of a thin-holed torus and a plane; run with --ignored"]
+#[ignore = "owed, as on main (Check 45711338836, the same bits as Check 45711343773): a curve drawn straight into the point 12 tolerances off the crossing of a thin-holed torus and a plane, its deviation measured where it lies on both surfaces, not at the point; run with --ignored"]
 fn a_plane_into_a_thin_holed_torus_at_its_inner_equator_is_its_crossing() {
     let pairs = tori_and_planes(true);
     fails(
@@ -1552,27 +1602,34 @@ fn a_cone_and_a_cylinder_round_one_ball_are_their_crossing() {
 /// crossing on `main` and with the branch, the same bits.
 #[test]
 fn opened_figures_in_huge_boxes_are_their_crossing() {
-    let pairs = huge(false);
+    let pairs = huge(0);
     fails("huge boxes", &family("huge boxes", &pairs, &none));
 }
 
-/// The pairs of the huge boxes, the ones `owed` asks for or the others.
-fn huge(owed: bool) -> Vec<Pair> {
+/// The pairs of the huge boxes: those of the test above (`which` 0); the
+/// torus and the plane, and Steinmetz's in the cube of 3 072 radii, of the
+/// test below (1), but the two of the torus still owed; or those two (2).
+fn huge(which: u8) -> Vec<Pair> {
     let mut pairs = Vec::new();
     for scale in [1.0, 1e3] {
         for (how, placed) in placings(scale) {
             for eta in [-1e-4, 1e-4] {
                 for size in [768.0, 1536.0, 3072.0] {
-                    if owed {
-                        pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
-                        if size > 2000.0 {
-                            pairs.push(tubes_opened(placed, eta, size, how));
-                        }
-                    } else {
+                    if which == 0 {
                         pairs.push(ball_and_tube_opened(placed, eta, size, how));
                         if size < 2000.0 {
                             pairs.push(tubes_opened(placed, eta, size, how));
                         }
+                        continue;
+                    }
+                    // (Turned in the largest cube, the plane a
+                    // ten-thousandth outside the inner equator: owed.)
+                    let owed = how == "turned" && eta > 0.0 && size > 2000.0;
+                    if owed == (which == 2) {
+                        pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                    }
+                    if which == 1 && size > 2000.0 {
+                        pairs.push(tubes_opened(placed, eta, size, how));
                     }
                 }
             }
@@ -1581,16 +1638,38 @@ fn huge(owed: bool) -> Vec<Pair> {
     pairs
 }
 
-/// The torus and the plane in cubes of 768 to 3 072 tube radii are refused
-/// (*"an intersection curve could not be fitted within the tolerance"*,
-/// 24 of 24), and Steinmetz's turned in the cube of 3 072 radii is answered
-/// as no meeting at all (4 of 8): on `main` (Check 45711338836) as with the
-/// branch (Check 45711343773), the same bits. Neither is of the zone: no
-/// point where the curves cross is read where nothing is found.
+/// The torus and the plane in cubes of 768 to 3 072 tube radii were
+/// refused (*"an intersection curve could not be fitted within the
+/// tolerance"*, 24 of 24), and Steinmetz's turned in the cube of 3 072
+/// radii answered as no meeting at all (4 of 8), on `main` (Check
+/// 45711338836) and on the base fbca501f (Check 45797183182) alike. Both
+/// are of the zone: a crossing point is read there, its arms seeded a
+/// hundredth of the longest step out (831 to 4 877 tolerances, the tube's
+/// radius 1 000), and inside the zone the branches are drawn straight
+/// where the crossing bends. Since 2026-11-26 the march is asked again
+/// with the arms seeded near the point where it refused so or gave
+/// nothing: 30 pairs, the crossing (the two below owed).
 #[test]
-#[ignore = "owed, as on main (Check 45711338836, the same bits as Check 45711343773): a torus and a plane refused, and Steinmetz's turned answered as no meeting, in boxes thousands of times their size; run with --ignored"]
 fn a_torus_and_a_plane_and_steinmetz_in_huge_boxes_are_their_crossing() {
-    let pairs = huge(true);
+    let pairs = huge(1);
+    fails(
+        "huge boxes, torus and steinmetz",
+        &family("huge boxes, torus and steinmetz", &pairs, &none),
+    );
+}
+
+/// The torus and the plane turned in the cube of 3 072 radii, the plane a
+/// ten-thousandth outside the inner equator, at both scales: refused as
+/// not fitted, as on the base. Asked again with the arms near the point,
+/// the march runs once round one loop twice and ends a curve 34.5
+/// tolerances from the point inside the box (its steps there are tens of
+/// thousands of tolerances, the zone 80 across): that answer is not taken
+/// (an open curve ends inside the box away from a crossing point), and the
+/// refusal stands (Check 45801506816, the probe that took it).
+#[test]
+#[ignore = "owed: refused as not fitted, as on the base (Check 45797183182; Check 45817554004): with the arms seeded near the point the march gives a loop twice and a curve ending inside the box, which is not taken; run with --ignored"]
+fn a_plane_beside_a_turned_torus_in_the_largest_box_is_its_crossing() {
+    let pairs = huge(2);
     fails(
         "huge boxes, owed",
         &family("huge boxes, owed", &pairs, &none),
@@ -1692,9 +1771,11 @@ const SIDES: [Vec3; 6] = [
 /// 13.7 tolerances from the point to the side). Not the stubs (with them
 /// switched off the same 17 have the same bits, probe Check 45774968238):
 /// the box cut, which keeps the span as drawn where Newton's place on
-/// `f = 0` is not on the side.
+/// `f = 0` is not on the side. All 336 the crossing since 2026-11-26: where
+/// the curves end on a side that cuts a zone's arms not as often as `f = 0`
+/// crosses it, the march is asked again with the point marched through
+/// (the other 319 the base's bits).
 #[test]
-#[ignore = "owed, as on the base (Check 45763928388; 17 of 336 with the repair, Check 45763931681, each wrong on the base too): arms drawn to the box's side where the crossing turns short of it; run with --ignored"]
 fn boxes_through_the_zone_have_ends_on_the_box_only_where_the_crossing_leaves_it() {
     let mut pairs = through_the_zone(0);
     pairs.extend(through_the_zone(1));
@@ -1712,37 +1793,72 @@ fn boxes_through_the_zone_have_ends_on_the_box_only_where_the_crossing_leaves_it
 /// boxes whose side passes the point, 2026-11-26): 156 of 768 not the
 /// crossing or refused on the base d835d891 (Check 45763928388), 93 with
 /// the repair (Check 45763931681), each of them wrong on the base too; 79
-/// of the 93 by the fifth oracle alone.
+/// of the 93 by the fifth oracle alone. Since 2026-11-26 (the march again
+/// with the point marched through) 765 of 768 the crossing, the three
+/// below owed.
 #[test]
-#[ignore = "owed, as on the base (Check 45763928388; 93 of 768 with the repair, Check 45763931681, each wrong on the base too): opened figures whose box's side passes near where the crossing turns round the point; run with --ignored"]
 fn opened_figures_through_the_zone_at_fine_insets_are_their_crossing() {
     fails(
         "fine insets",
-        &family_strictly("fine insets", &fine_insets()),
+        &family_strictly("fine insets", &fine_insets(false)),
     );
 }
 
-/// The pairs of the test above.
-fn fine_insets() -> Vec<Pair> {
+/// Three of the fine insets: Viviani's opened inwards by a ten-thousandth,
+/// upright, the side across z exactly at the vertex of the branch beyond
+/// it (20 tolerances from the point), either way: the crossing touches the
+/// side there, and `exits_held` counts that touch as leaving the box (its
+/// blind spot, as the review of the repair of the boxes found: the same
+/// verdict on the base). Steinmetz's opened outwards by three
+/// ten-thousandths, upright, the side 25 tolerances beyond the point
+/// across z, just past where the branches turn (24.5): `f = 0` crosses the
+/// side 25.7 tolerances from each point and the arms drawn straight cross
+/// it 34, so the ends are counted alike and the curves, cut where the arms
+/// are, are 57 tolerances shorter than the crossing (32 allowed); the base's
+/// bits.
+#[test]
+#[ignore = "owed, as on the base (Check 45797183182; Check 45817554004): a side through the vertex of a branch (the crossing touches it; the oracle's blind spot), and a side just past where the branches turn, where the arms drawn straight cross it 8 tolerances further out than f = 0; run with --ignored"]
+fn opened_figures_at_fine_insets_owed_are_their_crossing() {
+    fails(
+        "fine insets, owed",
+        &family_strictly("fine insets, owed", &fine_insets(true)),
+    );
+}
+
+/// The pairs of the two tests above: the three owed, or the others.
+fn fine_insets(owed: bool) -> Vec<Pair> {
     let mut pairs = Vec::new();
     for (how, placed) in placings(1.0) {
+        let upright = how == "upright";
         for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
             for towards in SIDES {
                 for inset in [-25.0, -15.0, -5.0, 5.0, 15.0, 20.0, 25.0, 30.0] {
-                    pairs.push(at_the_side(
-                        ball_and_tube_opened(placed, eta, 3.0, how),
-                        placed,
-                        towards,
-                        inset,
-                        3e-3,
-                    ));
-                    pairs.push(at_the_side(
-                        tubes_opened(placed, eta, 3.0, how),
-                        placed,
-                        towards,
-                        inset,
-                        3e-3,
-                    ));
+                    let at_vertex = upright
+                        && (eta + 1e-4_f64).abs() < 1e-12
+                        && (inset - 20.0_f64).abs() < 1e-9
+                        && towards.z.abs() > 0.5;
+                    if at_vertex == owed {
+                        pairs.push(at_the_side(
+                            ball_and_tube_opened(placed, eta, 3.0, how),
+                            placed,
+                            towards,
+                            inset,
+                            3e-3,
+                        ));
+                    }
+                    let past_the_turn = upright
+                        && (eta - 3e-4_f64).abs() < 1e-12
+                        && (inset + 25.0_f64).abs() < 1e-9
+                        && towards.z > 0.5;
+                    if past_the_turn == owed {
+                        pairs.push(at_the_side(
+                            tubes_opened(placed, eta, 3.0, how),
+                            placed,
+                            towards,
+                            inset,
+                            3e-3,
+                        ));
+                    }
                 }
             }
         }
@@ -1757,41 +1873,595 @@ fn fine_insets() -> Vec<Pair> {
 /// the five oracles: 79 of 360 not the crossing or refused on the base
 /// (Check 45763928388), 20 with the repair (Check 45763931681), each of
 /// them wrong on the base too; 15 of the 20 by the fifth oracle alone.
+/// Since 2026-11-26 (the march again with the point marched through) 359
+/// of 360 the crossing, the one below owed.
 #[test]
-#[ignore = "owed, as on the base (Check 45763928388; 20 of 360 with the repair, Check 45763931681, each wrong on the base too): tori and a cone whose box's side passes the point; run with --ignored"]
 fn tori_and_a_cone_through_the_zone_are_their_crossing() {
     fails(
         "others through the zone",
-        &family_strictly("others through the zone", &others_through_the_zone()),
+        &family_strictly("others through the zone", &others_through_the_zone(false)),
     );
 }
 
-/// The pairs of the test above.
-fn others_through_the_zone() -> Vec<Pair> {
+/// The torus of `R/ρ` 2 turned, the plane a ten-thousandth outside its
+/// inner equator, the side 20 tolerances beyond the point across z: a curve
+/// is 0.080 tolerances off the torus 50.4 tolerances from the point, where
+/// `held` allows its deviation (less than that) and a thousandth: the last
+/// span of a run that ended on the point from 434 tolerances out, its
+/// distance from the surfaces measured at three places of it, not at
+/// that one. The base's bits; the side is no part of it.
+#[test]
+#[ignore = "owed, as on the base (Check 45797183182; Check 45817554004): the span a run snaps onto the point along is off the torus by more than its curve's deviation between the places it is measured at; run with --ignored"]
+fn a_turned_torus_through_the_zone_owed_is_its_crossing() {
+    fails(
+        "others through the zone, owed",
+        &family_strictly(
+            "others through the zone, owed",
+            &others_through_the_zone(true),
+        ),
+    );
+}
+
+/// The pairs of the two tests above: the one owed, or the others.
+fn others_through_the_zone(owed: bool) -> Vec<Pair> {
     let mut pairs = Vec::new();
     for (how, placed) in placings(1.0) {
         for eta in [-1e-4, 1e-4] {
             for towards in SIDES {
                 for inset in [-10.0, 0.0, 10.0, 20.0, 40.0] {
                     for q in [1.05, 2.0] {
+                        let one = how == "turned"
+                            && q > 1.5
+                            && eta > 0.0
+                            && (inset - 20.0_f64).abs() < 1e-9
+                            && towards.z > 0.5;
+                        if one == owed {
+                            pairs.push(at_the_side(
+                                torus_and_plane(placed, q, Vec3::Y, eta, 3.0, how),
+                                placed,
+                                towards,
+                                inset,
+                                3e-3,
+                            ));
+                        }
+                    }
+                    if !owed {
                         pairs.push(at_the_side(
-                            torus_and_plane(placed, q, Vec3::Y, eta, 3.0, how),
+                            cone_and_cylinder(placed, 35.0_f64.to_radians(), eta, 3.0, how),
                             placed,
                             towards,
                             inset,
                             3e-3,
                         ));
                     }
-                    pairs.push(at_the_side(
-                        cone_and_cylinder(placed, 35.0_f64.to_radians(), eta, 3.0, how),
-                        placed,
-                        towards,
-                        inset,
-                        3e-3,
-                    ));
                 }
             }
         }
     }
     pairs
+}
+
+// The review of `check/march-owed` (2026-11-26): the march asked again
+// with a crossing point marched through where its curves end on a side of
+// the box not as often as `f = 0` crosses it (`Marcher::off`,
+// `Marcher::through`), and with the arms seeded near the point where arms
+// seeded a hundredth of the longest step out left it refusing as not
+// fitted or answering nothing (`Marcher::small_arms`). Five families the
+// branch was not measured on, each held to the five oracles: other gaps,
+// an edge of the box (two sides) through the zone, other scales, cubes of
+// 300 and 1 000 radii whose zones are hundreds of tolerances across, and
+// more figures, gaps, sizes and placings in huge boxes (6 702 pairs).
+//
+// Measured pair by pair (the base fbca501f with these tests, Check
+// 45807197545; the branch bff71120 with them, Check 45807202479; both in
+// release, one test at a time; the 5 752 pairs of the tests above have the
+// bits of the builder's debug Checks 45797183182 and 45803812936 on both).
+// Of the 12 622 answers compared (these 6 702 and the 5 920 the tests
+// above ask), 768 wrong on the base and 364 refused are the crossing with
+// the branch; 191 that were the crossing on the base have other bits and are
+// still the crossing (146 in the cubes of 1 000 radii, 20 at other gaps,
+// 17 at an edge, 8 the boxes through the zone above as the four oracles
+// see them); and 17 answers are worse than on the base, each in a test of
+// its own below, not ignored: they fail with the branch only.
+//
+// Repaired (2026-11-26, docs/design/booleans.md › *An answer asked again,
+// checked as a crossing*; probe Check 45817554004 against the base's Check
+// 45807197545): the three tests below pass with the base's bits; of the
+// 12 622 answers none the oracles take for the crossing on the base has
+// other bits (the eight boxes through the zone above are the pairs of
+// `box through the zone, strictly` the fifth oracle takes for wrong on the
+// base, now the crossing), and none is worse; 759 not the crossing and 364
+// refused on the base are the crossing (the reviewed branch: 768 and 364).
+//
+// - A refusal turned into a wrong answer (the answer with the arms seeded
+//   near the point, taken because every open curve ends on the point): the
+//   torus of `R/ρ` 2 turned in the cube of 3 072 radii with the plane three
+//   ten-thousandths inside its inner equator, at both scales, refused on
+//   the base, and with the branch two curves of 14 831 and 7 417
+//   tolerances, all four ends on the point, where the whole crossing in the
+//   box is 14 774: one of its two loops given twice.
+// - Answers right on the base made wrong or refused (marched again with
+//   the point marched through): in the cube of 1 000 radii (arms seeded
+//   1 083 tolerances out, the zone 1 353 across), Steinmetz's opened
+//   inwards by a ten-thousandth and the cone and the cylinder, the side 30
+//   or 300 tolerances from the point, the curves 125 tolerances shorter
+//   than the crossing (6 curves on the base, one closed loop with the
+//   branch: the pieces of the other loop that come into the box beside the
+//   side left out; 4) or refused "an intersection curve needs more points
+//   than the cap allows" (10).
+// - At an edge of the box (the torus of `R/ρ` 2 opened outwards by three
+//   ten-thousandths, the sides 5 tolerances across -y and 25 across +z,
+//   where the branch turns 24.5 out along z): an arc of about 10 tolerances
+//   of the crossing inside the box at the edge left out (3 curves on the
+//   base, 1 with the branch).
+
+/// A pair whose box is moved so that two sides of it, across `a` and `b`
+/// (perpendicular unit vectors along axes of the world), pass the first
+/// point where curves of its crossing cross or pass close at `inset_a` and
+/// `inset_b` tolerances inside the box (outside it where negative): an
+/// edge of the box beside the point.
+fn at_the_edge(
+    mut pair: Pair,
+    placed: Placed,
+    (a, inset_a): (Vec3, f64),
+    (b, inset_b): (Vec3, f64),
+    half: f64,
+) -> Pair {
+    let t = pair.tol.linear;
+    let point = pair.keep_off[0];
+    let side = half * placed.k;
+    let centre = point - a * (side - inset_a * t) - b * (side - inset_b * t);
+    let corner = Vec3::new(side, side, side);
+    pair.within = Bbox3::from_points([centre - corner, centre + corner]);
+    pair.what = format!(
+        "{}, moved so that two sides pass the point {inset_a} and {inset_b} tolerances inside it, across {a:?} and {b:?}",
+        pair.what
+    );
+    pair.keep_off_radius = (0.05 * 1e-3 * placed.k).max(pair.within.diagonal() / 1600.0);
+    pair
+}
+
+/// The four figures of the families through the zone at `eta`, in a cube
+/// of `size` radii: Viviani's, Steinmetz's, the torus of `R/ρ` 2 and the
+/// plane, the cone of 35° and the cylinder.
+fn four_figures(placed: Placed, eta: f64, size: f64, how: &'static str) -> Vec<Pair> {
+    vec![
+        ball_and_tube_opened(placed, eta, size, how),
+        tubes_opened(placed, eta, size, how),
+        torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how),
+        cone_and_cylinder(placed, 35.0_f64.to_radians(), eta, size, how),
+    ]
+}
+
+/// Only those of `failed` that are answers, not refusals.
+fn wrong_only(failed: &[String]) -> Vec<String> {
+    failed
+        .iter()
+        .filter(|f| !f.contains(": refused: "))
+        .cloned()
+        .collect()
+}
+
+/// Viviani's and Steinmetz's opened by other gaps than the fine insets'
+/// (three hundred-thousandths, two ten-thousandths and a thousandth, either
+/// way), the side through the zone at fractions of how far out the branches
+/// turn (`c`, 20 tolerances at a ten-thousandth, as the square root of the
+/// gap): the four owed, or the others.
+fn other_gaps_through_the_zone(owed: bool) -> Vec<Pair> {
+    let minus_x = Vec3::new(-1.0, 0.0, 0.0);
+    let mut pairs = Vec::new();
+    for (how, placed) in placings(1.0) {
+        for eta in [-1e-3_f64, -2e-4, -3e-5, 3e-5, 2e-4, 1e-3] {
+            let c = 20.0 * (eta.abs() / 1e-4).sqrt();
+            for towards in SIDES {
+                for f in [-1.5_f64, -1.0, -0.6, -0.3, 0.3, 0.6, 1.0, 1.3, 1.7, 2.2] {
+                    let inset = (2.0 * f * c).round() / 2.0;
+                    let at = |h: &str, e: f64, i: f64, across: Vec3| {
+                        how == h
+                            && (eta - e).abs() < 1e-12
+                            && (inset - i).abs() < 1e-9
+                            && towards.distance(across) < 1e-12
+                    };
+                    let viviani_owed = at("upright", 2e-4, -28.5, Vec3::Y)
+                        || at("turned", -3e-5, 3.5, Vec3::X)
+                        || at("turned", -3e-5, -3.5, minus_x);
+                    let steinmetz_owed = at("turned", 3e-5, 3.5, Vec3::Y);
+                    if viviani_owed == owed {
+                        pairs.push(at_the_side(
+                            ball_and_tube_opened(placed, eta, 3.0, how),
+                            placed,
+                            towards,
+                            inset,
+                            3e-3,
+                        ));
+                    }
+                    if steinmetz_owed == owed {
+                        pairs.push(at_the_side(
+                            tubes_opened(placed, eta, 3.0, how),
+                            placed,
+                            towards,
+                            inset,
+                            3e-3,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// 1 436 of 1 440 the crossing with the branch (61 not the crossing on the
+/// base, Check 45807197545; the branch, Check 45807202479); 20 that were
+/// the crossing on the base have other bits. Since the repair of the review
+/// (probe Check 45817554004) the same 1 436, and those 20 the base's bits
+/// (the side within four tolerances of the point: its ends are not held to
+/// the crossings there).
+#[test]
+fn opened_figures_at_other_gaps_through_the_zone_are_their_crossing() {
+    let pairs = other_gaps_through_the_zone(false);
+    fails(
+        "other gaps through the zone",
+        &family_strictly("other gaps through the zone", &pairs),
+    );
+}
+
+/// Four of the other gaps, not the crossing on the base either (three with
+/// other bits with the branch): Viviani's upright opened outwards by two
+/// ten-thousandths, the side 28.5 tolerances outside the box across y (the
+/// curves 36 tolerances shorter than the crossing); and the sides 3.5
+/// tolerances from the point at three hundred-thousandths, turned (the
+/// curves 127 tolerances off the crossing's length).
+#[test]
+#[ignore = "owed, as on the base (Check 45807197545; the branch, Check 45807202479; Check 45817554004): four sides through the zone at other gaps; run with --ignored"]
+fn opened_figures_at_other_gaps_owed_are_their_crossing() {
+    let pairs = other_gaps_through_the_zone(true);
+    fails(
+        "other gaps through the zone, owed",
+        &family_strictly("other gaps through the zone, owed", &pairs),
+    );
+}
+
+/// The four figures with an edge of the box through the zone: every edge
+/// of the cube, the two sides at 5 to 25 tolerances inside or 10 outside.
+fn edges_through_the_zone() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for (how, placed) in placings(1.0) {
+        for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+            for (i, a) in SIDES.iter().enumerate() {
+                for b in SIDES.iter().skip(i + 1) {
+                    if a.dot(*b).abs() > 0.5 {
+                        continue;
+                    }
+                    for (ia, ib) in [
+                        (10.0, 10.0),
+                        (-10.0, 10.0),
+                        (10.0, -10.0),
+                        (5.0, 25.0),
+                        (20.0, 20.0),
+                    ] {
+                        for pair in four_figures(placed, eta, 3.0, how) {
+                            pairs.push(at_the_edge(pair, placed, (*a, ia), (*b, ib), 3e-3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Since the repair of the review (probe Check 45817554004) 32 not the
+/// crossing and the same refusal, each wrong on the base too (the base's
+/// bits), and no answer the crossing on the base with other bits.
+///
+/// 1 920 pairs: 299 not the crossing and 1 refused on the base (Check
+/// 45807197545), with the branch (Check 45807202479) 24 and the same
+/// refusal: 23 of them wrong on the base too (15 with other bits), and one
+/// the crossing on the base (the test below).
+#[test]
+#[ignore = "owed, as on the base (Check 45807197545; Check 45817554004): 32 of 1 920 edges of the box through the zone not the crossing on both, one refused on both; run with --ignored"]
+fn figures_with_an_edge_of_the_box_through_the_zone_are_their_crossing() {
+    let pairs = edges_through_the_zone();
+    fails(
+        "edges through the zone",
+        &family_strictly("edges through the zone", &pairs),
+    );
+}
+
+/// The torus of `R/ρ` 2 opened outwards by three ten-thousandths, upright,
+/// the sides 5 tolerances across -y and 25 across +z: the branch beyond the
+/// point turns 24.5 tolerances out along z and comes into the box for about
+/// 10 tolerances at its edge. The crossing on the base (Check 45807197545,
+/// 3 curves); with the branch (Check 45807202479) one curve, that arc left
+/// out (the crossing leaves the box three times 25.5 tolerances from the
+/// point, one curve ends on the box there). Since the repair of the review
+/// (probe Check 45817554004) the base's bits: the sides about the point are
+/// counted together, so `f = 0` crossing the plane of the side across -y
+/// a two-hundredth of a tolerance past the side across +z is the crossing
+/// of the side across +z there, not one no curve ends at.
+#[test]
+fn an_arc_of_a_torus_crossing_at_an_edge_of_the_box_is_kept() {
+    let (how, placed) = placings(1.0)[0];
+    let pairs = vec![at_the_edge(
+        torus_and_plane(placed, 2.0, Vec3::Y, 3e-4, 3.0, how),
+        placed,
+        (Vec3::new(0.0, -1.0, 0.0), 5.0),
+        (Vec3::Z, 25.0),
+        3e-3,
+    )];
+    fails(
+        "an arc at an edge",
+        &family_strictly("an arc at an edge", &pairs),
+    );
+}
+
+/// The fine insets of Viviani's and Steinmetz's at a thousandth and a
+/// million of the scale (the tolerance with it).
+fn fine_insets_at_other_scales() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for scale in [1e-3, 1e6] {
+        for (how, placed) in placings(scale) {
+            for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+                for towards in SIDES {
+                    for inset in [-15.0, -5.0, 5.0, 10.0, 15.0, 25.0] {
+                        for pair in [
+                            ball_and_tube_opened(placed, eta, 3.0, how),
+                            tubes_opened(placed, eta, 3.0, how),
+                        ] {
+                            pairs.push(at_the_side(pair, placed, towards, inset, 3e-3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// 1 152 pairs, 180 not the crossing on the base (Check 45807197545), all
+/// the crossing with the branch (Check 45807202479).
+#[test]
+fn opened_figures_through_the_zone_at_other_scales_are_their_crossing() {
+    let pairs = fine_insets_at_other_scales();
+    fails(
+        "other scales through the zone",
+        &family_strictly("other scales through the zone", &pairs),
+    );
+}
+
+/// The four figures in cubes of 300 and 1 000 radii with a side through
+/// the zone, whose arms are seeded a hundredth of the longest step out
+/// (325 and 1 083 tolerances): the side from beyond the arms outside to
+/// beyond them inside.
+fn larger_boxes_through_the_zone() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for (how, placed) in placings(1.0) {
+        for eta in [-1e-4, 1e-4, 3e-4] {
+            for towards in SIDES {
+                for (half, insets) in [
+                    (0.3, [-300.0, -100.0, -20.0, 20.0, 100.0, 300.0]),
+                    (1.0, [-1000.0, -300.0, -30.0, 30.0, 300.0, 1000.0]),
+                ] {
+                    for inset in insets {
+                        for pair in four_figures(placed, eta, 3.0, how) {
+                            pairs.push(at_the_side(pair, placed, towards, inset, half));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Since the repair of the review (probe Check 45817554004) 23 not the
+/// crossing and 52 refused, each so on the base (its bits), and no answer
+/// the crossing on the base with other bits.
+///
+/// 1 728 pairs: 54 not the crossing and 174 refused on the base (Check
+/// 45807197545); with the branch (Check 45807202479) 27 and 62, of which
+/// 23 wrong and 52 refused on the base too, and 14 the crossing on the
+/// base (the test below). 146 more that were the crossing on the base have
+/// other bits.
+#[test]
+#[ignore = "owed, as on the base (Check 45807197545; Check 45817554004): 23 of 1 728 sides through the zone of cubes of 300 and 1 000 radii not the crossing on both, 52 refused on both; run with --ignored"]
+fn figures_through_the_zone_of_larger_boxes_are_their_crossing() {
+    let pairs = larger_boxes_through_the_zone();
+    fails(
+        "larger boxes through the zone",
+        &family_strictly("larger boxes through the zone", &pairs),
+    );
+}
+
+/// The 14 of the cubes of 1 000 radii (the half side `1.0`) that are the
+/// crossing on the base (Check 45807197545) and not with the branch (Check
+/// 45807202479): Steinmetz's and the cone and the cylinder; 4 not the
+/// crossing (one closed loop, the pieces of the other loop that come into
+/// the box beside the side left out, 125 tolerances of the crossing) and
+/// 10 refused (*"an intersection curve needs more points than the cap
+/// allows"*). The march again with the point marched through.
+///
+/// Traced (probe Check 45814621277): the zone is 1 353 tolerances across
+/// and the side's trace on the walked cylinder a loop round its tube of
+/// 1 000, followed `4 r` both ways from its foot: each crossing of `f = 0`
+/// with the side was counted twice (6 for the 4 there, 3 for 2), more than
+/// the ends, and the point was named. A trace that comes round to its foot
+/// is followed once now, and a crossing found again is the one found: the
+/// counts agree, nothing is named, and the 14 have the base's bits (probe
+/// Check 45817554004).
+#[test]
+fn sides_through_the_zone_of_a_cube_of_a_thousand_radii_keep_the_crossing() {
+    let cone = 35.0_f64.to_radians();
+    let minus_x = Vec3::new(-1.0, 0.0, 0.0);
+    let minus_z = Vec3::new(0.0, 0.0, -1.0);
+    let [(upright, up), (turned, tu)] = placings(1.0);
+    // (Steinmetz's or the cone; upright; eta; inset; across.)
+    let asked: [(bool, bool, f64, f64, Vec3); 14] = [
+        (false, false, -1e-4, 30.0, minus_x),
+        (false, false, 1e-4, -30.0, minus_x),
+        (false, false, 1e-4, 30.0, minus_x),
+        (false, false, 1e-4, 300.0, minus_x),
+        (false, false, 3e-4, -30.0, minus_x),
+        (false, false, 3e-4, 30.0, minus_x),
+        (false, true, -1e-4, -30.0, minus_z),
+        (false, true, -1e-4, -300.0, minus_z),
+        (false, true, -1e-4, 30.0, minus_z),
+        (false, true, -1e-4, 30.0, minus_x),
+        (false, true, -1e-4, 30.0, Vec3::X),
+        (true, false, -1e-4, 300.0, Vec3::X),
+        (true, true, -1e-4, 30.0, minus_x),
+        (true, true, -1e-4, 30.0, Vec3::X),
+    ];
+    let pairs: Vec<Pair> = asked
+        .iter()
+        .map(|&(steinmetz, standing, eta, inset, towards)| {
+            let (how, placed) = if standing {
+                (upright, up)
+            } else {
+                (turned, tu)
+            };
+            let pair = if steinmetz {
+                tubes_opened(placed, eta, 3.0, how)
+            } else {
+                cone_and_cylinder(placed, cone, eta, 3.0, how)
+            };
+            at_the_side(pair, placed, towards, inset, 1.0)
+        })
+        .collect();
+    fails(
+        "a thousand radii, kept",
+        &family_strictly("a thousand radii, kept", &pairs),
+    );
+}
+
+/// Three more placings, turned other ways.
+fn turned_other_ways(k: f64) -> [(&'static str, Placed); 3] {
+    let at = |origin: Vec3, z: Vec3, x: Vec3| Placed {
+        k,
+        frame: Frame::new(origin * k, z, x).unwrap(),
+    };
+    [
+        (
+            "turned 2",
+            at(
+                Vec3::new(-0.52, 0.33, 0.91),
+                Vec3::new(0.9, 0.3, -0.2),
+                Vec3::new(0.0, 1.0, 0.7),
+            ),
+        ),
+        (
+            "turned 3",
+            at(
+                Vec3::new(0.11, 0.07, -0.4),
+                Vec3::new(-0.2, 0.95, 0.25),
+                Vec3::new(1.0, 0.0, 0.3),
+            ),
+        ),
+        (
+            "turned 4",
+            at(
+                Vec3::ZERO,
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(1.0, -1.0, 0.0),
+            ),
+        ),
+    ]
+}
+
+/// More figures, gaps, sizes and placings in huge boxes than the huge
+/// boxes' tests ask: tori of `R/ρ` 1.05, 1.5, 2 and 3 with the plane, the
+/// cone and the cylinder, tubes at 45°, in cubes of 768 to 49 152 radii,
+/// at a ten-thousandth, three ten-thousandths, two ten-thousandths and
+/// five hundred-thousandths, upright, turned and turned three other ways.
+fn more_huge_boxes() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    let quarter = 0.25 * PI;
+    let cone = 35.0_f64.to_radians();
+    for scale in [1.0, 1e3] {
+        for (how, placed) in placings(scale) {
+            for eta in [-3e-4_f64, -1e-4, 1e-4, 3e-4] {
+                for size in [768.0, 1536.0, 3072.0] {
+                    for q in [1.05, 1.5, 3.0] {
+                        pairs.push(torus_and_plane(placed, q, Vec3::Y, eta, size, how));
+                    }
+                    if eta.abs() > 2e-4 {
+                        pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                    }
+                    pairs.push(cone_and_cylinder(placed, cone, eta, size, how));
+                    pairs.push(tubes_at_opened(placed, quarter, eta, size, how));
+                }
+            }
+            for eta in [-2e-4, -5e-5, 5e-5, 2e-4] {
+                for size in [1024.0, 2048.0, 4096.0] {
+                    pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                }
+            }
+        }
+    }
+    for (how, placed) in placings(1.0) {
+        for eta in [-3e-4, -1e-4, 1e-4, 3e-4] {
+            for size in [6144.0, 12288.0, 49152.0] {
+                pairs.extend(four_figures(placed, eta, size, how));
+                pairs.push(tubes_at_opened(placed, quarter, eta, size, how));
+            }
+        }
+    }
+    for (how, placed) in turned_other_ways(1.0) {
+        for eta in [-1e-4, 1e-4] {
+            for size in [1536.0, 3072.0] {
+                pairs.push(torus_and_plane(placed, 2.0, Vec3::Y, eta, size, how));
+                pairs.push(tubes_opened(placed, eta, size, how));
+            }
+            pairs.push(ball_and_tube_opened(placed, eta, 3072.0, how));
+        }
+    }
+    pairs
+}
+
+/// Since the repair of the review (probe Check 45817554004) 25 not the
+/// crossing and 36 refused, each so on the base (its bits); the two refused
+/// on the base and wrong with the branch refused again (the test below).
+///
+/// 462 pairs: 119 not the crossing and 256 refused on the base (Check
+/// 45807197545); with the branch (Check 45807202479) 27 and 34, of which
+/// 25 wrong and 34 refused on the base too, and 2 refused on the base (the
+/// test below).
+#[test]
+#[ignore = "owed, as on the base (Check 45807197545; Check 45817554004): 25 of 462 more pairs in huge boxes not the crossing on both, 36 refused on both; run with --ignored"]
+fn more_figures_in_huge_boxes_are_their_crossing() {
+    let pairs = more_huge_boxes();
+    fails(
+        "more huge boxes",
+        &family_strictly("more huge boxes", &pairs),
+    );
+}
+
+/// The torus of `R/ρ` 2 turned in the cube of 3 072 radii with the plane
+/// three ten-thousandths inside its inner equator (two loops that pass the
+/// point 24.5 tolerances off), at both scales: refused on the base (*"an
+/// intersection curve could not be fitted within the tolerance"*, Check
+/// 45807197545). With the branch (Check 45807202479), asked again with the
+/// arms seeded near the point, two curves of 14 831 and 7 417 tolerances
+/// whose four ends are on the point, where the whole crossing in the box is
+/// 14 774: one loop given twice, taken because no open curve ends inside
+/// the box away from a crossing point. An answer that is not the crossing
+/// where the base refused: refused or the crossing, either holds here.
+/// Since the repair of the review the answer asked again is taken only
+/// where it gives no stretch twice: its two curves lie within two
+/// tolerances of each other over 14 340 tolerances, and the base's refusal
+/// stands, its bits (probe Check 45817554004).
+#[test]
+fn a_plane_inside_the_equator_of_a_turned_torus_in_the_largest_box_is_not_given_twice() {
+    let pairs: Vec<Pair> = [1.0, 1e3]
+        .into_iter()
+        .map(|scale| {
+            let (how, placed) = placings(scale)[1];
+            torus_and_plane(placed, 2.0, Vec3::Y, -3e-4, 3072.0, how)
+        })
+        .collect();
+    fails(
+        "a loop given twice",
+        &wrong_only(&family_strictly("a loop given twice", &pairs)),
+    );
 }
