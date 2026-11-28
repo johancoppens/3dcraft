@@ -886,6 +886,7 @@ Applications built on 3DCraft, not part of it (the rule in `docs/decisions.md`, 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-28 | minor | M9: a fillet whose ball takes in a bead on a revolved spline wall or one swept along an arc (built wrong in 0.3.0 and before) refused as on the extruded wall, the wall held by its meridian; owed, the lofted wall and the wall swept along a spline |
 | 2026-11-26 | minor | The boolean checklist: a body whose wall thins to nothing cut through the touch line (random design 122490, the boolean's invalid body) built, a stretch cut where another lying along it ends; no random design's invalid body left of the fifteen |
 | 2026-11-26 | minor | The boolean checklist: a crossing point the surfaces are a little apart at near the side of the box (the review's owed boxes, 41 of 336 not the crossing): the box cut, the arms the chart's border cuts and a forward run round the point mended, all 336 the crossing; two owed families of that review listed |
 | 2026-11-26 | minor | The boolean checklist: two fillets' tangent edges that cross on a shared cap (random design 121704, the boolean's invalid body) cut where the two curves cross; one random design's invalid body left |
