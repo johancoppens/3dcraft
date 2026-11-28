@@ -18,6 +18,7 @@
 
 use craft3d_math::Portable;
 use craft3d_math::Tolerance;
+use craft3d_math::planar::{box_gap, point_segment, segment_segment};
 use std::f64::consts::{PI, TAU};
 
 type P2 = [f64; 2];
@@ -111,34 +112,6 @@ fn distance(a: P2, b: P2) -> f64 {
 fn wrap(a: f64) -> f64 {
     let w = a.rem_euclid(TAU);
     if w >= TAU { 0.0 } else { w }
-}
-
-/// The distance from `p` to the segment from `a` to `b`. Where a product
-/// that gives its nearest point's parameter overflows (a segment or a
-/// point further than about 1.3e154 along it), the parameter is taken with
-/// both scaled to at most 1 in each coordinate, which moves no parameter
-/// (2026-11-28, as `boolean::near`'s: unscaled it was 0, measured from the
-/// start, or not a number).
-fn point_segment(p: P2, a: P2, b: P2) -> f64 {
-    let (w, d) = (sub(p, a), sub(b, a));
-    let (wd, l2) = (dot(w, d), dot(d, d));
-    let t = if wd.is_finite() && l2.is_finite() {
-        if l2 > 0.0 {
-            (wd / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    } else {
-        let m = w[0].abs().max(w[1].abs()).max(d[0].abs()).max(d[1].abs());
-        let (w, d) = ([w[0] / m, w[1] / m], [d[0] / m, d[1] / m]);
-        let l2 = dot(d, d);
-        if l2 > 0.0 {
-            (dot(w, d) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    };
-    distance(p, lerp(a, b, t))
 }
 
 /// A polynomial B-spline in the plane.
@@ -844,13 +817,6 @@ pub(crate) fn point_on(parts: &[Part], t: f64) -> Option<P2> {
     Some(part.point(s))
 }
 
-/// The distance between two boxes; zero when they overlap.
-fn box_gap(a: [f64; 4], b: [f64; 4]) -> f64 {
-    let dx = (b[0] - a[2]).max(a[0] - b[2]).max(0.0);
-    let dy = (b[1] - a[3]).max(a[1] - b[3]).max(0.0);
-    dx.phypot(dy)
-}
-
 /// The stretch `[lo, hi]` of the segment `a` (0 at its start, 1 at its
 /// end) that is within `reach` of the segment `b`, if any. The distance to
 /// a segment is a convex function along a line, so the stretch is one
@@ -1159,24 +1125,6 @@ pub(crate) fn moments(spline: &Spline2, origin: P2) -> (f64, f64, f64) {
         }
     }
     sum
-}
-
-/// The least distance between the straight segments `a`–`b` and `c`–`d`:
-/// 0 when they cross, else the least of the four end-to-segment distances.
-pub(crate) fn segment_segment(a: P2, b: P2, c: P2, d: P2) -> f64 {
-    let side = |p: P2, q: P2, r: P2| {
-        let (u, v) = (sub(q, p), sub(r, p));
-        u[0] * v[1] - u[1] * v[0]
-    };
-    let (d1, d2) = (side(a, b, c), side(a, b, d));
-    let (d3, d4) = (side(c, d, a), side(c, d, b));
-    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
-        return 0.0;
-    }
-    point_segment(a, c, d)
-        .min(point_segment(b, c, d))
-        .min(point_segment(c, a, b))
-        .min(point_segment(d, a, b))
 }
 
 /// The least distance from the box `[min x, min y, max x, max y]` to the
@@ -1599,18 +1547,5 @@ mod tests {
         double.knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0];
         assert_eq!(double.fault(), None);
         assert_eq!(clamped(1, &WAVE[..2]).fault(), None);
-    }
-
-    /// The distance from a point to a segment longer than about 1.3e154,
-    /// whose length's square overflows (2026-11-28): a unit from the middle
-    /// of one 2e200 long (its parameter was not a number), and a unit from
-    /// one 1.4e154 long near its start (its parameter was 0, the distance
-    /// measured from the start, 1e150).
-    #[test]
-    fn the_distance_to_a_segment_longer_than_1e154_is_measured_square_to_it() {
-        let d = point_segment([0.0, 1.0], [-1e200, 0.0], [1e200, 0.0]);
-        assert!((d - 1.0).abs() < 1e-12, "{d:e}");
-        let d = point_segment([1e150, 1.0], [0.0, 0.0], [1.4e154, 0.0]);
-        assert!(d < 1e140, "{d:e}");
     }
 }

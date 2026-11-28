@@ -306,7 +306,7 @@ pub fn thick_panels(
     for i in 0..faces.len() {
         let Some(mine) = boxes.get(i) else { continue };
         let mut budget = usize::MAX;
-        tree.search(|b| boxes_meet(b, mine), &mut near, &mut budget);
+        tree.search(|b| b.meets(mine, 0.0), &mut near, &mut budget);
         near.retain(|&j| j > i);
         near.sort_unstable();
         for &j in &near {
@@ -456,20 +456,6 @@ fn contained(
     (super::inside_loops(flat, rings.iter().map(Vec::as_slice))
         && super::ring_distance(&rings, flat) > tol)
         .then_some((FacetMeeting::Through, x))
-}
-
-fn boxes_meet(a: &Bbox3, b: &Bbox3) -> bool {
-    match (a.corners(), b.corners()) {
-        (Some((alo, ahi)), Some((blo, bhi))) => {
-            alo.x <= bhi.x
-                && blo.x <= ahi.x
-                && alo.y <= bhi.y
-                && blo.y <= ahi.y
-                && alo.z <= bhi.z
-                && blo.z <= ahi.z
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

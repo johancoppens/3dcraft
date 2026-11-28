@@ -1885,19 +1885,6 @@ impl Hull {
     }
 }
 
-/// True when two boxes come within `margin` of each other.
-pub(super) fn boxes_meet(a: &Bbox3, b: &Bbox3, margin: f64) -> bool {
-    let (Some((alo, ahi)), Some((blo, bhi))) = (a.corners(), b.corners()) else {
-        return false;
-    };
-    alo.x <= bhi.x + margin
-        && blo.x <= ahi.x + margin
-        && alo.y <= bhi.y + margin
-        && blo.y <= ahi.y + margin
-        && alo.z <= bhi.z + margin
-        && blo.z <= ahi.z + margin
-}
-
 /// The stretch of the infinite line through `origin` along `direction`
 /// that is within `margin` of the box, as parameters along it.
 pub(super) fn line_in_box(

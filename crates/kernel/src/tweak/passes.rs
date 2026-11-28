@@ -76,6 +76,7 @@
 
 use super::distance;
 use craft3d_geom::{Curve3, Surface};
+use craft3d_math::segment::nearest_points;
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, Edge, EdgeId, FaceId, VertexId};
 use std::cell::{Cell, RefCell};
@@ -207,51 +208,7 @@ fn follow_over(edge: &Edge, range: (f64, f64), steps: usize) -> Option<Path> {
 
 /// Whether the boxes of two paths come within `reach` of each other.
 fn boxes_near(a: &Path, b: &Path, reach: f64) -> bool {
-    a.lo.x <= b.hi.x + reach
-        && b.lo.x <= a.hi.x + reach
-        && a.lo.y <= b.hi.y + reach
-        && b.lo.y <= a.hi.y + reach
-        && a.lo.z <= b.hi.z + reach
-        && b.lo.z <= a.hi.z + reach
-}
-
-/// Where the segments `p0 p1` and `q0 q1` are nearest: the share along
-/// each, and how far apart they are there.
-fn segments(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (f64, f64, f64) {
-    let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let (s, t);
-    if a <= 0.0 && e <= 0.0 {
-        (s, t) = (0.0, 0.0);
-    } else if a <= 0.0 {
-        s = 0.0;
-        t = (f / e).clamp(0.0, 1.0);
-    } else {
-        let c = d1.dot(r);
-        if e <= 0.0 {
-            t = 0.0;
-            s = (-c / a).clamp(0.0, 1.0);
-        } else {
-            let b = d1.dot(d2);
-            let denominator = a * e - b * b;
-            let mut along = if denominator > 0.0 {
-                ((b * f - c * e) / denominator).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut across = (b * along + f) / e;
-            if across < 0.0 {
-                across = 0.0;
-                along = (-c / a).clamp(0.0, 1.0);
-            } else if across > 1.0 {
-                across = 1.0;
-                along = ((b - c) / a).clamp(0.0, 1.0);
-            }
-            (s, t) = (along, across);
-        }
-    }
-    let gap = (p0 + d1 * s).distance(q0 + d2 * t);
-    (s, t, gap)
+    Bbox3::from_corners(a.lo, a.hi).meets(&Bbox3::from_corners(b.lo, b.hi), reach)
 }
 
 /// The parameters at which the edges `a` and `b` are nearest each other,
@@ -304,7 +261,7 @@ fn gap(point: Vec3, b: &Edge, path: &Path) -> f64 {
         let ([t0, t1], [p0, p1]) = (ts, ps) else {
             continue;
         };
-        let (_, share, off) = segments(point, point, *p0, *p1);
+        let (_, share, off) = nearest_points(point, point, *p0, *p1);
         if off < best.0 {
             best = (off, t0 + (t1 - t0) * share);
         }
@@ -359,7 +316,7 @@ fn look(a: &Edge, pa: &Path, i: usize, b: &Edge, pb: &Path, j: usize, tol: f64) 
     ) else {
         return false;
     };
-    let (along, across, off) = segments(*p0, *p1, *q0, *q1);
+    let (along, across, off) = nearest_points(*p0, *p1, *q0, *q1);
     if off.is_nan() || off > pa.slack + pb.slack + tol {
         return false;
     }
@@ -607,21 +564,6 @@ pub(super) struct Swept {
     /// can pass every check and still run into a smooth face no vertex
     /// stands for, and no limit is said.
     pub first: bool,
-}
-
-/// Whether two boxes share a point.
-fn boxes_meet(a: &Bbox3, b: &Bbox3) -> bool {
-    match (a.corners(), b.corners()) {
-        (Some((alo, ahi)), Some((blo, bhi))) => {
-            alo.x <= bhi.x
-                && blo.x <= ahi.x
-                && alo.y <= bhi.y
-                && blo.y <= ahi.y
-                && alo.z <= bhi.z
-                && blo.z <= ahi.z
-        }
-        _ => false,
-    }
 }
 
 /// Where the faces of a body lie: the box of each (none for a face that
@@ -1193,14 +1135,16 @@ pub(super) fn pierced(
         let mut through = None;
         for (index, bounds) in layout.boxes.iter().enumerate() {
             let face = FaceId(super::index_u32(index));
-            if !bounds.as_ref().is_some_and(|b| boxes_meet(b, &around)) || own.contains(&face) {
+            if !bounds.as_ref().is_some_and(|b| b.meets(&around, 0.0)) || own.contains(&face) {
                 continue;
             }
             let Some(data) = made.face(face) else {
                 continue;
             };
-            let vertices = super::face_vertices(made, face);
-            if vertices.contains(&edge.start) || vertices.contains(&edge.end) {
+            let vertices = craft3d_topo::face_vertices(made, face);
+            if vertices.binary_search(&edge.start).is_ok()
+                || vertices.binary_search(&edge.end).is_ok()
+            {
                 continue;
             }
             // Of a freeform face: where each step of the edge may start
@@ -1593,12 +1537,15 @@ pub(super) fn swept(
             continue;
         };
         let way = Bbox3::from_corners(flo.min(tlo), fhi.max(thi));
-        let own = super::face_vertices(made, *face);
+        let own = craft3d_topo::face_vertices(made, *face);
         if !found.near {
             found.near = boxes.iter().enumerate().any(|(i, b)| {
                 i != face.0 as usize
-                    && b.as_ref().is_some_and(|b| boxes_meet(b, &way))
-                    && super::face_vertices(made, FaceId(super::index_u32(i))).is_disjoint(&own)
+                    && b.as_ref().is_some_and(|b| b.meets(&way, 0.0))
+                    && !craft3d_topo::share(
+                        &craft3d_topo::face_vertices(made, FaceId(super::index_u32(i))),
+                        &own,
+                    )
             });
         }
         // Where its vertices went is asked of a face on a plane, a
@@ -1626,7 +1573,7 @@ pub(super) fn swept(
         for (index, (old, new)) in body.vertices.iter().zip(&made.vertices).enumerate() {
             let vertex = VertexId(super::index_u32(index));
             if !(way.contains(old.point, tol) || way.contains(new.point, tol))
-                || own.contains(&vertex)
+                || own.binary_search(&vertex).is_ok()
             {
                 continue;
             }
@@ -1725,13 +1672,13 @@ fn first_met(
         return false;
     };
     let normal = plane.frame().z();
-    let own = super::face_vertices(made, face);
+    let own = craft3d_topo::face_vertices(made, face);
     for (index, bounds) in layout.boxes.iter().enumerate() {
-        if index == face.0 as usize || !bounds.as_ref().is_some_and(|b| boxes_meet(b, way)) {
+        if index == face.0 as usize || !bounds.as_ref().is_some_and(|b| b.meets(way, 0.0)) {
             continue;
         }
-        let vertices = super::face_vertices(made, FaceId(super::index_u32(index)));
-        if !vertices.is_disjoint(&own) {
+        let vertices = craft3d_topo::face_vertices(made, FaceId(super::index_u32(index)));
+        if craft3d_topo::share(&vertices, &own) {
             continue;
         }
         let along = match made.faces.get(index).map(|f| &f.surface) {

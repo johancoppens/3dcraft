@@ -47,7 +47,7 @@ These are the invariants. Every part is built so that they hold by construction,
 
 | Crate | Layer | Owns | Never |
 |---|---|---|---|
-| `math` | L0 | `f64` vectors, boxes, frames, transforms, `Tolerance` as data, quadrature, the exact bits of values (`Bits`) | knows a curve or a surface |
+| `math` | L0 | `f64` vectors, boxes (how near two are, or a point), straight segments in space and in the plane (`segment`, `planar`: the distances the kernel and `geom` share), frames, transforms, `Tolerance` as data, quadrature, the exact bits of values (`Bits`) | knows a curve or a surface |
 | `geom` | L0 | the `Curve3` and `Surface` enums (analytic kinds and NURBS): evaluation, projection, poles, closure, knot refinement, every surface/surface and curve/surface intersection | knows topology |
 | `step` | L0 | ISO 10303-21 reader and writer with its own record model | knows CAD entities (that is `io`'s) |
 | `meshio` | L0 | STL, 3MF, OBJ and glTF writers with their own mesh models | depends on a workspace crate but `zipstore` |
@@ -57,7 +57,7 @@ These are the invariants. Every part is built so that they hold by construction,
 | `brep` | L0 | Open CASCADE's text BRep format read into its own records | depends on a workspace crate |
 | `buildinfo` | L0 | for the programs' build scripts: the commit they are built from, embedded in the program and handed to the engine at start (`set_build_commit`) | is a dependency of a library (a value that changes with every commit would rebuild everything above it) |
 | `changelog` | L0 | `CHANGELOG.md` read into versions, sections and entries by kind, as text without markup, with the Release workflow's reading of a version's notes; read by the programs' build scripts, which embed the notes, and by the engine at run time (`set_release_notes`, `session.whatsNew`) | depends on a workspace crate, or decides what a window shows |
-| `topo` | L1 | the B-rep (`Body`), `check`, genus, rigid transforms, boxes, mass properties and inertia by boundary integrals | builds geometry by a modelling operation |
+| `topo` | L1 | the B-rep (`Body`), `check`, genus, rigid transforms, boxes, a face's vertices and edges (ascending) and what two such lists share, mass properties and inertia by boundary integrals | builds geometry by a modelling operation |
 | `expr` | L1 | dimensions and units, the formula parser and evaluator, `VariableTable` | knows features |
 | `doc` | L2 | the document as pure data: variables, features (sketches, datums, solids, operations), persistent names as data, appearance and material | runs a geometry algorithm |
 | `ops` | L3 | the undo history, as `Arc<Document>` snapshots | knows bodies |

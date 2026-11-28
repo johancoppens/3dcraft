@@ -196,7 +196,7 @@ fn meetings(
     for (i, p) in all.iter().enumerate() {
         let Some(mine) = boxes.get(i) else { continue };
         let mut budget = usize::MAX;
-        tree.search(|b| boxes_meet(b, mine), &mut near, &mut budget);
+        tree.search(|b| b.meets(mine, 0.0), &mut near, &mut budget);
         near.retain(|&j| j > i);
         near.sort_unstable();
         for &j in &near {
@@ -216,20 +216,6 @@ fn meetings(
         }
     }
     Ok(None)
-}
-
-fn boxes_meet(a: &Bbox3, b: &Bbox3) -> bool {
-    match (a.corners(), b.corners()) {
-        (Some((alo, ahi)), Some((blo, bhi))) => {
-            alo.x <= bhi.x
-                && blo.x <= ahi.x
-                && alo.y <= bhi.y
-                && blo.y <= ahi.y
-                && alo.z <= bhi.z
-                && blo.z <= ahi.z
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn meet(p: &Placed, q: &Placed, tol: f64, angular: f64) -> Option<(FacetMeeting, Vec3)> {

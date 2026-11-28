@@ -8,8 +8,8 @@ use super::facetree::FaceTree;
 use super::freeform::is_freeform;
 use super::hits::{curve_hits, signed_distance};
 use super::outline::{
-    Hull, Outline, Seg, Sheet, Side, boxes_meet, hull_of, locate, nearest, onto, outward_normal,
-    piece_box, surface_distance,
+    Hull, Outline, Seg, Sheet, Side, hull_of, locate, nearest, onto, outward_normal, piece_box,
+    surface_distance,
 };
 use super::{
     AMBIGUOUS, LOST, Meeting, NEAR, NEARLY_COINCIDENT, NEARLY_TOUCHING, Operand, Reason, Stop,
@@ -20,6 +20,7 @@ use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
+use craft3d_math::segment::segments_apart;
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,15 +121,9 @@ impl Solid<'_> {
         self.outlines.get(face)?.made()
     }
 
-    /// The edges around a face, each once.
+    /// The edges around a face, ascending and each once.
     pub fn edges_of(&self, face: usize) -> Vec<EdgeId> {
-        let mut edges = BTreeSet::new();
-        if let Some(f) = self.body.faces.get(face) {
-            for loop_ in f.loops.iter().filter_map(|&l| self.body.loop_(l)) {
-                edges.extend(loop_.coedges.iter().map(|c| c.edge));
-            }
-        }
-        edges.into_iter().collect()
+        craft3d_topo::face_edges(self.body, face_id(face))
     }
 
     pub fn ends(&self, edge: EdgeId) -> Option<(usize, usize)> {
@@ -663,7 +658,7 @@ fn edge_cuts(
     let tol = tolerance.linear;
     let reach = EDGE_REACH * tol;
     let mut asked = crate::work::Tally::edges();
-    for id in own.edges_near(face, |b| boxes_meet(b, near, reach)) {
+    for id in own.edges_near(face, |b| b.meets(near, reach)) {
         asked.one();
         // An edge further from the other face than its cover meets the
         // other surface only where no stretch can be kept: a stretch
@@ -1015,7 +1010,7 @@ fn clear_of_body(solid: &Solid, p: Vec3, r: f64, tol: f64) -> bool {
         if bbox.corners().is_none() {
             return false;
         }
-        if !boxes_meet(bbox, &around, 0.0) {
+        if !bbox.meets(&around, 0.0) {
             continue;
         }
         let Some(of) = solid.body.faces.get(face) else {
@@ -1815,7 +1810,7 @@ fn junctions(
             else {
                 return Err(Stop::of(LOST));
             };
-            if other == index || !boxes_meet(here, there, tol) {
+            if other == index || !here.meets(there, tol) {
                 continue;
             }
             let lies_along = [0.25, 0.5, 0.75].into_iter().any(|k| {
@@ -2038,6 +2033,20 @@ fn clear_of(sheet: Sheet, hull: &Hull, margin: f64) -> bool {
         .is_some_and(|middle| middle.abs() > 0.5 * lo.distance(hi) + margin)
 }
 
+/// The room two faces' surfaces are met in around the part of space their
+/// boxes `a` and `b` both cover ([`overlap`]): [`room_of`] the larger
+/// box's diagonal.
+fn room_of_boxes(tol: f64, a: &Bbox3, b: &Bbox3) -> f64 {
+    room_of(tol, a.diagonal().max(b.diagonal()))
+}
+
+/// The room of a face whose box's diagonal is `diagonal`: 16 tolerances
+/// and 1.3 % of the diagonal, so that where a curve the surfaces meet in
+/// is cut off is not where anything of either face is.
+fn room_of(tol: f64, diagonal: f64) -> f64 {
+    16.0 * tol + 0.013 * diagonal
+}
+
 /// The part of space both boxes cover, grown by `margin`.
 fn overlap(a: &Bbox3, b: &Bbox3, margin: f64) -> Option<Bbox3> {
     let ((alo, ahi), (blo, bhi)) = (a.corners()?, b.corners()?);
@@ -2069,7 +2078,7 @@ fn in_room<T>(
     match meet(within) {
         Ok(met) => Ok(met),
         Err(first @ (GeomError::NoConvergence(_) | GeomError::Unsupported(_))) => {
-            let near = 16.0 * tol + 0.013 * box_a.diagonal().min(box_b.diagonal());
+            let near = room_of(tol, box_a.diagonal().min(box_b.diagonal()));
             match overlap(box_a, box_b, near) {
                 Some(closer) if near < room => meet(&closer).map_err(|_| first),
                 _ => Err(first),
@@ -2103,10 +2112,10 @@ fn meet_in(
     let (Some(near_a), Some(near_b)) = near else {
         return Err(first);
     };
-    if !boxes_meet(near_a, near_b, 2.0 * tol) {
+    if !near_a.meets(near_b, 2.0 * tol) {
         return Ok(SurfaceMeeting::None);
     }
-    let near_room = 16.0 * tol + 0.013 * near_a.diagonal().max(near_b.diagonal());
+    let near_room = room_of_boxes(tol, near_a, near_b);
     match overlap(near_a, near_b, near_room) {
         Some(closer) if closer.diagonal() < within.diagonal() => {
             in_room(near_a, near_b, &closer, near_room, tol, &meet).map_err(|_| first)
@@ -2630,7 +2639,7 @@ fn not_imprinted(
 /// The faces of `b` whose boxes may meet `box_a`, ascending: the pairs of
 /// the section, and their order, for one face of A.
 fn candidates(b: &Solid, box_a: &Bbox3, tol: f64) -> Vec<usize> {
-    b.candidates(|box_b| boxes_meet(box_a, box_b, 2.0 * tol))
+    b.candidates(|box_b| box_a.meets(box_b, 2.0 * tol))
 }
 
 /// A pair of faces whose surfaces the section meets, and where.
@@ -2658,7 +2667,7 @@ fn beside((a, fa, box_a): (&Solid, usize, &Bbox3), (b, fb): (&Solid, usize), tol
     let (Some(oa), Some(ob)) = (a.outline_made(fa), b.outline_made(fb)) else {
         return false;
     };
-    if !boxes_meet(box_a, box_b, 2.0 * tol) {
+    if !box_a.meets(box_b, 2.0 * tol) {
         return false;
     }
     let apart =
@@ -2694,10 +2703,10 @@ fn to_meet<'s>(
     // from the faces (cross, touch, run tangent) does not depend on what
     // else either body holds. (With room to spare, so that where a curve
     // is cut off is not where anything of either face is.)
-    if !boxes_meet(box_a, box_b, 2.0 * tol) {
+    if !box_a.meets(box_b, 2.0 * tol) {
         return Ok(None);
     }
-    let room = 16.0 * tol + 0.013 * box_a.diagonal().max(box_b.diagonal());
+    let room = room_of_boxes(tol, box_a, box_b);
     let Some(within) = overlap(box_a, box_b, room) else {
         return Ok(None);
     };
@@ -2887,8 +2896,8 @@ impl Ahead {
             };
             // The section's own first tests (`to_meet`): past them it asks
             // both outlines.
-            let room = 16.0 * tol + 0.013 * box_a.diagonal().max(box_b.diagonal());
-            if boxes_meet(box_a, box_b, 2.0 * tol)
+            let room = room_of_boxes(tol, box_a, box_b);
+            if box_a.meets(box_b, 2.0 * tol)
                 && overlap(box_a, box_b, room).is_some()
                 && a.hulls.get(fa).is_some()
                 && b.hulls.get(fb).is_some()
@@ -3080,41 +3089,6 @@ const ALONG: f64 = 64.0;
 /// to tell are more than [`CROSSING_PIECES`].
 const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge of the other, on a surface both lie on, could not be told within the work allowed (the edges run close to each other, or bend more than can be bounded, over a long stretch)";
 
-/// The distance between the segments from `a.0` to `a.1` and from `b.0`
-/// to `b.1` (either may be a point): the closest points by the clamped
-/// solution of the two lines' normal equations, each clamp tried from
-/// both segments' side, and the least of that and the four end-to-segment
-/// distances (which covers parallel and degenerate segments). NaN in, NaN
-/// out.
-fn segments_apart(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
-    let to_segment = |p: Vec3, (s0, s1): (Vec3, Vec3)| {
-        let d = s1 - s0;
-        let len2 = d.dot(d);
-        let t = if len2 > 0.0 {
-            ((p - s0).dot(d) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        p.distance(s0 + d * t)
-    };
-    let mut best = to_segment(a.0, b)
-        .min(to_segment(a.1, b))
-        .min(to_segment(b.0, a))
-        .min(to_segment(b.1, a));
-    let (u, v, w) = (a.1 - a.0, b.1 - b.0, a.0 - b.0);
-    let (uu, uv, vv, uw, vw) = (u.dot(u), u.dot(v), v.dot(v), u.dot(w), v.dot(w));
-    let det = uu * vv - uv * uv;
-    if det > 0.0 {
-        let s = ((uv * vw - vv * uw) / det).clamp(0.0, 1.0);
-        let t = ((uu * vw - uv * uw) / det).clamp(0.0, 1.0);
-        best = best.min((a.0 + u * s).distance(b.0 + v * t));
-    }
-    if [a.0, a.1, b.0, b.1].iter().any(|p| !p.is_finite()) {
-        return f64::NAN;
-    }
-    best
-}
-
 /// Adds to `cuts` where edge `id` of `own`, which lies on the surface of
 /// face `face` of `other`, crosses an edge of that face: where it enters
 /// or leaves the face. Both curves lie on one surface, so neither meets
@@ -3166,7 +3140,7 @@ fn edge_crossings(
         return Err(Stop::of(LOST).at(named));
     }
     let edge_box = own.edge_box(id);
-    for crossed in other.edges_near(face, |bx| boxes_meet(bx, &edge_box, 2.0 * tol)) {
+    for crossed in other.edges_near(face, |bx| bx.meets(&edge_box, 2.0 * tol)) {
         let piece = other.body.edge(crossed).ok_or(Stop::of(LOST))?;
         let (Some(p0), Some(p1)) = (other.body.vertex(piece.start), other.body.vertex(piece.end))
         else {
@@ -3377,7 +3351,7 @@ fn lying_edges(
                  boundary: Option<&BTreeSet<EdgeId>>|
      -> Result<Vec<EdgeId>, Stop> {
         let mut found = Vec::new();
-        for id in own.edges_near(face, |bx| boxes_meet(bx, &near, reach)) {
+        for id in own.edges_near(face, |bx| bx.meets(&near, reach)) {
             if boundary.is_some_and(|b| !b.contains(&id)) {
                 continue;
             }
@@ -3949,7 +3923,7 @@ pub(super) mod tests {
             // A lake 12 m beside the pit: within the terrain's room (about
             // 18 m), not within the pit's (about half a metre).
             let lake = Vec3::new(415.0 * k, 100.0 * k, 735.0 * k);
-            let room = 16.0 * tol + 0.013 * terrain.diagonal().max(pit.diagonal());
+            let room = room_of_boxes(tol, &terrain, &pit);
             let within = overlap(&terrain, &pit, room).unwrap();
             assert!(within.contains(lake, 0.0), "the lake is in the larger room");
             let asked = RefCell::new(Vec::new());
@@ -3991,7 +3965,7 @@ pub(super) mod tests {
             assert_eq!(*count.borrow(), 1);
             // Faces of one size have no smaller room: asked once.
             let other = at([400.0, 112.0, 735.0], [1400.0, 1112.0, 835.0]);
-            let room = 16.0 * tol + 0.013 * terrain.diagonal().max(other.diagonal());
+            let room = room_of_boxes(tol, &terrain, &other);
             let within = overlap(&terrain, &other, room).unwrap();
             let count = RefCell::new(0);
             let fails = |_: &Bbox3| -> Result<(), GeomError> {
@@ -4025,7 +3999,7 @@ pub(super) mod tests {
         let terrain = at([0.0, -500.0, 700.0], [1000.0, 500.0, 800.0]);
         let pit = at([400.0, 112.0, 735.0], [430.0, 132.0, 735.0]);
         let lake = Vec3::new(415.0, 100.0, 735.0);
-        let room = 16.0 * tol + 0.013 * terrain.diagonal().max(pit.diagonal());
+        let room = room_of_boxes(tol, &terrain, &pit);
         let within = overlap(&terrain, &pit, room).unwrap();
         // What was asked: how, and whether in the box that holds the lake.
         let asked = RefCell::new(Vec::new());

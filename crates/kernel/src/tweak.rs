@@ -2566,18 +2566,6 @@ fn buried_at(
         .map(|((face, edge, _), _)| (*face, *edge))
 }
 
-/// The vertices on the loops of `face`, ascending, each once.
-pub(crate) fn face_vertices(body: &Body, face: FaceId) -> BTreeSet<VertexId> {
-    body.face(face)
-        .into_iter()
-        .flat_map(|f| &f.loops)
-        .filter_map(|l| body.loop_(*l))
-        .flat_map(|l| &l.coedges)
-        .filter_map(|c| body.edge(c.edge))
-        .flat_map(|e| [e.start, e.end])
-        .collect()
-}
-
 #[cfg(test)]
 mod sharp_tests {
     use super::*;

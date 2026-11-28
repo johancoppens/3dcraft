@@ -1,5 +1,6 @@
-//! Foundation maths for 3DCraft: `f64` vectors, bounding boxes, frames,
-//! transforms, tolerances and quadrature.
+//! Foundation maths for 3DCraft: `f64` vectors, bounding boxes, straight
+//! segments (in space and in the plane), frames, transforms, tolerances
+//! and quadrature.
 //!
 //! Kernel maths is `f64` throughout (AGENTS.md rule 3). Operations that can
 //! fail on degenerate input (normalising a zero vector) return `Option`.
@@ -7,9 +8,11 @@
 mod bits;
 mod bug;
 mod frame;
+pub mod planar;
 pub mod pool;
 mod portable;
 pub mod quadrature;
+pub mod segment;
 mod threads;
 mod tolerance;
 mod transform;
@@ -247,6 +250,56 @@ impl Bbox3 {
                 && p.z <= hi.z + margin
         })
     }
+
+    /// True when the two boxes come within `margin` of each other (share a
+    /// point, for a margin of 0): each one's least corner is no further
+    /// than the other's greatest plus `margin`, along every axis. False
+    /// when either is empty, and where a coordinate is not a number.
+    #[inline]
+    pub fn meets(&self, other: &Bbox3, margin: f64) -> bool {
+        let (Some((alo, ahi)), Some((blo, bhi))) = (self.corners(), other.corners()) else {
+            return false;
+        };
+        alo.x <= bhi.x + margin
+            && blo.x <= ahi.x + margin
+            && alo.y <= bhi.y + margin
+            && blo.y <= ahi.y + margin
+            && alo.z <= bhi.z + margin
+            && blo.z <= ahi.z + margin
+    }
+
+    /// How far apart the two boxes are: the length of the gaps between
+    /// them along the three axes, zero where they overlap or touch, and
+    /// infinite where either is empty. A bound from below of the distance
+    /// from any point of one to any point of the other.
+    #[inline]
+    pub fn gap(&self, other: &Bbox3) -> f64 {
+        let (Some((a0, a1)), Some((b0, b1))) = (self.corners(), other.corners()) else {
+            return f64::INFINITY;
+        };
+        let along = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0);
+        Vec3::new(
+            along(a0.x, a1.x, b0.x, b1.x),
+            along(a0.y, a1.y, b0.y, b1.y),
+            along(a0.z, a1.z, b0.z, b1.z),
+        )
+        .length()
+    }
+
+    /// The distance from `p` to the box: zero inside it, and infinite for
+    /// an empty box.
+    #[inline]
+    pub fn gap_to(&self, p: Vec3) -> f64 {
+        let Some((lo, hi)) = self.corners() else {
+            return f64::INFINITY;
+        };
+        let d = Vec3::new(
+            (lo.x - p.x).max(p.x - hi.x).max(0.0),
+            (lo.y - p.y).max(p.y - hi.y).max(0.0),
+            (lo.z - p.z).max(p.z - hi.z).max(0.0),
+        );
+        d.length()
+    }
 }
 
 #[cfg(test)]
@@ -345,5 +398,26 @@ mod tests {
         assert!(b.contains(Vec3::new(0.0, 0.0, 1.0), 0.0));
         assert!(!b.contains(Vec3::new(0.0, 0.0, 3.1), 0.0));
         assert!(b.contains(Vec3::new(0.0, 0.0, 3.1), 0.2));
+    }
+
+    /// Two boxes meet within a margin along every axis or not at all,
+    /// touching counts, an empty box meets nothing; their gap is the length
+    /// of the gaps along the axes (3, 4, 12: 13), zero where they overlap,
+    /// infinite to an empty box; a point's is its distance from the box.
+    #[test]
+    fn boxes_meet_and_are_apart_by_their_gaps() {
+        let unit = Bbox3::from_corners(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0));
+        let far = Bbox3::from_corners(Vec3::new(4.0, 5.0, 13.0), Vec3::new(6.0, 6.0, 14.0));
+        let touching = Bbox3::from_corners(Vec3::new(1.0, 0.5, 0.5), Vec3::new(2.0, 2.0, 2.0));
+        assert!(unit.meets(&touching, 0.0) && touching.meets(&unit, 0.0));
+        assert!(!unit.meets(&far, 11.9) && unit.meets(&far, 12.0));
+        assert!(!unit.meets(&Bbox3::EMPTY, 1e300) && !Bbox3::EMPTY.meets(&unit, 1e300));
+        assert_eq!(unit.gap(&far), 13.0);
+        assert_eq!(far.gap(&unit), 13.0);
+        assert_eq!(unit.gap(&touching), 0.0);
+        assert_eq!(unit.gap(&Bbox3::EMPTY), f64::INFINITY);
+        assert_eq!(unit.gap_to(Vec3::new(4.0, 5.0, 13.0)), 13.0);
+        assert_eq!(unit.gap_to(Vec3::new(0.5, 0.25, 1.0)), 0.0);
+        assert_eq!(Bbox3::EMPTY.gap_to(Vec3::ZERO), f64::INFINITY);
     }
 }

@@ -75,7 +75,7 @@
 
 use super::freeform::is_freeform;
 use super::hits::{ROUNDING, signed_distance, speed_bound, surface_size};
-use super::outline::{Outline, Sheet, Side, boxes_meet, nearest};
+use super::outline::{Outline, Sheet, Side, nearest};
 use crate::boxtree::BoxTree;
 use craft3d_geom::{Curve3, RationalBezierPatch, Surface};
 use craft3d_math::Portable;
@@ -695,7 +695,7 @@ impl Cover {
                 match node(face, rect, n.depth + 1, true, piece.as_ref().zip(n.span)) {
                     Ok(None) => {}
                     Ok(Some(part)) => {
-                        if boxes_meet(&part.bbox, b, margin)
+                        if part.bbox.meets(b, margin)
                             && !clear_of_surface(beside, &part.bbox, margin)
                         {
                             return false;
@@ -718,9 +718,9 @@ impl Cover {
         beside: Option<&Surface>,
         margin: f64,
     ) -> bool {
-        let mut stack = self.front(face).first(|n| boxes_meet(n, b, margin));
+        let mut stack = self.front(face).first(|n| n.meets(b, margin));
         while let Some(n) = stack.pop() {
-            if !boxes_meet(&n.bbox, b, margin) {
+            if !n.bbox.meets(b, margin) {
                 continue;
             }
             if beside.is_some_and(|surface| clear_of_surface(surface, &n.bbox, margin)) {
@@ -740,14 +740,14 @@ impl Cover {
     pub(super) fn meets(&self, face: Face, other: &Cover, other_face: Face, margin: f64) -> bool {
         let mut stack = Vec::new();
         let (mine, theirs) = (self.front(face), other.front(other_face));
-        for m in mine.first(|b| boxes_meet(b, other_face.bbox, margin)) {
-            for n in theirs.first(|b| boxes_meet(&m.bbox, b, margin)) {
+        for m in mine.first(|b| b.meets(other_face.bbox, margin)) {
+            for n in theirs.first(|b| m.bbox.meets(b, margin)) {
                 stack.push((m, n));
             }
         }
         let (mut looked, mut parted) = (0_usize, 0_usize);
         while let Some((m, n)) = stack.pop() {
-            if !boxes_meet(&m.bbox, &n.bbox, margin) {
+            if !m.bbox.meets(&n.bbox, margin) {
                 continue;
             }
             looked += 1;

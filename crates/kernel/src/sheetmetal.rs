@@ -57,6 +57,7 @@ use crate::profile::{P2, Profile, Segment, Shape, cross, distance, dot, sub};
 use crate::unfold::develop;
 use craft3d_geom::{Circle, Curve3, Cylinder, Line, NurbsCurve, Plane, Surface};
 use craft3d_math::Portable;
+use craft3d_math::planar::nearest_on_segment_unscaled;
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, BodyKind, Coedge, EdgeId, FaceId, VertexId};
 use std::collections::BTreeMap;
@@ -5286,18 +5287,6 @@ fn holes_of_flat(
     }
 }
 
-fn point_to_segment(p: P2, a: P2, b: P2) -> (f64, P2) {
-    let d = sub(b, a);
-    let l2 = dot(d, d);
-    let t = if l2 > 0.0 {
-        (dot(sub(p, a), d) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let q = add(a, scale(d, t));
-    (distance(p, q), q)
-}
-
 /// The least distance from a segment of a loop to the straight segment
 /// `a`–`b` they do not cross: the distance found, what the true one cannot
 /// be below and above, and whether it is in closed form (lines, arcs,
@@ -5307,24 +5296,24 @@ fn segment_to_line(seg: &Segment, a: P2, b: P2, tol: f64) -> (f64, f64, f64, boo
     let closed = |d: f64| (d, d, d, true);
     match &seg.shape {
         Shape::Line => closed(
-            point_to_segment(seg.start, a, b)
+            nearest_on_segment_unscaled(seg.start, a, b)
                 .0
-                .min(point_to_segment(seg.end, a, b).0)
+                .min(nearest_on_segment_unscaled(seg.end, a, b).0)
                 .min(seg.distance_to(a, tol))
                 .min(seg.distance_to(b, tol)),
         ),
         Shape::Circle { center, radius } => {
-            closed((point_to_segment(*center, a, b).0 - radius).max(0.0))
+            closed((nearest_on_segment_unscaled(*center, a, b).0 - radius).max(0.0))
         }
         Shape::Arc { center, radius } => {
-            let mut d = point_to_segment(seg.start, a, b)
+            let mut d = nearest_on_segment_unscaled(seg.start, a, b)
                 .0
-                .min(point_to_segment(seg.end, a, b).0)
+                .min(nearest_on_segment_unscaled(seg.end, a, b).0)
                 .min(seg.distance_to(a, tol))
                 .min(seg.distance_to(b, tol));
             // The arc's point nearest the line, where the normal from the
             // segment's nearest point to the centre meets it.
-            let (dc, q) = point_to_segment(*center, a, b);
+            let (dc, q) = nearest_on_segment_unscaled(*center, a, b);
             if let Some(dir) = unit(sub(q, *center)) {
                 let on = add(*center, scale(dir, *radius));
                 if seg.distance_to(on, tol) <= tol {

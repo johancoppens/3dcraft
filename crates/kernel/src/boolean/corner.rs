@@ -71,9 +71,7 @@
 
 use super::Operand;
 use super::Reason;
-use super::outline::{
-    Outline, Sheet, boxes_meet, locate, nearest, onto, outward_normal, surface_distance,
-};
+use super::outline::{Outline, Sheet, locate, nearest, onto, outward_normal, surface_distance};
 use super::section::{Kept, Solid};
 use craft3d_geom::Curve3;
 use craft3d_math::{Frame, Vec3};
@@ -227,7 +225,7 @@ pub(super) fn refine(
 fn faces_of(own: &Solid, id: EdgeId, tol: f64) -> Option<[usize; 2]> {
     let edge_box = own.edge_box(id);
     let mut faces = Vec::with_capacity(2);
-    for face in own.candidates(|b| boxes_meet(b, &edge_box, tol)) {
+    for face in own.candidates(|b| b.meets(&edge_box, tol)) {
         let f = own.body.faces.get(face)?;
         let borders = f
             .loops

@@ -693,21 +693,6 @@ fn out_of_reach(
     }
 }
 
-/// How far apart two boxes are: zero where they overlap or touch, and
-/// infinite where either is empty.
-fn gap(a: &Bbox3, b: &Bbox3) -> f64 {
-    let (Some((a0, a1)), Some((b0, b1))) = (a.corners(), b.corners()) else {
-        return f64::INFINITY;
-    };
-    let along = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0);
-    Vec3::new(
-        along(a0.x, a1.x, b0.x, b1.x),
-        along(a0.y, a1.y, b0.y, b1.y),
-        along(a0.z, a1.z, b0.z, b1.z),
-    )
-    .length()
-}
-
 /// An edge as its ends (in order) and its middle.
 type Signature = (Vec3, Vec3, Vec3);
 
@@ -838,7 +823,7 @@ fn far_faces(
     const MISSING: &str = "no face of the result is where it was";
     for (at, bbox) in boxes.faces.iter().enumerate() {
         let id = FaceId(u32::try_from(at).unwrap_or(u32::MAX));
-        if gap(bbox, other) <= tol {
+        if bbox.gap(other) <= tol {
             continue;
         }
         let first = of

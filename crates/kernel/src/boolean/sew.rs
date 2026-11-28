@@ -18,6 +18,7 @@
 
 use super::classify::Kept;
 use super::outline::{Seg, Sheet, clearance, onto, outward_normal};
+use super::regions::ANGLE_GUARD;
 use super::{
     Arcs, BooleanResult, EdgeSource, Entity, FaceSource, LOST, NON_MANIFOLD, Operand, Stop,
     TANGENT_EDGE, VertexSource, Vertices, face_id,
@@ -28,10 +29,6 @@ use craft3d_math::{Frame, Vec3};
 use craft3d_topo::{Body, BodyKind, Coedge, EdgeId, FaceId, VertexId};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
-
-/// Faces closer together than this (radians) around an edge cannot be put
-/// in order reliably.
-const ANGLE_GUARD: f64 = 1e-6;
 
 /// Where a vertex in the making came from; a new one gets its number when
 /// the body is finished.

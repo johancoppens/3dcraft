@@ -27,6 +27,7 @@
 //! holds both), and one that three faces would use.
 
 use super::classify::{FaceRegions, Kept, boundary, face_regions, on_coincident};
+use super::cut::SQUARE;
 use super::outline::{locate, outward_normal};
 use super::regions::Half;
 use super::section::{Solid, Stretch};
@@ -64,10 +65,6 @@ pub(super) const UNION_INWARD: Reason = "the sewn sheets close into a shell that
 pub(super) const UNION_UNMEASURED: Reason = "the sewn sheets close into a shell whose volume could not be measured, so whether it faces out (a solid) is not told";
 /// An edge of a union that three or more faces would use.
 pub(super) const UNION_BRANCH: Reason = "more than two faces of the two sheets meet along an edge: a sheet's edge is used by one face or by two";
-
-/// Below this the direction into a region and the tool's normal are
-/// taken to be square to each other (as a sine), as in [`super::cut`].
-const SQUARE: f64 = 1e-6;
 
 /// The faces named by a stretch of the section: A's and B's.
 fn named(a: &Solid, b: &Solid, stretch: &Stretch) -> [(Operand, FaceId); 2] {

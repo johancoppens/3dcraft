@@ -50,7 +50,9 @@ pub use mass::{
     mass_properties_each_while, mass_with_shells, mass_with_shells_each_while, mass_work,
     measured_again, shell_volumes,
 };
-pub use query::{EdgeUse, Outward, edge_faces, edge_uses};
+pub use query::{
+    EdgeUse, Outward, common, edge_faces, edge_uses, face_edges, face_vertices, share,
+};
 pub use region::{
     MOST_PER_FACE, MOST_PROOF_WORK, chord_proofs, face_holds, loops_not_simple, region_fault,
     regionless, step_proofs,

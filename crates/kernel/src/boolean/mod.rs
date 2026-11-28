@@ -1494,42 +1494,15 @@ fn within_a_shell(
     // Per face, its vertices and edges, each once, ascending.
     let mut parts: BTreeMap<usize, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
     let parts_of = |f: usize| -> (Vec<u32>, Vec<u32>) {
-        let mut vertices = Vec::new();
-        let mut edges = Vec::new();
-        let coedges = body
-            .face(face_id(f))
-            .into_iter()
-            .flat_map(|face| &face.loops)
-            .filter_map(|l| body.loop_(*l))
-            .flat_map(|l| &l.coedges);
-        for coedge in coedges {
-            edges.push(coedge.edge.0);
-            if let Some(edge) = body.edge(coedge.edge) {
-                vertices.extend([edge.start.0, edge.end.0]);
-            }
-        }
-        for list in [&mut vertices, &mut edges] {
-            list.sort_unstable();
-            list.dedup();
-        }
-        (vertices, edges)
+        let vertices = craft3d_topo::face_vertices(body, face_id(f));
+        let edges = craft3d_topo::face_edges(body, face_id(f));
+        (
+            vertices.into_iter().map(|v| v.0).collect(),
+            edges.into_iter().map(|e| e.0).collect(),
+        )
     };
     // The ids both ascending lists hold, merged in one pass.
-    let common = |a: &[u32], b: &[u32]| -> Vec<u32> {
-        let (mut i, mut j, mut out) = (0, 0, Vec::new());
-        while let (Some(&x), Some(&y)) = (a.get(i), b.get(j)) {
-            match x.cmp(&y) {
-                std::cmp::Ordering::Less => i += 1,
-                std::cmp::Ordering::Greater => j += 1,
-                std::cmp::Ordering::Equal => {
-                    out.push(x);
-                    i += 1;
-                    j += 1;
-                }
-            }
-        }
-        out
-    };
+    let common = craft3d_topo::common::<u32>;
     // The point of edge `e` nearest `p`, inside its range; `Err` where the
     // projection fails.
     let on_edge = |e: u32, p: Vec3| -> Result<Option<Vec3>, ()> {

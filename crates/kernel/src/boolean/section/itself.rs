@@ -72,7 +72,7 @@
 //! body it did not finish looking at.
 
 use super::super::Contacts;
-use super::super::outline::{Outline, Side, boxes_meet, nearest, onto};
+use super::super::outline::{Outline, Side, nearest, onto};
 use super::{
     Cut, FaceTree, Outlines, Pair, Passage, Solid, candidates, edge_cuts, face_id,
     meet_once_then_again, overlap, passage, to_meet,
@@ -219,7 +219,7 @@ pub(crate) fn look(
             let Some(box_b) = solid.boxes.get(fb) else {
                 continue;
             };
-            if !boxes_meet(box_a, box_b, 2.0 * tol) || share(&corners, fa, fb) {
+            if !box_a.meets(box_b, 2.0 * tol) || share(&corners, fa, fb) {
                 continue;
             }
             asked = asked.saturating_add(1);
@@ -282,13 +282,11 @@ pub(crate) fn any_near(body: &Body, changed: &BTreeSet<usize>, tol: f64) -> bool
         let Some(box_a) = boxes.get(fa) else {
             return false;
         };
-        tree.candidates(|b| boxes_meet(box_a, b, near))
+        tree.candidates(|b| box_a.meets(b, near))
             .into_iter()
             .any(|fb| {
                 fb != fa
-                    && boxes
-                        .get(fb)
-                        .is_some_and(|box_b| boxes_meet(box_a, box_b, near))
+                    && boxes.get(fb).is_some_and(|box_b| box_a.meets(box_b, near))
                     && !share(&corners, fa, fb)
             })
     })
@@ -296,21 +294,8 @@ pub(crate) fn any_near(body: &Body, changed: &BTreeSet<usize>, tol: f64) -> bool
 
 /// Per face of the body, its vertices, ascending and each once.
 fn corners(body: &Body) -> Vec<Vec<VertexId>> {
-    body.faces
-        .iter()
-        .map(|face| {
-            let mut found: Vec<VertexId> = face
-                .loops
-                .iter()
-                .filter_map(|&l| body.loop_(l))
-                .flat_map(|l| &l.coedges)
-                .filter_map(|c| body.edge(c.edge))
-                .flat_map(|e| [e.start, e.end])
-                .collect();
-            found.sort_unstable();
-            found.dedup();
-            found
-        })
+    (0..body.faces.len())
+        .map(|face| craft3d_topo::face_vertices(body, face_id(face)))
         .collect()
 }
 
@@ -319,8 +304,7 @@ fn share(corners: &[Vec<VertexId>], a: usize, b: usize) -> bool {
     let (Some(a), Some(b)) = (corners.get(a), corners.get(b)) else {
         return false;
     };
-    let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    few.iter().any(|v| many.binary_search(v).is_ok())
+    craft3d_topo::share(a, b)
 }
 
 /// Whether the plane `flat` and the freeform surface `freeform` are proven
