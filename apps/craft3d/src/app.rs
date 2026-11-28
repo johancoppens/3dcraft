@@ -3102,12 +3102,14 @@ mod tests {
         }
         // The look made ready before anything is timed: its environment,
         // then a first pass on this device (its pipelines made, the
-        // environment uploaded) and a second, a pass alone.
+        // environment uploaded) and a second, a pass alone. Each is read
+        // back, so its time is the drawing done, not only handed to the
+        // device.
         desk.host.shell.prepare_look().unwrap();
         let mut warm = [0.0_f64; 2];
         for took in &mut warm {
             let began = Instant::now();
-            desk.offscreen_pass(&ctx, 0.0, Vec::new(), false).unwrap();
+            desk.offscreen_pass(&ctx, 0.0, Vec::new(), true).unwrap();
             *took = began.elapsed().as_secs_f64();
         }
         let warmed = format!(
