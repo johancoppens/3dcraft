@@ -49,7 +49,7 @@ A sheet that comes back to itself in a point is refused by `touching_itself` (a 
 
 **Its own check** (`verify.rs`, since 2026-10-17). Before a result is returned it is held to what every exact boolean of its operands keeps, and refused as `KernelError::WrongResult` (a bug, named) when it does not: every vertex and the middle of every edge within the tolerance of where the result can be (the box of A or of B for a union, of A for a difference, of both for an intersection), and every face of an operand whose box is further than the tolerance from the other operand's box in the result as it was (union: of A and of B; difference: of A): the same surface, side, loops and edges. `boolean::verify` with `VerifyOptions::default()` adds the volume bounds and seeded points (below, *The boolean's own check*); the tests and `document.check` deep run that, and `CRAFT3D_BOOLEAN_CHECK=full` makes every boolean run it.
 
-**Held to**: closed forms, the identities of sets, analytic twins of rational faces, 400 to 4000 seeded points against exact membership, the mesh self-intersection check, and a corpus of 3996 pairs against FreeCAD (11,988 outcomes: 11,573 agree, 249 refused, none wrong or invalid; [`../testing.md`](../testing.md)).
+**Held to**: closed forms, the identities of sets, analytic twins of rational faces, 400 to 4000 seeded points against exact membership, the mesh self-intersection check, and a corpus of 3996 pairs against FreeCAD (11 988 outcomes: 11 594 agree, 10 531 of them outright and 1 063 zero thickness by design, 228 refused, none wrong or invalid, digest `3916d91315984b30` since 2026-11-25; [`../testing.md`](../testing.md)).
 
 ## Findings and history
 
