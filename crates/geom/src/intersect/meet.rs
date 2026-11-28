@@ -382,7 +382,7 @@ impl Marched {
         };
         let asked = match &mut self.sound {
             Checked::Is(known) => return *known,
-            Checked::Ask(ask) => ask(&m.curves),
+            Checked::Ask(ask) => ask(m.curves.as_slice()),
         };
         let _ = MARCHED.try_with(|n| n.set(n.get().saturating_add(asked.work)));
         self.out_of_work = self.out_of_work || asked.out_of_work;
