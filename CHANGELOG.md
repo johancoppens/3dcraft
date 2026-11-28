@@ -4,6 +4,12 @@ All notable changes to 3DCraft are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Results that changed
+
+What 3DCraft answered before can differ now: a measure, a proof, a check, a body that was built wrong while it looked right, or a body that was built and is now refused. If you relied on one of these, check it again.
+
+- **A fillet whose round would run through a bead on a revolved wall is refused, no longer built wrong.** A groove turned about an axis, its wall a spline with a bead on it next to its rim (or a ridge, the bead next to its foot), that edge filleted with a radius whose ball, resting on the top, touches the wall beyond the bead and takes the bead in: the same section extruded is refused (*"the fillet face would pass through a face beside the edge: … give another radius"*), but turned, 0.3.0 built it, valid and passing the deep check, with a lens of the groove's empty space added to the body (or of the ridge taken away). The wall's section across the edge was looked at only at points, and the bead lay between two of them. It is refused now in the same words, also where the wall is swept along an arc about the axis. Fillets that keep clear of the bead are built as before, to the last digit; a chamfer of such an edge is looked at the same way, and none of those tried answers differently. A lofted wall, and a wall swept along a spline, are still looked at only at points, so such a fillet on one can still be built wrong.
+
 ## [0.3.0] - 2026-11-27
 
 A body cut by planes in one feature, glTF export for web pages and renderers, and an MCP bundle with every release. Results that changed come first: some bodies that 0.2.x built are refused now, where two of their parts or walls come closer together than the tolerance can tell apart or a body meets itself only along a curve, and the refusal says where and what to do; many refusals of 0.2.x are answers or bodies now; and a fillet or a chamfer that is too large names only the sizes it tried. The 112 documents 3DCraft has published answer as they did on 0.2.1 (each check, measure, assertion, output and STEP export compared), and its 33 Jigs pass their checks at all 3 538 points of their ranges that were tried. Files saved by this version do not open in 0.2.x.

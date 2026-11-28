@@ -35,7 +35,8 @@
 //! boundary), as the chamfer's.
 //! - where the face's kind gives its trace in the plane as a rational curve
 //!   (the chamfer's: a cylinder, a spline extruded along a direction, a
-//!   cone, a sphere, a torus in a plane through its axis) and the foot lies
+//!   cone, a sphere, a torus or a spline surface of revolution in a plane
+//!   through its axis, as across a circle about the axis) and the foot lies
 //!   on it, the curve between the edge and the foot is cut into pieces (at
 //!   its knots first, then halved by de Casteljau, each piece with its own
 //!   control points), each held in the convex hull of its control points,

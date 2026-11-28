@@ -540,6 +540,7 @@ The blends first (chamfer and fillet, the first consumers of edge references), t
 - The face operations refuse a face moved up to, past or through another part of the body, saying the largest distance that fits where it is found, no longer refuse at an edge sharper than 14°, and refuse a shell open at a round alone with its reason ([`design/face-operations.md`](design/face-operations.md) › *A face moved up to or past what ends its neighbours*, *Freeform faces asked again*) (2026-11-14 and 2026-11-15)
 - An end cap offset outward no longer measures smaller: the measure follows an edge as it lies on its face, and an edge along a border of a face that does not move stays that border ([`design/face-operations.md`](design/face-operations.md) › *An offset that measured smaller*) (2026-11-14)
 - A chamfer or fillet so large that the slanted face it ends in leaves nothing of its face is refused as too large, no longer as the bug "lost track of an entity" (fuzz seeds 109228 and 117254; [`design/blends.md`](design/blends.md) › *A chamfer that lost track of an entity*) (2026-11-21)
+- A fillet whose ball takes in a bead on a revolved spline wall (or one swept along an arc) is refused as on the extruded wall: the search holds such a wall by its meridian in each plane through its axis ([`design/blends.md`](design/blends.md) › *A fillet beside a bead on a revolved wall*) (2026-11-26)
 
 #### Open
 - [ ] Found by the Perseverance showcase (2026-10-21, reproducers kept locally): a sweep whose profile plane comes from points rounded to 1e-3 mm is refused by a snap far stricter than the model's tolerance; a sweep cut along a helix whose radius equals the rod's is refused (and a successful one takes 3 s); a fillet along a fin root that ends on the rim's fillet is refused (instance 0 and the others of a pattern of a chamfered seed are named alike since 2026-10-21).
@@ -568,6 +569,7 @@ The blends first (chamfer and fillet, the first consumers of edge references), t
 - [ ] Fillets that fade, what is not built yet: the fade by itself where the faces come tangent (S4), a fade to another radius, chamfers that fade (S5), shell, plate and offsets behind a faded fillet (S6), fades in chains and beside meets (S7), a vertex named by its faces followed through a later blend or boolean ([`design/blends.md`](design/blends.md) › *A fillet that fades, as a command*).
 - [ ] Tip (`feature.tip`), what is not built yet: ends whose neighbours are planes, cylinders, cones, spheres or tori; `measure.continuity` at the point; shell, offset, thicken and plate of a tipped body; curvature continuity at the old edge; ends with holes, cut ends and ends of one closed edge; a pointed tip ([`design/sweeps.md`](design/sweeps.md) › *A tip on a body*)
 - [ ] Loft with a shared parametrisation, so two lofts through the same section vertices coincide between the sections (today up to 3 µm apart) ([`design/sweeps.md`](design/sweeps.md)).
+- [ ] A fillet whose ball takes in a bead on a lofted wall or a wall swept along a spline is built wrong: their trace across the edge is held by points; it needs a certified march (pinned as owed, [`design/blends.md`](design/blends.md) › *A fillet beside a bead on a revolved wall*).
 - [ ] Splines: the other constraints on the curve itself (parallel, equal, midpoint), rational and non-uniform splines
 
 #### Acceptance
@@ -887,6 +889,7 @@ Applications built on 3DCraft, not part of it (the rule in `docs/decisions.md`, 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-28 | minor | M9: a fillet whose ball takes in a bead on a revolved spline wall or one swept along an arc (built wrong in 0.3.0 and before) refused as on the extruded wall, the wall held by its meridian; owed, the lofted wall and the wall swept along a spline |
 | 2026-11-28 | minor | The current focus: the boolean kernel's next steps as agreed with the developer, the three known wrong bodies, the march's second round and the near-approach look's speed, a consolidation round, then tolerant modelling or blends on freeform faces |
 | 2026-11-28 | minor | The boolean checklist: owed, what the review of the march's fix c6b7609d left, the narrower stub rule and the trough's family as a pin |
 | 2026-11-28 | minor | 0.3.0 released (2026-11-27), with fixes for 0.3 from `release/0.3` and the 0.2 line ended (the developer, 2026-11-28): the stage, the current focus and R1's Done line |
