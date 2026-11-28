@@ -1,12 +1,20 @@
 # Decisions
 
-> **Last updated:** 2026-11-25
+> **Last updated:** 2026-11-28
 
 This is the record of the decisions taken while 3DCraft was built, written at the time and kept as it was. "The developer" is the project's maintainer; "an agent" and "the coordinator" are the AI agents that built it (the coordinator plans the others' work and merges it). A decision made by an agent "for the developer to overturn" (some of them overnight, while nobody could be asked) stood unless it was overturned, and a later entry says so where it was; dates are when a decision was taken, ids of runs and commits are the workshop's evidence of the day. From outside the project, an open decision is raised in an issue.
 
 Decisions that shape the project, newest first, each with its reason. An agent that needs something listed under *Open decisions* asks the developer; it does not pick silently. When one is settled, move it up with the date.
 
 ## Taken
+
+### 2026-11-28: After 0.3.0: fixes for 0.3 from `release/0.3`, and the 0.2 line ends (decided by the developer; amends 2026-11-19)
+
+0.3.0 is published (2026-11-27), from the workshop's `main`. Asked whether 0.3 gets a maintenance branch `release/0.3` at the tag, as 0.2 did, and whether the 0.2 line ends, the developer answered yes to both. The rules below for `release/0.3` are those of 2026-11-19 for `release/0.2`, carried over by that answer.
+
+- **Fixes for 0.3 are released as 0.3.x from the maintenance branch `release/0.3`**, made on 2026-11-28 at the commit 0.3.0 is tagged on (`c6b7609d`), by the rules 2026-11-19 set for `release/0.2`: a fix lands there first, on a branch of its own with a reviewer and the gate, is tagged there, and `release/0.3` is then merged forward into `main`; never `main` first and a cherry-pick. What may go into a 0.3.x is what could go into a 0.2.x: only what is wrong, crashes or spoils the first impression; no change to the file format and no new command parameters. A patch release still comes at most once a week, unless a bug blocks (2026-11-20).
+- **The 0.2 line ends.** No more 0.2.x: whoever uses 0.2 updates to 0.3.0, which opens every file of 0.2 (0.2.0 and 0.2.1 write format 77; the files of 0.3.0, format 78, do not open in 0.2.x). `release/0.2` (`e6ee34af`) stays as it is, as history; it is merged into `main` and so into 0.3.0.
+- **`main` is the next version.** The public repository's `main` stays the latest release, and the website the guide of the latest release, so a fix to the guide reaches it with the next 0.3.x.
 
 ### 2026-11-25: A void that touches the outer wall along curves (decided by the developer)
 
