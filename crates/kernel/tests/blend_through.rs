@@ -1421,10 +1421,8 @@ struct Cut {
     /// How far the arc reaches past the line, between the feet, found
     /// among 40001 points of it (negative where it keeps clear); on the
     /// tangent plane the wall runs on from the arc's end to the foot on
-    /// the line, a segment no further past it than the arc's end. And the
-    /// point of the arc where it reaches furthest.
+    /// the line, a segment no further past it than the arc's end.
     past: f64,
-    deepest: P,
 }
 
 fn cut(phi: f64, b: f64, a: f64) -> Cut {
@@ -1456,7 +1454,7 @@ fn cut(phi: f64, b: f64, a: f64) -> Cut {
     if (E[0] - foot[0]) * n[0] + (E[1] - foot[1]) * n[1] > 0.0 {
         n = [w[1], -w[0]];
     }
-    let (mut past, mut deepest) = (f64::NEG_INFINITY, E);
+    let mut past = f64::NEG_INFINITY;
     let start = at_edge();
     let steps = 40_000;
     for i in 0..=steps {
@@ -1465,7 +1463,7 @@ fn cut(phi: f64, b: f64, a: f64) -> Cut {
         let along = (p[0] - foot[0]) * w[0] + (p[1] - foot[1]) * w[1];
         let height = (p[0] - foot[0]) * n[0] + (p[1] - foot[1]) * n[1];
         if (0.0..=line).contains(&along) && height > past {
-            (past, deepest) = (height, p);
+            past = height;
         }
     }
     Cut {
@@ -1475,7 +1473,6 @@ fn cut(phi: f64, b: f64, a: f64) -> Cut {
         wall: R * arc + run,
         line,
         past,
-        deepest,
     }
 }
 
@@ -2089,12 +2086,11 @@ fn a_chamfer_whose_cut_line_runs_onto_the_next_face_of_one_cylinder_is_the_pipes
     }
 }
 
-/// The boss whose wall leaves the top at E as the arc about C up to `phi`
-/// degrees and goes on tangentially as a cubic Bézier spline [`RUN`] long
-/// whose end lies `bend` to the left of the tangent (0: the tangent plane
-/// itself, as a spline face), 40 long along x of `frame`; and its control
-/// points.
-fn spline_boss(frame: &Frame, k: f64, phi: f64, bend: f64, tol: &Tolerance) -> (Body, [P; 4]) {
+/// The control points of the cubic Bézier spline that goes on from the
+/// end of the wall's arc at `phi` degrees tangentially, [`RUN`] long, its
+/// end `bend` to the left of the tangent (0: the tangent plane itself, as
+/// a spline).
+fn spline_control(phi: f64, bend: f64) -> [P; 4] {
     let (t, dir) = tangent_point(phi);
     let side = [-dir[1], dir[0]];
     let at = |s: f64, off: f64| {
@@ -2103,12 +2099,22 @@ fn spline_boss(frame: &Frame, k: f64, phi: f64, bend: f64, tol: &Tolerance) -> (
             t[1] + s * dir[1] + off * side[1],
         ]
     };
-    let control = [
+    [
         t,
         at(RUN / 3.0, 0.0),
         at(2.0 * RUN / 3.0, bend / 3.0),
         at(RUN, bend),
-    ];
+    ]
+}
+
+/// The boss whose wall leaves the top at E as the arc about C up to `phi`
+/// degrees and goes on tangentially as a cubic Bézier spline [`RUN`] long
+/// whose end lies `bend` to the left of the tangent (0: the tangent plane
+/// itself, as a spline face), 40 long along x of `frame`; and its control
+/// points.
+fn spline_boss(frame: &Frame, k: f64, phi: f64, bend: f64, tol: &Tolerance) -> (Body, [P; 4]) {
+    let control = spline_control(phi, bend);
+    let t = control[0];
     let q = control[3];
     let s = |p: P| [p[0] * k, p[1] * k];
     let line = |id: u64, a: P, b: P| SketchCurve {
@@ -2243,86 +2249,745 @@ fn a_chamfer_beside_a_pipe_whose_top_is_two_faces_of_one_plane_is_the_whole_tops
     assert!(refused > 10, "{refused}");
 }
 
-/// Chamfers built wrong with 0.1.0 and still, owed: where the boss's wall
-/// goes on as a spline face tangent to the arc (even the tangent plane
-/// itself, made a spline), the cut line carried onto it is not held
-/// (`carried` holds a plane or a cylinder along the edge beyond; the
-/// in-place search stands down where a foot leaves its face:
-/// docs/design/blends.md › *A cut line carried onto the face beyond*,
-/// Open). Each is the tangent point (degrees), how far the spline's end
-/// bends off the tangent, the distance along the wall and along the top,
-/// and what the wrong body adds per unit of length (measured on
-/// release/0.1 and with 2026-11-14's fix alike). When a change refuses one
-/// of them or builds it right, this test fails: take it off the list.
-const KNOWN_WRONG: [(f64, f64, f64, f64, f64); 3] = [
-    (-10.0, 0.0, 5.0, 1.0, 1.266_993_236_2),
-    (-10.0, 0.0, 6.0, 0.5, -0.163_378_046_6),
-    (-10.0, 0.2, 6.0, 0.5, -0.171_677_234_3),
+// A cut line carried onto a spline face beyond the arc (2026-11-26): the
+// spline's trace across the edge is a cubic Bézier curve, evaluated here
+// on its own; what the chamfer adds or takes is worked out by Green's
+// theorem round the region it changes (the arc in closed form, the spline
+// by Gauss-Legendre in three points, exact for the degree-five integrand).
+
+/// The point of the cubic Bézier curve `ctrl` at `t`, and its derivative.
+fn bezier(ctrl: &[P; 4], t: f64) -> (P, P) {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    let dw = [
+        -3.0 * u * u,
+        3.0 * u * u - 6.0 * u * t,
+        6.0 * u * t - 3.0 * t * t,
+        3.0 * t * t,
+    ];
+    let (mut p, mut d) = ([0.0; 2], [0.0; 2]);
+    for ((c, wi), di) in ctrl.iter().zip(w).zip(dw) {
+        p = [p[0] + wi * c[0], p[1] + wi * c[1]];
+        d = [d[0] + di * c[0], d[1] + di * c[1]];
+    }
+    (p, d)
+}
+
+/// `½ ∮ (x dy - y dx)` along a segment, along the wall's circle
+/// counter-clockwise from the angle `from` to `to`, and along the spline
+/// from 0 to `t`.
+fn segment_green(p: P, q: P) -> f64 {
+    0.5 * (p[0] * q[1] - q[0] * p[1])
+}
+
+fn arc_green(from: f64, to: f64) -> f64 {
+    0.5 * (R * R * (to - from)
+        + R * (C[0] * (to.psin() - from.psin()) - C[1] * (to.pcos() - from.pcos())))
+}
+
+fn spline_green(ctrl: &[P; 4], t: f64) -> f64 {
+    let root = 0.6_f64.sqrt();
+    [(-root, 5.0 / 9.0), (0.0, 8.0 / 9.0), (root, 5.0 / 9.0)]
+        .iter()
+        .map(|(x, weight)| {
+            let (p, d) = bezier(ctrl, 0.5 * t * (1.0 + x));
+            weight * 0.5 * t * 0.5 * (p[0] * d[1] - p[1] * d[0])
+        })
+        .sum()
+}
+
+/// The section of the spline boss (scale 1), counter-clockwise.
+fn spline_boss_section(phi: f64, ctrl: &[P; 4]) -> f64 {
+    let q = ctrl[3];
+    let lines = [
+        ([0.0, 0.0], [40.0, 0.0]),
+        ([40.0, 0.0], [40.0, 10.0]),
+        ([40.0, 10.0], E),
+        (q, [10.0, q[1]]),
+        ([10.0, q[1]], [10.0, 10.0]),
+        ([10.0, 10.0], [0.0, 10.0]),
+        ([0.0, 10.0], [0.0, 0.0]),
+    ];
+    lines
+        .iter()
+        .map(|(p, q)| segment_green(*p, *q))
+        .sum::<f64>()
+        + arc_green(at_edge(), phi.to_radians())
+        + spline_green(ctrl, 1.0)
+}
+
+/// How high the wedge rises.
+const WEDGE: f64 = 30.0;
+
+/// The wedge between the top and the wall: the section bounded by the top
+/// from E to y = 40, up to [`WEDGE`], over to above the spline's end, down
+/// to it and back along the spline and the arc to E (the same wall as the
+/// spline boss's, the material on its other side: E a convex edge), 40
+/// long along x of `frame`.
+fn spline_wedge(frame: &Frame, k: f64, ctrl: &[P; 4], tol: &Tolerance) -> Body {
+    let q = ctrl[3];
+    let s = |p: P| [p[0] * k, p[1] * k];
+    let line = |id: u64, a: P, b: P| SketchCurve {
+        id,
+        curve: Curve2::Line {
+            start: s(a),
+            end: s(b),
+        },
+    };
+    let curves = vec![
+        line(1, E, [40.0, 10.0]),
+        line(2, [40.0, 10.0], [40.0, WEDGE]),
+        line(3, [40.0, WEDGE], [q[0], WEDGE]),
+        line(4, [q[0], WEDGE], q),
+        SketchCurve {
+            id: 5,
+            curve: Curve2::Spline(Spline2 {
+                degree: 3,
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                control: ctrl.iter().map(|p| s(*p)).collect(),
+            }),
+        },
+        SketchCurve {
+            id: 6,
+            curve: Curve2::Arc {
+                center: s(C),
+                start: s(E),
+                end: s(ctrl[0]),
+            },
+        },
+    ];
+    let profiles = detect_profiles(&curves, tol).unwrap();
+    let along = Frame::new(frame.origin(), frame.x(), frame.y()).unwrap();
+    extrude(&profiles, &along, 0.0, 40.0 * k, tol).unwrap().body
+}
+
+/// The wedge's section (scale 1), counter-clockwise.
+fn wedge_section(phi: f64, ctrl: &[P; 4]) -> f64 {
+    let q = ctrl[3];
+    let lines = [
+        (E, [40.0, 10.0]),
+        ([40.0, 10.0], [40.0, WEDGE]),
+        ([40.0, WEDGE], [q[0], WEDGE]),
+        ([q[0], WEDGE], q),
+    ];
+    lines
+        .iter()
+        .map(|(p, q)| segment_green(*p, *q))
+        .sum::<f64>()
+        - spline_green(ctrl, 1.0)
+        - arc_green(at_edge(), phi.to_radians())
+}
+
+/// A chamfer of the edge E beside the wall that leaves it as the arc up to
+/// `phi` degrees and goes on as the spline `ctrl`, `b` along the wall and
+/// `a` along the top (scale 1), as the construction in place measures it:
+/// the foot on the wall the chord of `b` (straight) from E, on the arc, or
+/// carried onto the spline at its first point that far from E.
+struct SplineCut {
+    foot: P,
+    /// The spline's parameter at the foot, where it lies on the spline.
+    on_spline: Option<f64>,
+    /// The area between the wall from E to the foot, the line to the top's
+    /// foot and the top: what the chamfer adds at a concave edge and takes
+    /// at a convex one (signed; positive where it does not cross itself).
+    area: f64,
+    /// How far the wall from E to the foot reaches past the line between
+    /// the feet, among 40001 points of the arc and of the spline, and the
+    /// point of the arc where it reaches furthest.
+    past: f64,
+    deepest: P,
+    /// Where the spline comes to the foot from past the line: how deep it
+    /// goes into the region between the feet beyond the foot, followed
+    /// while it stays there (40000 steps up to its end); zero otherwise.
+    runs: f64,
+    /// The top's foot, and the unit normal of the line away from E.
+    top: P,
+    away: P,
+}
+
+/// The cut, or `None` where the spline ends short of the foot's distance
+/// or meets it more than once (the construction's foot not one point).
+fn spline_cut(phi: f64, ctrl: &[P; 4], b: f64, a: f64) -> Option<SplineCut> {
+    let start = at_edge();
+    let end = phi.to_radians();
+    let chord = 2.0 * R * (b / (2.0 * R)).psin();
+    let g = [E[0] + a, E[1]];
+    let gap = |t: f64| {
+        let (p, _) = bezier(ctrl, t);
+        (p[0] - E[0]).phypot(p[1] - E[1]) - chord
+    };
+    let (foot, on_spline, to) = if b <= R * (end - start) {
+        (on_pipe(b, true), None, start + b / R)
+    } else {
+        let steps = 4096;
+        let crossings: Vec<(f64, f64)> = (0..steps)
+            .map(|i| {
+                (
+                    f64::from(i) / f64::from(steps),
+                    f64::from(i + 1) / f64::from(steps),
+                )
+            })
+            .filter(|(t0, t1)| (gap(*t0) < 0.0) != (gap(*t1) < 0.0))
+            .collect();
+        let [(mut lo, mut hi)] = crossings[..] else {
+            return None;
+        };
+        for _ in 0..200 {
+            let middle = 0.5 * (lo + hi);
+            if gap(middle) < 0.0 {
+                lo = middle;
+            } else {
+                hi = middle;
+            }
+        }
+        let t = 0.5 * (lo + hi);
+        (bezier(ctrl, t).0, Some(t), end)
+    };
+    // Round the region: up the wall from E to the foot, to the top's foot,
+    // back to E (clockwise where it does not cross itself).
+    let mut signed = arc_green(start, to) + segment_green(foot, g) + segment_green(g, E);
+    if let Some(t) = on_spline {
+        signed += spline_green(ctrl, t);
+    }
+    let line = (g[0] - foot[0]).phypot(g[1] - foot[1]);
+    let w = [(g[0] - foot[0]) / line, (g[1] - foot[1]) / line];
+    let mut n = [-w[1], w[0]];
+    if (E[0] - foot[0]) * n[0] + (E[1] - foot[1]) * n[1] > 0.0 {
+        n = [w[1], -w[0]];
+    }
+    let at = |p: P| {
+        let o = [p[0] - foot[0], p[1] - foot[1]];
+        (o[0] * w[0] + o[1] * w[1], o[0] * n[0] + o[1] * n[1])
+    };
+    let (mut past, mut deepest) = (f64::NEG_INFINITY, E);
+    let steps = 40_000;
+    for i in 0..=steps {
+        let angle = start + (to - start) * f64::from(i) / f64::from(steps);
+        let p = [C[0] + R * angle.pcos(), C[1] + R * angle.psin()];
+        let (along, height) = at(p);
+        if (0.0..=line).contains(&along) && height > past {
+            (past, deepest) = (height, p);
+        }
+    }
+    let mut runs = 0.0_f64;
+    if let Some(t) = on_spline {
+        for i in 0..=steps {
+            let (along, height) = at(bezier(ctrl, t * f64::from(i) / f64::from(steps)).0);
+            if (0.0..=line).contains(&along) {
+                past = past.max(height);
+            }
+        }
+        let (_, d) = bezier(ctrl, t);
+        if (d[0] * n[0] + d[1] * n[1]) / d[0].phypot(d[1]) < 1e-6 {
+            for i in 1..=steps {
+                let s = t + (1.0 - t) * f64::from(i) / f64::from(steps);
+                let (along, height) = at(bezier(ctrl, s).0);
+                if height > 0.0 || along < 0.0 || along > line {
+                    break;
+                }
+                runs = runs.max(-height);
+            }
+        }
+    }
+    Some(SplineCut {
+        foot,
+        on_spline,
+        area: -signed,
+        past,
+        deepest,
+        runs,
+        top: g,
+        away: n,
+    })
+}
+
+/// How deep the faces run through the chamfer's line, where it is so: the
+/// lens the line cuts from the wall's circle with the foot on the arc,
+/// otherwise how far the wall reaches past it or the spline beyond the
+/// foot into the region between the feet. A chamfer exists where it is no
+/// deeper than [`DEEP`].
+fn spline_depth(c: &SplineCut, a: f64, b: f64) -> f64 {
+    match c.on_spline {
+        None => lens(a, b, true),
+        Some(_) => c.past.max(c.runs),
+    }
+}
+
+/// The angle about C at which the wall's stretch on the arc ends, from E
+/// up to the foot: the foot's own on the arc, `phi` where the foot is on
+/// the spline.
+fn arc_end(phi: f64, c: &SplineCut) -> f64 {
+    match c.on_spline {
+        None => (c.foot[1] - C[1]).patan2(c.foot[0] - C[0]),
+        Some(_) => phi.to_radians(),
+    }
+}
+
+/// A point inside the region the chamfer changes, at least `margin` from
+/// its border (the wall sampled, the line, the top), on the way from the
+/// top's foot to the middle of E and the foot on the wall.
+fn in_region(phi: f64, ctrl: &[P; 4], c: &SplineCut, margin: f64) -> Option<P> {
+    let (start, to) = (at_edge(), arc_end(phi, c));
+    let mut border: Vec<P> = (0..=200)
+        .map(|i| {
+            let angle = start + (to - start) * f64::from(i) / 200.0;
+            [C[0] + R * angle.pcos(), C[1] + R * angle.psin()]
+        })
+        .collect();
+    if let Some(t) = c.on_spline {
+        border.extend((1..=200).map(|i| bezier(ctrl, t * f64::from(i) / 200.0).0));
+    }
+    border.push(c.top);
+    border.push(E);
+    let near = |p: P| {
+        border.windows(2).fold(f64::INFINITY, |best, pair| {
+            let (u, v) = (pair[0], pair[1]);
+            let d = [v[0] - u[0], v[1] - u[1]];
+            let l2 = d[0] * d[0] + d[1] * d[1];
+            let s = (((p[0] - u[0]) * d[0] + (p[1] - u[1]) * d[1]) / l2).clamp(0.0, 1.0);
+            best.min((p[0] - u[0] - s * d[0]).phypot(p[1] - u[1] - s * d[1]))
+        })
+    };
+    let inside = |p: P| {
+        let mut crossings = 0;
+        for pair in border.windows(2) {
+            let (u, v) = (pair[0], pair[1]);
+            if (u[1] > p[1]) != (v[1] > p[1])
+                && p[0] < u[0] + (p[1] - u[1]) * (v[0] - u[0]) / (v[1] - u[1])
+            {
+                crossings += 1;
+            }
+        }
+        crossings % 2 == 1
+    };
+    let middle = [0.5 * (E[0] + c.foot[0]), 0.5 * (E[1] + c.foot[1])];
+    (3..=17)
+        .map(|i| {
+            let s = 0.05 * f64::from(i);
+            [
+                c.top[0] + s * (middle[0] - c.top[0]),
+                c.top[1] + s * (middle[1] - c.top[1]),
+            ]
+        })
+        .find(|p| inside(*p) && near(*p) >= margin)
+}
+
+/// The wall's face (the cylinder) of the edge E of `body`, and the edge.
+fn wall_of(body: &Body, frame: &Frame, k: f64) -> (EdgeId, FaceId) {
+    let edge = edge_near(body, frame.point(20.0 * k, E[0] * k, E[1] * k));
+    let wall = faces_of(body, edge)
+        .into_iter()
+        .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Cylinder(_)))
+        .unwrap();
+    (edge, wall)
+}
+
+/// The chamfer of the edge E of `body`, `b` along the wall (the first
+/// face) and `a` along the top, at scale `k`.
+fn wall_chamfer(
+    body: &Body,
+    frame: &Frame,
+    k: f64,
+    b: f64,
+    a: f64,
+) -> Result<craft3d_kernel::chamfer::ChamferResult, KernelError> {
+    let (edge, wall) = wall_of(body, frame, k);
+    let request = ChamferEdge {
+        edge,
+        first: wall,
+        size: ChamferSize::Distances {
+            first: b * k,
+            second: a * k,
+        },
+    };
+    chamfer(body, &[request], &tolerance(k))
+}
+
+/// Asserts that the chamfer of `body` (the spline boss, or the wedge where
+/// `convex`), `b` along the wall and `a` along the top (scale 1), is built
+/// and is the cut `c`: valid; the volume of the section with the region
+/// added (the boss) or taken (the wedge); a point of the region filled or
+/// emptied, a point just inside the arc and one just past the line as
+/// they were.
+#[allow(clippy::too_many_arguments)]
+fn assert_spline_chamfer(
+    body: &Body,
+    frame: &Frame,
+    k: f64,
+    (phi, ctrl): (f64, &[P; 4]),
+    (b, a): (f64, f64),
+    convex: bool,
+    c: &SplineCut,
+    what: &str,
+) {
+    let tol = tolerance(k);
+    let made = wall_chamfer(body, frame, k, b, a).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(check(&made.body, &tol), [], "{what}");
+    let section = if convex {
+        wedge_section(phi, ctrl) - c.area
+    } else {
+        spline_boss_section(phi, ctrl) + c.area
+    };
+    assert_close(mass(&made.body).volume, 40.0 * section * k * k * k, what);
+    let margin = 0.02;
+    let region = in_region(phi, ctrl, c, margin).unwrap_or_else(|| panic!("{what}: no point"));
+    let angle = 0.5 * (at_edge() + arc_end(phi, c));
+    let on_arc = [C[0] + R * angle.pcos(), C[1] + R * angle.psin()];
+    let inner = [
+        on_arc[0] + (C[0] - on_arc[0]) * (margin / R),
+        on_arc[1] + (C[1] - on_arc[1]) * (margin / R),
+    ];
+    let mid = [0.5 * (c.foot[0] + c.top[0]), 0.5 * (c.foot[1] + c.top[1])];
+    let beyond = [mid[0] + margin * c.away[0], mid[1] + margin * c.away[1]];
+    let place = |b: &Body, p: P| -> Vec<Place> {
+        let points: Vec<Vec3> = [5.0, 20.0, 35.0]
+            .iter()
+            .map(|x| frame.point(x * k, p[0] * k, p[1] * k))
+            .collect();
+        classify_points(b, &points, &tol).unwrap()
+    };
+    let (material, air) = (Place::Inside, Place::Outside);
+    let checks = if convex {
+        [
+            ("the region", region, material, air),
+            ("just inside the arc", inner, air, air),
+            ("just past the line", beyond, material, material),
+        ]
+    } else {
+        [
+            ("the region", region, air, material),
+            ("just inside the arc", inner, material, material),
+            ("just past the line", beyond, air, air),
+        ]
+    };
+    for (name, p, was, now) in checks {
+        let before = place(body, p);
+        let after = place(&made.body, p);
+        assert!(
+            before.iter().all(|x| *x == was),
+            "{what}: {name} before {before:?}"
+        );
+        assert!(
+            after.iter().all(|x| *x == now),
+            "{what}: {name} after {after:?}"
+        );
+    }
+}
+
+/// Chamfers carried onto the spline beyond the arc whose line runs through
+/// the arc: built wrong from 0.1.0 until 2026-11-26, the feature ok and
+/// the deep check clean (pinned as `KNOWN_WRONG` from 2026-11-14 with what
+/// the wrong body added per unit of length, the same on release/0.1 and
+/// on 0.2.1: 1.2669932362, -0.1633780466 and -0.1716772343, the last two
+/// a chamfer of a concave edge that takes material away). The tangent
+/// point (degrees), the spline's bend, the distance along the wall and
+/// along the top.
+const THROUGH_THE_ARC: [(f64, f64, f64, f64); 3] = [
+    (-10.0, 0.0, 5.0, 1.0),
+    (-10.0, 0.0, 6.0, 0.5),
+    (-10.0, 0.2, 6.0, 0.5),
 ];
 
+/// The other chamfers of the review that were built so
+/// (plan/owed-recheck-2026-11-26, item 4: 14 of the 14 probed).
+const THROUGH_TOO: [(f64, f64, f64, f64); 11] = [
+    (-10.0, 0.0, 5.5, 1.0),
+    (-10.0, 0.0, 5.0, 0.5),
+    (-10.0, 0.2, 5.0, 1.0),
+    (-10.0, 0.2, 5.5, 1.0),
+    (-10.0, 0.2, 5.0, 0.5),
+    (-10.0, -0.2, 5.0, 1.0),
+    (-10.0, -0.2, 5.5, 1.0),
+    (-10.0, -0.2, 5.0, 0.5),
+    (-10.0, -0.2, 6.0, 0.5),
+    (-15.0, 0.2, 5.0, 0.5),
+    (-15.0, 0.2, 6.0, 0.5),
+];
+
+/// The chamfer of the spline boss's edge E, `b` along the wall and `a`
+/// along the top, whose line runs through the arc: refused as too large
+/// for the wall; every size from the largest said up to the one asked
+/// (both distances scaled together, as the search scales them) too large
+/// by the section, so the words are true; a hundredth under it built and
+/// the section; and the point of the boss just inside the arc where it
+/// reaches past the line at the size asked kept by it.
+fn assert_refused_through(frame: &Frame, k: f64, (phi, bend, b, a): (f64, f64, f64, f64)) {
+    let what = format!("{phi}° bend {bend}, {b} and {a} at {k}");
+    let tol = tolerance(k);
+    let (body, ctrl) = spline_boss(frame, k, phi, bend, &tol);
+    let v0 = 40.0 * spline_boss_section(phi, &ctrl) * k * k * k;
+    assert_close(mass(&body).volume, v0, "the spline boss");
+    let c = spline_cut(phi, &ctrl, b, a).unwrap();
+    assert!(c.on_spline.is_some() && c.past > 1e-3, "{what}: {}", c.past);
+    let (_, wall) = wall_of(&body, frame, k);
+    let error = wall_chamfer(&body, frame, k, b, a).unwrap_err();
+    let KernelError::ChamferTooLarge {
+        face,
+        distance,
+        largest,
+        ..
+    } = error
+    else {
+        panic!("{what}: {error}");
+    };
+    assert_eq!(face, wall, "{what}");
+    assert_close(distance, b * k, "the distance said");
+    let s = largest / (b * k);
+    assert!(s > 0.0 && s < 1.0, "{what}: {largest}");
+    for i in 1..=8 {
+        let t = s + (1.0 - s) * f64::from(i) / 8.0;
+        let at = spline_cut(phi, &ctrl, t * b, t * a).unwrap();
+        assert!(
+            spline_depth(&at, t * a, t * b) > DEEP,
+            "{what}: {} along the wall fits by the section",
+            t * b
+        );
+    }
+    let s = 0.99 * s;
+    let fits = spline_cut(phi, &ctrl, s * b, s * a).unwrap();
+    assert!(spline_depth(&fits, s * a, s * b) <= DEEP, "{what}: {s}");
+    assert_spline_chamfer(
+        &body,
+        frame,
+        k,
+        (phi, &ctrl),
+        (s * b, s * a),
+        false,
+        &fits,
+        &what,
+    );
+    let made = wall_chamfer(&body, frame, k, s * b, s * a).unwrap();
+    let inward = [C[0] - c.deepest[0], C[1] - c.deepest[1]];
+    let reach = inward[0].phypot(inward[1]);
+    let q = [
+        c.deepest[0] + inward[0] / reach * 0.5 * c.past,
+        c.deepest[1] + inward[1] / reach * 0.5 * c.past,
+    ];
+    let points: Vec<Vec3> = [5.0, 20.0, 35.0]
+        .iter()
+        .map(|x| frame.point(x * k, q[0] * k, q[1] * k))
+        .collect();
+    for (name, solid) in [("before", &body), ("after", &made.body)] {
+        let places = classify_points(solid, &points, &tol).unwrap();
+        assert!(
+            places.iter().all(|p| *p == Place::Inside),
+            "{what}: {name} {places:?}"
+        );
+    }
+}
+
 #[test]
-fn chamfers_carried_onto_a_spline_beyond_the_arc_are_built_wrong_still_known() {
-    // Why each is wrong: along the straight spline the section is the
-    // tangent plane's, whose line runs through the arc (8.4e-3 at 5 and
-    // 1, 0.184 at 6 and 0.5; on the tangent plane as a plane refused), and
-    // a point of the boss just inside the arc where it lies past the line
-    // is left outside the body; at 6 and 0.5 a chamfer of a concave edge
-    // takes material away.
-    for (k, frame) in [(1.0, Frame::WORLD), (1e6, frames(1e6)[2])] {
+fn chamfers_carried_onto_a_spline_beyond_the_arc_are_refused_where_their_line_cuts_the_arc() {
+    // The spline's trace across the edge is its profile, a cubic: the cut
+    // line carried onto it is held as onto the tangent plane, the foot the
+    // one point of it at the straight distance, the arc and the spline up
+    // to the foot held against the line by their exact traces (until
+    // 2026-11-26 nothing held it: `carried` stood down for a face beyond
+    // that was not a plane or a cylinder along the edge). At the four
+    // scales in three frames, and the rest of the review's at scale 1 in
+    // two.
+    for k in [1e-3, 1.0, 1e3, 1e6] {
+        for frame in frames(k) {
+            for case in THROUGH_THE_ARC {
+                assert_refused_through(&frame, k, case);
+            }
+        }
+    }
+    for frame in [Frame::WORLD, frames(1.0)[2]] {
+        for case in THROUGH_TOO {
+            assert_refused_through(&frame, 1.0, case);
+        }
+    }
+}
+
+#[test]
+fn chamfers_carried_onto_a_spline_beyond_the_arc_are_built_where_their_line_is_clear() {
+    // A sweep for refusals of right chamfers and chamfers built wrong, by
+    // the section: the tangent point at -15° and -10°, the spline straight
+    // or bent 0.3 either way, 5 to 8 along the wall (the foot on the
+    // spline) and 0.5 to 3 along the top, on the boss (E concave: the
+    // chamfer adds the region) and on the wedge (E convex: it takes it).
+    // Refused where the wall reaches past the line between the feet, or
+    // the spline beyond the foot into the region, by more than the
+    // tolerance, and then as decided (too large, or through a face), never
+    // as not held; every other one built and the section, a point of its
+    // region filled or emptied and the points beside it as they were.
+    // Depths within a factor of two of the tolerance and feet within a
+    // hundredth of the spline's parameter of its start or within its last
+    // twentieth are left out (none here, 2026-11-26).
+    let (mut built, mut refused) = (0, 0);
+    let tol = tolerance(1.0);
+    for frame in [Frame::WORLD, frames(1.0)[2]] {
+        for phi in [-15.0, -10.0] {
+            for bend in [0.0, 0.3, -0.3] {
+                let (boss, ctrl) = spline_boss(&frame, 1.0, phi, bend, &tol);
+                let wedge = spline_wedge(&frame, 1.0, &ctrl, &tol);
+                assert_close(
+                    mass(&boss).volume,
+                    40.0 * spline_boss_section(phi, &ctrl),
+                    "the boss",
+                );
+                assert_close(
+                    mass(&wedge).volume,
+                    40.0 * wedge_section(phi, &ctrl),
+                    "the wedge",
+                );
+                for b in [5.0, 6.5, 8.0] {
+                    for a in [0.5, 1.0, 2.0, 3.0] {
+                        let Some(c) = spline_cut(phi, &ctrl, b, a) else {
+                            continue;
+                        };
+                        let Some(t) = c.on_spline else {
+                            continue;
+                        };
+                        let deep = spline_depth(&c, a, b);
+                        let near_an_end = t <= 0.01 || t >= 0.95;
+                        if near_an_end || (deep > 0.5 * DEEP && deep < 2.0 * DEEP) {
+                            continue;
+                        }
+                        for (body, convex) in [(&boss, false), (&wedge, true)] {
+                            let what = format!("{phi}° bend {bend}, {b} and {a}, convex {convex}");
+                            if deep > DEEP {
+                                let error = match wall_chamfer(body, &frame, 1.0, b, a) {
+                                    Ok(_) => {
+                                        panic!("{what}: built, the wall {deep} through its line")
+                                    }
+                                    Err(error) => format!("{error}"),
+                                };
+                                assert!(!error.contains("not worked out"), "{what}: {error}");
+                                refused += 1;
+                            } else {
+                                assert_spline_chamfer(
+                                    body,
+                                    &frame,
+                                    1.0,
+                                    (phi, &ctrl),
+                                    (b, a),
+                                    convex,
+                                    &c,
+                                    &what,
+                                );
+                                built += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{built} built, {refused} refused");
+    assert!(
+        built > 100 && refused > 60,
+        "{built} built, {refused} refused"
+    );
+    // At the four scales in three frames: two built and one refused, on
+    // both bodies.
+    let (phi, bend) = (-10.0, 0.3);
+    let ctrl = spline_control(phi, bend);
+    for k in [1e-3, 1.0, 1e3, 1e6] {
         let tol = tolerance(k);
-        for (phi, bend, b, a, added) in KNOWN_WRONG {
-            let what = format!("{phi}° bend {bend}, {b} and {a} at {k}");
-            let (body, _) = spline_boss(&frame, k, phi, bend, &tol);
-            let v0 = mass(&body).volume;
-            let edge = edge_near(&body, frame.point(20.0 * k, E[0] * k, E[1] * k));
-            let wall = faces_of(&body, edge)
-                .into_iter()
-                .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Cylinder(_)))
-                .unwrap();
-            let request = ChamferEdge {
-                edge,
-                first: wall,
-                size: ChamferSize::Distances {
-                    first: b * k,
-                    second: a * k,
-                },
-            };
-            let made = chamfer(&body, &[request], &tol)
-                .unwrap_or_else(|e| panic!("{what}: refused now ({e}): take it off the list"));
+        for frame in frames(k) {
+            let (boss, _) = spline_boss(&frame, k, phi, bend, &tol);
+            let wedge = spline_wedge(&frame, k, &ctrl, &tol);
+            for (body, convex) in [(&boss, false), (&wedge, true)] {
+                for (b, a) in [(5.0, 2.0), (6.0, 3.0)] {
+                    let c = spline_cut(phi, &ctrl, b, a).unwrap();
+                    assert!(c.on_spline.is_some() && spline_depth(&c, a, b) <= 0.5 * DEEP);
+                    let what = format!("{b} and {a} at {k}, convex {convex}");
+                    assert_spline_chamfer(body, &frame, k, (phi, &ctrl), (b, a), convex, &c, &what);
+                }
+                let c = spline_cut(phi, &ctrl, 6.0, 0.5).unwrap();
+                assert!(spline_depth(&c, 0.5, 6.0) > 1e-3);
+                // Too large, or through a face where the search for what
+                // fits does not show a size.
+                let error = wall_chamfer(body, &frame, k, 6.0, 0.5).unwrap_err();
+                let decided = match &error {
+                    KernelError::ChamferTooLarge { .. } => true,
+                    KernelError::Chamfer { reason, .. } => reason.contains("pass through a face"),
+                    _ => false,
+                };
+                assert!(decided, "6 and 0.5 at {k}, convex {convex}: {error}");
+            }
+        }
+    }
+}
+
+/// The spline boss with its spline face bulged between its ends: the same
+/// edges, its surface of degree two along the edge, the middle row's third
+/// point moved `bulge` (scale 1) to the left of the spline, so that its
+/// section across the edge changes along it (tangent to the arc's face
+/// still, along their edge). The body and that face.
+fn bulged_boss(frame: &Frame, k: f64, phi: f64, bulge: f64, tol: &Tolerance) -> (Body, FaceId) {
+    let (mut body, _) = spline_boss(frame, k, phi, 0.0, tol);
+    let index = body
+        .faces
+        .iter()
+        .position(|f| matches!(f.surface, Surface::Nurbs(_)))
+        .unwrap();
+    let Surface::Nurbs(spline) = &body.faces[index].surface else {
+        panic!("not a spline");
+    };
+    let ((du, dv), (nu, nv)) = (spline.degrees(), spline.counts());
+    assert_eq!((dv, nv), (1, 2));
+    let (_, dir) = tangent_point(phi);
+    let left = frame.y() * (-dir[1]) + frame.z() * dir[0];
+    let mut control = Vec::new();
+    for (i, row) in spline.control_points().chunks(nv).enumerate() {
+        let (p, q) = (row[0], row[1]);
+        let lift = if i == 2 {
+            left * (bulge * k)
+        } else {
+            Vec3::ZERO
+        };
+        control.extend([p, (p + q) * 0.5 + lift, q]);
+    }
+    let surface = craft3d_geom::NurbsSurface::new(
+        du,
+        2,
+        spline.knots_u().to_vec(),
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        nu,
+        3,
+        control,
+        vec![1.0; nu * 3],
+    )
+    .unwrap();
+    body.faces[index].surface = Surface::Nurbs(surface);
+    assert_eq!(check(&body, tol), [], "the bulged boss");
+    (body, FaceId(index as u32))
+}
+
+#[test]
+fn a_chamfer_carried_onto_a_spline_whose_section_changes_along_the_edge_is_not_built() {
+    // The face beyond is not carried into itself along the edge: its trace
+    // in each plane across the edge is another curve, and nothing here
+    // holds the chamfer's line against it. Until 2026-11-26 it was left to
+    // the construction, which does not hold it either (built, unchecked);
+    // now not built, the face beyond named and the words saying why. A
+    // chamfer whose cut line stays on the arc is built as beside the
+    // extruded spline: the section's region added.
+    for k in [1e-3, 1.0, 1e3, 1e6] {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            let (body, bulged) = bulged_boss(&frame, k, -10.0, 0.3, &tol);
+            let what = format!("at {k}");
+            for (b, a) in [(5.0, 2.0), (6.0, 0.5)] {
+                let error = wall_chamfer(&body, &frame, k, b, a).unwrap_err();
+                let KernelError::Chamfer { face, reason, .. } = &error else {
+                    panic!("{what}: {error}");
+                };
+                assert_eq!(*face, Some(bulged), "{what}: {error}");
+                assert!(reason.contains("not worked out"), "{what}: {reason}");
+            }
+            let made =
+                wall_chamfer(&body, &frame, k, 4.0, 2.0).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(check(&made.body, &tol), [], "{what}");
-            let got = (mass(&made.body).volume - v0) / (40.0 * k * k * k);
-            assert!(
-                (got - added).abs() <= 1e-8 * added.abs(),
-                "{what}: adds {got} per unit of length, not the known wrong {added}: \
-                 take it off the list if it is right now"
+            let added = mass(&made.body).volume - mass(&body).volume;
+            assert_close(
+                added,
+                40.0 * section_area(2.0, 4.0, true) * k * k * k,
+                &what,
             );
-            if bend == 0.0 {
-                let c = cut(phi, b, a);
-                assert!(c.run > 0.0 && c.past > 1e-3, "{what}: {}", c.past);
-                let inward = [C[0] - c.deepest[0], C[1] - c.deepest[1]];
-                let reach = inward[0].phypot(inward[1]);
-                let q = [
-                    c.deepest[0] + inward[0] / reach * 0.5 * c.past,
-                    c.deepest[1] + inward[1] / reach * 0.5 * c.past,
-                ];
-                let points: Vec<Vec3> = [5.0, 20.0, 35.0]
-                    .iter()
-                    .map(|x| frame.point(x * k, q[0] * k, q[1] * k))
-                    .collect();
-                let before = classify_points(&body, &points, &tol).unwrap();
-                let after = classify_points(&made.body, &points, &tol).unwrap();
-                assert!(
-                    before.iter().all(|p| *p == Place::Inside),
-                    "{what}: {before:?}"
-                );
-                assert!(
-                    after.iter().all(|p| *p == Place::Outside),
-                    "{what}: {after:?}"
-                );
-            }
-            if added < 0.0 {
-                assert!(got < 0.0, "{what}");
-            }
         }
     }
 }

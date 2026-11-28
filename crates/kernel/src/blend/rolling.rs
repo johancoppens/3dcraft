@@ -94,6 +94,7 @@ mod cross;
 mod exact;
 pub(crate) mod rebuild;
 mod shown;
+pub(super) use shown::extrusion;
 mod slope;
 mod used_up;
 

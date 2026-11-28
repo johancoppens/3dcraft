@@ -689,8 +689,9 @@ fn held_by_points(
 /// A spline surface that is an extrusion: one direction of degree one
 /// with two rows of control points, each point of the second row the
 /// first one's moved by one vector, with the same weight. The profile (the
-/// first row's curve) and that vector; `None` otherwise.
-fn extrusion(surface: &Surface, tol: f64) -> Option<(NurbsCurve, Vec3)> {
+/// first row's curve) and that vector; `None` otherwise. Also what
+/// `blend::carried` takes for a spline face beyond a smooth edge.
+pub(in crate::blend) fn extrusion(surface: &Surface, tol: f64) -> Option<(NurbsCurve, Vec3)> {
     let owned;
     let nurbs = match surface {
         Surface::Nurbs(n) => n,
