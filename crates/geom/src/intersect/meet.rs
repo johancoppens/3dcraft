@@ -321,7 +321,7 @@ struct Marched {
 /// taken but for them ([`Marched::taken`], [`asked_again`]).
 enum Checked {
     Is(bool),
-    Ask(Box<dyn FnMut(&[MeetingCurve]) -> Asked>),
+    Ask(Asking),
 }
 
 /// What the checks of a march's answer came to when they were asked:
@@ -332,6 +332,9 @@ struct Asked {
     work: u64,
     out_of_work: bool,
 }
+
+/// The checks of a march, to be made of its curves when they are asked.
+type Asking = Box<dyn FnMut(&[MeetingCurve]) -> Asked>;
 
 impl Marched {
     /// A march that had no chart: nothing.
@@ -568,7 +571,7 @@ fn numeric(
         }
         marcher = marcher.allowed(left.get());
         if let Some(found) = sought.borrow().clone() {
-            marcher = marcher.from_sought(found);
+            marcher = marcher.with_sought(found);
         }
         // A freeform surface the other is measured against has borders
         // that are edges: where they cross the walked surface a piece of

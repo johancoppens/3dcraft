@@ -12,15 +12,22 @@
 //!
 //! - *nothing given twice*: two parts of the curves whose boxes are
 //!   further apart than the checks look hold no place and stretch for
-//!   them; and along a run of spans whose control polygon keeps within
+//!   them, and so do two that each keep within a sag of a segment, the
+//!   segments further apart than the sags and the look together (two
+//!   curves that run side by side, askew to the axes, part at once so);
+//!   and along a run of spans whose control polygon keeps within
 //!   60° of one direction a curve gains on that direction at least half
 //!   of what it runs, so no place of it has a stretch of it within reach
 //!   that the checks count (they count one further along the curve than
 //!   256 tolerances). Only where two parts' boxes stay near down to a few
 //!   places are those places read, and held as the checks hold them;
-//! - *every seed on a curve*: the stretches about a seed are looked for
-//!   down the boxes of the curve's parts, and the few places they come
-//!   down to read: exactly the checks' answer;
+//! - *every seed on a curve*: a point of a curve within the seed's room
+//!   less the curve's sag between its places there has a stretch within
+//!   the room, and is looked for first (down the boxes of the spans, by
+//!   Newton's steps along the span's piece: a seed is a point the march
+//!   began from); failing that the stretches about the seed are looked
+//!   for down the boxes of the curve's parts, and the few places they
+//!   come down to read: exactly the checks' answer;
 //! - *the answer before on a curve*: a part of a curve of the answer
 //!   before lies within its sag of its chord, and a run of the answer's
 //!   stretches from beside one end of that chord to beside the other
@@ -48,7 +55,7 @@ use super::super::meet::MeetingCurve;
 use super::sound::{self, Work, to_segment};
 use crate::{Curve3, CurvePiece, NurbsCurve, piece_points_over};
 use craft3d_math::Vec3;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -82,6 +89,25 @@ const BESIDE_SPANS: usize = 16;
 type Box3 = (Vec3, Vec3);
 /// A part of a curve: the curve, and the first and the last of its places.
 type Part = (usize, usize, usize);
+
+/// What holds a part of a curve: a box about it, and a segment with how
+/// far from it the part strays at the most.
+#[derive(Clone, Copy)]
+struct Bound {
+    around: Box3,
+    along: (Vec3, Vec3),
+    sag: f64,
+}
+
+/// The spans of width of a curve, in order, each with the box of its
+/// control points (which holds the curve on the span), and the boxes of
+/// them together by halves: `boxes[m + i]` is the box of the `i`-th of
+/// the `m` spans, `boxes[i]` holds `boxes[2 i]` and `boxes[2 i + 1]`, and
+/// `boxes[1]` all.
+struct Spans {
+    spans: Vec<usize>,
+    boxes: Vec<Box3>,
+}
 /// Where a stretch of the answer lies beside a place: the answer's curve,
 /// the stretch's first place, and how near it lies; `None`: nowhere.
 type Beside = Option<(usize, usize, f64)>;
@@ -106,6 +132,67 @@ fn to_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
         }
         None => p.distance(a),
     }
+}
+
+/// No more than the distance between two segments, and that distance
+/// to within what rounds. Two segments are nearest at an end of one of
+/// them, or where a line crosses both squarely, which is then where their
+/// lines are nearest. Where they are far from parallel that is told
+/// apart; where they are nearly parallel (the sine of their angle under a
+/// ten-thousandth, where the place their lines are nearest is rounding)
+/// an end is nearest to within the longer one's length times that sine,
+/// which is taken off.
+fn between(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
+    let ends = to_segment(a.0, b.0, b.1)
+        .min(to_segment(a.1, b.0, b.1))
+        .min(to_segment(b.0, a.0, a.1))
+        .min(to_segment(b.1, a.0, a.1));
+    let (d1, d2, r) = (a.1 - a.0, b.1 - b.0, a.0 - b.0);
+    let (l1, l2) = (d1.length(), d2.length());
+    let n = d1.cross(d2);
+    let sine = n.length() / (l1 * l2);
+    if !sine.is_finite() {
+        // (A segment that is a point.)
+        return ends;
+    }
+    if sine <= 1e-4 {
+        return ends - l1.max(l2) * sine;
+    }
+    let (aa, ee, bb) = (d1.dot(d1), d2.dot(d2), d1.dot(d2));
+    let (c, f) = (d1.dot(r), d2.dot(r));
+    let denom = aa * ee - bb * bb;
+    let (s, t) = ((bb * f - c * ee) / denom, (aa * f - bb * c) / denom);
+    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+        ends.min(r.dot(n).abs() / n.length())
+    } else {
+        ends
+    }
+}
+
+/// The point of a Bézier piece of weights one at share `s` of its span,
+/// and its derivative by `s`.
+fn piece_at(points: &[(Vec3, f64)], s: f64) -> Option<(Vec3, Vec3)> {
+    if let [p0, p1, p2, p3] = points {
+        let (a, b, c) = (p0.0.lerp(p1.0, s), p1.0.lerp(p2.0, s), p2.0.lerp(p3.0, s));
+        let (d, e) = (a.lerp(b, s), b.lerp(c, s));
+        return Some((d.lerp(e, s), (e - d) * 3.0));
+    }
+    let mut q: Vec<Vec3> = points.iter().map(|x| x.0).collect();
+    let degree = q.len().checked_sub(1)?;
+    let mut tangent = Vec3::ZERO;
+    while q.len() > 1 {
+        if let [x, y] = q.as_slice() {
+            tangent = (*y - *x) * degree as f64;
+        }
+        q = q
+            .windows(2)
+            .filter_map(|w| match w {
+                [x, y] => Some(x.lerp(*y, s)),
+                _ => None,
+            })
+            .collect();
+    }
+    Some((*q.first()?, tangent))
 }
 
 /// The legs of the control polygon that the derivative of a spline of
@@ -134,10 +221,15 @@ struct Line<'a> {
     /// along which the control polygon keeps within 60° of one direction
     /// (the span itself where it has no such run).
     run: Vec<usize>,
-    /// The boxes of the parts asked for so far.
-    boxes: RefCell<BTreeMap<(usize, usize), Option<Box3>>>,
-    /// The Bézier pieces of the spans asked for so far.
+    /// What holds the parts asked for so far.
+    boxes: RefCell<BTreeMap<(usize, usize), Option<Bound>>>,
+    /// The Bézier pieces of the spans asked for so far, and how far the
+    /// curve strays from the chords between its places about them
+    /// ([`Line::sag_about`]).
     pieces: RefCell<BTreeMap<usize, Option<Rc<CurvePiece>>>>,
+    sags: RefCell<BTreeMap<usize, Option<f64>>>,
+    /// The boxes of the spans, once asked for.
+    spans: OnceCell<Spans>,
 }
 
 impl<'a> Line<'a> {
@@ -182,7 +274,108 @@ impl<'a> Line<'a> {
             run,
             boxes: RefCell::new(BTreeMap::new()),
             pieces: RefCell::new(BTreeMap::new()),
+            sags: RefCell::new(BTreeMap::new()),
+            spans: OnceCell::new(),
         })
+    }
+
+    /// The boxes of the spans of width.
+    fn spans(&self) -> &Spans {
+        self.spans.get_or_init(|| {
+            let (degree, ctrl) = (self.curve.degree(), self.curve.control_points());
+            let (mut spans, mut leaves) = (Vec::new(), Vec::new());
+            for k in degree..ctrl.len() {
+                if self.wide(k)
+                    && let Some(points) = ctrl.get(k - degree..=k)
+                    && let Some(first) = points.first()
+                {
+                    spans.push(k);
+                    leaves.push(
+                        points
+                            .iter()
+                            .fold((*first, *first), |(a, b), p| (a.min(*p), b.max(*p))),
+                    );
+                }
+            }
+            let m = spans.len();
+            let mut boxes = vec![(Vec3::ZERO, Vec3::ZERO); m];
+            boxes.extend(leaves);
+            for i in (1..m).rev() {
+                if let (Some(l), Some(r)) =
+                    (boxes.get(2 * i).copied(), boxes.get(2 * i + 1).copied())
+                    && let Some(slot) = boxes.get_mut(i)
+                {
+                    *slot = (l.0.min(r.0), l.1.max(r.1));
+                }
+            }
+            Spans { spans, boxes }
+        })
+    }
+
+    /// Whether the curve passes within `radius` of `p` less its sag
+    /// between its places there (and `slack`), at a point it is read at:
+    /// a stretch between two of its places then lies within `radius` of
+    /// `p`, as the checks hold it. Looked for down the boxes of the spans
+    /// and along each span they leave; `false` says nothing. A span looked
+    /// along counts one. `None` where the work runs out.
+    fn passes_near(&self, p: Vec3, radius: f64, slack: f64, work: &mut Work) -> Option<bool> {
+        let tree = self.spans();
+        let m = tree.spans.len();
+        let mut stack = vec![1_usize];
+        while let Some(i) = stack.pop() {
+            let Some(b) = tree.boxes.get(i) else {
+                continue;
+            };
+            if m == 0 || off(p, b) > radius {
+                continue;
+            }
+            if i < m {
+                stack.push(2 * i);
+                stack.push(2 * i + 1);
+                continue;
+            }
+            work.charge(1)?;
+            if let Some(k) = tree.spans.get(i - m)
+                && self.near_on(*k, p, radius, slack)
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// [`Line::passes_near`] on span `k`: the foot of `p` on the span's
+    /// piece is looked for by Newton's steps from its foot on the piece's
+    /// chord, kept to the part of the span the curve is read on, and the
+    /// point come to is held to `p`.
+    fn near_on(&self, k: usize, p: Vec3, radius: f64, slack: f64) -> bool {
+        let (Some(piece), Some(sag)) = (self.piece(k), self.sag_about(k)) else {
+            return false;
+        };
+        let ((a, b), points) = &*piece;
+        let (t0, t1) = self.of.range;
+        let (lo, hi) = ((a.max(t0) - a) / (b - a), (b.min(t1) - a) / (b - a));
+        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+            return false;
+        };
+        if !(hi > lo) {
+            return false;
+        }
+        let chord = last.0 - first.0;
+        let along = (p - first.0).dot(chord) / chord.dot(chord);
+        let from = if along.is_finite() { along } else { 0.5 };
+        let mut s = from.clamp(lo, hi);
+        for _ in 0..4 {
+            let Some((c, d)) = piece_at(points, s) else {
+                return false;
+            };
+            let step = (p - c).dot(d) / d.dot(d);
+            if !step.is_finite() {
+                break;
+            }
+            s = (s + step).clamp(lo, hi);
+        }
+        piece_at(points, s).is_some_and(|(c, _)| c.distance(p) + sag <= radius - slack)
     }
 
     /// Whether knot span `k` has a width.
@@ -215,8 +408,18 @@ impl<'a> Line<'a> {
     /// greatest second derivative (a piece's is at most `d (d - 1)` times
     /// its control points' second differences over the square of its
     /// width). The lesser of the two; `None` where that is not had (too
-    /// many spans there).
+    /// many spans there). Kept for the next time it is asked.
     fn sag_about(&self, k: usize) -> Option<f64> {
+        if let Some(known) = self.sags.borrow().get(&k) {
+            return *known;
+        }
+        let made = self.sag_made(k);
+        self.sags.borrow_mut().insert(k, made);
+        made
+    }
+
+    /// [`Line::sag_about`], made.
+    fn sag_made(&self, k: usize) -> Option<f64> {
         let (t0, t1) = self.of.range;
         let width = (t1 - t0) / self.n;
         let (a, b) = self.piece(k)?.0;
@@ -340,18 +543,26 @@ impl<'a> Line<'a> {
         (!points.is_empty()).then_some(points)
     }
 
-    /// The box of [`Line::hull`], kept for the next time it is asked.
-    fn bound(&self, lo: usize, hi: usize) -> Option<Box3> {
+    /// What holds [`Line::hull`]: its box, and the segment from its first
+    /// point to its last with how far from it its points lie at the most
+    /// (a hull lies as near a segment as its points do). Kept for the next
+    /// time it is asked.
+    fn bound(&self, lo: usize, hi: usize) -> Option<Bound> {
         if let Some(known) = self.boxes.borrow().get(&(lo, hi)) {
             return *known;
         }
         let made = self.hull(lo, hi).and_then(|points| {
-            let first = *points.first()?;
-            Some(
-                points
+            let (first, last) = (*points.first()?, *points.last()?);
+            Some(Bound {
+                around: points
                     .iter()
                     .fold((first, first), |(a, b), p| (a.min(*p), b.max(*p))),
-            )
+                along: (first, last),
+                sag: points
+                    .iter()
+                    .map(|p| to_segment(*p, first, last))
+                    .fold(0.0, f64::max),
+            })
         });
         self.boxes.borrow_mut().insert((lo, hi), made);
         made
@@ -373,7 +584,8 @@ impl<'a> Line<'a> {
     ) -> Option<Option<(usize, f64)>> {
         work.charge(1)?;
         if let Some(b) = self.bound(lo, hi)
-            && off(p, &b) > radius + slack
+            && (off(p, &b.around) > radius + slack
+                || to_segment(p, b.along.0, b.along.1) - b.sag > radius + slack)
         {
             return Some(None);
         }
@@ -431,9 +643,9 @@ struct Proof<'a> {
     lines: Vec<Line<'a>>,
     slack: f64,
     /// The work counted at which the proof is given up for the checks:
-    /// half the places' number past where it began (the checks count
-    /// some eight a place; a proof that comes to anything counts a
-    /// hundredth of that).
+    /// the places' number past where it began (the checks count some
+    /// eight a place; a proof that comes to anything counts a hundredth
+    /// of that, and two or three a seed).
     limit: usize,
     /// For each curve of the answer before, by knot span, how many spans
     /// before it are not spans of the answer too ([`same_spans`]):
@@ -462,8 +674,10 @@ impl Proof<'_> {
         if a.0 == b.0 && la.one_way(a.1.min(b.1), a.2.max(b.2)) {
             return Some(false);
         }
+        let near = sound::NEAR * self.q.tol + self.slack;
         if let (Some(x), Some(y)) = (la.bound(a.1, a.2), lb.bound(b.1, b.2))
-            && gap(&x, &y) > sound::NEAR * self.q.tol + self.slack
+            && (gap(&x.around, &y.around) > near
+                || between(x.along, y.along) - x.sag - y.sag > near)
         {
             return Some(false);
         }
@@ -537,6 +751,19 @@ impl Proof<'_> {
             }
         }
         Some(None)
+    }
+
+    /// Whether a curve of the answer passes `p` near enough for a stretch
+    /// of it to lie within `radius` of `p` ([`Line::passes_near`]);
+    /// `false` says nothing. `None` where the work runs out.
+    fn near(&self, p: Vec3, radius: f64, work: &mut Work) -> Option<bool> {
+        work.charge(1)?;
+        for line in &self.lines {
+            if line.passes_near(p, radius, self.slack, work)? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Whether every place `lo..=hi` of a curve of the answer before (the
@@ -769,7 +996,7 @@ pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
     let mut proof = Proof {
         q,
         slack: SLACK * q.tol,
-        limit: work.done().saturating_add(places / 2),
+        limit: work.done().saturating_add(places),
         lines,
         other: Vec::new(),
         found: RefCell::new(BTreeMap::new()),
@@ -782,7 +1009,10 @@ pub(super) fn holds(q: &Asked, work: &mut Work) -> Option<bool> {
         }
     }
     for (p, room) in q.seeds {
-        if work.done() > proof.limit || proof.passes(*p, *room, work)?.is_none() {
+        if work.done() > proof.limit {
+            return Some(false);
+        }
+        if !proof.near(*p, *room, work)? && proof.passes(*p, *room, work)?.is_none() {
             return Some(false);
         }
     }
@@ -951,6 +1181,18 @@ mod tests {
         let (held, proving) = proved(&curves, &[], &seeds, &before, room);
         assert!(held, "{proving} counted");
         assert!(2 * proving < counted, "{proving} of {counted}");
+        // Seeds all along the curves are each found from a point of
+        // their curve: a few counts a seed.
+        let many: Vec<(Vec3, f64)> = (1..200_u32)
+            .map(|k| {
+                let c = &curves[(k % 2) as usize];
+                (on(c, f64::from(k) / 200.0), 6.0 * TOL)
+            })
+            .collect();
+        let (all, with_many) = proved(&curves, &[], &many, &[], room);
+        let (none, without) = proved(&curves, &[], &[], &[], room);
+        assert!(all && none);
+        assert!(with_many - without < 199 * 8, "{with_many} and {without}");
         // And the answer before the answer itself, span for span: nothing
         // of it is looked for at all.
         let (same, at_once) = proved(&curves, &[], &seeds, &curves, room);
@@ -995,6 +1237,60 @@ mod tests {
         assert!(!proved(&curves, &[], &[], &beside, room).0);
         assert_eq!(checks(&curves, &[], &[], &beside, 30.0 * TOL).0.2, 0);
         assert!(!proved(&curves, &[], &[], &beside, 30.0 * TOL).0);
+    }
+
+    /// `between` is never more than the distance between two segments,
+    /// and near it: where a line crosses both squarely, where they run
+    /// side by side or in a line, where an end is nearest, where one is a
+    /// point, and where they cross at a shallow angle (there under the
+    /// distance by no more than their length times the angle's sine).
+    #[test]
+    fn the_distance_between_two_segments_is_not_overstated() {
+        let v = Vec3::new;
+        let cases = [
+            (
+                (v(-1.0, 0.0, 0.0), v(1.0, 0.0, 0.0)),
+                (v(0.0, -1.0, 0.1), v(0.0, 1.0, 0.1)),
+                0.1,
+            ),
+            (
+                (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0)),
+                (v(0.2, 0.3, 0.0), v(1.4, 0.3, 0.0)),
+                0.3,
+            ),
+            (
+                (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0)),
+                (v(1.5, 0.0, 0.0), v(3.0, 0.0, 0.0)),
+                0.5,
+            ),
+            (
+                (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0)),
+                (v(2.0, 1.0, 0.0), v(2.0, 3.0, 0.0)),
+                2.0_f64.sqrt(),
+            ),
+            (
+                (v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0)),
+                (v(1.0, -1.0, 0.0), v(1.0, 1.0, 0.0)),
+                1.0,
+            ),
+            (
+                (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0)),
+                (v(3.0, 1.0, 0.0), v(3.0, 2.0, 0.0)),
+                5.0_f64.sqrt(),
+            ),
+        ];
+        for (a, b, d) in cases {
+            for got in [between(a, b), between(b, a)] {
+                assert!(
+                    got <= d + 1e-12 && got >= d - 1e-9,
+                    "{a:?} {b:?}: {got} for {d}"
+                );
+            }
+        }
+        let a = (v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0));
+        let b = (v(0.0, -1e-6, 1e-3), v(1.0, 1e-6, 1e-3));
+        let got = between(a, b);
+        assert!(got <= 1e-3 && got >= 1e-3 - 3e-6, "{got}");
     }
 
     /// A closed curve is not given twice where it comes round to its

@@ -544,6 +544,10 @@ pub(super) fn proofs() -> (u64, u64, u64) {
     )
 }
 
+/// What a march begins from: its singular points, and the seeds of its
+/// branches in the chart ([`Marcher::seek`]).
+type Begun = (Vec<Singular>, Vec<(f64, f64)>);
+
 /// What a march finds before it traces anything: the stretches of the
 /// chart's borders that lie on the field, the points of contact with
 /// arms, the singular points and the seeds, and the evaluations that
@@ -552,7 +556,7 @@ pub(super) fn proofs() -> (u64, u64, u64) {
 /// tolerance alone), but for how far out the arms of its crossing points
 /// are seeded, which a march with the arms near the points sets anew: so
 /// a march asked again goes on from what the first found
-/// ([`Marcher::from_sought`]), where it made all of it again (four fifths
+/// ([`Marcher::with_sought`]), where it made all of it again (four fifths
 /// of a march's time in a box thousands of times its figure, 2026-11-28).
 #[derive(Clone, Debug)]
 pub(super) struct Sought {
@@ -656,7 +660,7 @@ pub(super) struct Marcher {
     /// What the checks found, once they are asked ([`Marcher::sound_of`]).
     sound: Option<sound::Sound>,
     /// What a march of the same pair before this one found before it
-    /// traced anything, to go on from ([`Marcher::from_sought`]); and
+    /// traced anything, to go on from ([`Marcher::with_sought`]); and
     /// what this march found so, for the next ([`Marcher::sought`]).
     given: Option<Sought>,
     found: Option<Sought>,
@@ -5275,7 +5279,7 @@ impl Marcher {
     /// that lie on the field and the points of contact with arms it
     /// keeps; all of it kept for a march of the same pair asked after
     /// this one ([`Marcher::sought`]).
-    fn seek(&mut self) -> Result<(Vec<Singular>, Vec<(f64, f64)>), GeomError> {
+    fn seek(&mut self) -> Result<Begun, GeomError> {
         let start = self.evals;
         self.border_stretches()?;
         let mut singular: Vec<Singular> = Vec::new();
@@ -5311,7 +5315,7 @@ impl Marcher {
     /// counted as if made (the count of a pair's work is of what it asks,
     /// not of what was kept). A crossing point's arm is as this march
     /// seeds it ([`Marcher::arm_radius`], as `singular_at` has it).
-    fn go_on_from(&mut self, sought: Sought) -> (Vec<Singular>, Vec<(f64, f64)>) {
+    fn go_on_from(&mut self, sought: Sought) -> Begun {
         let Sought {
             lying,
             tacnodes,
@@ -5337,7 +5341,7 @@ impl Marcher {
     /// The march going on from what a march of the same pair before it
     /// found before it traced anything ([`Sought`]): the same chart,
     /// field, box and tolerance, and the same mode (`bounded`).
-    pub(super) fn from_sought(mut self, sought: Sought) -> Self {
+    pub(super) fn with_sought(mut self, sought: Sought) -> Self {
         self.given = Some(sought);
         self
     }
