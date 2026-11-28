@@ -25,9 +25,20 @@
 //! and short of it by ten tolerances or more every probe must be built
 //! with that volume. Within a tolerance of touching, short of it or past
 //! it, the faces touch (the band in which the surfaces' intersection calls
-//! a plane and a ball, a ring, a rod or a cone's point touching): refused
-//! as no thickness (docs/decisions.md, 2026-10-15); a tolerance and a half
-//! clear, built.
+//! a plane and a ball, a ring, a rod or a cone's point touching), and the
+//! touch is read as the boolean reads it (2026-11-28): the floor under the
+//! dimple, the blind groove and the drill's point is a wall of one shell
+//! that thins to nothing there, in a point or along a line that ends
+//! inside the bottom, which the developer's rule of 2026-10-18 keeps:
+//! built at the touch for the dimple and the groove, with the block that
+//! much thinner less the hollow; under the ring groove the island inside
+//! the ring and the block outside it meet only along the circle, two parts
+//! that touch (2026-10-15): refused. Half a tolerance either side of the
+//! touch, and at the drill's point, which the reading may not tell, either
+//! is allowed, and a body built there must be right; through the hollow's
+//! face by a tolerance and a half, a lens deeper than the half tolerance
+//! the section counts as a touch, refused; a tolerance and a half clear,
+//! built.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -333,13 +344,22 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                     // lowest point, short of it or past it, the two faces
                     // touch: the surfaces' intersection calls a plane
                     // within the tolerance of a ball, a ring, a rod or a
-                    // cone's point a touch, and a body that touches itself
-                    // there has no thickness (refused). Clear of it by a
-                    // tolerance and a half and more, the wall under the
-                    // hollow is one the tolerance tells from none: built,
-                    // the block that much thinner (the mesh is not asked
-                    // of a wall so thin against its chord).
+                    // cone's point a touch, read by the boolean's rule
+                    // (the file's documentation): at the touch a wall
+                    // that thins to nothing under the dimple and the
+                    // groove (built), two parts under the ring (refused);
+                    // half a tolerance either side of it, and the drill's
+                    // point, either; a tolerance and a half through,
+                    // refused. Clear of it by a tolerance and a half and
+                    // more, the wall under the hollow is one the
+                    // tolerance tells from none: built, the block that
+                    // much thinner (the mesh is not asked of a wall so
+                    // thin against its chord).
                     for depth in [-2.5 * t, -1.5 * t, -0.5 * t, 0.0, 0.5 * t, 1.5 * t] {
+                        let must_refuse = depth > t || (hollow == Hollow::Ring && depth > -t);
+                        let must_build = depth < -t
+                            || (depth.abs() < 0.1 * t
+                                && matches!(hollow, Hollow::Dimple | Hollow::Groove));
                         let what = format!(
                             "{hollow:?}, scale {k}, frame {index}, {way} {depth:e} at the touch"
                         );
@@ -348,7 +368,7 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                             Ok(made) => {
                                 band[0] += 1;
                                 println!("probe {what}: built {:016x}", digest(&made));
-                                if depth > -t {
+                                if must_refuse {
                                     unexpected.push(format!(
                                         "{what}: built within a tolerance of the {}",
                                         hollow.met()
@@ -370,9 +390,9 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                             Err(error) => {
                                 band[1] += 1;
                                 println!("probe {what}: refused: {error}");
-                                if depth < -t {
+                                if must_build {
                                     unexpected.push(format!(
-                                        "{what}: refused clear of the {}: {error}",
+                                        "{what}: refused where the {} is clear or the wall thins to nothing: {error}",
                                         hollow.met()
                                     ));
                                 }

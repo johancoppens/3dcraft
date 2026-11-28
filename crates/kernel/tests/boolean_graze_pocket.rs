@@ -28,10 +28,14 @@
 //! it) and which points lie in the body across the line. At scales 1e-3,
 //! 1, 1e3 and 1e6, as built and turned out of the axes.
 //!
-//! Two tests are ignored, and fail today: the refusal the finding asked
-//! for, for if the developer refuses such a wall (overturning
-//! 2026-10-18); and the band's words in every frame (owed: one frame says
-//! "imprint lost" instead).
+//! A face moved beside such a wall (the back of the block, out) is built,
+//! as 0.3.0 built it: the face operations' look reads the touch by the
+//! boolean's rule (2026-11-28, `boolean::Contacts`), where for a day it
+//! refused every move next to it. Beside the void, two shells that touch,
+//! it is refused.
+//!
+//! One test is ignored, and fails today: the band's words in every frame
+//! (owed: two turned cases say "imprint lost" instead).
 
 #![allow(
     clippy::unwrap_used,
@@ -41,16 +45,18 @@
     clippy::print_stdout
 )]
 
+use craft3d_geom::Surface;
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::BooleanOp::{Subtract, Union};
 use craft3d_kernel::boolean::{
     BooleanOp, BooleanOptions, BooleanResult, Place, VerifyOptions, boolean, boolean_with,
-    classify_points, verify,
+    classify_points, meets_itself, verify,
 };
+use craft3d_kernel::offset_face::{FaceOffset, offset_faces};
 use craft3d_kernel::primitives;
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
-use craft3d_topo::{Body, check, mass_properties};
+use craft3d_topo::{Body, FaceId, check, mass_properties};
 
 const SCALES: [f64; 4] = [1e-3, 1.0, 1e3, 1e6];
 
@@ -744,18 +750,106 @@ fn in_the_band_in_the_bands_words() {
     }
 }
 
-/// The refusal the finding asked for: the wall that thins to nothing
-/// within one shell refused as zero thickness at a place on the line. The
-/// developer's decision of 2026-10-18 builds it; un-ignore (and turn
-/// `a_wall_that_thins_to_nothing_along_the_line_within_one_shell_is_built`
-/// round, with `boolean_contact.rs`'s pinned hole) only if he overturns it.
+/// The flat face of `body` through `p` whose normal runs along `normal`
+/// (in the test's axes and units), either way.
+fn flat_face(case: Case, body: &Body, p: Vec3, normal: Vec3) -> FaceId {
+    let point = case.world(p);
+    let n = if case.turned {
+        case.turn().vector(normal)
+    } else {
+        normal
+    };
+    let found: Vec<FaceId> = (0..body.faces.len() as u32)
+        .map(FaceId)
+        .filter(|&f| match &body.face(f).unwrap().surface {
+            Surface::Plane(plane) => {
+                let m = plane.frame().z();
+                m.cross(n).length() < 1e-9
+                    && (point - plane.frame().origin()).dot(m).abs() < 1e-7 * case.k
+            }
+            _ => false,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one flat face through {p:?} at {case:?}");
+    found[0]
+}
+
+/// The face of `g`'s block moved out by one unit beside the wall, and the
+/// volume that adds: its back (the far end along y), or, where the
+/// cylinder runs out through the back, its top. Either borders the side
+/// the cylinder grazes, so the side is a face the move changes (its edge
+/// with the moved face made again), and the look asks it against the
+/// cylinder's face.
+fn moved_out(case: Case, g: Graze, body: &Body) -> (FaceOffset, f64) {
+    let (lo, hi) = g.block;
+    let middle = [0, 1, 2].map(|i| 0.5 * (lo[i] + hi[i]));
+    let (p, normal, added) = if g.rod.y1 < hi[1] {
+        (
+            Vec3::new(middle[0], hi[1], middle[2]),
+            Vec3::Y,
+            (hi[0] - lo[0]) * (hi[2] - lo[2]),
+        )
+    } else {
+        (
+            Vec3::new(middle[0], middle[1], hi[2]),
+            Vec3::Z,
+            (hi[0] - lo[0]) * (hi[1] - lo[1]),
+        )
+    };
+    let face = flat_face(case, body, p, normal);
+    (
+        FaceOffset {
+            face,
+            distance: case.k,
+        },
+        added,
+    )
+}
+
 #[test]
-#[ignore = "a wall that thins to nothing within one shell is built by the developer's decision of 2026-10-18; this is the refusal asked for, should he overturn it"]
-fn a_wall_that_thins_to_nothing_along_the_line_within_one_shell_refused() {
+fn a_face_moved_beside_a_wall_that_thins_to_nothing_is_built() {
     for case in Case::all() {
+        let tol = case.tolerance();
         for g in ONE_SHELL {
             let (a, b) = (case.block(g.block), case.rod(g.rod));
-            on_the_line(case, g, refused(case, g.name, &a, &b, Subtract));
+            let body = boolean(&a, &b, Subtract, &tol).unwrap().body;
+            let (offset, added) = moved_out(case, g, &body);
+            let label = format!("{}, a face moved out", g.name);
+            let made = offset_faces(&body, &[offset], &tol)
+                .unwrap_or_else(|e| panic!("{label} at {case:?}: refused: {e}"))
+                .body;
+            let defects = check(&made, &tol);
+            assert!(defects.is_empty(), "{label} at {case:?}: {defects:?}");
+            assert_eq!(made.shells.len(), 1, "{label} at {case:?}");
+            assert_eq!(meets_itself(&made, &tol), Ok(None), "{label} at {case:?}");
+            volume_is(case, &label, &made, g.volume() + added);
+            across_as_written(case, g, &made);
+        }
+    }
+}
+
+#[test]
+fn a_face_moved_beside_two_shells_that_touch_is_refused() {
+    let g = IN_PARTS[0];
+    for case in Case::all() {
+        let tol = case.tolerance();
+        let (a, b) = (case.block(g.block), case.rod(g.rod));
+        let body = made(case, g.name, &a, &b, Subtract).body;
+        assert_eq!(body.shells.len(), 2, "{case:?}");
+        let (offset, _) = moved_out(case, g, &body);
+        match offset_faces(&body, &[offset], &tol) {
+            Err(e) => {
+                let words = e.to_string();
+                println!("the void, a face moved out, at {case:?}: {words}");
+                assert!(
+                    words.contains("touch another part of the body"),
+                    "{case:?}: {words}"
+                );
+            }
+            Ok(made) => panic!(
+                "the void, a face moved out, at {case:?}: built, {} shells",
+                made.body.shells.len()
+            ),
         }
     }
 }

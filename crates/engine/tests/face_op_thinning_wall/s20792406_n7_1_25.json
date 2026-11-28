@@ -1,0 +1,16 @@
+[
+ {"command": "file.new", "params": {"units": "mm", "tolerance": 1e-06}},
+ {"command": "sketch.create", "params": {"name": "S0", "offset": 0.0, "plane": "zx"}},
+ {"command": "sketch.polyline", "params": {"closed": true, "points": [[-7.5, 5.0], [10.0, 5.0], [10.0, 10.0], [-7.5, 10.0]], "sketch": "S0"}},
+ {"command": "feature.extrude", "params": {"distance": 20.0, "name": "N0", "sketch": "S0"}},
+ {"command": "feature.cone", "params": {"angle": "0 deg", "axis": [0.0, 1.0, 0.0], "height": 10.0, "name": "N2", "position": [10.0, 20.0, 10.0], "radius": 10.0}},
+ {"command": "feature.block", "params": {"angle": "0 deg", "axis": [1.0, 0.0, 0.0], "name": "N3", "position": [-5.0, 3.75, -3.75], "size": [7.5, 12.5, 7.5]}},
+ {"command": "feature.boolean", "params": {"keepTool": false, "name": "N4", "op": "union", "target": "N2", "tool": "N0"}},
+ {"command": "sketch.create", "params": {"name": "S5", "offset": 0.0, "plane": "xy"}},
+ {"command": "sketch.polyline", "params": {"closed": true, "points": [[0.0, 5.0], [5.0, 5.0], [5.0, 7.5], [0.0, 7.5]], "sketch": "S5"}},
+ {"command": "feature.revolve", "params": {"angle": "360 deg", "axis": "y", "cut": "N3", "name": "N5", "sketch": "S5"}},
+ {"command": "sketch.create", "params": {"face": "F8:copy(1)/F7:side(e5)", "name": "S6"}},
+ {"command": "sketch.polyline", "params": {"closed": true, "points": [[2.5, -5.0], [10.0, -5.0], [10.0, 10.0], [2.5, 10.0]], "sketch": "S6"}},
+ {"command": "feature.extrude", "params": {"distance": 20.0, "name": "N6", "sketch": "S6"}},
+ {"command": "feature.offsetFace", "params": {"distance": -1.25, "faces": ["F8:copy(0)/F4:face(2)"], "name": "N7"}}
+]

@@ -1040,50 +1040,8 @@ fn zero_thickness(
     }
     let tol = tolerance.linear;
     let near = 2.0 * tol;
-    let mut face_shell = vec![usize::MAX; body.faces.len()];
-    for (s, shell) in body.shells.iter().enumerate() {
-        for face in &shell.faces {
-            if let Some(slot) = face_shell.get_mut(face.0 as usize) {
-                *slot = s;
-            }
-        }
-    }
-    // The faces' boxes, grown by the distance (their size sets how far
-    // `within_a_shell` looks about a place).
-    let grown = |b: craft3d_math::Bbox3| {
-        b.corners().map(|(lo, hi)| {
-            let grow = Vec3::new(near, near, near);
-            (lo - grow, hi + grow)
-        })
-    };
-    let boxes: Vec<Option<(Vec3, Vec3)>> = (0..body.faces.len())
-        .map(|f| body.face_bbox(face_id(f)).ok().and_then(grown))
-        .collect();
-    // Which faces may be at a place: those whose box holds it and the box
-    // of what they hold too (a piece of a ball near where it is, not the
-    // whole ball: `Body::held_face_bbox`), grown by the distance and the
-    // tolerance (a foot on a face's boundary may lie that far outside
-    // it), in a grid of cells about as wide as a typical face, so that a
-    // place finds the faces near it without looking at all of them. A
-    // union of many balls cut into pieces had every one of its 1100 faces'
-    // boxes hold every place (fuzz seed 20757788, 2026-10-21).
-    let reach = near + tol;
-    let held: Vec<Option<(Vec3, Vec3)>> = (0..body.faces.len())
-        .map(|f| {
-            let whole = boxes.get(f).copied().flatten()?;
-            let Some((lo, hi)) = body
-                .held_face_bbox(face_id(f))
-                .ok()
-                .and_then(|b| b.corners())
-            else {
-                return Some(whole);
-            };
-            let grow = Vec3::new(reach, reach, reach);
-            let (lo, hi) = ((lo - grow).max(whole.0), (hi + grow).min(whole.1));
-            (lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z).then_some((lo, hi))
-        })
-        .collect();
-    let grid = FaceGrid::new(&held);
+    let data = FaceData::new(body, tol);
+    let (held, grid, face_shell) = (&data.held, &data.grid, &data.shell);
     let mut outlines: BTreeMap<usize, Option<outline::Outline>> = BTreeMap::new();
     // Per place, the faces at it with their nearest points, as the first
     // half found them, for the second half to start from.
@@ -1173,13 +1131,18 @@ fn zero_thickness(
             }
         }
     }
-    let faces = Faces {
-        boxes: &boxes,
-        held: &held,
-        grid: &grid,
-        shell: &face_shell,
-    };
-    within_a_shell(result, tol, meetings, &faces, &mut outlines, &at_places)
+    let source = |f: usize| result.faces.get(f).map(|s| (s.operand, s.face));
+    within_a_shell(
+        body,
+        &source,
+        tol,
+        meetings,
+        &data.faces(),
+        &mut outlines,
+        &at_places,
+        None,
+    )
+    .map(|_| ())
 }
 
 /// What [`zero_thickness`] knows of the result's faces, for
@@ -1192,6 +1155,178 @@ struct Faces<'a> {
     held: &'a [Option<(Vec3, Vec3)>],
     grid: &'a FaceGrid,
     shell: &'a [usize],
+}
+
+/// [`Faces`], made of a body: what [`zero_thickness`] and
+/// [`Contacts`] look at places with.
+struct FaceData {
+    boxes: Vec<Option<(Vec3, Vec3)>>,
+    held: Vec<Option<(Vec3, Vec3)>>,
+    grid: FaceGrid,
+    shell: Vec<usize>,
+}
+
+impl FaceData {
+    fn new(body: &Body, tol: f64) -> FaceData {
+        let near = 2.0 * tol;
+        let mut shell = vec![usize::MAX; body.faces.len()];
+        for (s, faces) in body.shells.iter().enumerate() {
+            for face in &faces.faces {
+                if let Some(slot) = shell.get_mut(face.0 as usize) {
+                    *slot = s;
+                }
+            }
+        }
+        // The faces' boxes, grown by the distance (their size sets how far
+        // `within_a_shell` looks about a place).
+        let grown = |b: craft3d_math::Bbox3| {
+            b.corners().map(|(lo, hi)| {
+                let grow = Vec3::new(near, near, near);
+                (lo - grow, hi + grow)
+            })
+        };
+        let boxes: Vec<Option<(Vec3, Vec3)>> = (0..body.faces.len())
+            .map(|f| body.face_bbox(face_id(f)).ok().and_then(grown))
+            .collect();
+        // Which faces may be at a place: those whose box holds it and the
+        // box of what they hold too (a piece of a ball near where it is,
+        // not the whole ball: `Body::held_face_bbox`), grown by the
+        // distance and the tolerance (a foot on a face's boundary may lie
+        // that far outside it), in a grid of cells about as wide as a
+        // typical face, so that a place finds the faces near it without
+        // looking at all of them. A union of many balls cut into pieces had
+        // every one of its 1100 faces' boxes hold every place (fuzz seed
+        // 20757788, 2026-10-21).
+        let reach = near + tol;
+        let held: Vec<Option<(Vec3, Vec3)>> = (0..body.faces.len())
+            .map(|f| {
+                let whole = boxes.get(f).copied().flatten()?;
+                let Some((lo, hi)) = body
+                    .held_face_bbox(face_id(f))
+                    .ok()
+                    .and_then(|b| b.corners())
+                else {
+                    return Some(whole);
+                };
+                let grow = Vec3::new(reach, reach, reach);
+                let (lo, hi) = ((lo - grow).max(whole.0), (hi + grow).min(whole.1));
+                (lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z).then_some((lo, hi))
+            })
+            .collect();
+        let grid = FaceGrid::new(&held);
+        FaceData {
+            boxes,
+            held,
+            grid,
+            shell,
+        }
+    }
+
+    fn faces(&self) -> Faces<'_> {
+        Faces {
+            boxes: &self.boxes,
+            held: &self.held,
+            grid: &self.grid,
+            shell: &self.shell,
+        }
+    }
+
+    /// Whether a face other than `own` is at `p`: its surface within
+    /// twice the tolerance of `p` there, not outside its boundary (the
+    /// first half of [`zero_thickness`]'s test of a face at a place).
+    fn other_at(
+        &self,
+        body: &Body,
+        outlines: &mut BTreeMap<usize, Option<outline::Outline>>,
+        tol: f64,
+        p: Vec3,
+        own: usize,
+    ) -> bool {
+        let near = 2.0 * tol;
+        self.grid.near(p).into_iter().any(|f| {
+            let inside = self.held.get(f).copied().flatten().is_some_and(|(lo, hi)| {
+                lo.x <= p.x
+                    && p.x <= hi.x
+                    && lo.y <= p.y
+                    && p.y <= hi.y
+                    && lo.z <= p.z
+                    && p.z <= hi.z
+            });
+            if f == own || !inside {
+                return false;
+            }
+            let outline = outlines
+                .entry(f)
+                .or_insert_with(|| section::face_outline(body, f, tol).ok());
+            // A face that cannot be asked may be there.
+            let Some(outline) = outline.as_ref() else {
+                return true;
+            };
+            let Ok((u, v)) = outline.surface.project(p) else {
+                return true;
+            };
+            let foot = outline.surface.eval(u, v);
+            foot.distance(p) <= near && !matches!(outline.side(foot, tol), Ok(outline::Side::Out))
+        })
+    }
+}
+
+/// The boolean's reading of two faces of one body that meet at a place,
+/// for the face operations' look (`section::itself`, 2026-11-28): the
+/// rules of [`zero_thickness`] for faces of two shells (2026-10-15) and
+/// of [`within_a_shell`] for faces of one (2026-10-18), not a copy of
+/// them. The faces' data is made once, when the look first finds a
+/// touch, and the outlines as places need them.
+pub(crate) struct Contacts<'b> {
+    body: &'b Body,
+    tol: f64,
+    data: FaceData,
+    outlines: BTreeMap<usize, Option<outline::Outline>>,
+}
+
+impl<'b> Contacts<'b> {
+    pub(crate) fn new(body: &'b Body, tol: f64) -> Contacts<'b> {
+        Contacts {
+            body,
+            tol,
+            data: FaceData::new(body, tol),
+            outlines: BTreeMap::new(),
+        }
+    }
+
+    /// Whether faces `f` and `g`, which share no vertex and meet at `p`
+    /// within the tolerance, touch there as the boolean refuses it: faces
+    /// of two shells always; faces of one shell unless [`within_a_shell`]
+    /// reads the pair there as joined, a wedge, apart, or two walls with
+    /// the material between them thinning to nothing (`walls_apart`).
+    /// Where it cannot read them (a face not found at the place), they
+    /// touch: the reading errs on the side of the refusal.
+    pub(crate) fn touch(&mut self, p: Vec3, f: usize, g: usize) -> bool {
+        let shell = |x: usize| self.data.shell.get(x).copied().unwrap_or(usize::MAX);
+        let (sf, sg) = (shell(f), shell(g));
+        if sf == usize::MAX || sf != sg {
+            return true;
+        }
+        let source = |x: usize| Some((Operand::A, face_id(x)));
+        let read = within_a_shell(
+            self.body,
+            &source,
+            self.tol,
+            &[p],
+            &self.data.faces(),
+            &mut self.outlines,
+            &[None],
+            Some((f, g)),
+        );
+        !matches!(read, Ok(true))
+    }
+
+    /// Whether a face other than `own` is at `p`
+    /// ([`FaceData::other_at`]).
+    pub(crate) fn other_at(&mut self, p: Vec3, own: usize) -> bool {
+        self.data
+            .other_at(self.body, &mut self.outlines, self.tol, p, own)
+    }
 }
 
 /// Refuses a result one of whose shells touches itself at a vertex: a
@@ -1323,22 +1458,33 @@ fn walls_apart(f: &outline::Outline, b: Vec3, g: &outline::Outline, near: f64, r
 /// they stay within the tolerance of each other further from the edge,
 /// and the margin of a shared edge grows as 1 / sin(θ/2) (`wedged`), so
 /// that a wedge or a groove is never taken for two walls that touch.
+///
+/// `source` names a face of `body` by the face of an operand it is a
+/// piece of, for the refusal. With `only`, the pair of faces given is the
+/// one read, at every place (the face operations' look, [`Contacts`]):
+/// `Ok(true)` where it was read at a place and found not to touch there
+/// (joined, a wedge, apart, the walls thinning to nothing, or joined
+/// through a third face), `Ok(false)` where it was not read (a face not
+/// at the place). Without it the answer is `Ok(false)`, or the refusal.
+#[allow(clippy::too_many_arguments)]
 fn within_a_shell(
-    result: &BooleanResult,
+    body: &Body,
+    source: &dyn Fn(usize) -> Option<(Operand, FaceId)>,
     tol: f64,
     meetings: &[Vec3],
     faces: &Faces<'_>,
     outlines: &mut BTreeMap<usize, Option<outline::Outline>>,
     at_places: &[Option<Vec<(usize, Vec3)>>],
-) -> Result<(), Stop> {
+    only: Option<(usize, usize)>,
+) -> Result<bool, Stop> {
     let Faces {
         boxes,
         held,
         grid,
         shell: face_shell,
     } = *faces;
-    let body = &result.body;
     let near = 2.0 * tol;
+    let mut cleared = false;
     let reach = 2.0 * near;
     // Per face, its vertices and edges, each once, ascending.
     let mut parts: BTreeMap<usize, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
@@ -1406,9 +1552,14 @@ fn within_a_shell(
                     .is_ok_and(|b| b.contains(p, reach));
                 in_box
                     && match on_edge(e, p) {
-                        // Not known to be apart: joined, never a refusal
-                        // made up.
-                        Err(()) => true,
+                        // Not known to be joined: read as not joined, so
+                        // that a projection that fails never lets a touch
+                        // be built (2026-11-28). `Curve3::project` fails
+                        // only on a point that is not finite, which no
+                        // place here is, and on a numeric projection onto
+                        // an unbounded curve, which no edge of a checked
+                        // body is: nothing has taken this branch.
+                        Err(()) => false,
                         Ok(q) => q.is_some_and(|q| q.distance(p) <= reach),
                     }
             })
@@ -1470,9 +1621,9 @@ fn within_a_shell(
                     Err(()) => Err(()),
                 };
                 match nearest {
-                    // Its nearest point not known: joined only as close as
-                    // its box allows.
-                    Err(()) => within && !opening,
+                    // Its nearest point not known: no wedge (as in
+                    // `joined`, never taken for a place that is finite).
+                    Err(()) => false,
                     Ok(None) => false,
                     Ok(Some(q)) => {
                         let angle =
@@ -1566,6 +1717,9 @@ fn within_a_shell(
             };
         for (i, &f) in paired.iter().enumerate() {
             for &g in paired.iter().skip(i + 1) {
+                if only.is_some_and(|pair| pair != (f, g) && pair != (g, f)) {
+                    continue;
+                }
                 if face_shell.get(f) != face_shell.get(g) {
                     // Between shells: the first half's.
                     continue;
@@ -1575,6 +1729,7 @@ fn within_a_shell(
                 };
                 let edges = common(fe, ge);
                 if joined(&common(fv, gv), &edges, p) {
+                    cleared = true;
                     continue;
                 }
                 let (Some(a), Some(b)) = (foot(f, outlines), foot(g, outlines)) else {
@@ -1589,6 +1744,7 @@ fn within_a_shell(
                 };
                 let reach = 0.1 * size(f).min(size(g));
                 if a.distance(b) > near || wedged(f, g, &edges, p, reach, a.distance(b), false) {
+                    cleared = true;
                     continue;
                 }
                 let (Some(Some(of)), Some(Some(og))) = (outlines.get(&f), outlines.get(&g)) else {
@@ -1597,6 +1753,7 @@ fn within_a_shell(
                 if !(walls_apart(of, b, og, near, reach) && walls_apart(og, a, of, near, reach)) {
                     // Material between them, thinning to nothing: not
                     // two parts that touch (see `walls_apart`).
+                    cleared = true;
                     continue;
                 }
                 // Through a third face at the place: one of the two is
@@ -1635,9 +1792,9 @@ fn within_a_shell(
                     }
                 }
                 if through {
+                    cleared = true;
                     continue;
                 }
-                let source = |f: usize| result.faces.get(f).map(|s| (s.operand, s.face));
                 let (Some(a), Some(mut b)) = (source(f), source(g)) else {
                     return Err(Stop::of(LOST));
                 };
@@ -1673,7 +1830,7 @@ fn within_a_shell(
             }
         }
     }
-    Ok(())
+    Ok(cleared)
 }
 
 /// The vertices of `x` that lie on a face of `y`: within twice the
@@ -1925,7 +2082,11 @@ const SELF_CAPPED: Reason = "too many faces of the body lie near each other to b
 /// surfaces meet, cut where the faces' edges meet the other surface, asked
 /// whether they lie in both faces). A solid has no such place: where its
 /// faces meet they border each other. In face order, so the answer does
-/// not depend on threads or runs.
+/// not depend on threads or runs. A touch is read by the boolean's rule
+/// for zero thickness ([`Contacts`]): two faces of one shell with the
+/// material between them thinning to nothing at the touch, along a curve
+/// with a free end or at a point, are a wall the rule of 2026-10-18 keeps,
+/// and no place (2026-11-28).
 ///
 /// What is not found: faces that share a vertex and cross away from it, a
 /// face that crosses itself, and a pair whose surfaces cannot be met or

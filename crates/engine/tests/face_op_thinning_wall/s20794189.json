@@ -1,0 +1,12 @@
+[
+ {"command": "file.new", "params": {"units": "mm", "tolerance": 0.001}},
+ {"command": "feature.torus", "params": {"angle": "0 deg", "axis": [-1.0, 0.0, 0.0], "major": 12500.0, "minor": 5000.0, "name": "N0", "position": [-6250.0, 2500.0, 6250.0]}},
+ {"command": "feature.edit", "params": {"feature": "N0", "minor": 5000.0}},
+ {"command": "feature.offsetFace", "params": {"distance": 1250.0, "faces": ["F1:face(0)"], "name": "N3"}},
+ {"command": "feature.transform", "params": {"keep": false, "name": "N4", "source": "N3", "translate": [-6250.0, 0.0, 0.0]}},
+ {"command": "feature.torus", "params": {"angle": "30 deg", "axis": [1.0, 0.0, 0.0], "major": 5000.0, "minor": 2500.0, "name": "N5", "position": [2500.0, -5000.0, 0.0]}},
+ {"command": "feature.boolean", "params": {"keepTool": false, "name": "N6", "op": "union", "target": "N4", "tool": "N5"}},
+ {"command": "feature.offsetFace", "params": {"distance": 1250.0, "faces": ["F5:copy(1)/F4:face(0)"], "name": "N7"}},
+ {"command": "feature.sphere", "params": {"name": "N8", "position": [7500.0, 5000.0, -2500.0], "radius": 5000.0}},
+ {"command": "feature.offsetFace", "params": {"distance": 5000.0, "faces": ["F6:copy(0)/F1:face(0)"], "name": "N9"}}
+]

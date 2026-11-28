@@ -1,0 +1,7 @@
+[
+ {"command": "file.new", "params": {"units": "mm", "tolerance": 1e-06}},
+ {"command": "feature.block", "params": {"size": ["20.0 mm", "20.0 mm", "30.0 mm"], "position": ["-10.0 mm", "-10.0 mm", "-15.0 mm"], "name": "B"}},
+ {"command": "feature.cylinder", "params": {"radius": "12.0 mm", "height": "6.0 mm", "position": ["-2.0 mm", "-3.0 mm", "0.0 mm"], "axis": [0, 1, 0], "name": "C"}},
+ {"command": "feature.boolean", "params": {"op": "subtract", "target": "B", "tool": "C", "name": "R"}},
+ {"command": "feature.offsetFace", "params": {"faces": ["F1:face(1)"], "distance": "1 mm", "name": "O"}}
+]

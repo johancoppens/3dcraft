@@ -1,0 +1,11 @@
+[
+ {"command": "file.new", "params": {"units": "mm", "tolerance": 1e-06}},
+ {"command": "feature.block", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "name": "N0", "position": [0.0, -2.5, -7.5], "size": [17.5, 15.0, 17.5]}},
+ {"command": "feature.torus", "params": {"angle": "90 deg", "axis": [-1.0, 0.0, 0.0], "major": 15.0, "minor": 5.0, "name": "N1", "position": [17.5, 16.25, -10.0]}},
+ {"command": "feature.boolean", "params": {"keepTool": false, "name": "N2", "op": "union", "target": "N0", "tool": "N1"}},
+ {"command": "sketch.create", "params": {"name": "S3", "offset": 7.5, "plane": "zx"}},
+ {"command": "sketch.polyline", "params": {"closed": true, "points": [[0.0, -10.0], [10.0, -10.0], [10.0, 7.5], [0.0, 7.5]], "sketch": "S3"}},
+ {"command": "feature.revolve", "params": {"angle": "360 deg", "axis": "y", "cut": "N2", "name": "N3", "sketch": "S3"}},
+ {"command": "feature.planeCut", "params": {"keep": true, "name": "N5", "planes": [{"offset": -0.625, "plane": "F6:copy(0)/F1:face(4)", "side": "below"}], "target": "N3"}},
+ {"command": "feature.offsetFace", "params": {"distance": -0.625, "faces": ["F7:copy(0)/F3:copy(1)/F2:face(0)"], "name": "N8"}}
+]

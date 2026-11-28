@@ -28,6 +28,26 @@
 //! each other there or only touch is read as the section reads it
 //! ([`passage`]: through by twice the tolerance or more is a crossing).
 //!
+//! **A touch is read as the boolean reads it** (2026-11-28). Where the
+//! faces only touch (a point of touch, a curve geometry calls tangent, or
+//! one along which they stay on one side of each other or go through each
+//! other by half the tolerance at most, as the section counts a touch),
+//! the boolean's own rule decides, asked through
+//! [`crate::boolean::Contacts`], not a copy of it: faces of two shells
+//! touch (2026-10-15); two faces of one shell with the material between
+//! them, thinning to nothing at the touch, are a wall the developer's rule
+//! of 2026-10-18 keeps (`within_a_shell`, `walls_apart`), and the look
+//! goes on past it. The boolean tells parts that rest on each other along
+//! a curve from such a wall by its shells, the curve imprinted; here the
+//! faces stay whole, so a curve of touch is read so only where it ends
+//! (`Two::free_end`): at an end inside one of the two faces and on the
+//! border of the other, beyond which nothing but that face lies within
+//! twice the tolerance, the material on the curve's two sides joins round
+//! the end, and the curve divides nothing. A closed curve of touch, or one
+//! that runs from border to border, is refused as a touch as before (a
+//! ring groove whose floor touches the bottom along a circle leaves two
+//! parts that meet only there). A point of touch divides nothing.
+//!
 //! **What is not told.** A pair whose surfaces cannot be met (a march
 //! that gives up), whose outline cannot be made or asked, or whose edges
 //! cannot be cut says nothing, as before this look: it is counted
@@ -44,14 +64,15 @@
 //! that reaches a cap or the bound says so ([`Halt`]): it never passes a
 //! body it did not finish looking at.
 
+use super::super::Contacts;
 use super::super::outline::{Outline, Side, boxes_meet, nearest, onto};
 use super::{
     Cut, FaceTree, Outlines, Pair, Passage, Solid, candidates, edge_cuts, face_id,
     meet_once_then_again, overlap, passage, to_meet,
 };
-use craft3d_geom::Surface;
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::support::{Piece, SurfaceNets, surface_piece};
+use craft3d_geom::{Curve3, Surface};
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, VertexId};
 use std::collections::BTreeSet;
@@ -89,6 +110,16 @@ const FLAT_PIECES: u64 = 128;
 /// [`freeform_apart`] looks at.
 const FREE_PAIRS: u64 = 1024;
 
+/// How far on along a curve of touch, in tolerances, past an end of it,
+/// [`Two::free_end`] asks whether anything but the face the end is
+/// inside lies within twice the tolerance: far enough that the faces
+/// whose borders pass through the end (the other face, and the face
+/// beyond its border there) are clear of the point asked unless they meet
+/// the curve at less than about 1.8° (then the end counts as not free,
+/// and the touch is refused as before), near enough that a face which
+/// carries the touch on from the end is still under it.
+const FREE_STEP: f64 = 64.0;
+
 /// How two faces of one solid that share no vertex meet, inside both
 /// (`craft3d_kernel::boolean::meets_itself`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +128,9 @@ pub enum SelfMeet {
     /// the tolerance or more.
     Crossing,
     /// They touch inside both: in a point, along a curve, or through each
-    /// other by less than twice the tolerance.
+    /// other by less than twice the tolerance; and the boolean's rule does
+    /// not read the touch as a wall of one shell that thins to nothing
+    /// there (see the module's documentation).
     Touching,
     /// They lie on one surface, a place of the one's boundary inside the
     /// other.
@@ -171,6 +204,11 @@ pub(crate) fn look(
     let corners = corners(solid.body);
     let mut looked = Looked::default();
     let mut asked = 0_usize;
+    let mut rule = Rule {
+        body: solid.body,
+        tol,
+        contacts: None,
+    };
     for &fa in changed {
         let Some(box_a) = solid.boxes.get(fa) else {
             continue;
@@ -193,7 +231,14 @@ pub(crate) fn look(
             if craft3d_geom::allowance::pass() {
                 return Err(Halt::Spent);
             }
-            let found = pair(solid, (fa, box_a), fb, tolerance, &mut looked.pairs);
+            let found = pair(
+                solid,
+                (fa, box_a),
+                fb,
+                tolerance,
+                &mut looked.pairs,
+                &mut rule,
+            );
             // A pair during which the bound was reached is not believed,
             // whatever it gave.
             if craft3d_geom::allowance::exhausted() {
@@ -483,6 +528,22 @@ fn freeform_apart(a: &Surface, b: &Surface, margin: f64) -> bool {
     proven
 }
 
+/// The boolean's reading of a touch ([`Contacts`]), made when the look
+/// first finds one: a body with no touch costs nothing more.
+struct Rule<'b> {
+    body: &'b Body,
+    tol: f64,
+    contacts: Option<Contacts<'b>>,
+}
+
+impl<'b> Rule<'b> {
+    fn contacts(&mut self) -> &mut Contacts<'b> {
+        let (body, tol) = (self.body, self.tol);
+        self.contacts
+            .get_or_insert_with(|| Contacts::new(body, tol))
+    }
+}
+
 /// Two faces of one solid, each with its outline and its box.
 #[derive(Clone, Copy)]
 struct Two<'s> {
@@ -530,6 +591,68 @@ impl Two<'_> {
             at,
             meets,
         }
+    }
+
+    /// Whether `p` lies inside the first face (`first`) or the second,
+    /// further than [`INSIDE`] tolerances from its boundary, by the tests
+    /// [`Two::holds`] asks of each; `None` where the face cannot say.
+    fn inside(&self, first: bool, p: Vec3) -> Option<bool> {
+        let near = INSIDE * self.tol;
+        let (face, outline, bbox) = if first {
+            (self.faces.0, self.outlines.0, self.boxes.0)
+        } else {
+            (self.faces.1, self.outlines.1, self.boxes.1)
+        };
+        if !(p.is_finite() && bbox.contains(p, near) && self.solid.may_hold(face, p, self.tol)) {
+            return Some(false);
+        }
+        if outline.within(p, near) {
+            return Some(false);
+        }
+        match outline.side(p, self.tol) {
+            Ok(Side::In) => Some(true),
+            Ok(Side::On | Side::Out) => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    /// Whether the stretch of `curve` from `lo` to `hi`, inside both faces,
+    /// ends where the touch along it ends (see the module's
+    /// documentation): at an end of it that lies inside one face and not
+    /// inside the other, with nothing but the face it lies inside within
+    /// twice the tolerance of the point [`FREE_STEP`] tolerances on along
+    /// the curve, put onto that face's surface and inside it. A stretch
+    /// split by a cut between two places inside both faces counts as not
+    /// free at that cut: the touch is then refused where it may not be.
+    fn free_end(&self, curve: &Curve3, (lo, hi): (f64, f64), rule: &mut Rule<'_>) -> bool {
+        let step = FREE_STEP * self.tol;
+        for (t, way) in [(lo, -1.0), (hi, 1.0)] {
+            let (end, tangent) = curve.derivatives(t);
+            let (Some(in_a), Some(in_b)) = (self.inside(true, end), self.inside(false, end)) else {
+                continue;
+            };
+            if in_a == in_b {
+                continue;
+            }
+            let (face, outline) = if in_a {
+                (self.faces.0, self.outlines.0)
+            } else {
+                (self.faces.1, self.outlines.1)
+            };
+            let Some(along) = (tangent * way).normalized() else {
+                continue;
+            };
+            let Some(on) = onto(outline.sheet(), end + along * step) else {
+                continue;
+            };
+            if self.inside(in_a, on) != Some(true) {
+                continue;
+            }
+            if !rule.contacts().other_at(on, face) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Faces on one surface: a place of the boundary of either (the ends
@@ -588,12 +711,15 @@ impl Two<'_> {
 /// How faces `fa` and `fb` of `solid` meet, inside both: `Ok(None)` when
 /// they are proven apart or their surfaces meet in neither of them.
 /// `met` counts the pairs whose surfaces were met.
+/// A touch is read by `rule`, the boolean's (see the module's
+/// documentation).
 fn pair(
     solid: &Solid,
     (fa, box_a): (usize, &Bbox3),
     fb: usize,
     tolerance: &Tolerance,
     met: &mut usize,
+    rule: &mut Rule<'_>,
 ) -> Result<Option<Met>, Stopped> {
     let tol = tolerance.linear;
     // A flat face and a freeform one, or two freeform ones, proven apart
@@ -643,14 +769,20 @@ fn pair(
     let mut unsure = false;
     // A point where the surfaces only touch is one where they are within
     // the tolerance of each other: inside both faces, the body has no
-    // thickness there.
+    // thickness there; refused unless the boolean's rule reads it as a
+    // wall of one shell that thins to nothing there (a point divides
+    // nothing).
     for &p in &meeting.points {
         let (Some(qa), Some(qb)) = (onto(oa.sheet(), p), onto(ob.sheet(), p)) else {
             unsure = true;
             continue;
         };
         match two.holds(qa, qb) {
-            Some(true) => return Ok(Some(two.met(p, SelfMeet::Touching))),
+            Some(true) => {
+                if rule.contacts().touch(p, fa, fb) {
+                    return Ok(Some(two.met(p, SelfMeet::Touching)));
+                }
+            }
             Some(false) => {}
             None => unsure = true,
         }
@@ -712,20 +844,48 @@ fn pair(
         places.sort_by(f64::total_cmp);
         places.dedup();
         for (&lo, &hi) in places.iter().zip(places.iter().skip(1)) {
+            // Whether the stretch ends where its touch does, asked once.
+            let mut free: Option<bool> = None;
             for k in [0.5, 0.25, 0.75] {
                 let (p, tangent) = curve.curve.derivatives(lo + (hi - lo) * k);
                 match two.holds(p, p) {
                     Some(true) => {
                         // A curve geometry calls a touch is one; any other
-                        // is read as the section reads it.
-                        let meets = if curve.tangent {
-                            SelfMeet::Touching
+                        // is read as the section reads it. A touch the
+                        // section would build (one side of each other, or
+                        // through each other by half the tolerance at
+                        // most; a curve called tangent whose surfaces go
+                        // through each other by more beside it is nearly
+                        // touching to the section) is read by the
+                        // boolean's rule where the stretch ends free.
+                        let (meets, touch) = if curve.tangent {
+                            let deep = matches!(
+                                passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol),
+                                Passage::Lens(depth) if depth > 0.5 * tol
+                            );
+                            (SelfMeet::Touching, !deep)
                         } else {
                             match passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol) {
-                                Passage::Crossing => SelfMeet::Crossing,
-                                Passage::Lens(_) | Passage::Touch => SelfMeet::Touching,
+                                Passage::Crossing => (SelfMeet::Crossing, false),
+                                Passage::Lens(depth) => (SelfMeet::Touching, depth <= 0.5 * tol),
+                                Passage::Touch => (SelfMeet::Touching, true),
                             }
                         };
+                        if touch {
+                            let ends = match free {
+                                Some(ends) => ends,
+                                None => {
+                                    let ends = two.free_end(&curve.curve, (lo, hi), rule);
+                                    free = Some(ends);
+                                    ends
+                                }
+                            };
+                            if ends && !rule.contacts().touch(p, fa, fb) {
+                                // A wall of one shell that thins to
+                                // nothing along the curve (2026-10-18).
+                                continue;
+                            }
+                        }
                         return Ok(Some(two.met(p, meets)));
                     }
                     Some(false) => {}
@@ -844,17 +1004,23 @@ pub(in crate::boolean) mod tests {
 
     /// The bottom under the dimple, in it, and on it: clear by ten
     /// tolerances nothing is met; ten tolerances and a thousandth in, the
-    /// two cross along a circle inside both; one tolerance in and on the
-    /// lowest point they touch. The ball's face is the one met, and the
-    /// place lies on the circle the closed form gives.
+    /// two cross along a circle inside both; a tolerance and a half in
+    /// they touch (a lens deeper than half the tolerance, which the
+    /// section does not count as a touch). On the lowest point, and half a
+    /// tolerance in (a touch to the closed form within a tolerance), the
+    /// floor under the dimple is a wall of the one shell that thins to
+    /// nothing in a point, which the boolean's rule keeps (2026-10-18;
+    /// 2026-11-28 for the look): nothing is met. The ball's face is the
+    /// one met, and the place lies on the circle the closed form gives.
     #[test]
     fn a_plane_into_a_dimple_is_met_as_crossing_or_touching_and_under_it_as_nothing() {
         let tol = Tolerance::default().linear;
         for (depth, want) in [
             (-1.0, None),
             (-10.0 * tol, None),
-            (0.0, Some(SelfMeet::Touching)),
-            (tol, Some(SelfMeet::Touching)),
+            (0.0, None),
+            (0.5 * tol, None),
+            (1.5 * tol, Some(SelfMeet::Touching)),
             (10.0 * tol, Some(SelfMeet::Crossing)),
             (1e-3, Some(SelfMeet::Crossing)),
             (1.0, Some(SelfMeet::Crossing)),
