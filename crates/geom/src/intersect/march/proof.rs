@@ -73,8 +73,10 @@ const SURE: f64 = 7.9;
 /// What rounding is allowed for, in tolerances, wherever a bound decides.
 const SLACK: f64 = 1e-3;
 /// The fewest places for which a proof is tried (below, the checks are
-/// as soon made), and how many of them there are to be for each seed (a
-/// seed is looked for down the boxes, some five times a place's cost).
+/// as soon made), and how many of them there are to be for each seed
+/// (the checks, their places once on the grids, look for a seed sooner
+/// than it is looked for here: with many seeds to a place they are left
+/// to it).
 const WORTH: usize = 512;
 const PLACES_A_SEED: usize = 8;
 /// How many places either way of a stretch found within reach of a point
