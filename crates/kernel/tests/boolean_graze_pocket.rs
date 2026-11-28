@@ -853,3 +853,138 @@ fn a_face_moved_beside_two_shells_that_touch_is_refused() {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// An island the grooves cut off (the review of 2026-11-28,
+// `plan/graze-pocket/review/REVIEW.md`): a block 40 x 30 x 20 with four
+// grooves in its top whose floors come down to 17 and enclose the
+// rectangle x 10..30, y 10..20; the bottom raised by 17 onto them. The
+// island inside meets the rest only along the four lines on the bottom:
+// two parts that touch (2026-10-15), whose curves of touch have no free
+// end (each runs on into the next groove's at a corner).
+
+impl Case {
+    /// A block of `size` on the frame at `origin` with its z along `z`
+    /// and its x along `x` (the test's axes and units).
+    fn framed_block(self, origin: Vec3, z: Vec3, x: Vec3, size: [f64; 3]) -> Body {
+        let frame = Frame::new(origin * self.k, z, x).unwrap();
+        let [dx, dy, dz] = size.map(|s| s * self.k);
+        self.put(primitives::block(&frame, dx, dy, dz).unwrap())
+    }
+
+    /// A cylinder of radius `r` and length `h` from `origin` along `z`.
+    fn cylinder(self, origin: Vec3, z: Vec3, x: Vec3, r: f64, h: f64) -> Body {
+        let frame = Frame::new(origin * self.k, z, x).unwrap();
+        self.put(primitives::cylinder(&frame, r * self.k, h * self.k).unwrap())
+    }
+
+    /// Two lying rods of radius 6 along x (y 10 and 20, x 10..30, their
+    /// lowest lines at 17) and two V grooves along y (square prisms edge
+    /// down, x 10 and 30, y 10..20, the edge at 17).
+    fn rods_and_vs(self) -> Vec<Body> {
+        let mut tools = Vec::new();
+        for y in [10.0, 20.0] {
+            tools.push(self.cylinder(Vec3::new(10.0, y, 23.0), Vec3::X, Vec3::Y, 6.0, 20.0));
+        }
+        for x in [10.0, 30.0] {
+            tools.push(self.framed_block(
+                Vec3::new(x, 10.0, 17.0),
+                Vec3::new(1.0, 0.0, 1.0),
+                Vec3::Y,
+                [10.0, 5.0, 5.0],
+            ));
+        }
+        tools
+    }
+
+    /// Keyhole grooves: a slot and a round bottom of radius `rho`, lowest
+    /// at 17; along x at y 10 and 20, along y at x 10 and 30.
+    fn keyholes(self, rho: f64) -> Vec<Body> {
+        let mut tools = Vec::new();
+        for y in [10.0, 20.0] {
+            tools.push(self.framed_block(
+                Vec3::new(10.0, y - 0.6 * rho, 17.0 + rho),
+                Vec3::Z,
+                Vec3::X,
+                [20.0, 1.2 * rho, 4.0 - rho],
+            ));
+            tools.push(self.cylinder(Vec3::new(10.0, y, 17.0 + rho), Vec3::X, Vec3::Y, rho, 20.0));
+        }
+        for x in [10.0, 30.0] {
+            tools.push(self.framed_block(
+                Vec3::new(x - 0.6 * rho, 10.0, 17.0 + rho),
+                Vec3::Z,
+                Vec3::X,
+                [1.2 * rho, 10.0, 4.0 - rho],
+            ));
+            tools.push(self.cylinder(Vec3::new(x, 10.0, 17.0 + rho), Vec3::Y, Vec3::X, rho, 10.0));
+        }
+        tools
+    }
+}
+
+/// `body` less every tool, the refusal of zero thickness on.
+fn less_all(case: Case, body: &Body, tools: &[Body]) -> Result<Body, KernelError> {
+    let mut body = body.clone();
+    for tool in tools {
+        body = boolean(&body, tool, Subtract, &case.tolerance())?.body;
+    }
+    Ok(body)
+}
+
+#[test]
+fn an_island_the_grooves_cut_off_is_refused_by_the_face_operation_as_by_the_boolean() {
+    for case in Case::all() {
+        let tol = case.tolerance();
+        let mut islands = vec![("rods and V grooves".to_string(), case.rods_and_vs())];
+        for n in [50.0, 500.0, 5000.0] {
+            islands.push((
+                format!("keyholes of radius {n} tolerances"),
+                case.keyholes(n * 1e-6),
+            ));
+        }
+        for (name, tools) in islands {
+            // The boolean of the same body: the block from 17 up less the
+            // grooves, refused as zero thickness at a corner (held where
+            // the review measured it, at scale 1 as built; said elsewhere).
+            let thin = case.block(([0.0, 0.0, 17.0], [40.0, 30.0, 20.0]));
+            let by_boolean = less_all(case, &thin, &tools);
+            println!(
+                "{name} at {case:?}: the boolean: {:?}",
+                by_boolean.as_ref().map(|b| b.shells.len())
+            );
+            if case.k == 1.0 && !case.turned {
+                assert!(
+                    matches!(by_boolean, Err(KernelError::ZeroThickness { .. })),
+                    "{name}: the boolean: {:?}",
+                    by_boolean.map(|b| b.shells.len())
+                );
+            }
+            // The face operation: the whole block less the grooves, its
+            // bottom raised onto them and half a tolerance less past.
+            let whole = case.block(([0.0, 0.0, 0.0], [40.0, 30.0, 20.0]));
+            let base = less_all(case, &whole, &tools)
+                .unwrap_or_else(|e| panic!("{name} at {case:?}: the base: {e}"));
+            let bottom = flat_face(case, &base, Vec3::new(20.0, 15.0, 0.0), Vec3::Z);
+            for past in [0.0, 0.4e-6] {
+                let raise = FaceOffset {
+                    face: bottom,
+                    distance: -(17.0 + past) * case.k,
+                };
+                match offset_faces(&base, &[raise], &tol) {
+                    Err(e) => {
+                        let words = e.to_string();
+                        assert!(
+                            words.contains("another part of the body"),
+                            "{name} at {case:?}, {past:e} past: {words}"
+                        );
+                    }
+                    Ok(made) => panic!(
+                        "{name} at {case:?}, {past:e} past: built, {} shells",
+                        made.body.shells.len()
+                    ),
+                }
+            }
+        }
+    }
+}

@@ -1925,14 +1925,35 @@ fn a_bottom_moved_into_a_dimple_of_the_top_is_refused_with_both_faces() {
                     "{what}"
                 );
                 assert!(reason.contains(UNDER) && reason.contains(DIMPLE), "{what}");
-                // What fits is the dimple's lowest point, 17 (within the
-                // band in which the plane and the ball touch): there the
-                // floor thins to nothing in a point within one shell, the
-                // wall the developer's rule of 2026-10-18 keeps, which the
-                // face operations read as the boolean does since
-                // 2026-11-28 (said -16.9999 when every touch was refused).
+                // What fits is said at the dimple's lowest point, 17, to the
+                // six figures the words give: on it (a touch within half the
+                // tolerance, where the floor thins to nothing in a point
+                // within one shell, the wall of 2026-10-18 the face
+                // operations read as the boolean does since 2026-11-28) or
+                // a tolerance short of it, clear of the band between. The
+                // size said builds, the block that much thinner less the
+                // cap (`face_self_cross.rs` holds it to half a tolerance
+                // of the closed form).
                 if k == 1.0 && !by_move {
-                    assert!(reason.contains("what fits is above -17 mm"), "{what}");
+                    let said = reason
+                        .split("what fits is above -")
+                        .nth(1)
+                        .and_then(|rest| rest.split(' ').next())
+                        .and_then(|n| n.parse::<f64>().ok())
+                        .unwrap_or_else(|| panic!("{what}: no size said"));
+                    assert!(
+                        said == 17.0 || said == 16.9999,
+                        "{what}: {said} said to fit"
+                    );
+                    let mut s = session();
+                    new_document(&mut s, k);
+                    dimpled(&mut s, k);
+                    built(
+                        &mut s,
+                        "feature.offsetFace",
+                        json!({"faces": [UNDER], "distance": -said * k, "name": "Said"}),
+                    );
+                    assert_solid(&mut s, "Said", 1200.0 * (20.0 - said) - cap, None, k);
                 }
             }
         }

@@ -1231,19 +1231,20 @@ impl FaceData {
         }
     }
 
-    /// Whether a face other than `own` is at `p`: its surface within
-    /// twice the tolerance of `p` there, not outside its boundary (the
-    /// first half of [`zero_thickness`]'s test of a face at a place).
-    fn other_at(
+    /// The faces at `p`, ascending: their surfaces within twice the
+    /// tolerance of `p` there, not outside their boundaries (the test of
+    /// a face at a place of [`zero_thickness`]). `None` where a face that
+    /// may be there cannot be asked.
+    fn faces_at(
         &self,
         body: &Body,
         outlines: &mut BTreeMap<usize, Option<outline::Outline>>,
         tol: f64,
         p: Vec3,
-        own: usize,
-    ) -> bool {
+    ) -> Option<Vec<usize>> {
         let near = 2.0 * tol;
-        self.grid.near(p).into_iter().any(|f| {
+        let mut at = Vec::new();
+        for f in self.grid.near(p) {
             let inside = self.held.get(f).copied().flatten().is_some_and(|(lo, hi)| {
                 lo.x <= p.x
                     && p.x <= hi.x
@@ -1252,22 +1253,27 @@ impl FaceData {
                     && lo.z <= p.z
                     && p.z <= hi.z
             });
-            if f == own || !inside {
-                return false;
+            if !inside {
+                continue;
             }
             let outline = outlines
                 .entry(f)
-                .or_insert_with(|| section::face_outline(body, f, tol).ok());
-            // A face that cannot be asked may be there.
-            let Some(outline) = outline.as_ref() else {
-                return true;
-            };
-            let Ok((u, v)) = outline.surface.project(p) else {
-                return true;
-            };
+                .or_insert_with(|| section::face_outline(body, f, tol).ok())
+                .as_ref()?;
+            let (u, v) = outline.surface.project(p).ok()?;
             let foot = outline.surface.eval(u, v);
-            foot.distance(p) <= near && !matches!(outline.side(foot, tol), Ok(outline::Side::Out))
-        })
+            if foot.distance(p) > near {
+                continue;
+            }
+            match outline.side(foot, tol) {
+                Ok(outline::Side::In | outline::Side::On) => at.push(f),
+                Ok(outline::Side::Out) => {}
+                Err(_) => return None,
+            }
+        }
+        at.sort_unstable();
+        at.dedup();
+        Some(at)
     }
 }
 
@@ -1321,11 +1327,10 @@ impl<'b> Contacts<'b> {
         !matches!(read, Ok(true))
     }
 
-    /// Whether a face other than `own` is at `p`
-    /// ([`FaceData::other_at`]).
-    pub(crate) fn other_at(&mut self, p: Vec3, own: usize) -> bool {
+    /// The faces at `p` ([`FaceData::faces_at`]).
+    pub(crate) fn faces_at(&mut self, p: Vec3) -> Option<Vec<usize>> {
         self.data
-            .other_at(self.body, &mut self.outlines, self.tol, p, own)
+            .faces_at(self.body, &mut self.outlines, self.tol, p)
     }
 }
 

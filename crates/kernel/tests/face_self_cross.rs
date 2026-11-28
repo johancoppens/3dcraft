@@ -345,21 +345,38 @@ fn a_bottom_raised_into_a_hollow_of_the_top_is_refused_and_under_it_built() {
                     // touch: the surfaces' intersection calls a plane
                     // within the tolerance of a ball, a ring, a rod or a
                     // cone's point a touch, read by the boolean's rule
-                    // (the file's documentation): at the touch a wall
-                    // that thins to nothing under the dimple and the
-                    // groove (built), two parts under the ring (refused);
-                    // half a tolerance either side of it, and the drill's
-                    // point, either; a tolerance and a half through,
-                    // refused. Clear of it by a tolerance and a half and
-                    // more, the wall under the hollow is one the
+                    // (the file's documentation). Within half a tolerance
+                    // of each other, apart or through (the section's
+                    // touch), the floor under the dimple, the groove and
+                    // the drill's point is a wall that thins to nothing:
+                    // built; under the ring two parts: refused. Further
+                    // apart or through, up to a tolerance and a half, the
+                    // band of 2026-10-22: refused, as before. Half a
+                    // tolerance (the band's own edge) and one tolerance
+                    // under (the edge of the closed form's touch), and the
+                    // groove and the drill 0.4 past (where the groove's
+                    // flat ends dip into the bottom too, a second curve of
+                    // touch at the end of the first, and the cone cuts a
+                    // circle), either. Clear by a tolerance and a half
+                    // and more, the wall under the hollow is one the
                     // tolerance tells from none: built, the block that
                     // much thinner (the mesh is not asked of a wall so
                     // thin against its chord).
-                    for depth in [-2.5 * t, -1.5 * t, -0.5 * t, 0.0, 0.5 * t, 1.5 * t] {
-                        let must_refuse = depth > t || (hollow == Hollow::Ring && depth > -t);
-                        let must_build = depth < -t
-                            || (depth.abs() < 0.1 * t
-                                && matches!(hollow, Hollow::Dimple | Hollow::Groove));
+                    let depths = [
+                        -2.5, -1.5, -1.0, -0.6, -0.5, -0.4, 0.0, 0.4, 0.5, 0.6, 0.75, 0.99, 1.5,
+                    ];
+                    for depth in depths.map(|d| d * t) {
+                        let d = depth / t;
+                        let wall = hollow != Hollow::Ring;
+                        // Past the touch the groove's flat ends and the
+                        // drill's cone dip into the bottom too: either.
+                        let past = d > 0.1 && matches!(hollow, Hollow::Groove | Hollow::Drill);
+                        let must_build =
+                            d < -1.25 || (wall && (-0.45..=0.45).contains(&d) && !past);
+                        let must_refuse = !must_build
+                            && ((-0.95..=-0.55).contains(&d)
+                                || d > 0.55
+                                || (hollow == Hollow::Ring && d > -0.95));
                         let what = format!(
                             "{hollow:?}, scale {k}, frame {index}, {way} {depth:e} at the touch"
                         );
@@ -457,7 +474,7 @@ fn the_refusal_names_the_two_faces_and_a_distance_that_fits() {
         );
         assert_ne!(faces[1], bottom, "{hollow:?}: two faces");
         assert!(
-            largest <= hollow.low() + 2.0 * tol.linear
+            largest <= hollow.low() + 0.5 * tol.linear + 1e-12
                 && largest >= hollow.low() - 8.0 * tol.linear,
             "{hollow:?}: {largest} said to fit for {}",
             hollow.low()
