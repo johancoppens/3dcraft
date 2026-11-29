@@ -127,10 +127,13 @@ fn bend_bound(curve: &Curve3, range: (f64, f64), surface: &Surface) -> Option<(f
 /// over its domain, from the nets of its Bézier pieces for a rational one;
 /// past the domain the larger of that and the bound of the end pieces
 /// carried on, none where they have none), which stood here until
-/// 2026-11-29, as [`speed_bound`]. It bounds the second derivative inside
-/// each knot span: across a knot where the tangent turns at once (one
-/// repeated as often as the degree) a stretch is not held to its chord by
-/// it. A range within the domain gets the same bound, bit for bit.
+/// 2026-11-29, as [`speed_bound`]. None across a corner (a knot inside
+/// the range repeated as often as the degree, where the tangent may turn
+/// at once; since 2026-11-29: before, the bound of either side, which a
+/// stretch across the corner does not keep to, and 0 for a spline of
+/// degree 1, so that `numeric` and `curve_hits_freeform` took a stretch
+/// across a corner as bending by no more than that). A range within the
+/// domain and across no corner gets the same bound, bit for bit.
 pub(super) fn turn_bound(curve: &Curve3, range: (f64, f64)) -> Option<f64> {
     match curve {
         Curve3::Line(_) => Some(0.0),

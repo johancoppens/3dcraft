@@ -1306,10 +1306,15 @@ fn a_rim_beside_an_edge_of_the_face_is_told_apart_from_it() {
 /// twice. Until 2026-11-29 the section's first test held a piece of the
 /// rim to its chord by the spline's bend bound, which is 0 for a degree of
 /// 1, and passed the whole rim over (its chord is a unit from that edge):
-/// the crossings were not found and the top not divided there. The pieces
-/// are held by their hull since (`craft3d_geom::certify::pieces_apart`).
-/// Trimmed to closed forms (2 of the rectangle and 0.75 of the triangle
-/// inside), and cut: all of the block behind the sheet. At three scales.
+/// the crossings were not found and the top not divided there (the probe
+/// of that day: no cut where the merged test finds two). The pieces are
+/// held by their hull since (`craft3d_geom::certify::pieces_apart`). The
+/// rim's hits on the block's side read the same bound across the corner
+/// (`hits.rs` › `numeric`), and with the section repaired alone the trim
+/// was refused by the boolean's check, an edge through the corner; the
+/// turn bound is none across a corner since. Trimmed to closed forms (2 of
+/// the rectangle and 0.75 of the triangle inside), and cut: all of the
+/// block behind the sheet. At three scales.
 #[test]
 fn a_rim_with_a_corner_beyond_an_edge_of_the_face_divides_it() {
     for k in SCALES {

@@ -2059,8 +2059,8 @@ fn speed_bound(curve: &NurbsCurve) -> Option<f64> {
 /// derivative's (whose hull holds it; each of those gaps holds the span, so
 /// none is empty for a span that has a width). 0 for a spline of degree 1,
 /// a straight line over a span. For a rational spline, whose second
-/// derivative is no spline, the bound over its whole domain from the nets
-/// of its Bézier pieces (`NurbsCurve::turn_bound`, since 2026-11-29: until
+/// derivative is no spline, the bound from the nets of its Bézier pieces,
+/// asked of the span (`NurbsCurve::turn_bound`, since 2026-11-29: until
 /// then a rational spline had no speed bound here, [`speed_bound`], and
 /// this was not asked of one). `None` for a span the curve does not have
 /// or a number that is none.
@@ -2075,7 +2075,9 @@ fn bend_bound(curve: &NurbsCurve, k: usize) -> Option<f64> {
         .first()
         .is_some_and(|w| weights.iter().any(|x| x != w))
     {
-        return curve.turn_bound(curve.domain());
+        // The span's own: inside it the tangent turns at no knot.
+        let span = (*knots.get(k)?, *knots.get(k + 1)?);
+        return curve.turn_bound(span);
     }
     let rate = |j: usize| -> Option<Vec3> {
         let gap = *knots.get(j + p + 1)? - *knots.get(j + 1)?;

@@ -14,7 +14,9 @@
 //! boolean's bits for every spline but one with a knot inside its domain
 //! repeated more often than its degree, and for a rational spline (which
 //! the regions' had no bound for) the bound the boolean has proven since
-//! rational faces came in.
+//! rational faces came in. The turn bound is none across a corner (a knot
+//! repeated as often as the degree inside the range), which neither had:
+//! the boolean read the bound of either side across it.
 
 use super::NurbsCurve;
 use craft3d_math::{Bbox3, Vec3};
@@ -112,21 +114,59 @@ impl NurbsCurve {
     /// domain, the larger of that and the bound of the end pieces carried
     /// on ([`NurbsCurve::continued_derivative_bounds`], none where they
     /// have none), as [`NurbsCurve::speed_bound`]. A range within the
-    /// domain gets the same bound, bit for bit, whatever it is.
+    /// domain and across no corner gets the same bound, bit for bit,
+    /// whatever it is.
     ///
-    /// It bounds the second derivative inside each knot span, where there
-    /// is one: at a knot inside the domain repeated as often as the degree
-    /// the tangent may turn at once (the derivative's control point there
-    /// stands for that turn, and is left out), so a caller that holds a
-    /// stretch to its chord by it (within `bound · h² / 8` for a stretch
-    /// `h` long) holds only a stretch inside one such knot's sides.
+    /// `None` across a corner: a knot strictly inside the range and the
+    /// domain repeated as often as the degree (every inner knot of a spline
+    /// of degree 1), where the tangent may turn at once. The control points
+    /// of the second derivative leave that turn out (their gap there is
+    /// empty), so the bound is the second derivative's on either side of
+    /// the knot only, and a stretch across it does not keep within
+    /// `bound · h² / 8` of its chord, nor its distance to a surface within
+    /// the bend that bound gives; the boolean read it so until 2026-11-29
+    /// (the section's chords, a curve's hits on a surface), a spline of
+    /// degree 1 bending by 0 across its corners. Inside a knot span it is
+    /// always the bound (the regions ask it span by span).
     pub fn turn_bound(&self, range: (f64, f64)) -> Option<f64> {
+        if self.corner_inside(range) {
+            return None;
+        }
         let within = self.turn_bound_within();
         if !self.runs_past_domain(range) {
             return within;
         }
         let (_, second) = self.continued_derivative_bounds(range)?;
         within.map(|bound| bound.max(second))
+    }
+
+    /// Whether a knot strictly inside `range` (its two parameters in either
+    /// order; one that is not a number covers the domain) and strictly
+    /// inside the domain is repeated at least as often as the degree.
+    fn corner_inside(&self, range: (f64, f64)) -> bool {
+        let (d0, d1) = self.domain();
+        let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
+        let (lo, hi) = if r0 <= r1 {
+            (r0.max(d0), r1.min(d1))
+        } else {
+            (d0, d1)
+        };
+        let degree = self.degree();
+        let knots = self.knots();
+        let mut i = 0;
+        while let Some(&value) = knots.get(i) {
+            let run = knots
+                .iter()
+                .skip(i)
+                .take_while(|&&k| k == value)
+                .count()
+                .max(1);
+            if value > lo && value < hi && run >= degree {
+                return true;
+            }
+            i += run;
+        }
+        false
     }
 
     /// [`NurbsCurve::turn_bound`] over the domain.
@@ -321,6 +361,7 @@ mod tests {
     fn the_bounds_are_the_booleans_bit_for_bit() {
         let mut state = 7_u64;
         let mut past = 0;
+        let mut corners = 0;
         for _ in 0..4000 {
             let curve = wandering(&mut state);
             let (d0, d1) = curve.domain();
@@ -328,16 +369,20 @@ mod tests {
             let (speed, turn) = (speed_on_fc9daf91(&curve), turn_on_fc9daf91(&curve));
             for range in [(d0, d1), (d0 + 0.3 * w, d0 + 0.6 * w)] {
                 assert_eq!(curve.speed_bound(range).to_bits(), speed.to_bits());
+                let expected = if cornered(&curve, range) { None } else { turn };
+                corners += usize::from(cornered(&curve, range));
                 assert_eq!(
                     curve.turn_bound(range).map(f64::to_bits),
-                    turn.map(f64::to_bits)
+                    expected.map(f64::to_bits)
                 );
             }
             for range in [(d0 - 0.2 * w, d1), (d0, d1 + 0.3 * w)] {
                 let continued = curve.continued_derivative_bounds(range);
                 let expected_speed = continued.map_or(f64::INFINITY, |(first, _)| speed.max(first));
                 assert_eq!(curve.speed_bound(range).to_bits(), expected_speed.to_bits());
-                let expected_turn = continued.and_then(|(_, second)| turn.map(|t| t.max(second)));
+                let expected_turn = continued
+                    .and_then(|(_, second)| turn.map(|t| t.max(second)))
+                    .filter(|_| !cornered(&curve, range));
                 assert_eq!(
                     curve.turn_bound(range).map(f64::to_bits),
                     expected_turn.map(f64::to_bits)
@@ -346,6 +391,19 @@ mod tests {
             }
         }
         assert!(past > 4000, "{past}");
+        assert!(corners > 500, "{corners}");
+    }
+
+    /// Whether a knot inside the range and the domain is repeated as often
+    /// as the degree, read the plain way: each knot counted among all.
+    fn cornered(curve: &NurbsCurve, (a, b): (f64, f64)) -> bool {
+        let (d0, d1) = curve.domain();
+        let knots = curve.knots();
+        knots.iter().any(|&v| {
+            v > a.max(d0)
+                && v < b.min(d1)
+                && knots.iter().filter(|&&k| k == v).count() >= curve.degree()
+        })
     }
 
     /// A cubic with a knot inside its domain repeated four times between
@@ -397,7 +455,8 @@ mod tests {
 
     /// The bounds hold at samples: the speed sampled finely, and the second
     /// derivative as the change of the first over a short way, inside each
-    /// knot span, on 600 random splines, rational ones among them.
+    /// knot span (the turn bound asked of that span), on 600 random
+    /// splines, rational ones among them.
     #[test]
     fn the_bounds_hold_at_samples() {
         let mut state = 11_u64;
@@ -406,16 +465,17 @@ mod tests {
             let curve = wandering(&mut state);
             let (d0, d1) = curve.domain();
             let speed = curve.speed_bound((d0, d1));
-            let Some(turn) = curve.turn_bound((d0, d1)) else {
-                unbounded += 1;
-                continue;
-            };
             let knots = curve.knots();
             for pair in knots.windows(2) {
                 let (lo, hi) = (pair[0].max(d0), pair[1].min(d1));
                 if hi <= lo {
                     continue;
                 }
+                // Inside a span: never across a corner.
+                let Some(turn) = curve.turn_bound((lo, hi)) else {
+                    unbounded += 1;
+                    continue;
+                };
                 let h = 1e-6 * (hi - lo);
                 for j in 1..32 {
                     let t = lo + (hi - lo) * f64::from(j) / 32.0;
@@ -434,7 +494,7 @@ mod tests {
                 }
             }
         }
-        assert!(unbounded < 6, "{unbounded} of 600 with no turn bound");
+        assert!(unbounded < 6, "{unbounded} spans with no turn bound");
         // A circle as a rational spline: its speed is at most the bound.
         let circle = NurbsCurve::circle(&Frame::WORLD, 2.5).unwrap();
         let speed = circle.speed_bound(circle.domain());
@@ -442,5 +502,58 @@ mod tests {
             let fast = circle.derivatives(f64::from(k) / 1000.0).1.length();
             assert!(fast <= speed, "{fast} > {speed}");
         }
+    }
+
+    /// A spline of degree 1 bends by nothing inside its spans, and turns at
+    /// its corner: its turn bound is 0 inside a span and none across the
+    /// corner (it was 0 there until 2026-11-29, and a stretch across the
+    /// corner was held to its chord by it: the chord of the whole is a unit
+    /// from the corner). A cubic with a knot repeated three times likewise;
+    /// one with a knot repeated twice keeps its bound across it (its
+    /// tangent does not turn there).
+    #[test]
+    fn the_turn_bound_is_none_across_a_corner() {
+        let polyline = NurbsCurve::polynomial(
+            1,
+            vec![0.0, 0.0, 0.5, 1.0, 1.0],
+            vec![
+                Vec3::ZERO,
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(2.0, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        assert_eq!(turn_on_fc9daf91(&polyline), Some(0.0));
+        assert_eq!(polyline.turn_bound((0.0, 1.0)), None);
+        assert_eq!(polyline.turn_bound((0.2, 0.7)), None);
+        assert_eq!(polyline.turn_bound((0.0, 0.5)), Some(0.0));
+        assert_eq!(polyline.turn_bound((0.5, 1.0)), Some(0.0));
+        let points: Vec<Vec3> = (0..7)
+            .map(|i| Vec3::new(f64::from(i), f64::from(i % 3), 0.0))
+            .collect();
+        let cornered = NurbsCurve::polynomial(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0],
+            points.clone(),
+        )
+        .unwrap();
+        assert!(turn_on_fc9daf91(&cornered).is_some());
+        assert_eq!(cornered.turn_bound((0.0, 1.0)), None);
+        assert_eq!(
+            cornered.turn_bound((0.0, 0.5)).map(f64::to_bits),
+            turn_on_fc9daf91(&cornered).map(f64::to_bits)
+        );
+        let smooth = NurbsCurve::polynomial(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.6, 0.6, 1.0, 1.0, 1.0, 1.0],
+            points,
+        )
+        .unwrap();
+        assert_eq!(
+            smooth.turn_bound((0.0, 1.0)).map(f64::to_bits),
+            turn_on_fc9daf91(&smooth).map(f64::to_bits)
+        );
+        assert!(smooth.turn_bound((f64::NAN, f64::NAN)).is_some());
+        assert_eq!(cornered.turn_bound((f64::NAN, f64::NAN)), None);
     }
 }

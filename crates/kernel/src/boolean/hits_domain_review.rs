@@ -23,6 +23,15 @@
 //! second derivative across the domain, which a knot of the degree's
 //! multiplicity, where the first derivative jumps, does not bound: taken
 //! out).
+//!
+//! Since 2026-11-29 (the consolidation of 2026-11-28, item 5) the turn
+//! bound is none across a corner, a knot inside the range and the domain
+//! repeated as often as the degree, where the tangent may turn at once:
+//! `d835d891`'s bound left that turn out (its second derivative's control
+//! point over the empty gap), and a stretch across it does not keep to it
+//! (`sheets.rs` › `a_rim_with_a_corner_beyond_an_edge_of_the_face_divides_it`).
+//! Over such a range the turn and bend bounds are held to none here, and
+//! to `d835d891`'s bits over every other.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -202,6 +211,22 @@ fn reference_box(c: &NurbsCurve, a: Vec3, b: Vec3) -> Bbox3 {
     bx
 }
 
+/// Whether a knot inside `range` (in either order) and the domain is
+/// repeated as often as the degree, each knot counted among all; a range
+/// that is not a number covers the domain.
+fn cornered(c: &NurbsCurve, range: (f64, f64)) -> bool {
+    let (d0, d1) = c.domain();
+    let (lo, hi) = if range.0.is_nan() || range.1.is_nan() {
+        (d0, d1)
+    } else {
+        (range.0.min(range.1).max(d0), range.0.max(range.1).min(d1))
+    };
+    let knots = c.knots();
+    knots
+        .iter()
+        .any(|&v| v > lo && v < hi && knots.iter().filter(|&&k| k == v).count() >= c.degree())
+}
+
 /// The bits of a box's corners.
 fn corners(bx: &Bbox3) -> Option<[u64; 6]> {
     bx.corners()
@@ -227,7 +252,7 @@ fn surfaces(k: f64) -> [Surface; 4] {
 #[test]
 fn within_the_domain_the_bounds_and_the_box_of_a_spline_are_those_of_d835d891_bit_for_bit() {
     let mut rng = Rng(0xb0dd_ed00_2026_1126);
-    let (mut curves, mut compared) = (0_usize, 0_usize);
+    let (mut curves, mut compared, mut cornered_ranges) = (0_usize, 0_usize, 0_usize);
     while curves < 800 {
         let Some((c, k)) = random_curve(&mut rng) else {
             continue;
@@ -255,6 +280,8 @@ fn within_the_domain_the_bounds_and_the_box_of_a_spline_are_those_of_d835d891_bi
             (f64::NAN, f64::NAN),
         ] {
             compared += 1;
+            let corner = cornered(&c, range);
+            cornered_ranges += usize::from(corner);
             assert_eq!(
                 speed_bound(&curve, range).to_bits(),
                 speed,
@@ -262,13 +289,13 @@ fn within_the_domain_the_bounds_and_the_box_of_a_spline_are_those_of_d835d891_bi
             );
             assert_eq!(
                 turn_bound(&curve, range).map(f64::to_bits),
-                turn,
+                turn.filter(|_| !corner),
                 "turn {range:?}: {c:?}"
             );
             for (surface, bend) in surfaces(k).iter().zip(&bends) {
                 assert_eq!(
                     bend_bound(&curve, range, surface).map(|(b, z)| [b.to_bits(), z.to_bits()]),
-                    *bend,
+                    bend.filter(|_| !corner),
                     "bend {range:?}: {c:?}"
                 );
             }
@@ -282,7 +309,9 @@ fn within_the_domain_the_bounds_and_the_box_of_a_spline_are_those_of_d835d891_bi
             }
         }
     }
-    println!("{curves} splines, {compared} ranges within the domain: as on d835d891");
+    println!(
+        "{curves} splines, {compared} ranges within the domain: as on d835d891 ({cornered_ranges} across a corner: no turn bound)"
+    );
 }
 
 #[test]

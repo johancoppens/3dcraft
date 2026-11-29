@@ -243,8 +243,11 @@ fn a_piece_across_a_corner_of_a_spline_is_held_by_its_hull() {
         let threshold = 0.01 * k;
         for spline in [&polyline, &cornered] {
             assert!(spline.eval(0.5).distance(Vec3::new(1.0, 1.0, 0.0) * k) < 1e-12 * k);
-            // The bound of until 2026-11-29: the chords less turn · h² / 2.
-            let turn = spline.turn_bound(spline.domain()).unwrap();
+            // The bound of until 2026-11-29: the chords less turn · h² / 2,
+            // `turn` the bound of either side of the corner (which the turn
+            // bound was across it too, until then; none since).
+            assert_eq!(spline.turn_bound(spline.domain()), None);
+            let turn = spline.turn_bound((0.0, 0.5)).unwrap();
             let gap = segment_gap(
                 spline.eval(0.0),
                 spline.eval(1.0),
