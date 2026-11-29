@@ -234,6 +234,9 @@ mod tests {
 
     const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
 
+    /// Per face, a box: what `zero_thickness` makes for [`Walls::new`].
+    type Boxes = Vec<Option<(Vec3, Vec3)>>;
+
     /// A hairpin 10 k long at scale `k`: a spline edge whose range is the
     /// first branch (y = 0) of a curve that comes back along y = 4 t, and a
     /// place 3 t off the first branch and 1 t off the second, half way
@@ -294,7 +297,7 @@ mod tests {
     /// them thins to nothing at the edge, θ = 0), `H` leaving the edge at
     /// 2° to `F` (a thin wedge), each given a box 10 k × 10 k × 2 k, so a
     /// tenth of a face is √204 k / 10, 1.428 k.
-    fn wedges(k: f64) -> (Body, Vec<Option<(Vec3, Vec3)>>, u32, f64) {
+    fn wedges(k: f64) -> (Body, Boxes, u32, f64) {
         let tol = 1e-3 * k;
         let theta = 2.0_f64.to_radians();
         let mut body = Body::new(BodyKind::Solid);
