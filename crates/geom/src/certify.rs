@@ -1779,11 +1779,12 @@ fn box_distance((a0, a1): (Vec3, Vec3), (b0, b1): (Vec3, Vec3)) -> f64 {
 /// An end's distance is to the point of the other chord at a share
 /// clamped to it, so it is never below the end's least but for the
 /// arithmetic of that share, that point and that distance: about twenty
-/// units in the last place of the largest point at most (a few, measured
-/// up to 2.5 against an exact oracle on 2026-11-29, the worst a point
-/// chord on, or within rounding of, the other's line, from
-/// `point_segment`'s rounding of its projection), and [`ROUNDING_ULPS`]
-/// of it are taken off. Points past the largest number, or whose
+/// ε times the largest point's length at most (a few, measured below 3.5
+/// against an exact oracle on 2026-11-29, the worst a point chord on, or
+/// within rounding of, the other's line, from `point_segment`'s rounding
+/// of its projection; counted in units in the last place of that length,
+/// up to twice as many), and [`ROUNDING_ULPS`] ε times that length are
+/// taken off. Points past the largest number, or whose
 /// differences are, give 0 from `segment_gap` and so below 0 here.
 /// Where every point lies within about 3e-67 of the
 /// origin the relative allowance covers nothing, and `MIN_POSITIVE^(1/4)`
