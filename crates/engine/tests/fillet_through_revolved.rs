@@ -237,12 +237,24 @@ fn a_fillet_beside_a_bead_on_a_revolved_wall_is_refused_as_the_extruded_one_is()
 fn the_fillets_clear_of_the_bead_are_built_as_before_bit_for_bit() {
     // Measured on the candidate fbca501f, through these commands: a
     // regression pin, not a proof (the kernel's test holds the same
-    // fillets to the section turned, Pappus).
+    // fillets to the section turned, Pappus:
+    // `a_fillet_clear_of_the_bead_is_built`). The revolve without the
+    // groove at 8.5 measured again on 2026-11-29 (27937.99273999098
+    // before, one unit in the last place more): where a
+    // fillet's corner lies on a spline edge beside it (`rolling.rs` ›
+    // `parameter_on`), that edge's nearest point is found within its range
+    // by `Curve3::nearest_in` (branch and bound, then Newton's method over
+    // the range) where `Curve3::project` sampled the whole curve and
+    // finished by Newton's method over its domain: two finishes of one
+    // nearest point, 10 of the 32 such asks of this file a few units in
+    // the last place apart (the parameter by at most 1.9e-16, the distance
+    // by at most 4.7e-15, both as near as the nearest of 20 001 samples of
+    // the range: probe Check 46298642118), and so the volume's last bit.
     let before = [
         (true, "revolve", 0.6, 17341.349001034152),
         (true, "revolve", 8.5, 17062.007266858804),
         (false, "revolve", 0.6, 27658.65100054633),
-        (false, "revolve", 8.5, 27937.99273999098),
+        (false, "revolve", 8.5, 27937.992739990976),
         (true, "arc", 0.6, 17341.349008317444),
         (true, "arc", 8.5, 17062.007266858804),
         (false, "arc", 0.6, 27658.65099309878),
