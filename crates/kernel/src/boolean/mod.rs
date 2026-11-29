@@ -1395,8 +1395,8 @@ fn touching_itself(result: &BooleanResult, tol: f64) -> Result<(), Stop> {
 /// bends into the other's material away from the place. The first is
 /// zero thickness as refused since 2026-10-15; the second is a wall that
 /// thins out to no thickness, which the boolean has always made and its
-/// tests pin (whether it is refused too is the developer's to settle).
-/// The two differ only to second order at the place itself, hence the
+/// tests pin, kept by the developer's rule of 2026-10-18 (a wall that
+/// thins to nothing within one shell, `docs/decisions.md`). The two differ only to second order at the place itself, hence the
 /// look a little way off. Where no point of `g` is found to look at, the
 /// walls are taken to be apart, so that the refusal errs on the side of
 /// no zero-thickness result.
