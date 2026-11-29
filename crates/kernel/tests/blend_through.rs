@@ -3024,10 +3024,11 @@ enum Rows {
 
 /// What is changed at the third column's middle control point (of four;
 /// the first two, which give the face's tangent plane along the arc, are
-/// left as they are), so that the net is no extrusion's: its weight times
-/// a factor (the weights not in product form), or the point moved along
-/// its column's line to another part of the way (the columns' parameters
-/// not the same).
+/// left as they are), so that the net is not in the form read: its weight
+/// times a factor (the weights not in product form: the section changes
+/// along the edge), or the point moved along its column's line to another
+/// part of the way (the columns' parameters not the same: the same
+/// extrusion, not read as one).
 #[derive(Clone, Copy, Debug)]
 enum Change {
     None,
@@ -3046,7 +3047,15 @@ fn rowed_boss(
     change: Change,
     tol: &Tolerance,
 ) -> (Body, FaceId, [P; 4]) {
-    let (mut body, ctrl) = spline_boss(frame, k, phi, bend, tol);
+    let (body, ctrl) = spline_boss(frame, k, phi, bend, tol);
+    let (body, face) = with_three_rows(body, rows, change, tol);
+    (body, face, ctrl)
+}
+
+/// `body` with its one spline face (an extruded sketch's wall, two rows of
+/// degree one along the edge) drawn with three rows (`rows`) and `change`
+/// made, valid: the body and that face.
+fn with_three_rows(mut body: Body, rows: Rows, change: Change, tol: &Tolerance) -> (Body, FaceId) {
     let index = body
         .faces
         .iter()
@@ -3086,8 +3095,8 @@ fn rowed_boss(
     )
     .unwrap();
     body.faces[index].surface = Surface::Nurbs(surface);
-    assert_eq!(check(&body, tol), [], "the boss with three rows");
-    (body, FaceId(index as u32), ctrl)
+    assert_eq!(check(&body, tol), [], "the body with three rows");
+    (body, FaceId(index as u32))
 }
 
 /// The review's family C (plan/chamfer-spline-beyond/review/README.md):
@@ -3209,10 +3218,17 @@ fn a_chamfer_carried_onto_three_rows_whose_weights_do_not_factor_is_not_built() 
 fn a_chamfer_carried_onto_three_rows_whose_columns_lie_at_other_parameters_is_not_built() {
     // The third column's middle point moved along its line to 0.6 of the
     // way, the others' at a half: every column still on a line along one
-    // vector, the weights in product form, but at other parameters, so
-    // the surface's points at one parameter across the rows do not lie in
-    // one plane across the edge and the section changes along it. Not
-    // held.
+    // vector, the weights in product form, at other parameters. The face
+    // is still the extrusion (each column runs from the first row to the
+    // last without turning back, `1.2 v - 0.2 v²` for the quadratic and
+    // piecewise linear for the knot, so its points are the two-row boss's
+    // and its trace in every plane across the edge the same profile), and
+    // the chamfer refused here is a right one: refused because the reader
+    // asks one parameter per row of every column (enough for the form, and
+    // what lets `carried` hold the foot's place on the face for the whole
+    // trace), not because the section changes. A limitation, pinned as it
+    // is (docs/design/blends.md › *A spline extrusion told by its
+    // definition*, Open).
     for k in [1e-3, 1.0, 1e3, 1e6] {
         let tol = tolerance(k);
         for frame in frames(k) {
@@ -3220,6 +3236,260 @@ fn a_chamfer_carried_onto_three_rows_whose_columns_lie_at_other_parameters_is_no
                 let change = Change::Along(0.6);
                 let (body, face, _) = rowed_boss(&frame, k, (-10.0, 0.3), rows, change, &tol);
                 assert_not_held(&body, face, &frame, k, &format!("{rows:?} at {k}"));
+            }
+        }
+    }
+}
+
+/// A boss whose wall leaves the top at E as a plane 1 high and goes on,
+/// tangentially, as a cubic spline that curls over and comes down as a lip
+/// to `LIP[3]`, 0.4 above the top; from there a plane up to [`LIP_RISE`],
+/// up to 16 and back (the section (y, z) at scale 1, counter-clockwise).
+const LIP: [P; 4] = [[28.0, 11.0], [28.0, 14.0], [30.0, 13.5], [33.0, 10.4]];
+
+/// Where the plane up from the lip's end goes to.
+const LIP_RISE: P = [35.0, 12.0];
+
+/// The lip's outline but for the spline, as segments.
+fn lip_lines() -> [(P, P); 8] {
+    let (q, r) = (LIP[3], LIP_RISE);
+    [
+        ([0.0, 0.0], [40.0, 0.0]),
+        ([40.0, 0.0], [40.0, 10.0]),
+        ([40.0, 10.0], E),
+        (E, LIP[0]),
+        (q, r),
+        (r, [r[0], 16.0]),
+        ([r[0], 16.0], [0.0, 16.0]),
+        ([0.0, 16.0], [0.0, 0.0]),
+    ]
+}
+
+/// The lip boss, 40 long along x of `frame`, at scale `k`.
+fn lip_boss(frame: &Frame, k: f64, tol: &Tolerance) -> Body {
+    let s = |p: P| [p[0] * k, p[1] * k];
+    let mut curves: Vec<SketchCurve> = lip_lines()
+        .iter()
+        .enumerate()
+        .map(|(i, (a, b))| SketchCurve {
+            id: i as u64 + 1,
+            curve: Curve2::Line {
+                start: s(*a),
+                end: s(*b),
+            },
+        })
+        .collect();
+    curves.push(SketchCurve {
+        id: 9,
+        curve: Curve2::Spline(Spline2 {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            control: LIP.iter().map(|p| s(*p)).collect(),
+        }),
+    });
+    let profiles = detect_profiles(&curves, tol).unwrap();
+    let along = Frame::new(frame.origin(), frame.x(), frame.y()).unwrap();
+    extrude(&profiles, &along, 0.0, 40.0 * k, tol).unwrap().body
+}
+
+/// The lip boss's section (scale 1) by Green's theorem.
+fn lip_section() -> f64 {
+    lip_lines()
+        .iter()
+        .map(|(p, q)| segment_green(*p, *q))
+        .sum::<f64>()
+        + spline_green(&LIP, 1.0)
+}
+
+/// The chamfer of the lip boss's edge E, `b` along the wall (a plane, so
+/// the straight distance) and `a` along the top, carried onto the lip, as
+/// the construction in place measures it, worked out in the section: the
+/// foot (the one point of the lip at the distance `b` from E: the
+/// distance grows along it, checked at 4096 points), the region's area
+/// (Green's theorem: the wall, the lip by Gauss–Legendre, exact for its
+/// degree, and the line to the top's foot); how far the wall and the lip
+/// up to the foot reach past the line between the feet and how deep the
+/// lip beyond the foot reaches into the region between them (between the
+/// lines square to it through the feet), among 40001 points each; and how
+/// the lip arrives at the foot, against the line's normal away from E
+/// (negative: from past the line).
+struct LipCut {
+    area: f64,
+    past: f64,
+    depth: f64,
+    arrives: f64,
+}
+
+fn lip_cut(b: f64, a: f64) -> LipCut {
+    let distance = |t: f64| {
+        let (p, _) = bezier(&LIP, t);
+        (p[0] - E[0]).phypot(p[1] - E[1])
+    };
+    let steps = 4096;
+    for i in 0..steps {
+        let (t0, t1) = (f64::from(i) / 4096.0, f64::from(i + 1) / 4096.0);
+        assert!(distance(t1) > distance(t0), "the distance turns at {t0}");
+    }
+    assert!(distance(0.0) < b && distance(1.0) > b, "{b}");
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..200 {
+        let middle = 0.5 * (lo + hi);
+        if distance(middle) < b {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    let (foot, d) = bezier(&LIP, t);
+    let g = [E[0] + a, E[1]];
+    let signed = segment_green(E, LIP[0])
+        + spline_green(&LIP, t)
+        + segment_green(foot, g)
+        + segment_green(g, E);
+    let line = (g[0] - foot[0]).phypot(g[1] - foot[1]);
+    let w = [(g[0] - foot[0]) / line, (g[1] - foot[1]) / line];
+    let mut n = [-w[1], w[0]];
+    if (E[0] - foot[0]) * n[0] + (E[1] - foot[1]) * n[1] > 0.0 {
+        n = [w[1], -w[0]];
+    }
+    let at = |p: P| {
+        let o = [p[0] - foot[0], p[1] - foot[1]];
+        (o[0] * w[0] + o[1] * w[1], o[0] * n[0] + o[1] * n[1])
+    };
+    let (mut past, mut depth) = (f64::NEG_INFINITY, 0.0_f64);
+    let samples = 40_000;
+    for i in 0..=samples {
+        let u = f64::from(i) / f64::from(samples);
+        let on_wall = [E[0] + (LIP[0][0] - E[0]) * u, E[1] + (LIP[0][1] - E[1]) * u];
+        for (p, before) in [(on_wall, true), (bezier(&LIP, t * u).0, true)]
+            .into_iter()
+            .chain([(bezier(&LIP, t + (1.0 - t) * u).0, false)])
+        {
+            let (along, height) = at(p);
+            if (0.0..=line).contains(&along) {
+                if before {
+                    past = past.max(height);
+                } else {
+                    depth = depth.max(-height);
+                }
+            }
+        }
+    }
+    LipCut {
+        area: -signed,
+        past,
+        depth,
+        arrives: (d[0] * n[0] + d[1] * n[1]) / d[0].phypot(d[1]),
+    }
+}
+
+/// `body` (the lip boss) with the lip face's far edge, along x at the lip's
+/// end, drawn as a cubic spline on four points of its line, as a fitted or
+/// an imported face's edge may be: the same edge, valid.
+fn with_spline_far_edge(mut body: Body, frame: &Frame, k: f64, tol: &Tolerance) -> Body {
+    let q = LIP[3];
+    let edge = edge_near(&body, frame.point(20.0 * k, q[0] * k, q[1] * k));
+    let data = &body.edges[edge.0 as usize];
+    assert!(matches!(data.curve, craft3d_geom::Curve3::Line(_)));
+    let a = body.vertices[data.start.0 as usize].point;
+    let b = body.vertices[data.end.0 as usize].point;
+    let points = vec![a, a + (b - a) * (1.0 / 3.0), a + (b - a) * (2.0 / 3.0), b];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let spline = craft3d_geom::NurbsCurve::new(3, knots, points, vec![1.0; 4]).unwrap();
+    let data = &mut body.edges[edge.0 as usize];
+    data.curve = craft3d_geom::Curve3::Nurbs(spline);
+    data.range = (0.0, 1.0);
+    assert_eq!(check(&body, tol), [], "the lip with a spline far edge");
+    body
+}
+
+#[test]
+fn a_chamfer_carried_onto_a_lip_that_runs_into_its_region_is_refused_whatever_its_far_edge() {
+    // The lip boss chamfered 4 along the wall and 8 along the top: the cut
+    // line carried onto the lip, which comes to its foot from past the
+    // line between the feet and goes on into the region between them, 0.71
+    // deep by the section (the wall and the lip up to the foot keep clear):
+    // no chamfer of that size exists, and the face beyond is followed from
+    // the foot to where it ends, its far edge along the edge. With that
+    // edge a line (as extruded) the rule holds it, with two rows and (since
+    // 2026-11-29) with three; with that edge a spline on its line (a fitted
+    // or an imported face's), the edge was not found until 2026-11-29 (a
+    // line alone was taken: `carried::along_edges`), the face beyond not
+    // followed and the chamfer built through the lip. Refused now, every
+    // way, as through a face or too large; 4 and 4, which keeps clear, is
+    // built every way and is the section. At three scales in three frames.
+    let wrong = lip_cut(4.0, 8.0);
+    assert!(
+        wrong.past <= 1e-9 && wrong.arrives < -0.2 && wrong.depth > 0.5,
+        "{} {} {}",
+        wrong.past,
+        wrong.arrives,
+        wrong.depth
+    );
+    let right = lip_cut(4.0, 4.0);
+    assert!(
+        right.past <= 1e-9 && right.arrives > 0.5 && right.depth <= 0.0,
+        "{} {} {}",
+        right.past,
+        right.arrives,
+        right.depth
+    );
+    for k in [1e-3, 1.0, 1e6] {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            let two = lip_boss(&frame, k, &tol);
+            assert_close(
+                mass(&two).volume,
+                40.0 * lip_section() * k * k * k,
+                "the lip",
+            );
+            let wall = faces_of(
+                &two,
+                edge_near(&two, frame.point(20.0 * k, E[0] * k, E[1] * k)),
+            )
+            .into_iter()
+            .find(|f| match &two.faces[f.0 as usize].surface {
+                Surface::Plane(p) => p.frame().z().cross(frame.z()).length() > 1e-9,
+                _ => false,
+            })
+            .unwrap();
+            let three = with_three_rows(two.clone(), Rows::Quadratic, Change::None, &tol).0;
+            let ways = [
+                ("two rows, a line", two.clone()),
+                ("three rows, a line", three.clone()),
+                (
+                    "two rows, a spline",
+                    with_spline_far_edge(two, &frame, k, &tol),
+                ),
+                (
+                    "three rows, a spline",
+                    with_spline_far_edge(three, &frame, k, &tol),
+                ),
+            ];
+            for (way, body) in &ways {
+                let what = format!("{way} at {k}");
+                let edge = edge_near(body, frame.point(20.0 * k, E[0] * k, E[1] * k));
+                let request = |b: f64, a: f64| ChamferEdge {
+                    edge,
+                    first: wall,
+                    size: ChamferSize::Distances {
+                        first: b * k,
+                        second: a * k,
+                    },
+                };
+                let error = chamfer(body, &[request(4.0, 8.0)], &tol).unwrap_err();
+                let decided = match &error {
+                    KernelError::ChamferTooLarge { .. } => true,
+                    KernelError::Chamfer { reason, .. } => reason.contains("pass through a face"),
+                    _ => false,
+                };
+                assert!(decided, "{what}: {error}");
+                let made = chamfer(body, &[request(4.0, 4.0)], &tol)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(check(&made.body, &tol), [], "{what}");
+                let section = lip_section() + right.area;
+                assert_close(mass(&made.body).volume, 40.0 * section * k * k * k, &what);
             }
         }
     }

@@ -29,6 +29,19 @@
 //! degree one, the second the first moved, the same weights) is
 //! `s = (0, 1)` with `β` equal; three rows of degree two, or of degree one
 //! with an inner knot, the same wall drawn over again, are `s = (0, ½, 1)`.
+//! The `s_j` do not turn back along the rows (from 0 at the first row to 1
+//! at the farthest): a net whose parameters turn back folds the surface
+//! onto itself along `d` (its normal vanishes where `f` turns, a row's edge
+//! lies inside its own points), which no valid face has, so it is not read
+//! as one; sorted `s_j` give a monotone `f` (a B-spline function's
+//! coefficients bound its turns: variation diminishing).
+//!
+//! One parameter per row is asked of every column: enough for the form
+//! (and what lets `carried` hold the foot's place on the face for the whole
+//! trace, below), but not needed for the surface to be an extrusion. A net
+//! whose columns run along their lines at other parameters, each from the
+//! first row to the last without turning back, is the same point set
+//! `C(u) + [0, 1] d`, and is not read as one (owed).
 
 use craft3d_geom::{NurbsCurve, NurbsSurface, Surface};
 use craft3d_math::Vec3;
@@ -131,12 +144,17 @@ impl<'a> Net<'a> {
                 return false;
             };
             let factor = w / reference;
+            if !factor.is_finite() {
+                return false;
+            }
             for i in 0..count {
                 let (Some((_, w0)), Some((_, w))) = (self.at(i, 0), self.at(i, j)) else {
                     return false;
                 };
                 let product = factor * w0;
-                if !((w - product).abs() <= WEIGHTS * product) {
+                // Not finite, or off the form: no product form (`!(.. <=
+                // ..)` is also true for NaN).
+                if !(product.is_finite() && (w - product).abs() <= WEIGHTS * product) {
                     return false;
                 }
             }
@@ -169,16 +187,20 @@ impl<'a> Net<'a> {
 ///   one).
 /// - The extent along `d` (the range of `f`) is not given: a point of the
 ///   carried profile past the first or the last row lies on the surface
-///   continued, not on the face, and both callers ask the face whether a
-///   point of the trace lies on it (within its loops: `place` in `shown`;
-///   the face's edges along the edge and the probe in `carried`), as they
-///   did for two rows, where the carried profile reaches past the face
-///   too.
-/// - `f` need not be monotone: every point of the surface is
-///   `C(u) + f(v) d` whatever `f` does between the rows (a net whose `s_j`
-///   turn back folds the surface onto itself along `d`, its points those
-///   of the extrusion), so the trace in the plane is the same set of
-///   points.
+///   continued, not on the face, and the callers ask the face. `shown`
+///   asks it of every point that would show the blend wrong (`place`).
+///   `carried` asks it of the foot alone (and finds where the face ends
+///   along its trace from its straight edges along the edge), and that is
+///   enough: the rows share one set of parameters, so the face reaches
+///   equally far along `d` from every point of its profile, and where the
+///   foot in the plane across the edge lies on the face, so does the
+///   carried profile in that plane, up to the face's own edges along the
+///   edge; as with two rows.
+/// - `f` is monotone, from the sorted `s_j`, though neither caller needs
+///   it (every point of the surface is `C(u) + f(v) d` whatever `f` does,
+///   so the trace is the same set of points): a net whose `s_j` turn back
+///   folds onto itself, which no valid face has, and is not read as an
+///   extrusion.
 ///
 /// Two rows of degree one with equal weights give the first row's curve
 /// and the first column's vector, bit for bit as before 2026-11-29
@@ -231,6 +253,15 @@ fn extruded(net: Net<'_>, tol: f64) -> Option<(NurbsCurve, Vec3)> {
         };
         along.push(s);
     }
+    // Not turning back along the rows (within the slack along `d`): a net
+    // that does folds onto itself (see the module documentation).
+    let give = SHARE * tol / d.length();
+    if along.windows(2).any(|pair| match pair {
+        [before, after] => !(*after >= *before - give),
+        _ => false,
+    }) {
+        return None;
+    }
     // Every column on its line along `d`, at those parameters.
     let slack = SHARE * tol;
     let mut profile = Vec::with_capacity(count);
@@ -239,7 +270,7 @@ fn extruded(net: Net<'_>, tol: f64) -> Option<(NurbsCurve, Vec3)> {
         let (p, w) = net.at(i, 0)?;
         for (j, s) in along.iter().enumerate().skip(1) {
             let (q, _) = net.at(i, j)?;
-            if ((q - p) - d * *s).length() > slack {
+            if !(((q - p) - d * *s).length() <= slack) {
                 return None;
             }
         }
@@ -466,8 +497,8 @@ mod tests {
     #[test]
     fn an_extrusion_with_more_rows_is_its_profile_carried_along_its_vector() {
         // Three rows of degree two, three of degree one with an inner knot,
-        // five of degree three at uneven parameters (one past the last
-        // row's and one back), with row weights that are not all one: the
+        // five of degree three at uneven parameters, with row weights that
+        // are not all one, and two rows weighted unevenly: the
         // profile is the first row's curve and every point of the surface
         // lies on the line along the vector through the profile's point of
         // the same parameter, to rounding; also the profile along v.
@@ -485,7 +516,7 @@ mod tests {
                 &[0.0, 0.0, 0.5, 1.0, 1.0],
             ),
             (
-                &[0.0, 0.2, 1.3, 0.9, 1.0],
+                &[0.0, 0.2, 0.25, 0.9, 1.0],
                 &[1.0, 0.7, 1.2, 0.9, 1.0],
                 3,
                 &[0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0],
@@ -586,13 +617,70 @@ mod tests {
     }
 
     #[test]
-    fn a_column_on_its_line_at_another_parameter_is_no_extrusion() {
+    fn rows_whose_parameters_turn_back_are_no_extrusion() {
+        // Five rows of degree three, the third past the last and the fourth
+        // back: every column on its line at the same parameters and the
+        // weights in product form, but the surface folds onto itself along
+        // the vector; refused. Sorted, the same rows are read.
+        let row_knots = [0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0];
+        let beta = [1.0, 0.7, 1.2, 0.9, 1.0];
+        for k in [1e-3, 1.0, 1e6] {
+            let tol = 1e-6 * k;
+            for frame in frames(k) {
+                let net = profile(&frame, k, &OWN);
+                let d = frame.vector(0.3, -0.2, 1.0) * (7.0 * k);
+                for swap in [false, true] {
+                    let turning = [0.0, 0.2, 1.3, 0.9, 1.0];
+                    let folded = rowed(&net, d, &turning, &beta, 3, &row_knots, swap);
+                    assert!(
+                        extrusion(&Surface::Nurbs(folded), tol).is_none(),
+                        "{k} {swap}"
+                    );
+                    let sorted = [0.0, 0.2, 0.9, 1.0, 1.3];
+                    let read = rowed(&net, d, &sorted, &beta, 3, &row_knots, swap);
+                    assert!(
+                        extrusion(&Surface::Nurbs(read), tol).is_some(),
+                        "{k} {swap}"
+                    );
+                    // Two rows the same (a row repeated) do not turn back.
+                    let repeated = [0.0, 0.5, 0.5, 0.75, 1.0];
+                    let read = rowed(&net, d, &repeated, &beta, 3, &row_knots, swap);
+                    assert!(
+                        extrusion(&Surface::Nurbs(read), tol).is_some(),
+                        "{k} {swap}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn non_finite_numbers_are_no_product_form() {
+        // The first column's weights 1e-300, 1e9 and 1e9, every other one:
+        // its rows' factors overflow to infinity, and every product with
+        // them too, which is no product form (taken for one before, as
+        // infinity is no more than infinity).
+        let (nurbs, at) = three_rows(1.0);
+        let mut weights = nurbs.weights().to_vec();
+        weights.iter_mut().for_each(|w| *w = 1.0);
+        weights[at(0, 0)] = 1e-300;
+        weights[at(0, 1)] = 1e9;
+        weights[at(0, 2)] = 1e9;
+        let surface = with(&nurbs, nurbs.control_points().to_vec(), weights);
+        assert!(extrusion(&surface, 1e-6).is_none());
+    }
+
+    #[test]
+    fn a_column_on_its_line_at_another_parameter_is_not_read_as_an_extrusion() {
         for k in [1e-3, 1.0, 1e6] {
             let tol = 1e-6 * k;
             let (nurbs, at) = three_rows(k);
             // The middle row's fourth point moved along its column's line
             // (still on it) by a hundred times what the form allows: its
-            // parameter is not the other columns'.
+            // parameter is not the other columns'. The surface is still an
+            // extrusion (its column runs from the first row to the last
+            // without turning back), but its net is not in the form read
+            // (one parameter per row), and it is not read as one (owed).
             let along = (nurbs.control_points()[at(3, 2)] - nurbs.control_points()[at(3, 0)])
                 .normalized()
                 .unwrap();
