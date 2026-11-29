@@ -123,10 +123,6 @@ The developer's first priority (2026-10-13): what makes 3DCraft pro. Each item i
 
 - [ ] The seam of a closed meeting curve left as a vertex where it falls in the stretch that is kept (the keyed shafts' extra edges, found 2026-11-20; [`design/booleans.md`](design/booleans.md) › *Owed* › *The seam of a closed curve*).
 
-**Nearest points**
-
-- [ ] The nearest point of an ellipse gives up after 20,000 stretches and answers with its nearest sample, as a spline's did before the repair (none of 26,576 asks passed 16,383): "not found, not guessed" there too, or a proof that it cannot run out (found 2026-11-21 by the review; [`design/booleans.md`](design/booleans.md) › *Owed* › *Nearest points*).
-
 **Tangent contact at a border**
 
 - [ ] Group B's rest: a border within a few thousandths above the tangent circle, one touch for two crossings, refused at the edge of tolerance as before; random design 124545's fillet refused at the boolean from 2.3963 of the 2.39655 its cap leaves, built up to 2.396 since 2026-11-25 (found 2026-11-24; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
@@ -456,6 +452,7 @@ Surface/surface intersection, imprint, classify and sew; union, subtract and int
 - Such a point with the side between it and where the crossing turns: where its curves end on the side not as often as `f = 0` crosses it, the march asked again through that point; 126 of the review's 130 the crossing ([`design/booleans.md`](design/booleans.md) › *A box whose side passes between a crossing point and where the crossing turns*) (2026-11-26)
 - The opened figures in boxes thousands of times their size: where the arms seeded a hundredth of the longest step out leave the march refusing or with nothing, it is asked again with the arms near the point, 26 of the 28 the crossing ([`design/booleans.md`](design/booleans.md) › *A crossing point's arms seeded beyond the figure*) (2026-11-26)
 - What such a march asked again gives is taken only where it is checked as a crossing: every answer taken for the crossing before keeps its bits, and 759 wrong and 364 refused are the crossing ([`design/booleans.md`](design/booleans.md) › *An answer asked again, checked as a crossing*) (2026-11-26)
+- One nearest point of an edge: the boolean's range-aware search moved to `geom` as `Curve3::nearest_in`, asked by the 8 other places that asked an edge's whole curve, and an ellipse's search that runs out says *not found* ([`design/geometry.md`](design/geometry.md) › *One nearest point of an edge*) (2026-11-29)
 
 #### Open
 The [boolean checklist](#the-boolean-checklist) › *Owed, by cause*.
@@ -930,6 +927,7 @@ Applications built on 3DCraft, not part of it (the rule in `docs/decisions.md`, 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-29 | minor | The boolean checklist: the nearest point of an ellipse that gave up (owed since 2026-11-21) settled as *not found*, with every edge's nearest point asked of one search in `geom` (the consolidation round's item 6) |
 | 2026-11-29 | minor | M9: a spline extrusion told by its definition, any number of rows along it (the consolidation round's item 4): the chamfers carried onto three rows built again, a fillet beside a bead on a wall lofted through one section refused; the open lines narrowed |
 | 2026-11-29 | minor | The consolidation round, as §4 of AGENTS.md asks: the boolean checklist's 70 done items one dated line each under M7 › *Done* (the Radeon's under M4), M7 › *Done* one run in date order, its 42 open items grouped by cause, each linked to where it is described; lines that were paragraphs cut to what their documents do not hold (203 to 61 over 400 characters), the release records moved to development.md, the second reference kernel and the measured counts to testing.md; one place per owed item; testing.md's refusals on the corpus at today's numbers; every link resolving; *Current focus* 2: the three wrong bodies, the march's second round and the near look's speed done, the consolidation round under way |
 | 2026-11-28 | minor | M9: a chamfer whose cut line is carried past an arc onto a spline face extruded along the edge held (built wrong since 0.1.0 where its line runs through the arc, refused now as too large), onto a cone or a spline whose section changes along the edge not built; owed, those faces held, an extrusion of three rows recognised, and the hook its rules do not see |

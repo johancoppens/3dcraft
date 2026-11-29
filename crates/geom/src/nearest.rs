@@ -165,7 +165,7 @@ impl Curve3 {
 /// are dropped, the others halved; Newton's method polishes the result.
 /// Past [`ELLIPSE_STRETCHES`] with a stretch left that could hold a nearer
 /// point, `None`: until 2026-11-29 the search answered with its best
-/// sample there (docs/design/booleans.md › *Owed* › *Nearest points*);
+/// sample there (docs/design/geometry.md › *One nearest point of an edge*);
 /// where it does not run out it answers as it always did, bit for bit.
 fn nearest_on_ellipse(
     ellipse: &Ellipse,
