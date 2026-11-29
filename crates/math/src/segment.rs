@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(segments_apart((a0, a1), (p, p)), 1.0);
         assert_eq!(segments_apart((p, p), (a0, a1)), 1.0);
         for gap in [segment_gap(a0, a1, p, p), segment_gap(p, p, a0, a1)] {
-            assert!(gap <= 1.0 && gap >= 1.0 - 1e-15, "{gap}");
+            assert!((1.0 - 1e-15..=1.0).contains(&gap), "{gap}");
         }
     }
 
