@@ -16,9 +16,13 @@
 )]
 
 mod common;
+#[path = "assembly_save_paths/review.rs"]
 mod review;
+#[path = "assembly_save_paths/review2.rs"]
 mod review2;
+#[path = "assembly_save_paths/review3.rs"]
 mod review3;
+#[path = "assembly_save_paths/review4.rs"]
 mod review4;
 
 use common::plain::run;

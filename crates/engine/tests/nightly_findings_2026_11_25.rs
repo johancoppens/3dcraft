@@ -35,6 +35,7 @@
     clippy::indexing_slicing
 )]
 
+#[path = "nightly_findings_2026_11_25/review.rs"]
 mod review;
 
 use craft3d_engine::{Session, Workspace};

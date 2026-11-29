@@ -43,6 +43,7 @@
 
 mod boolean_common;
 mod common;
+#[path = "boolean_border_tangent/review.rs"]
 mod review;
 
 use boolean_common::{SCALES, boxed};

@@ -16,6 +16,7 @@
 )]
 
 mod common;
+#[path = "notes/review.rs"]
 mod review;
 
 use common::plain::run;

@@ -39,6 +39,7 @@
     clippy::print_stdout
 )]
 
+#[path = "boolean_pinch_along_a_curve/review.rs"]
 mod review;
 
 use craft3d_kernel::KernelError;

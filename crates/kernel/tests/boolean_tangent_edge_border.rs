@@ -39,6 +39,7 @@
 )]
 
 mod common;
+#[path = "boolean_tangent_edge_border/review.rs"]
 mod review;
 
 use common::{arc, line};

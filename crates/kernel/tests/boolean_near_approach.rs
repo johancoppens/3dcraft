@@ -44,8 +44,11 @@
 )]
 
 mod common;
+#[path = "boolean_near_approach/edge_face_review.rs"]
 mod edge_face_review;
+#[path = "boolean_near_approach/review.rs"]
 mod review;
+#[path = "boolean_near_approach/review2.rs"]
 mod review2;
 
 use common::{arc, line, polygon};

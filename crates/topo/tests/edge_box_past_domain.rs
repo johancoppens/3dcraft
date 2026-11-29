@@ -10,6 +10,7 @@
 // Test code: a failure in a helper is a failed test.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "edge_box_past_domain/review.rs"]
 mod review;
 
 use craft3d_geom::{Curve3, Line, NurbsCurve, Plane, Surface};

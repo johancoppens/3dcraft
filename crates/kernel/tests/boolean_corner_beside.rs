@@ -48,8 +48,11 @@
 
 mod boolean_common;
 mod common;
+#[path = "boolean_corner_beside/review.rs"]
 mod review;
+#[path = "boolean_corner_beside/review2.rs"]
 mod review2;
+#[path = "boolean_corner_beside/review3.rs"]
 mod review3;
 
 use boolean_common::{mass, verified};

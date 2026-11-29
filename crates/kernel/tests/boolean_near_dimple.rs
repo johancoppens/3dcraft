@@ -36,7 +36,9 @@
     clippy::indexing_slicing
 )]
 
+#[path = "boolean_near_dimple/look_3_review.rs"]
 mod look_3_review;
+#[path = "boolean_near_dimple/review.rs"]
 mod review;
 
 use craft3d_geom::{NurbsSurface, Surface};

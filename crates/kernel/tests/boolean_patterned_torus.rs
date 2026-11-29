@@ -42,6 +42,7 @@
     clippy::print_stdout
 )]
 
+#[path = "boolean_patterned_torus/review.rs"]
 mod review;
 
 use craft3d_kernel::KernelError;

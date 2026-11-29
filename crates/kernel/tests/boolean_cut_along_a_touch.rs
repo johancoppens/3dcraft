@@ -34,6 +34,7 @@
 )]
 
 mod common;
+#[path = "boolean_cut_along_a_touch/review.rs"]
 mod review;
 
 use common::rectangle;
