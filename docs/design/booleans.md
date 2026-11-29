@@ -1,6 +1,6 @@
 # 3DCraft design: Booleans
 
-Union, difference and intersection of solids (`kernel::boolean`, one file per step in `crates/kernel/src/boolean/`). Method 2 of the map ([`../architecture.md`](../architecture.md) §5); what is still owed is under *Owed* at the end, and its order of work is the boolean checklist of [`../roadmap.md`](../roadmap.md).
+Union, difference and intersection of solids (`kernel::boolean`, one file per step in `crates/kernel/src/boolean/`). Method 2 of the map ([`../architecture.md`](../architecture.md) §5); what is still owed is under *Owed* at the end, and the boolean checklist of [`../roadmap.md`](../roadmap.md) lists it by the same causes (what comes next is the roadmap's *Current focus*).
 
 ## Method
 
@@ -1567,7 +1567,7 @@ In 20838232 and 20827917 the march refuses the pair of the fillet's face (a roll
 
 ## Owed
 
-Every open item of this document, grouped by cause, each written once with the finding it was found in (a finding's own *Owed* may say more, in its words). The order of work is the roadmap's boolean checklist.
+Every open item of this document, grouped by cause, each written once with the finding it was found in (a finding's own *Owed* may say more, in its words). The roadmap's boolean checklist lists them by the same causes; what comes next is its *Current focus*.
 
 ### The band and snapping
 
@@ -1659,6 +1659,9 @@ Every open item of this document, grouped by cause, each written once with the f
 - Two sheets, still refused: a tool sheet lying partly on the target's surface; a union of sheets that cross (the point-set reading, not taken), or that face opposite ways along the shared edge (no command turns a sheet over yet); a part of the target the tool does not cross. (*Two sheets*, 2026-10-22.)
 - Sewing two sheets: an operand with loose entities is refused (owed: sewing at the operands' largest tolerance); whether the faces also pass through each other away from the edges is left to regeneration's `crossing_near`; the deep check does not hold a sewn body to its operands. (*Sewing two sheets*, 2026-10-31.)
 - Sheets cannot reach the rule of faces that stay apart where parts touch along an arc, as the review read the code (not measured). (*A union whose level tops meet along a line where the bodies part*, 2026-11-22.)
+- Sheets from other commands (an open profile extruded, a face copied), owed. (The roadmap's boolean checklist, since 2026-10-18 with *Sheet bodies*.)
+- Two sheets that share an edge united (refused as an imprinted curve that does not fit the edges it should coincide with), and a sheet through a freeform edge of a solid, owed. (Found by the coordinator's demo and the fan mould, 2026-11-04; *Two sheets*.)
+- A split of a solid by a sheet into both pieces in one step, owed. (The roadmap's boolean checklist, item 5, since 2026-10-20 with `body.split`.)
 
 ### Other
 
@@ -1674,4 +1677,5 @@ Every open item of this document, grouped by cause, each written once with the f
 - Places within 18 tolerances of the first body are refused as on `main` then, however clear the approaches near them (a false refusal). The Jig's points were not measured again on that round's code. (*A spar's flat bottom beside a corner of a notch*, 2026-11-24.)
 - A clearance that proves the gap of a body of several lumps lump by lump, so that the kernel is not asked where 0.0475 mm is proven for each rib alone (apart from the kernel). (*A spar's face beside a rib's skin*, 2026-11-20.)
 - The boolean's own check: the far-face rule matches by box distance only (faces near the tool but outside it are not checked); the volume allowance leaves out the second-order terms of the band; no rule for the area (`S(R) ≤ S(A) + S(B)` holds, a lower bound does not). (*The boolean's own check*, 2026-10-17.)
+- A cut of a body with a spline edge whose parameter crawls is refused as *"a point too close to a face boundary"* though nothing there is at the edge of tolerance, whatever the tolerance: close under the tip of the hyperbola a plane cuts from a cone when that plane passes the axis by about a ten-thousandth of the cone's size (at most levels by a hundred-thousandth), and at every plane tried across an extruded spline with control points bunched within 1e-4 of one place; the winding sum about a point still halves a spline by its one speed bound. (*A plane cut the boolean's own check refused as an invalid body*, found 2026-11-21 by the repair's sweep, measured wider by its review.)
 - Random designs seed by seed against `main`'s and a trial Gate were written as owed before `main` moved by *Two operands' edges placed apart on one tangency line*, the march's sections of 2026-11-26 to 2026-11-28, *The fuzzer's timeouts of 2026-11-25*, *Two tangent edges that cross on a shared cap* and *A cut along the line where a wall thins to nothing*; and by *Near approaches inside an edge or a face*, a comparison of the amended look's random designs, 20786729 with the caps raised, and 20802370 run alone.
