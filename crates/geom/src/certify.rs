@@ -1780,7 +1780,7 @@ fn box_distance((a0, a1): (Vec3, Vec3), (b0, b1): (Vec3, Vec3)) -> f64 {
 /// clamped to it, so it is never below the end's least but for the
 /// arithmetic of that share, that point and that distance: about twenty
 /// units in the last place of the largest point at most (the review
-/// measured 1.6, and 1.4 against an exact oracle in 162 000 pairs on
+/// measured 1.6, and 1.64 against an exact oracle in 324 000 pairs on
 /// 2026-11-29), and [`ROUNDING_ULPS`] of it are taken off. Points past the
 /// largest number, or whose differences are, give 0 from `segment_gap`
 /// and so below 0 here. Where every point lies within about 3e-67 of the

@@ -150,8 +150,9 @@ pub fn point_segment(p: Vec3, s0: Vec3, s1: Vec3) -> f64 {
 ///
 /// So never above the least distance but for the rounding of an end's
 /// distance: a few units in the last place of the largest point (measured
-/// at most 1.4 of them against an exact oracle in 162 000 pairs of nine
-/// kinds at 1e-3 to 1e6, by the origin and off it; callers that need it
+/// at most 1.64 of them against an exact oracle in 324 000 pairs of nine
+/// kinds at 1e-3 to 1e6, 1e-200 to 1e-60 and 1e60 to 1e300, by the origin
+/// and off it; callers that need it
 /// strictly below take 64 of them off, as the near look and
 /// `certify::chords_gap` do). Zero, nothing proven, for points that are not
 /// finite, where an end's distance is not a number (which `f64::min`
@@ -264,8 +265,12 @@ fn turned(d1: Vec3, d2: Vec3) -> f64 {
         })
     };
     let shorter = d1.length_scaled().min(d2.length_scaled());
-    let turn = if !(shorter > 0.0) {
-        if shorter == 0.0 { 0.0 } else { f64::INFINITY }
+    // A point (0), or a length that is not a number (none: the points are
+    // finite where this is asked).
+    let turn = if shorter == 0.0 {
+        0.0
+    } else if shorter.is_nan() {
+        f64::INFINITY
     } else if let (Some(u), Some(w)) = (unit(d1), unit(d2)) {
         let w = if u.dot(w) < 0.0 { -w } else { w };
         (u - w).length() + 8.0 * f64::EPSILON
@@ -659,6 +664,6 @@ mod tests {
             v(0.0, -1.0, 0.5),
             v(0.0, 1.0, 0.5),
         );
-        assert!(gap <= 0.5 && gap >= 0.5 - 1e-14, "{gap}");
+        assert!((0.5 - 1e-14..=0.5).contains(&gap), "{gap}");
     }
 }
