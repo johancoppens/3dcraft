@@ -859,14 +859,17 @@ pub fn develop(
             continue;
         }
         // A band reached across a loop of a band is cut where that band's
-        // cut meets the loop, so both open along one line of the part.
+        // cut meets the loop, so both open along one line of the part: a
+        // cut point of the neighbour on the edge crossed, within the
+        // tolerance of the edge's own points (`Curve3::nearest_in`; until
+        // 2026-11-29 of its whole curve).
         let hint = from.and_then(|(neighbour, edge)| {
             let there = placed.get(&neighbour)?;
             let e = body.edge(edge)?;
             there.cut_points.iter().copied().find(|q| {
                 e.curve
-                    .project(*q)
-                    .is_ok_and(|t| e.curve.eval(t).distance(*q) <= tol)
+                    .nearest_in(e.range, *q)
+                    .is_some_and(|(_, d)| d <= tol)
             })
         });
         let (mut here, error) = lay_face(body, face, tolerance, hint)?;

@@ -494,7 +494,13 @@ struct Near<'a> {
 }
 
 /// The neighbour's outward normal and inward direction where it is
-/// nearest `p`, and how far `p` is from its surface and from its boundary.
+/// nearest `p`, and how far `p` is from its surface and from its boundary:
+/// the boundary's nearest point is its edges' own, each within its range
+/// (`Curve3::nearest_in`), and its direction there. Until 2026-11-29 the
+/// whole curve's foot (`Curve3::project`, lifted a turn and clamped into
+/// the range for the distance, its direction read at the foot unclamped);
+/// an edge whose nearest point is not found is passed over, as one whose
+/// projection failed was.
 fn near_frame(near: &Near<'_>, p: Vec3) -> Option<(Vec3, Vec3, f64, f64)> {
     let (foot, normal) = near.layered.foot(p)?;
     let mut best: Option<(f64, Vec3)> = None;
@@ -502,20 +508,10 @@ fn near_frame(near: &Near<'_>, p: Vec3) -> Option<(Vec3, Vec3, f64, f64)> {
         let Some(edge) = near.body.edge(coedge.edge) else {
             continue;
         };
-        let Ok(raw) = edge.curve.project(p) else {
+        let Some((t, distance)) = edge.curve.nearest_in(edge.range, p) else {
             continue;
         };
-        let s = match edge.curve.period() {
-            Some(period) if raw < edge.range.0 => {
-                // Into the edge's range by whole turns.
-                raw + ((edge.range.0 - raw) / period).ceil() * period
-            }
-            Some(_) => raw,
-            None => raw,
-        };
-        let clamped = s.clamp(edge.range.0, edge.range.1);
-        let distance = edge.curve.eval(clamped).distance(p);
-        let (_, d) = edge.curve.derivatives(s);
+        let (_, d) = edge.curve.derivatives(t);
         let d = if coedge.reversed { -d } else { d };
         if best.is_none_or(|(b, _)| distance < b) {
             best = Some((distance, d));

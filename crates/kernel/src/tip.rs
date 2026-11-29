@@ -1046,7 +1046,7 @@ fn rim_edge(
         } else {
             continue;
         };
-        if !along_the_edge(&rim.curve, &edge.curve, tol) {
+        if !along_the_edge(&rim.curve, &edge.curve, edge.range, tol) {
             continue;
         }
         if found.is_some() {
@@ -1071,15 +1071,18 @@ fn rim_edge(
     })
 }
 
-/// Whether `rim` runs along `edge`: points at a quarter, a half and three
-/// quarters of its range within twice the tolerance of the edge's curve.
-fn along_the_edge(rim: &NurbsCurve, edge: &Curve3, tol: f64) -> bool {
+/// Whether `rim` runs along the edge, its curve `edge` over `range`:
+/// points at a quarter, a half and three quarters of the rim's domain
+/// within twice the tolerance of the edge (its nearest point within its
+/// range, `Curve3::nearest_in`; until 2026-11-29 of its whole curve, so a
+/// rim along the rest of a circle between the same two vertices passed).
+/// Not found reads as not along.
+fn along_the_edge(rim: &NurbsCurve, edge: &Curve3, range: (f64, f64), tol: f64) -> bool {
     let (lo, hi) = rim.domain();
     [0.25, 0.5, 0.75].iter().all(|share| {
         let point = rim.eval(lo + (hi - lo) * share);
-        edge.project(point)
-            .map(|t| edge.eval(t).distance(point) <= 2.0 * tol)
-            .unwrap_or(false)
+        edge.nearest_in(range, point)
+            .is_some_and(|(_, d)| d <= 2.0 * tol)
     })
 }
 

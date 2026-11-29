@@ -579,18 +579,16 @@ fn curved_skin_untouched(
     tol: f64,
 ) -> Result<(), KernelError> {
     let own = &part.solid.body;
+    // Within twice the tolerance of the edge: of its nearest point within
+    // its range (`Curve3::nearest_in`, which is an end where no point
+    // inside is nearer). Until 2026-11-29 the whole curve's foot inside the
+    // range, a turn either way, or an end; not found reads as not the
+    // part's own.
     let on_own = |p: Vec3| {
         own.edges.iter().any(|e| {
-            let Ok(t) = e.curve.project(p) else {
-                return false;
-            };
-            let q = e.curve.eval(t);
-            let (a, b) = (e.curve.eval(e.range.0), e.curve.eval(e.range.1));
-            (q.distance(p) <= 2.0 * tol
-                && [t, t + std::f64::consts::TAU, t - std::f64::consts::TAU]
-                    .iter()
-                    .any(|t| (e.range.0 - 1e-12..=e.range.1 + 1e-12).contains(t)))
-                || [a, b].iter().any(|x| x.distance(p) <= 2.0 * tol)
+            e.curve
+                .nearest_in(e.range, p)
+                .is_some_and(|(_, d)| d <= 2.0 * tol)
         })
     };
     for l in &face.loops {

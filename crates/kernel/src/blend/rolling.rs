@@ -3222,33 +3222,15 @@ fn take_whole(body: &mut Body, edge: EdgeId) {
 }
 
 /// The parameter of `point` on the edge `data` when it lies on it within
-/// `tol`, strictly between its ends; `Err` when it cannot be projected.
+/// `tol`, strictly between its ends: the edge's nearest point, within its
+/// range (`Curve3::nearest_in`; until 2026-11-29 the whole curve's foot,
+/// turned into the range by whole periods); `Err` when it is not found.
 fn parameter_on(data: &Edge, point: Vec3, tol: f64) -> Result<Option<f64>, ()> {
-    let t = in_range(data, data.curve.project(point).map_err(|_| ())?, tol);
+    let (t, d) = data.curve.nearest_in(data.range, point).ok_or(())?;
     let (lo, hi) = data.range;
     let span = hi - lo;
-    let on =
-        data.curve.eval(t).distance(point) <= tol && t > lo + 1e-9 * span && t < hi - 1e-9 * span;
+    let on = d <= tol && t > lo + 1e-9 * span && t < hi - 1e-9 * span;
     Ok(on.then_some(t))
-}
-
-/// The parameter `t` of the curve of `data` turned (by whole periods of
-/// a periodic curve) to lie in its range, give or take `tol`.
-fn in_range(data: &Edge, t: f64, tol: f64) -> f64 {
-    let (lo, hi) = data.range;
-    match data.curve.period() {
-        Some(period) if period > 0.0 => {
-            let mut t = t;
-            while t < lo - tol {
-                t += period;
-            }
-            while t > hi + tol {
-                t -= period;
-            }
-            t
-        }
-        _ => t,
-    }
 }
 
 /// The vertex of a corner at one end of a blend: the end's own vertex on

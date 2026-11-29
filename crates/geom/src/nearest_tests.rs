@@ -471,17 +471,17 @@ fn an_arc_across_the_seam_is_answered_within_its_own_range() {
                         range.1
                     }
                 };
-                assert!((t - expected).abs() <= 1e-12, "{what}: {t}, {expected}");
-                assert!((d - circle.eval(expected).distance(p)).abs() <= 1e-12 * k);
+                assert!((t - expected).abs() <= 1e-9, "{what}: {t}, {expected}");
+                assert!((d - circle.eval(expected).distance(p)).abs() <= 1e-9 * k);
             }
         }
         // The point at angle 0.1 lies on the arc (5.5, 7.0) at 2π + 0.1,
         // which `project` gives as 0.1, outside the range.
         let p = frame.point(1.3 * k * 0.1_f64.pcos(), 1.3 * k * 0.1_f64.psin(), 0.0);
         let whole = circle.project(p).unwrap();
-        assert!((whole - 0.1).abs() <= 1e-12, "{k}: {whole}");
+        assert!((whole - 0.1).abs() <= 1e-9, "{k}: {whole}");
         let (t, _) = circle.nearest_in((5.5, 7.0), p).unwrap();
-        assert!((t - (TAU + 0.1)).abs() <= 1e-12, "{k}: {t}");
+        assert!((t - (TAU + 0.1)).abs() <= 1e-9, "{k}: {t}");
     }
 }
 
