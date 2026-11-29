@@ -722,9 +722,13 @@ impl<'a> Along<'a> {
 /// `project` answers within the curve's first turn, and on an arc whose
 /// range runs past it (one the boolean's merge made across the seam) a
 /// place was read whole turns away until 2026-11-29
-/// (docs/design/geometry.md › *One nearest point of an edge*). A foot
-/// inside the range is taken as it is, and a line's or a spline's always.
-/// `None` where the point has no foot or the share is not a number.
+/// (docs/design/geometry.md › *One nearest point of an edge*). The same
+/// rule changes the reading on an ordinary arc too, where the foot lies
+/// more than half a turn from the range's middle: on the arc (1, 2) a
+/// place at the angle 6.0 was read 4 past the end, and is now read 1.28
+/// before the start, the nearer reading. A foot inside the range is taken
+/// as it is, and a line's or a spline's always. `None` where the point has
+/// no foot or the share is not a number.
 pub(crate) fn share_along(curve: &Curve3, range: (f64, f64), p: Vec3) -> Option<f64> {
     let (t0, t1) = range;
     let foot = curve.project(p).ok()?;
@@ -787,9 +791,6 @@ mod tests {
         }
     }
 
-    /// The length of a spline against a fine sum of chords, improved by
-    /// Richardson's step (the chords' error falls with the square of
-    /// their length).
     /// A place beside an arc whose range runs past 2π (radius 7, from 5.5
     /// to 7.0) is read on the arc's own turn: the place at 6.5, which the
     /// whole circle's foot gives as 6.5 − 2π, is two thirds along, where
@@ -828,6 +829,9 @@ mod tests {
         assert!((s - 3.5).abs() <= 1e-12, "{s}");
     }
 
+    /// The length of a spline against a fine sum of chords, improved by
+    /// Richardson's step (the chords' error falls with the square of
+    /// their length).
     #[test]
     fn the_length_of_a_spline_is_its_chords_in_the_limit() {
         let points = vec![
