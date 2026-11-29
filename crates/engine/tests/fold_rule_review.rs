@@ -9,6 +9,11 @@
 //! words agents read, and a census of the repository's documents with the
 //! switch `FOLDS_REFUSED` as it is built (run once with it on, on the
 //! reviewer's branch only). Lines `REVIEW …` (with `-- --nocapture`).
+//!
+//! A test binary of its own, not a module of `fold_rule.rs` (2026-11-29,
+//! docs/testing.md › *A review's tests*): it lets go of the fold rule's
+//! process-wide store (`forget_folds`) and reads its counts (`fold_work`),
+//! while `fold_rule.rs` asserts that the store holds what it just put there.
 
 #![allow(
     clippy::unwrap_used,

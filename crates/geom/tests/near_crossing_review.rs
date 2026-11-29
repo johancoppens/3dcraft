@@ -97,6 +97,12 @@
 //! pair by pair (probe Check 45817554004), every one the oracles take for
 //! the crossing on the base has the base's bits; 759 not the crossing and
 //! 364 refused on the base are the crossing; none is worse.
+//!
+//! A test binary of its own, not a module of `meet_fold.rs` (2026-11-29,
+//! docs/testing.md › *A review's tests*): it turns on the process-wide
+//! proof check (`intersect::check_proofs`) and asserts the process-wide
+//! counts of proofs (`intersect::proofs`), which other tests' marches add
+//! to.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(

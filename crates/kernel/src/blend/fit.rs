@@ -48,11 +48,11 @@
 //! that nothing larger fits, nor every size between: a size between two
 //! of those tried may build where the faces leave a window of room there
 //! (two shallow pockets near the edge:
-//! `crates/engine/tests/blend_too_large_shown_review2.rs`), so the words
+//! `crates/engine/tests/blend_too_large_shown/review2.rs`), so the words
 //! name the size asked and the sizes tried, not a range. Where
 //! the faces leave room again above the size asked (a shallow pocket near
 //! the edge that a larger blend takes whole), larger sizes build
-//! (`crates/engine/tests/blend_too_large_shown_review.rs`). An event is
+//! (`crates/engine/tests/blend_too_large_shown/review.rs`). An event is
 //! taken at the size asked only to a tolerance, the rounding of its
 //! measure (`Proof::slack`).
 

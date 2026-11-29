@@ -5,10 +5,10 @@
 //! points, 20 replies, 2 MiB of note text a document) and the text it
 //! keeps; whose turn it is after each kind of word, the same in
 //! `note.list` and `Session::notes_json`; a file loaded with more than the
-//! caps allow; a published Jig without the thread. The tests marked
-//! `ignore` are the review's findings: they fail on 5d8452a7 and pass once
-//! the finding is mended (`cargo test -p craft3d-engine --test
-//! notes -- --ignored review::`).
+//! caps allow; a published Jig without the thread. The review's findings
+//! failed on 5d8452a7 and were mended in the change that took these tests
+//! in (c0e1eaea, 2026-11-18), so none is ignored: they run with the rest
+//! (alone: `cargo test -p craft3d-engine --test notes -- review::`).
 
 #![allow(
     clippy::unwrap_used,

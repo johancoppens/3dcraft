@@ -15,8 +15,9 @@
 //! Past the domain they hold over the range: no point of the curve
 //! outside the box of the piece, no speed above the speed bound (to a
 //! millionth: the bounds carried on are not padded for rounding, and
-//! `nurbs_continued_review.rs` measured the speed 2.4e-8 of the bound above
-//! it). The turn bound past the domain is the larger of the one within it
+//! `crates/geom/tests/hull_points/review.rs` measured the speed 2.4e-8 of
+//! the bound above it). The turn bound past the domain is the larger of
+//! the one within it
 //! and `continued_derivative_bounds`' second, which that file holds to the
 //! curve (run 4 of the review, Check 45763699075, also measured the mean
 //! second derivative across the domain, which a knot of the degree's
