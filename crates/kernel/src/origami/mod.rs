@@ -322,18 +322,14 @@ impl fmt::Display for FoldError {
 
 impl std::error::Error for FoldError {}
 
-/// The distance from `p` to the segment `a`–`b`, and the parameter of the
-/// nearest point (0 at `a`, 1 at `b`).
-pub(crate) fn to_segment(p: P2, a: P2, b: P2) -> (f64, f64) {
-    let d = sub(b, a);
-    let len2 = dot(d, d);
-    if len2.is_nan() || len2 <= 0.0 {
-        return (dist(p, a), 0.0);
-    }
-    let t = (dot(sub(p, a), d) / len2).clamp(0.0, 1.0);
-    let q = [a[0] + t * d[0], a[1] + t * d[1]];
-    (dist(p, q), t)
-}
+// The distance from `p` to the segment `a`–`b`, and the parameter of the
+// nearest point (0 at `a`, 1 at `b`): the plane's own
+// (`craft3d_math::planar`, the same operations in the same order for
+// finite points since the consolidation of 2026-11-28, step (b); a
+// segment longer than about 1.3e154 is measured there too, and a segment
+// with an end that is not finite, which the arrangement refuses before,
+// gives not a number where it gave the distance to its start).
+pub(crate) use craft3d_math::planar::nearest_on_segment as to_segment;
 
 /// Whether `p` lies inside the closed polygon loops (even-odd rule).
 /// Points on a loop give either answer; callers test points away from the

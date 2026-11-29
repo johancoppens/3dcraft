@@ -81,7 +81,7 @@
 
 use crate::{BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface};
 use craft3d_math::Portable;
-use craft3d_math::segment::{nearest_points, point_segment, segment_gap};
+use craft3d_math::segment::{nearest_points, segment_gap};
 use craft3d_math::{Bbox3, Vec3};
 
 /// Orders of derivative carried: 0 to 4, what the error of cubic Hermite
@@ -1767,84 +1767,40 @@ fn box_distance((a0, a1): (Vec3, Vec3), (b0, b1): (Vec3, Vec3)) -> f64 {
 /// A bound from below of how near the chords `x0 x1` and `y0 y1` of two
 /// pieces come, rounding included, whatever they are: either or both a
 /// point (a piece whose ends coincide: a closed piece of one span, a curve
-/// that is one point), parallel, crossing, or long. The greater of two
-/// bounds, each below the least distance but for rounding:
-///
-/// - [`segment_gap`]: the least distance is at an end of one chord or
-///   between the insides of both, where it is the distance between the
-///   lines through them; it takes the least of the four ends' distances
-///   and the lines' distance less what rounding could add to it. The
-///   lines' distance is 0 for two chords in one plane that are not
-///   parallel (the usual case on a planar face), and where the allowance
-///   is more than it (chords parallel to within rounding, which segments
-///   evaluated on two parallel curves are) the term is 0 as well: then it
-///   passes nothing over.
-/// - The ends' least distance less how much nearer the insides can come:
-///   where the nearest points are inside both chords, take the nearest of
-///   the four ends along its chord from them, `m` from them (at most half
-///   the shorter chord), and the point `m` along the other chord from its
-///   nearest point the same way (tilted so that the two run within a
-///   right angle): that point lies on the other chord, which reaches at
-///   least `m` both ways, and the end and it are at most `m |u − w|`
-///   further apart than the nearest points (`u` and `w` the unit
-///   directions). So the ends' least distance less half the shorter
-///   chord's length times `|u − w|` is below the least distance: for
-///   chords that are nearly parallel, by little. A point chord's ends are
-///   the chord: its distance to the other, exact.
+/// that is one point), parallel, crossing, or long. [`segment_gap`] (the
+/// least of the four ends' distances, and where the insides can be
+/// nearest the lines' distance less its rounding, raised to the ends' less
+/// how much nearer the insides can come; the second bound stood here
+/// alone until 2026-11-29, when it moved there with the test that leaves
+/// the lines' term out where the lines' nearest points are proven beyond
+/// the chords: that term is 0 for two chords in one plane that are not
+/// parallel, which cost the review of 2026-11-29 +26 % to +40 % pairs).
 ///
 /// An end's distance is to the point of the other chord at a share
 /// clamped to it, so it is never below the end's least but for the
 /// arithmetic of that share, that point and that distance: about twenty
 /// units in the last place of the largest point at most (the review
-/// measured 1.6), and [`ROUNDING_ULPS`] of it are taken off (`|u − w|` is
-/// taken eight units up, for the rounding of the directions). Points or
-/// products past the largest number give no more than 0 or below. Where
-/// the square of the chords' cross product leaves the normal range
-/// (chords whose lengths' product is below about 1e-140, or long chords
-/// parallel to within about 1e-154 over that product), `segment_gap`'s
-/// lines' term is skipped or loses precision, and the ends alone may be
-/// over the least distance by `m |u − w|` with `|u − w|` up to
-/// `(π / 2) √MIN_POSITIVE / ℓL`: at most about 9e-78 (the review measured
-/// 4.1e-82, with every point within 4.1e-80 of the origin), which the
-/// relative allowance does not cover for points within about 3e-67 of
-/// the origin. So `MIN_POSITIVE^(1/4)` (1.2e-77), a constant of the
-/// number format, not a tolerance, is taken off too; it changes the
-/// bound's bits only where the bound is below about 1e-61. (The nearest
-/// points of the two chords stood here before: a
-/// variant that leaves the first chord's share at 0 where the second
-/// chord is a point measured a piece whose ends coincide from the start of
-/// the other chord, not from its nearest point, and a loop that crosses a
-/// line was proven apart from it: the review of the consolidation of
-/// 2026-11-28, 5(a).)
+/// measured 1.6, and 1.64 against an exact oracle in 324 000 pairs on
+/// 2026-11-29), and [`ROUNDING_ULPS`] of it are taken off. Points past the
+/// largest number, or whose differences are, give 0 from `segment_gap`
+/// and so below 0 here. Where every point lies within about 3e-67 of the
+/// origin the relative allowance covers nothing, and `MIN_POSITIVE^(1/4)`
+/// (1.2e-77), a constant of the number format, not a tolerance, is taken
+/// off too; it changes the bound's bits only where the bound is below
+/// about 1e-61 (the review measured `segment_gap`'s ends over the least
+/// distance there by 4.1e-82, its lines' term then skipped as underflowing;
+/// it is measured scaled since 2026-11-29). (The nearest points of the two
+/// chords stood here before: a variant that leaves the first chord's share
+/// at 0 where the second chord is a point measured a piece whose ends
+/// coincide from the start of the other chord, not from its nearest point,
+/// and a loop that crosses a line was proven apart from it: the review of
+/// the consolidation of 2026-11-28, 5(a).)
 fn chords_gap(x0: Vec3, x1: Vec3, y0: Vec3, y1: Vec3) -> f64 {
     let largest = [x0, x1, y0, y1]
         .iter()
-        .map(|p| p.length())
+        .map(|p| p.length_scaled())
         .fold(0.0, f64::max);
-    let ends = [
-        point_segment(x0, y0, y1),
-        point_segment(x1, y0, y1),
-        point_segment(y0, x0, x1),
-        point_segment(y1, x0, x1),
-    ];
-    let (dx, dy) = (x1 - x0, y1 - y0);
-    let shorter = dx.length().min(dy.length());
-    let turn = if !(shorter > 0.0) {
-        // A point chord, or one whose length is not a number.
-        if shorter == 0.0 { 0.0 } else { f64::INFINITY }
-    } else if let (Some(u), Some(w)) = (dx.normalized(), dy.normalized()) {
-        let w = if u.dot(w) < 0.0 { -w } else { w };
-        (u - w).length() + 8.0 * f64::EPSILON
-    } else {
-        f64::INFINITY
-    };
-    let insides = if ends.iter().any(|d| d.is_nan()) {
-        f64::NEG_INFINITY
-    } else {
-        let [e0, e1, e2, e3] = ends;
-        e0.min(e1).min(e2).min(e3) - 0.5 * shorter * turn
-    };
-    segment_gap(x0, x1, y0, y1).max(insides)
+    segment_gap(x0, x1, y0, y1)
         - ROUNDING_ULPS * f64::EPSILON * largest
         - f64::MIN_POSITIVE.sqrt().sqrt()
 }

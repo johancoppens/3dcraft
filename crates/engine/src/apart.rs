@@ -32,6 +32,7 @@
 //! further apart than touching surfaces would leave them), so the meshes
 //! made for one moment serve the next.
 
+use craft3d_math::segment::{nearest_points, point_segment};
 use craft3d_math::{Bbox3, Portable, Tolerance, Transform, Vec3};
 use craft3d_tess::TessParams;
 use craft3d_topo::{Body, BodyKind};
@@ -629,13 +630,13 @@ fn moved_boxes(b: &Shape, rel: &Transform) -> Vec<(Vec3, Vec3)> {
         .collect()
 }
 
-/// The distance between two boxes (0 when they meet).
+/// The distance between two boxes (0 when they meet): [`Bbox3::gap`], the
+/// same operations in the same order as the copy here before the
+/// consolidation of 2026-11-28, step (b) (0, nothing proven, where a corner
+/// is not a number, and measured where the boxes are further apart than
+/// about 1.3e154).
 fn box_gap(alo: Vec3, ahi: Vec3, blo: Vec3, bhi: Vec3) -> f64 {
-    let gap = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0);
-    let x = gap(alo.x, ahi.x, blo.x, bhi.x);
-    let y = gap(alo.y, ahi.y, blo.y, bhi.y);
-    let z = gap(alo.z, ahi.z, blo.z, bhi.z);
-    (x * x + y * y + z * z).sqrt()
+    Bbox3::from_corners(alo, ahi).gap(&Bbox3::from_corners(blo, bhi))
 }
 
 /// Whether the meshes `a` and `b` (moved by `rel`) come within `reach`,
@@ -867,58 +868,20 @@ fn point_triangle(p: Vec3, t: &[Vec3; 3]) -> f64 {
     let sum = va + vb + vc;
     if !(sum.is_finite() && sum > 0.0) {
         // A triangle without area: its sides.
-        return segment_point(a, b, p)
-            .min(segment_point(b, c, p))
-            .min(segment_point(c, a, p));
+        return point_segment(p, a, b)
+            .min(point_segment(p, b, c))
+            .min(point_segment(p, c, a));
     }
     let (v, w) = (vb / sum, vc / sum);
     p.distance(a + ab * v + ac * w)
 }
 
-fn segment_point(a: Vec3, b: Vec3, p: Vec3) -> f64 {
-    let ab = b - a;
-    let l = ab.length_squared();
-    let s = if l > 0.0 {
-        ((p - a).dot(ab) / l).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    p.distance(a + ab * s)
-}
-
-/// The distance between the segments `p0 p1` and `q0 q1` (Ericson, 5.1.9).
+/// The distance between the segments `p0 p1` and `q0 q1` (Ericson, 5.1.9):
+/// [`nearest_points`]' (the same operations in the same order as the copy
+/// here before the consolidation of 2026-11-28, step (b), two points
+/// included; long and short segments solved scaled).
 fn segment_segment(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> f64 {
-    let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
-    let (a, e, f) = (d1.length_squared(), d2.length_squared(), d2.dot(r));
-    if a <= 0.0 && e <= 0.0 {
-        return p0.distance(q0);
-    }
-    let (s, t) = if a <= 0.0 {
-        (0.0, (f / e).clamp(0.0, 1.0))
-    } else {
-        let c = d1.dot(r);
-        if e <= 0.0 {
-            ((-c / a).clamp(0.0, 1.0), 0.0)
-        } else {
-            let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let mut s = if denom > 0.0 {
-                ((b * f - c * e) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut t = (b * s + f) / e;
-            if t < 0.0 {
-                t = 0.0;
-                s = (-c / a).clamp(0.0, 1.0);
-            } else if t > 1.0 {
-                t = 1.0;
-                s = ((b - c) / a).clamp(0.0, 1.0);
-            }
-            (s, t)
-        }
-    };
-    (p0 + d1 * s).distance(q0 + d2 * t)
+    nearest_points(p0, p1, q0, q1).2
 }
 
 #[cfg(test)]

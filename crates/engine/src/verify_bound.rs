@@ -338,17 +338,12 @@ fn grown(b: &Bbox3, by: f64) -> Bbox3 {
     }
 }
 
+/// The distance between two boxes: [`Bbox3::gap`] (the greatest of the
+/// same three numbers along each axis as the copy here before the
+/// consolidation of 2026-11-28, step (b), so the same length; 0, nothing
+/// proven, where a corner is not a number).
 fn boxes_distance(a: &Bbox3, b: &Bbox3) -> f64 {
-    let (Some((alo, ahi)), Some((blo, bhi))) = (a.corners(), b.corners()) else {
-        return f64::INFINITY;
-    };
-    let d = |al: f64, ah: f64, bl: f64, bh: f64| (bl - ah).max(0.0).max(al - bh);
-    Vec3::new(
-        d(alo.x, ahi.x, blo.x, bhi.x),
-        d(alo.y, ahi.y, blo.y, bhi.y),
-        d(alo.z, ahi.z, blo.z, bhi.z),
-    )
-    .length()
+    a.gap(b)
 }
 
 fn center(b: &Bbox3) -> Vec3 {

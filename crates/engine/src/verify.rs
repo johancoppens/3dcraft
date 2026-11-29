@@ -426,26 +426,18 @@ fn face_box(body: &Body, face: usize) -> Bbox3 {
     b
 }
 
-/// The distance from `p` to the box, 0 inside it.
+/// The distance from `p` to the box, 0 inside it (infinite for an empty
+/// box): [`Bbox3::gap_to`], the greatest of the same three numbers along
+/// each axis as the copy here before the consolidation of 2026-11-28,
+/// step (b), so the same length (0, nothing proven, where a number is
+/// not one).
 pub(crate) fn box_distance(b: &Bbox3, p: Vec3) -> f64 {
-    let Some((lo, hi)) = b.corners() else {
-        return f64::INFINITY;
-    };
-    let d = |v: f64, l: f64, h: f64| (l - v).max(0.0).max(v - h);
-    Vec3::new(d(p.x, lo.x, hi.x), d(p.y, lo.y, hi.y), d(p.z, lo.z, hi.z)).length()
+    b.gap_to(p)
 }
 
+/// The distance between two boxes: [`Bbox3::gap`], as [`box_distance`].
 fn boxes_distance(a: &Bbox3, b: &Bbox3) -> f64 {
-    let (Some((alo, ahi)), Some((blo, bhi))) = (a.corners(), b.corners()) else {
-        return f64::INFINITY;
-    };
-    let d = |al: f64, ah: f64, bl: f64, bh: f64| (bl - ah).max(0.0).max(al - bh);
-    Vec3::new(
-        d(alo.x, ahi.x, blo.x, bhi.x),
-        d(alo.y, ahi.y, blo.y, bhi.y),
-        d(alo.z, ahi.z, blo.z, bhi.z),
-    )
-    .length()
+    a.gap(b)
 }
 
 /// The edges of a face, each as often as its loops use it.

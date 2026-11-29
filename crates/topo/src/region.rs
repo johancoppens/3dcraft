@@ -58,7 +58,7 @@ mod chord;
 
 use crate::{Body, Coedge, Face, FaceId, LoopId};
 use craft3d_geom::{Curve3, CurvePiece, NurbsCurve, Surface};
-use craft3d_math::{Portable, Tolerance, Vec3};
+use craft3d_math::{Portable, Tolerance, Vec3, planar};
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::PI;
@@ -2251,11 +2251,11 @@ fn narrow(points: &[Vec3], axis: (Vec3, Vec3), most: f64) -> bool {
 }
 
 impl Ring {
-    /// How far `p` is from the box (0 inside it).
+    /// How far `p` is from the box (0 inside it, and where `p` is not a
+    /// number): [`planar::box_gap`] to the box of the point alone.
     fn box_distance(&self, p: [f64; 2]) -> f64 {
-        let dx = (self.low[0] - p[0]).max(p[0] - self.high[0]).max(0.0);
-        let dy = (self.low[1] - p[1]).max(p[1] - self.high[1]).max(0.0);
-        dx.phypot(dy)
+        let (lo, hi) = (self.low, self.high);
+        planar::box_gap([lo[0], lo[1], hi[0], hi[1]], [p[0], p[1], p[0], p[1]])
     }
 
     fn shift(&mut self, d: usize, by: f64) {
@@ -2304,16 +2304,11 @@ pub(crate) fn distance(p: [f64; 2], points: &[[f64; 2]]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let length2 = dx * dx + dy * dy;
-    let t = if length2 > 0.0 {
-        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (a[0] + t * dx - p[0]).phypot(a[1] + t * dy - p[1])
-}
+// The distance from a point to a segment in the plane of the parameters:
+// the plane's own (the same operations in the same order for finite points
+// since the consolidation of 2026-11-28, step (b); not a number where one
+// is not finite).
+use craft3d_math::planar::point_segment as to_segment;
 
 /// How many times the closed polyline `points` winds around `p`
 /// anticlockwise.
