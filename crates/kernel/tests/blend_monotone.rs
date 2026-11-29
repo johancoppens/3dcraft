@@ -1656,7 +1656,10 @@ const KNOWN: [usize; 1] = [377];
 /// the cylinders lying and standing, the lying cone and the rings moved.
 /// Each is built still, and held by this test's own oracles (the volumes
 /// before and after, the points classified by rays), which do not read
-/// these digits.
+/// these digits. Measured both ways by the review (its probe, Check
+/// 46308683417): the volumes at most 2 units in the last place apart, the
+/// areas and the centroids at most 3, every vertex of the 88 bodies the
+/// same to the bit; 14 others, built both ways, the same in every bit.
 const MEASURES: &str = concat!(
     "5c16c5b5f1c44a298ad2ad18ccfcf252220083a81541d224bf79e26f--------ff84213897125370",
     "8ddcf41541ddd2f0c51df8af030d03d8c1cbf24aca5f400a5bd5d39fc1088ffa9f59682aa250f4af",

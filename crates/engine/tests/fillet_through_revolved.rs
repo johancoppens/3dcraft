@@ -249,7 +249,9 @@ fn the_fillets_clear_of_the_bead_are_built_as_before_bit_for_bit() {
     // nearest point, 10 of the 32 such asks of this file a few units in
     // the last place apart (the parameter by at most 1.9e-16, the distance
     // by at most 4.7e-15, both as near as the nearest of 20 001 samples of
-    // the range: probe Check 46298642118), and so the volume's last bit.
+    // the range: probe Check 46298642118), and so the volume's last bit:
+    // one unit in the last place (1.3e-16 of it), the other seven the
+    // same bits, measured both ways by the review (Check 46308683417).
     let before = [
         (true, "revolve", 0.6, 17341.349001034152),
         (true, "revolve", 8.5, 17062.007266858804),
