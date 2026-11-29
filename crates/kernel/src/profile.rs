@@ -286,17 +286,7 @@ impl Segment {
     pub(crate) fn distance_to(&self, p: P2, tol: f64) -> f64 {
         match self.shape {
             Shape::Spline(_) => spline2::distance_to(&self.parts(), p, tol),
-            Shape::Line => {
-                let (a, b) = (self.start, self.end);
-                let d = sub(b, a);
-                let l2 = dot(d, d);
-                let t = if l2 > 0.0 {
-                    (dot(sub(p, a), d) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                distance(p, add(a, scaled(d, t)))
-            }
+            Shape::Line => craft3d_math::planar::point_segment(p, self.start, self.end),
             Shape::Circle { center, radius } => (distance(p, center) - radius).abs(),
             Shape::Arc { center, radius } => {
                 let (begin, sweep) = self.angles().unwrap_or((0.0, 0.0));

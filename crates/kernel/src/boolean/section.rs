@@ -20,7 +20,7 @@ use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
-use craft3d_math::segment::segments_apart;
+use craft3d_math::segment::segment_gap;
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3180,9 +3180,16 @@ fn edge_crossings(
             // beyond the tolerance are told apart at once.
             if let Some((bend, other_bend)) = bends {
                 let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
-                let gap = segments_apart(
-                    (edge.curve.eval(lo), edge.curve.eval(hi)),
-                    (piece.curve.eval(elo), piece.curve.eval(ehi)),
+                // A bound from below of how near the chords come (until
+                // 2026-11-29 the distance of the points of the lines'
+                // solution, which for two chords that cross within about
+                // 1e-7 rad of parallel is far above it: the consolidation
+                // of 2026-11-28, step (b)).
+                let gap = segment_gap(
+                    edge.curve.eval(lo),
+                    edge.curve.eval(hi),
+                    piece.curve.eval(elo),
+                    piece.curve.eval(ehi),
                 );
                 if gap - stray > tol {
                     continue;

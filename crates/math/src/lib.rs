@@ -69,6 +69,30 @@ impl Vec3 {
         (self - o).length()
     }
 
+    /// The length, also where its square leaves the normal range: the
+    /// bits of [`Self::length`] wherever the square is a normal number,
+    /// and otherwise the length of the vector divided by the power of two
+    /// at or below its largest part (which is exact), times that power. So
+    /// finite for every finite vector whose length is not past the largest
+    /// number (one longer than about 1.3e154, whose square overflows), and
+    /// as precise below about 1.5e-154 as above it (where the square loses
+    /// its digits or is 0). For a vector with a part that is not finite,
+    /// [`Self::length`]'s infinity or not a number. (2026-11-29, the
+    /// consolidation of 2026-11-28, step (b): the distances of
+    /// [`segment`] and [`Bbox3`].)
+    pub fn length_scaled(self) -> f64 {
+        let square = self.length_squared();
+        if (f64::MIN_POSITIVE..f64::INFINITY).contains(&square) || !self.is_finite() {
+            return square.sqrt();
+        }
+        let big = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if big == 0.0 {
+            return 0.0;
+        }
+        let p = power_at_most(big);
+        Vec3::new(self.x / p, self.y / p, self.z / p).length() * p
+    }
+
     /// The angle between `self` and `o`, in radians from 0 (the same way)
     /// to π (opposite ways), read from its sine and its cosine together:
     /// `atan2(|self × o|, self · o)`. Accurate to rounding over the whole
@@ -122,6 +146,11 @@ impl Vec3 {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 
+    /// Whether a part is not a number.
+    pub fn has_nan(self) -> bool {
+        self.x.is_nan() || self.y.is_nan() || self.z.is_nan()
+    }
+
     pub fn min(self, o: Vec3) -> Vec3 {
         Vec3::new(self.x.min(o.x), self.y.min(o.y), self.z.min(o.z))
     }
@@ -162,6 +191,26 @@ impl Neg for Vec3 {
     type Output = Vec3;
     fn neg(self) -> Vec3 {
         Vec3::new(-self.x, -self.y, -self.z)
+    }
+}
+
+/// The greatest power of two not above `m`, for a positive finite `m`
+/// (subnormal included), and 1 for any other: dividing a number by it, or
+/// multiplying by it, is exact wherever the result is a normal number, so
+/// a vector divided by the power at or below its largest part has that
+/// part in `[1, 2)` and every product of its parts the bits of the
+/// unscaled one, scaled.
+pub(crate) fn power_at_most(m: f64) -> f64 {
+    if !(m > 0.0 && m.is_finite()) {
+        return 1.0;
+    }
+    let bits = m.to_bits();
+    if m >= f64::MIN_POSITIVE {
+        // The exponent alone, the significand's digits cleared.
+        f64::from_bits(bits & 0x7ff0_0000_0000_0000)
+    } else {
+        // A subnormal: its highest digit, as a subnormal power of two.
+        f64::from_bits(1_u64 << (63 - bits.leading_zeros()))
     }
 }
 
@@ -271,34 +320,50 @@ impl Bbox3 {
     /// How far apart the two boxes are: the length of the gaps between
     /// them along the three axes, zero where they overlap or touch, and
     /// infinite where either is empty. A bound from below of the distance
-    /// from any point of one to any point of the other.
+    /// from any point of one to any point of the other, to rounding (each
+    /// gap along an axis is one subtraction of two corners, so the length
+    /// is above the true one by a few units in its last place at most).
+    /// Zero, nothing proven, where a corner has a part that is not a
+    /// number (which `f64::max` would drop); the length is
+    /// [`Vec3::length_scaled`], so boxes further apart than about 1.3e154
+    /// along an axis are measured, not infinitely far, and infinite only
+    /// where a gap along an axis is past the largest number (2026-11-29;
+    /// those were the two cases with an answer other than the distance's).
     #[inline]
     pub fn gap(&self, other: &Bbox3) -> f64 {
         let (Some((a0, a1)), Some((b0, b1))) = (self.corners(), other.corners()) else {
             return f64::INFINITY;
         };
+        if [a0, a1, b0, b1].iter().any(|c| c.has_nan()) {
+            return 0.0;
+        }
         let along = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0);
         Vec3::new(
             along(a0.x, a1.x, b0.x, b1.x),
             along(a0.y, a1.y, b0.y, b1.y),
             along(a0.z, a1.z, b0.z, b1.z),
         )
-        .length()
+        .length_scaled()
     }
 
     /// The distance from `p` to the box: zero inside it, and infinite for
-    /// an empty box.
+    /// an empty box; zero, nothing proven, where `p` or a corner has a
+    /// part that is not a number, and measured with
+    /// [`Vec3::length_scaled`], as [`Self::gap`].
     #[inline]
     pub fn gap_to(&self, p: Vec3) -> f64 {
         let Some((lo, hi)) = self.corners() else {
             return f64::INFINITY;
         };
+        if [lo, hi, p].iter().any(|c| c.has_nan()) {
+            return 0.0;
+        }
         let d = Vec3::new(
             (lo.x - p.x).max(p.x - hi.x).max(0.0),
             (lo.y - p.y).max(p.y - hi.y).max(0.0),
             (lo.z - p.z).max(p.z - hi.z).max(0.0),
         );
-        d.length()
+        d.length_scaled()
     }
 }
 
@@ -419,5 +484,75 @@ mod tests {
         assert_eq!(unit.gap_to(Vec3::new(4.0, 5.0, 13.0)), 13.0);
         assert_eq!(unit.gap_to(Vec3::new(0.5, 0.25, 1.0)), 0.0);
         assert_eq!(Bbox3::EMPTY.gap_to(Vec3::ZERO), f64::INFINITY);
+    }
+
+    /// The length of a vector whose square overflows (2^520 to 2^1000 in
+    /// each part, about 3e156 to 1e301) or falls below the normal range
+    /// (2^-520 to 2^-1060, the last two subnormal): exactly the closed form
+    /// (3, 4, 12: 13), where `length` gives infinity or a root of too few
+    /// digits (the parts are powers of two times small whole numbers, so
+    /// exact); the same bits as `length` in between, and its infinity or
+    /// not a number for a part that is not finite. The power of two below
+    /// a number, normal and subnormal.
+    #[test]
+    fn a_length_is_measured_whatever_its_square() {
+        let two = |e: i64| {
+            if e >= -1022 {
+                f64::from_bits(((1023 + e) as u64) << 52)
+            } else {
+                f64::from_bits(1_u64 << (1074 + e))
+            }
+        };
+        for e in [520, 700, 1000, -520, -700, -1000, -1040, -1060] {
+            let k = two(e);
+            let v = Vec3::new(3.0, 4.0, 12.0) * k;
+            assert_eq!(v.length_scaled(), 13.0 * k, "2^{e}");
+            assert!(e.abs() < 600 || v.length() != 13.0 * k, "2^{e}");
+        }
+        for v in [
+            Vec3::new(3.0, 4.0, 12.0),
+            Vec3::new(1e150, -2e-10, 7.0),
+            Vec3::ZERO,
+        ] {
+            assert_eq!(v.length_scaled().to_bits(), v.length().to_bits(), "{v:?}");
+        }
+        assert_eq!(
+            Vec3::new(f64::INFINITY, 1.0, 0.0).length_scaled(),
+            f64::INFINITY
+        );
+        assert!(Vec3::new(f64::NAN, 1.0, 0.0).length_scaled().is_nan());
+        assert_eq!(
+            Vec3::new(f64::MAX, f64::MAX, 0.0).length_scaled(),
+            f64::INFINITY
+        );
+        assert_eq!(power_at_most(3.0), 2.0);
+        assert_eq!(power_at_most(1.0), 1.0);
+        assert_eq!(power_at_most(f64::MAX), two(1023));
+        assert_eq!(power_at_most(3e-320), f64::from_bits(1 << 12));
+        assert_eq!(power_at_most(f64::from_bits(1)), f64::from_bits(1));
+        assert_eq!(power_at_most(0.0), 1.0);
+        assert_eq!(power_at_most(f64::NAN), 1.0);
+    }
+
+    /// Boxes further apart than about 1.3e154, whose gaps' squares overflow:
+    /// their distance in closed form (3, 4, 12: 13) where it was infinite;
+    /// and a corner or a point that is not a number gives 0, nothing
+    /// proven, where `f64::max` dropped it and gave the other axes'.
+    #[test]
+    fn boxes_far_apart_and_boxes_that_are_not_numbers() {
+        let k = 1e200;
+        let unit = Bbox3::from_corners(Vec3::ZERO, Vec3::new(k, k, k));
+        let far = Bbox3::from_corners(Vec3::new(4.0, 5.0, 13.0) * k, Vec3::new(6.0, 6.0, 14.0) * k);
+        let gap = unit.gap(&far);
+        assert!((gap - 13.0 * k).abs() <= 1e-15 * 13.0 * k, "{gap:e}");
+        let to = unit.gap_to(Vec3::new(4.0, 5.0, 13.0) * k);
+        assert!((to - 13.0 * k).abs() <= 1e-15 * 13.0 * k, "{to:e}");
+        let broken =
+            Bbox3::from_corners(Vec3::new(f64::NAN, 9.0, 9.0), Vec3::new(10.0, 10.0, 10.0));
+        let small = Bbox3::from_corners(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0));
+        assert_eq!(broken.gap(&small), 0.0);
+        assert_eq!(small.gap(&broken), 0.0);
+        assert_eq!(broken.gap_to(Vec3::ZERO), 0.0);
+        assert_eq!(small.gap_to(Vec3::new(5.0, f64::NAN, 5.0)), 0.0);
     }
 }

@@ -1562,12 +1562,17 @@ fn within_a_shell(
     // diagonal, 2026-10-21); it reads a wedge only at a place further from
     // the edge than `reach` (a place on the edge is joined there by the
     // reading above, or not at all: two blocks of a grid that share an
-    // edge). Both readings ask the faces to open at the edge (sin(θ/2)
-    // above `ANGLE_GUARD`, the guard tangency is read by):
-    // faces tangent there make no wedge, and two gaps that meet where
+    // edge). That reading, by the gap, asks the faces to open at the edge
+    // (sin(θ/2) above `ANGLE_GUARD`, the guard tangency is read by): by
+    // it faces tangent there make no wedge, and two gaps that meet where
     // faces touch tangentially are two walls of the shell that meet (the
-    // block on a saddle's tangent plane). With `opening` (the reading
-    // through a third face) only those readings count.
+    // block on a saddle's tangent plane). The first reading, within
+    // `most`, does not ask it: for faces tangent at the edge its margin
+    // `near / sin(θ/2)` has no bound, so they are joined anywhere within
+    // `most` of the edge (a wall that thins to a knife edge is one wall,
+    // as the near look reads it). With `opening` (the reading through a
+    // third face) only the reading by the gap counts, so there faces
+    // tangent at the edge make no wedge at all.
     let wedged =
         |f: usize, g: usize, edges: &[u32], p: Vec3, most: f64, gap: f64, opening: bool| -> bool {
             let most = most.max(reach);

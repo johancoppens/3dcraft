@@ -349,17 +349,13 @@ fn part_of(doc: &Document, regen: &Regen, id: FeatureId) -> Result<Part, Command
 /// The boxes, grown by `margin`, meet. A body without a box is taken to
 /// meet everything, so that the kernel decides and reports it.
 pub(crate) fn boxes_meet(a: Option<&Bbox3>, b: Option<&Bbox3>, margin: f64) -> bool {
-    let (Some((alo, ahi)), Some((blo, bhi))) =
-        (a.and_then(Bbox3::corners), b.and_then(Bbox3::corners))
-    else {
-        return true;
-    };
-    alo.x <= bhi.x + margin
-        && blo.x <= ahi.x + margin
-        && alo.y <= bhi.y + margin
-        && blo.y <= ahi.y + margin
-        && alo.z <= bhi.z + margin
-        && blo.z <= ahi.z + margin
+    // `Bbox3::meets` is the same six comparisons in the same order (the
+    // consolidation of 2026-11-28, step (b)); it says no for an empty box,
+    // which meets everything here.
+    match (a.filter(|a| !a.is_empty()), b.filter(|b| !b.is_empty())) {
+        (Some(a), Some(b)) => a.meets(b, margin),
+        _ => true,
+    }
 }
 
 /// The persistent names of `faces` of the body of `id` (at most

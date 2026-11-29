@@ -59,7 +59,7 @@
 use crate::{Body, Face, FaceId};
 use craft3d_geom::offset::{SpanRegularity, SpanVerdict, regular_by_span};
 use craft3d_geom::{BezierSpan, NurbsSurface, RationalBezierPatch, Surface};
-use craft3d_math::{Bits, Portable, Tolerance, Vec3};
+use craft3d_math::{Bbox3, Bits, Portable, Tolerance, Vec3};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -696,14 +696,13 @@ fn extent(piece: &Piece, e: Vec3) -> (f64, f64) {
     }
 }
 
-/// A distance two pieces' points cannot come nearer than: their boxes',
-/// and their separation along each of their cones' axes.
+/// A distance two pieces' points cannot come nearer than: their boxes'
+/// ([`Bbox3::gap`], the same operations in the same order as the copy here
+/// before the consolidation of 2026-11-28, step (b); 0 where a corner is
+/// not a number), and their separation along each of their cones' axes.
 fn lower_bound(p: &Piece, q: &Piece) -> f64 {
-    let apart = |a: f64, b: f64, c: f64, d: f64| (c - b).max(a - d).max(0.0);
-    let dx = apart(p.lo.x, p.hi.x, q.lo.x, q.hi.x);
-    let dy = apart(p.lo.y, p.hi.y, q.lo.y, q.hi.y);
-    let dz = apart(p.lo.z, p.hi.z, q.lo.z, q.hi.z);
-    let mut bound = (dx * dx + dy * dy + dz * dz).sqrt();
+    let boxed = |x: &Piece| Bbox3::from_corners(x.lo, x.hi);
+    let mut bound = boxed(p).gap(&boxed(q));
     for e in [p.axis, q.axis].into_iter().flatten() {
         let (a0, a1) = extent(p, e);
         let (b0, b1) = extent(q, e);

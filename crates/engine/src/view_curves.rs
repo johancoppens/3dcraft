@@ -108,17 +108,10 @@ fn beside(p: Point, a: Point, b: Point, close: f64) -> Option<f64> {
     Some(cross2(d, sub2(p, a)).abs() / length)
 }
 
-/// The same in space.
-fn to_segment3(p: Vec3, a: Vec3, b: Vec3) -> f64 {
-    let d = b - a;
-    let len2 = d.dot(d);
-    let t = if len2 > 0.0 {
-        ((p - a).dot(d) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    p.distance(a + d * t)
-}
+// The same in space: `craft3d_math::segment::point_segment`, the same
+// operations in the same order as the copy here before the consolidation
+// of 2026-11-28, step (b).
+use craft3d_math::segment::point_segment as to_segment3;
 
 /// The eigenvalues of the symmetric `(a, b; b, c)`, the smaller first,
 /// and the unit eigenvector of the larger.

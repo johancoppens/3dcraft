@@ -85,6 +85,7 @@ use crate::blend::{BlendError, Reason};
 use crate::boolean::probe::{OnFace, Probe};
 use craft3d_geom::{NurbsCurve, Surface};
 use craft3d_math::Portable;
+use craft3d_math::segment::point_segment;
 use craft3d_math::{Tolerance, Vec3};
 use craft3d_topo::Body;
 use std::cell::OnceCell;
@@ -374,26 +375,22 @@ impl Arc {
         if !(widest > std::f64::consts::PI) {
             return 0.0;
         }
+        // The distance from the centre to each segment between two of the
+        // points, measured from the centre as the origin (the same
+        // operations in the same order as the copy here before the
+        // consolidation of 2026-11-28, step (b)).
         let mut least = f64::INFINITY;
         for (i, p) in points.iter().enumerate() {
             for q in points.iter().skip(i) {
-                least = least.min(to_segment(*p - self.centre, *q - self.centre));
+                least = least.min(point_segment(
+                    Vec3::ZERO,
+                    *p - self.centre,
+                    *q - self.centre,
+                ));
             }
         }
         least
     }
-}
-
-/// The distance from the origin to the segment from `p` to `q`.
-fn to_segment(p: Vec3, q: Vec3) -> f64 {
-    let d = q - p;
-    let length = d.dot(d);
-    let s = if length > 0.0 {
-        (-p.dot(d) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p + d * s).length()
 }
 
 /// The side whose face's trace between the edge and its foot is shown

@@ -418,16 +418,7 @@ impl Bound {
 
     fn distance(&self, p: P2) -> f64 {
         match self {
-            Bound::Line { a, b } => {
-                let d = sub(*b, *a);
-                let l2 = dot(d, d);
-                let t = if l2 > 0.0 {
-                    (dot(sub(p, *a), d) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                distance(p, add(*a, scaled(d, t)))
-            }
+            Bound::Line { a, b } => craft3d_math::planar::point_segment(p, *a, *b),
             Bound::Arc { c, r, begin, sweep } => {
                 let v = sub(p, *c);
                 if *sweep >= TAU || wrap(angle_of(v) - begin) <= *sweep {

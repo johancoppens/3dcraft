@@ -57,7 +57,7 @@ use crate::profile::{P2, Profile, Segment, Shape, cross, distance, dot, sub};
 use crate::unfold::develop;
 use craft3d_geom::{Circle, Curve3, Cylinder, Line, NurbsCurve, Plane, Surface};
 use craft3d_math::Portable;
-use craft3d_math::planar::nearest_on_segment_unscaled;
+use craft3d_math::planar::{nearest_on_segment, point_segment};
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, BodyKind, Coedge, EdgeId, FaceId, VertexId};
 use std::collections::BTreeMap;
@@ -5296,24 +5296,23 @@ fn segment_to_line(seg: &Segment, a: P2, b: P2, tol: f64) -> (f64, f64, f64, boo
     let closed = |d: f64| (d, d, d, true);
     match &seg.shape {
         Shape::Line => closed(
-            nearest_on_segment_unscaled(seg.start, a, b)
-                .0
-                .min(nearest_on_segment_unscaled(seg.end, a, b).0)
+            point_segment(seg.start, a, b)
+                .min(point_segment(seg.end, a, b))
                 .min(seg.distance_to(a, tol))
                 .min(seg.distance_to(b, tol)),
         ),
         Shape::Circle { center, radius } => {
-            closed((nearest_on_segment_unscaled(*center, a, b).0 - radius).max(0.0))
+            closed((point_segment(*center, a, b) - radius).max(0.0))
         }
         Shape::Arc { center, radius } => {
-            let mut d = nearest_on_segment_unscaled(seg.start, a, b)
-                .0
-                .min(nearest_on_segment_unscaled(seg.end, a, b).0)
+            let mut d = point_segment(seg.start, a, b)
+                .min(point_segment(seg.end, a, b))
                 .min(seg.distance_to(a, tol))
                 .min(seg.distance_to(b, tol));
             // The arc's point nearest the line, where the normal from the
             // segment's nearest point to the centre meets it.
-            let (dc, q) = nearest_on_segment_unscaled(*center, a, b);
+            let (dc, t) = nearest_on_segment(*center, a, b);
+            let q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
             if let Some(dir) = unit(sub(q, *center)) {
                 let on = add(*center, scale(dir, *radius));
                 if seg.distance_to(on, tol) <= tol {
