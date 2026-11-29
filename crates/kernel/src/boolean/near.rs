@@ -67,14 +67,15 @@
 //! between samples bounded below by the edge's speed, and only the stretches
 //! that may come within twice the tolerance searched closer (golden
 //! sections). Two edges are first bounded from below on both sides
-//! ([`edges_apart`], since 2026-11-25: a line by its chord, an arc of a
-//! circle or an ellipse of at most half a turn by its chord and sagitta, a
-//! piece of a spline by its chord and the control points of the spans it
-//! crosses (their convex hull) or by its middle and its speed, any other
-//! piece by its middle and its speed, halved where they may come that
-//! near; never a spline edge whose range runs past its curve's domain),
-//! and passed over, before any nearest point is sought, where every pair
-//! of their stretches is proven further apart. An edge and a face likewise
+//! ([`edges_apart`], since 2026-11-25; since 2026-11-29 by
+//! `craft3d_geom::certify::curves_apart`, one proof with the blends' and
+//! the mass's: pieces held within a reach of their chords, a line's none,
+//! an arc of up to half a turn its sagitta, a piece of a spline the
+//! control points of its Bézier pieces cut to it (their convex hull) or
+//! the error of linear interpolation, under a tree of boxes; never a
+//! spline edge whose range runs past its curve's domain), and passed
+//! over, before any nearest point is sought, where every pair of their
+//! pieces is proven further apart. An edge and a face likewise
 //! ([`edge_off_face`], since 2026-11-26): the edge's stretches, each
 //! against the face's whole surface (in closed form for a plane, a
 //! cylinder and a ball; from below for a cone and a ring) and against the
@@ -148,8 +149,9 @@ use super::outline::{self, Outline, Sheet, Side};
 use super::section::{self, Sections, Solid};
 use super::walls::Walls;
 use super::{BooleanResult, Operand, Reason};
+use craft3d_geom::certify::{Apart, CurveBound, curves_apart_counted};
 use craft3d_geom::{Cone, Curve3, Cylinder, NurbsCurve, Plane, Sphere, Surface};
-use craft3d_math::segment::{nearest_params, point_segment, segment_gap};
+use craft3d_math::segment::{nearest_params, point_segment};
 use craft3d_math::{Bbox3, Portable, Vec3};
 use craft3d_topo::{Body, Edge, EdgeId, FaceId, common, share};
 use std::cell::Cell;
@@ -175,8 +177,9 @@ const END: f64 = 1e-7;
 /// ring measured against it before the box of what it holds is made and
 /// read ([`Look::away_from_piece`]).
 const HELD_AFTER: u32 = 8;
-/// Pairs of stretches of two edges compared by [`edges_apart`], at most,
-/// before it gives up and the edges are searched as before.
+/// Pairs of pieces of two edges looked at by [`edges_apart`], at most
+/// (`curves_apart`'s budget), before it gives up and the edges are
+/// searched as before.
 const APART: usize = 32;
 /// Stretches of an edge compared with a face by [`edge_off_face`], at
 /// most, before it gives up and the edge is searched as before.
@@ -1421,9 +1424,12 @@ impl<'r, 'x> Look<'r, 'x> {
     }
 }
 
-/// A stretch of an edge's curve, for [`edges_apart`]: every point of the
-/// curve over `range` lies within `reach` of the segment from `a` to `b`
-/// (of the point, where they are one).
+/// A stretch of an edge's curve, for [`edge_off_face`] and [`own_box`]
+/// (and for [`edges_apart`] until 2026-11-29, which asks
+/// `craft3d_geom::certify::curves_apart` since: its pieces' reaches are
+/// these and the error of linear interpolation, the least): every point
+/// of the curve over `range` lies within `reach` of the segment from `a`
+/// to `b` (of the point, where they are one).
 #[derive(Clone, Copy, Debug)]
 struct Stretch {
     range: (f64, f64),
@@ -1570,69 +1576,37 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 }
 
 /// Whether two edges are proven further apart than `near` everywhere
-/// (2026-11-25): their curves' stretches ([`Stretch`]) compared two by
-/// two, a pair whose segments' least distance ([`segment_gap`], a bound
-/// from below) less both reaches exceeds `near` passed over, the others
-/// halved (the stretch with the larger reach) until every pair is passed
-/// over; not proven where [`APART`] pairs were compared first, or a pair
-/// of chords or points with no reach comes that near, or a stretch can be
-/// halved no further, and never for a spline edge whose range runs past its
-/// curve's domain ([`past_domain`]). Every point of each edge lies in a stretch, so where
+/// (2026-11-25): by `craft3d_geom::certify::curves_apart` since
+/// 2026-11-29, one proof with the blends' and the mass's (the
+/// consolidation of 2026-11-28, item 5 (b)). Their curves are cut into
+/// pieces, each held within a reach of its chord (a line's none; an arc
+/// of a circle or an ellipse of at most half a turn its sagitta; a piece
+/// of a spline the farthest control point of its Bézier pieces cut to it,
+/// their convex hull, or the error of linear interpolation where that is
+/// less; any other the error of linear interpolation), under a tree of
+/// boxes: a pair is passed over where its boxes are, or its chords less
+/// both reaches are (`segment_gap` less its rounding), further apart than
+/// `near`; the others are split. Not proven where [`APART`] pairs were
+/// looked at first, or two points of the edges are seen that near, and
+/// never for a spline edge whose range runs past its curve's domain
+/// ([`past_domain`]). Every point of each edge lies in a piece, so where
 /// this holds no two points of them, however found, are nearer than
 /// `near`, and the search it spares would find no approach: passing the
-/// pair over changes no answer. A margin of rounding (64 rounding errors
-/// of the largest coordinate) on top.
+/// pair over changes no answer. Until 2026-11-29 the look had a proof of
+/// its own here, over [`Stretch`]es (the whole edge first, a spline's by
+/// the hull of the control points of the spans it crosses, or its middle
+/// and its speed where that was less, halved by the larger reach), with a
+/// margin of 64 rounding errors of the largest coordinate. The points of
+/// the curves it evaluates are the look's work ([`Work`]).
 fn edges_apart(e1: &Edge, e2: &Edge, near: f64, work: &Work) -> bool {
     let (c1, c2) = (&e1.curve, &e2.curve);
     if past_domain(c1, e1.range) || past_domain(c2, e2.range) {
         return false;
     }
-    let (s1, s2) = (speed_bound(c1, e1.range), speed_bound(c2, e2.range));
-    if !(s1.is_finite() && s2.is_finite() && s1 >= 0.0 && s2 >= 0.0) {
-        return false;
-    }
-    let (Some(p), Some(q)) = (
-        Stretch::of(c1, e1.range, s1, work),
-        Stretch::of(c2, e2.range, s2, work),
-    ) else {
-        return false;
-    };
-    let largest = [p.a, p.b, q.a, q.b].into_iter().fold(0.0_f64, |m, v| {
-        m.max(v.x.abs()).max(v.y.abs()).max(v.z.abs())
-    });
-    let limit = near + 64.0 * f64::EPSILON * (largest + p.reach + q.reach);
-    if !limit.is_finite() {
-        return false;
-    }
-    let mut stack = vec![(p, q)];
-    let mut compared = 0usize;
-    while let Some((p, q)) = stack.pop() {
-        compared += 1;
-        if compared > APART {
-            return false;
-        }
-        let gap = segment_gap(p.a, p.b, q.a, q.b);
-        if gap - p.reach - q.reach > limit {
-            continue;
-        }
-        if p.reach <= 0.0 && q.reach <= 0.0 {
-            return false;
-        }
-        if p.reach >= q.reach {
-            let Some((p1, p2)) = p.halves(c1, s1, work) else {
-                return false;
-            };
-            stack.push((p2, q));
-            stack.push((p1, q));
-        } else {
-            let Some((q1, q2)) = q.halves(c2, s2, work) else {
-                return false;
-            };
-            stack.push((p, q2));
-            stack.push((p, q1));
-        }
-    }
-    true
+    let (b1, b2) = (CurveBound::new(c1), CurveBound::new(c2));
+    let (apart, evaluated) = curves_apart_counted(&b1, e1.range, &b2, e2.range, near, APART);
+    work.add(evaluated);
+    apart == Apart::Yes
 }
 
 /// Whether an edge is proven further than `near` from every point the
@@ -2742,6 +2716,7 @@ mod tests {
     use crate::boolean::{BooleanOp, Interference, boolean, interference};
     use crate::primitives;
     use craft3d_geom::{Circle, Ellipse, Line, NurbsSurface, Torus};
+    use craft3d_math::segment::segment_gap;
     use craft3d_math::{Frame, Tolerance};
     use craft3d_topo::{BodyKind, Coedge, VertexId};
     use std::cell::Cell;

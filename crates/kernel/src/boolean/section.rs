@@ -16,11 +16,10 @@ use super::{
     Vertices, face_id, geometry,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
+use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
-use craft3d_math::segment::segment_gap;
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3096,30 +3095,35 @@ const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge o
 /// is found between the two curves, for curves and surfaces of any kind.
 ///
 /// Branch and bound over pairs of a piece of the edge and a piece of the
-/// other edge, with two lower bounds on how near they come. The chords:
-/// each piece lies within `turn · h² / 2` of its chord (`turn` bounds the
-/// curve's second derivative, `hits::turn_bound`; h is half the piece's
-/// parameter range), so the distance between the two chords less both
-/// strays bounds the distance between the pieces from below, and pieces
-/// side by side at any distance beyond the tolerance are dropped as soon
-/// as their chords hug them (at once for two lines). And the middle:
-/// the distance from the middle of the edge's piece to the other piece
-/// (`nearest`) changes along the piece by no more than the edge's speed
-/// bound times the change of parameter, so a middle further than the
-/// tolerance plus that bound times the half width drops the pair. The
-/// longer piece of a pair is halved, down to pieces of the edge a
-/// quarter of the tolerance long. (The speed and bend bounds are proofs
-/// for every kind, a rational spline's too, whatever its weights, where
-/// they are positive: `NurbsCurve::speed_bound` through the differences of
-/// its weighted control points seen from a point of the curve, and
-/// `NurbsCurve::turn_bound` from the nets of its Bézier pieces; until
-/// 2026-11-29 this said they were estimates for a rational spline, which
-/// they have not been since rational faces came in. But the bend bound is
-/// the second derivative's inside each knot span: across a knot repeated
-/// as often as the degree, where a spline's tangent may turn at once (a
-/// corner), a piece does not keep within it of its chord, and the chords'
-/// test can drop a pair that meets there; owed in the consolidation of
-/// 2026-11-28, item 5 (b).) A piece
+/// other edge, with two lower bounds on how near they come. The chords
+/// (`craft3d_geom::certify::pieces_apart`, the test `curves_apart` makes
+/// of a pair, since 2026-11-29: one proof with the near look's, the
+/// blends' and the mass's): each piece lies within a reach of its chord
+/// (a line's none; an arc of at most half a turn its sagitta; a piece of
+/// a spline the farthest control point of its Bézier pieces cut to it,
+/// their convex hull, across its knots too, or within one Bézier piece
+/// the error of linear interpolation `max |C''| / 8` where that is less;
+/// any other that error), so the distance between the two chords (from
+/// below, `segment_gap` less its rounding) less both reaches bounds the
+/// distance between the pieces from below, and pieces side by side at
+/// any distance beyond the tolerance are dropped as soon as their chords
+/// hug them (at once for two lines). And the middle: the distance from
+/// the middle of the edge's piece to the other piece (`nearest`) changes
+/// along the piece by no more than the edge's speed bound
+/// (`hits::speed_bound`, `NurbsCurve::speed_bound` for a spline) times the
+/// change of parameter, so a middle further than the tolerance plus that
+/// bound times the half width drops the pair. The longer piece of a pair
+/// is halved, down to pieces of the edge a quarter of the tolerance long.
+/// The bounds are proofs for every kind, a rational spline's too where
+/// its weights are positive (until 2026-11-29 this said a rational
+/// spline's were estimates; they have been proofs since rational faces
+/// came in). Until 2026-11-29 each piece was held to its chord by
+/// `hits::turn_bound · h² / 2` (h half its range), the second
+/// derivative's bound inside each knot span: across a knot repeated as
+/// often as the degree, where a spline's tangent turns at once (a
+/// corner; a spline of degree 1 bends by 0 between its knots), a piece
+/// does not keep within that of its chord, and a pair that meets at the
+/// corner could be dropped. A piece
 /// within the tolerance of the other edge at nine
 /// places along it lies along that edge (the checker's measure of an edge
 /// lying on something, sampled): the two share a stretch there, which
@@ -3148,6 +3152,7 @@ fn edge_crossings(
         return Err(Stop::of(LOST).at(named));
     }
     let edge_box = own.edge_box(id);
+    let edge_bound = CurveBound::new(&edge.curve);
     for crossed in other.edges_near(face, |bx| bx.meets(&edge_box, 2.0 * tol)) {
         let piece = other.body.edge(crossed).ok_or(Stop::of(LOST))?;
         let (Some(p0), Some(p1)) = (other.body.vertex(piece.start), other.body.vertex(piece.end))
@@ -3159,12 +3164,12 @@ fn edge_crossings(
                 .map(|(_, d)| d)
                 .ok_or(Stop::of(LOST).at(named))
         };
-        // How far a piece of either curve strays from its chord: the
-        // point at a parameter is within turn · h² / 2 of the point the
-        // same share of the way along the chord (h the half width of the
-        // piece's parameter range). `None` without a bound: then only
-        // the edge is halved, and its pieces are told by the distance
-        // from their middle alone.
+        let piece_bound = CurveBound::new(&piece.curve);
+        // Whether both curves bend by a known amount (`None` without a
+        // bound): only then is the other edge halved too. (Until
+        // 2026-11-29 these bounds were also how far a piece strayed from
+        // its chord, `turn · h² / 2`, and the chords were read only
+        // where both were known.)
         let bends = super::hits::turn_bound(&edge.curve, edge.range)
             .zip(super::hits::turn_bound(&piece.curve, piece.range))
             .filter(|(a, b)| a.is_finite() && b.is_finite());
@@ -3183,25 +3188,13 @@ fn edge_crossings(
             let (other_middle, other_half) = (0.5 * (elo + ehi), 0.5 * (ehi - elo));
             let reach = speed * half;
             // Apart by more than the tolerance where the chords of the
-            // two pieces, less how far each piece strays from its chord,
+            // two pieces, less how far each piece can be from its chord,
             // are: two pieces running side by side at any distance
-            // beyond the tolerance are told apart at once.
-            if let Some((bend, other_bend)) = bends {
-                let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
-                // A bound from below of how near the chords come (until
-                // 2026-11-29 the distance of the points of the lines'
-                // solution, which for two chords that cross within about
-                // 1e-7 rad of parallel is far above it: the consolidation
-                // of 2026-11-28, step (b)).
-                let gap = segment_gap(
-                    edge.curve.eval(lo),
-                    edge.curve.eval(hi),
-                    piece.curve.eval(elo),
-                    piece.curve.eval(ehi),
-                );
-                if gap - stray > tol {
-                    continue;
-                }
+            // beyond the tolerance are told apart at once (the chords'
+            // distance from below since the consolidation of 2026-11-28,
+            // item 1 (b); the reaches since its item 5 (b)).
+            if pieces_apart(&edge_bound, (lo, hi), &piece_bound, (elo, ehi), tol) {
+                continue;
             }
             let d = nearest(&piece.curve, (elo, ehi), edge.curve.eval(middle))
                 .map(|(_, d)| d)
