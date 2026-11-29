@@ -149,13 +149,19 @@ pub fn point_segment(p: Vec3, s0: Vec3, s1: Vec3) -> f64 {
 /// here.)
 ///
 /// So never above the least distance but for the rounding of an end's
-/// distance: a few units in the last place of the largest point (measured
-/// at most 1.64 of them against an exact oracle in 324 000 pairs of nine
-/// kinds at 1e-3 to 1e6, 1e-200 to 1e-60 and 1e60 to 1e300, by the origin
-/// and off it; callers that need it
-/// strictly below take 64 of them off, as the near look and
-/// `certify::chords_gap` do). Zero, nothing proven, for points that are not
-/// finite, where an end's distance is not a number (which `f64::min`
+/// distance: a few ε times the largest point's length (counted in units
+/// in the last place of that length, up to twice as many). Measured
+/// against an exact oracle on 2026-11-29: below 3.5 of them, at most 1.64
+/// in 324 000 pairs of nine kinds at 1e-3 to 1e6, 1e-200 to 1e-60 and
+/// 1e60 to 1e300, by the origin and off it, and 3.03 in the review's
+/// 949 997 of its own, which never exceeded 3.46 ε times the largest
+/// coordinate; the worst is a point chord on, or within rounding of, the
+/// other's line, from [`point_segment`]'s rounding of its projection.
+/// Callers that need it strictly below take 64 ε of their largest size
+/// off, as the near look (of the largest coordinate) and
+/// `certify::chords_gap` (of the largest point's length) do. Zero, nothing
+/// proven, for points that are not finite, where an end's distance is
+/// not a number (which `f64::min`
 /// would drop: a difference of the points past the largest number) and
 /// where the bound is not finite. Long and short segments are measured
 /// scaled (the lines' term where its square, its allowance or its
@@ -605,9 +611,10 @@ mod tests {
     /// rad, in a plane: [`segment_gap`] is 0 (the section's variant gave
     /// the least of its ends, about 1000 θ, or the distance between the
     /// points of an ill-conditioned solution, and so passed a crossing of
-    /// two edges within a millionth of a radian of parallel over); and side
-    /// by side at a millionth apart at the same angles, the distance less
-    /// at most 1000 θ.
+    /// two edges within a millionth of a radian of parallel over); and one
+    /// moved a millionth across at the same angles: where they still cross
+    /// (from about 1e-9 rad up) 0 again, and where they are side by side
+    /// the distance less at most 1000 θ.
     #[test]
     fn nearly_parallel_chords_that_cross_are_not_apart() {
         for angle in [1e-12, 1e-10, 1e-8, 3e-8, 1e-7, 1e-6] {
@@ -621,16 +628,31 @@ mod tests {
             let (b0, b1) = (along(-1000.0, 0.0), along(1000.0, 0.0));
             assert_eq!(segment_gap(a0, a1, b0, b1), 0.0, "{angle:e}");
             assert_eq!(segment_gap(b0, b1, a1, a0), 0.0, "{angle:e}");
-            // Moved a millionth across: below 1e-9 rad the lines meet
-            // beyond the chords, which are then nearest at the moved one's
-            // start, a millionth less 1000 θ away; above, they cross.
+            // Moved a millionth across, in the same plane: its line meets
+            // the first's 1e-6 / s from the first's middle (and 1e-6 c / s
+            // from its own), so the chords cross where that is within
+            // their half length, 1000 (from about 1e-9 rad up: here 1e-8
+            // to 1e-6), and their least distance is 0. Below, the lines
+            // meet beyond the chords, which are then nearest at the moved
+            // one's start, a millionth less 1000 θ away. Both chords either
+            // way round, and the pair either way.
             let (c0, c1) = (along(-1000.0, 1e-6), along(1000.0, 1e-6));
-            let gap = segment_gap(a0, a1, c0, c1);
             let least = point_segment(c0, a0, a1).min(point_segment(a0, c0, c1));
-            assert!(gap <= least + 1e-12, "{angle:e}: {gap:e} {least:e}");
-            if angle < 1e-9 {
-                let lost = 1000.0 * (angle + 8.0 * f64::EPSILON) + 1e-12;
-                assert!(gap >= least - lost, "{angle:e}: {gap:e} {least:e}");
+            let orders = [
+                (a0, a1, c0, c1),
+                (a1, a0, c1, c0),
+                (c0, c1, a0, a1),
+                (c1, c0, a1, a0),
+            ];
+            for (k, (p0, p1, q0, q1)) in orders.into_iter().enumerate() {
+                let gap = segment_gap(p0, p1, q0, q1);
+                if 1e-6 / s <= 1000.0 {
+                    assert_eq!(gap, 0.0, "{angle:e}, order {k}: they cross");
+                } else {
+                    assert!(gap <= least + 1e-12, "{angle:e}, {k}: {gap:e} {least:e}");
+                    let lost = 1000.0 * (angle + 8.0 * f64::EPSILON) + 1e-12;
+                    assert!(gap >= least - lost, "{angle:e}, {k}: {gap:e} {least:e}");
+                }
             }
         }
     }
