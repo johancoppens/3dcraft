@@ -1773,34 +1773,44 @@ fn box_distance((a0, a1): (Vec3, Vec3), (b0, b1): (Vec3, Vec3)) -> f64 {
 /// - [`segment_gap`]: the least distance is at an end of one chord or
 ///   between the insides of both, where it is the distance between the
 ///   lines through them; it takes the least of the four ends' distances
-///   and the lines' distance less what rounding could add to it. Where
-///   that allowance is more than the lines' distance (chords parallel to
-///   within rounding, which segments evaluated on two parallel curves
-///   are) it is 0.
+///   and the lines' distance less what rounding could add to it. The
+///   lines' distance is 0 for two chords in one plane that are not
+///   parallel (the usual case on a planar face), and where the allowance
+///   is more than it (chords parallel to within rounding, which segments
+///   evaluated on two parallel curves are) the term is 0 as well: then it
+///   passes nothing over.
 /// - The ends' least distance less how much nearer the insides can come:
-///   where the nearest points are inside both chords, the end nearest
-///   them along its chord, `m` from them (at most half the shorter
-///   chord), and the point `m` along the other chord the same way (tilted
-///   so that the two run within a right angle) are at most
-///   `m |u − w|` further apart than they (`u` and `w` the unit
-///   directions), and that point lies on the other chord. So the ends'
-///   least distance less half the shorter chord's length times `|u − w|`
-///   is below the least distance: for chords that are nearly parallel,
-///   by little. A point chord's ends are the chord: its distance to the
-///   other, exact.
+///   where the nearest points are inside both chords, take the nearest of
+///   the four ends along its chord from them, `m` from them (at most half
+///   the shorter chord), and the point `m` along the other chord from its
+///   nearest point the same way (tilted so that the two run within a
+///   right angle): that point lies on the other chord, which reaches at
+///   least `m` both ways, and the end and it are at most `m |u − w|`
+///   further apart than the nearest points (`u` and `w` the unit
+///   directions). So the ends' least distance less half the shorter
+///   chord's length times `|u − w|` is below the least distance: for
+///   chords that are nearly parallel, by little. A point chord's ends are
+///   the chord: its distance to the other, exact.
 ///
 /// An end's distance is to the point of the other chord at a share
 /// clamped to it, so it is never below the end's least but for the
 /// arithmetic of that share, that point and that distance: about twenty
-/// units in the last place of the largest point at most, and
-/// [`ROUNDING_ULPS`] of it are taken off (`|u − w|` is taken eight units
-/// up, for the rounding of the directions). Points or products past the
-/// largest number give no more than 0 or below. Chords so short that the
-/// square of their cross product leaves the normal range (the product of
-/// their lengths below about 1e-140) are held by their ends, which may be
-/// over by `√2` times the shorter one's length (3e-70 at most): the
-/// allowance covers that wherever a point is 1e-55 or more from the
-/// origin. (The nearest points of the two chords stood here before: a
+/// units in the last place of the largest point at most (the review
+/// measured 1.6), and [`ROUNDING_ULPS`] of it are taken off (`|u − w|` is
+/// taken eight units up, for the rounding of the directions). Points or
+/// products past the largest number give no more than 0 or below. Where
+/// the square of the chords' cross product leaves the normal range
+/// (chords whose lengths' product is below about 1e-140, or long chords
+/// parallel to within about 1e-154 over that product), `segment_gap`'s
+/// lines' term is skipped or loses precision, and the ends alone may be
+/// over the least distance by `m |u − w|` with `|u − w|` up to
+/// `(π / 2) √MIN_POSITIVE / ℓL`: at most about 9e-78 (the review measured
+/// 4.1e-82, with every point within 4.1e-80 of the origin), which the
+/// relative allowance does not cover for points within about 3e-67 of
+/// the origin. So `MIN_POSITIVE^(1/4)` (1.2e-77), a constant of the
+/// number format, not a tolerance, is taken off too; it changes the
+/// bound's bits only where the bound is below about 1e-61. (The nearest
+/// points of the two chords stood here before: a
 /// variant that leaves the first chord's share at 0 where the second
 /// chord is a point measured a piece whose ends coincide from the start of
 /// the other chord, not from its nearest point, and a loop that crosses a
@@ -1834,7 +1844,9 @@ fn chords_gap(x0: Vec3, x1: Vec3, y0: Vec3, y1: Vec3) -> f64 {
         let [e0, e1, e2, e3] = ends;
         e0.min(e1).min(e2).min(e3) - 0.5 * shorter * turn
     };
-    segment_gap(x0, x1, y0, y1).max(insides) - ROUNDING_ULPS * f64::EPSILON * largest
+    segment_gap(x0, x1, y0, y1).max(insides)
+        - ROUNDING_ULPS * f64::EPSILON * largest
+        - f64::MIN_POSITIVE.sqrt().sqrt()
 }
 
 /// A node of a [`Tree`]: the pieces it holds, its box, its children.
@@ -3037,6 +3049,74 @@ mod tests {
                 bound >= gap * (1.0 - 1e-6),
                 "#{case}: {bound:e} for {gap:e}"
             );
+        }
+    }
+
+    /// Where the square of the chords' cross product leaves the normal
+    /// range, [`chords_gap`] is still never above the least distance (the
+    /// review of 2026-11-29, S1: before `MIN_POSITIVE^(1/4)` was taken off,
+    /// two chords 3e-82 long crossing square at the origin were given
+    /// 3.0e-82, and in a replica of the second family below 8 084 of
+    /// 20 000 were over by up to 4e-82). Chords crossing square at the origin, 1e-60 to 1e-300 long,
+    /// there and moved up to 1e-55 off it: at most 0. Two chords at 1e-60
+    /// to 1e-300 (and at 1e-76 to 1e-84, where the review found the most)
+    /// in the planes `z = off` and `z = off + g`, whose shadows on them
+    /// cross inside both (each chord's share there kept within 0.1 and
+    /// 0.9): the least distance is the planes' difference, and the bound is
+    /// at most it.
+    #[test]
+    fn the_bound_on_two_chords_holds_where_their_cross_product_underflows() {
+        let v = Vec3::new;
+        for e in (60..=300).step_by(4) {
+            for m in [1.0, 3.0] {
+                let h = m * 10.0_f64.ppowi(-e);
+                for o in [0.0, 1e-75, 1e-70, 1e-67, 1e-60, 1e-55] {
+                    let (x0, x1) = (v(-h, 0.0, o), v(h, 0.0, o));
+                    let (y0, y1) = (v(0.0, -h, o), v(0.0, h, o));
+                    let bound = chords_gap(x0, x1, y0, y1);
+                    assert!(bound <= 0.0, "{h:e} at {o:e}: {bound:e}");
+                }
+            }
+        }
+        let mut state = 0x0DD0_C0DE_2911_5EED_u64;
+        let mut unit = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for case in 0..4_000_usize {
+            let e = if case.is_multiple_of(2) {
+                76.0 + 8.0 * unit()
+            } else {
+                60.0 + 240.0 * unit()
+            };
+            let h = 10.0_f64.ppowf(-e);
+            let angle = if unit() < 0.7 {
+                1e-3 + (PI / 2.0 - 1e-3) * unit()
+            } else {
+                10.0_f64.ppowf(-1.0 - 7.0 * unit())
+            };
+            let g = if unit() < 0.5 {
+                h * 10.0_f64.ppowf(-3.0 + 4.0 * unit())
+            } else {
+                0.0
+            };
+            let off = if unit() < 0.5 {
+                h * 10.0_f64.ppowf(8.0 * unit())
+            } else {
+                0.0
+            };
+            let other = h * 10.0_f64.ppowf(-1.0 + 2.0 * unit());
+            let (a, b) = (0.1 + 0.8 * unit(), 0.1 + 0.8 * unit());
+            let (c, s) = (angle.pcos(), angle.psin());
+            let (x0, x1) = (v(-a * h, 0.0, off), v((1.0 - a) * h, 0.0, off));
+            let z = off + g;
+            let y0 = v(-b * other * c, -b * other * s, z);
+            let y1 = v((1.0 - b) * other * c, (1.0 - b) * other * s, z);
+            let bound = chords_gap(x0, x1, y0, y1);
+            assert!(bound <= z - off, "#{case}: {bound:e} above {:e}", z - off);
         }
     }
 
