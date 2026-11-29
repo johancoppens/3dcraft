@@ -252,13 +252,13 @@ pub fn touches(
 /// Garabit pier's diagonal, 2026-10-21) has the far end of one side
 /// within `near` of the other side without the shell coming back to
 /// itself there; the same margin as the boolean's for two faces at a
-/// shared edge (`wedged`). A vertex further from the corner than that is
-/// looked at as before. The corner has to open (sin(φ/2) above
-/// [`CORNER_GUARD`]) and the vertex has to be as far from the edge as
-/// the corner puts it (at least half of `d sin φ`, `d` its distance from
-/// `w`): two edges that leave a vertex along one line, or that come back
-/// towards each other, are the shell meeting itself (a grid of blocks
-/// sharing an edge).
+/// shared edge (`boolean/walls.rs` › `Walls::wedged` in the kernel). A
+/// vertex further from the corner than that is looked at as before. The
+/// corner has to open (sin(φ/2) above [`CORNER_GUARD`]) and the vertex
+/// has to be as far from the edge as the corner puts it (at least half
+/// of `d sin φ`, `d` its distance from `w`): two edges that leave a
+/// vertex along one line, or that come back towards each other, are the
+/// shell meeting itself (a grid of blocks sharing an edge).
 fn at_a_corner(
     body: &Body,
     by_ends: &std::collections::BTreeMap<(u32, u32), Vec<u32>>,

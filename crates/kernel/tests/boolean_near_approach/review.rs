@@ -10,8 +10,8 @@
 //! consequences, each a test here:
 //!
 //! - A wedge that thins to nothing (the developer's decision of
-//!   2026-10-18, accepted; `within_a_shell` › `wedged` reads it) with a
-//!   boss standing on its slope beside the knife edge: the rim of the
+//!   2026-10-18, accepted; `boolean/walls.rs` › `Walls::wedged` reads
+//!   it) with a boss standing on its slope beside the knife edge: the rim of the
 //!   boss lies on the slope, so it is as near the other face of the wedge
 //!   as the slope is there, but it is not joined to that face by an edge.
 //!   The look refuses the union as too near to tell apart, though every
@@ -151,8 +151,8 @@ fn boss(k: f64, frame: &Frame, d: f64, block: bool) -> Body {
 /// lies on the slope `gap` tolerances over the bottom, which is what the
 /// slope itself is there. The faces of the wedge meet at the knife edge
 /// at 5 degrees, so they stay within twice the tolerance of each other
-/// for `2 t / sin 5°`, 0.23 units at 1 (`wedged` reads them joined for
-/// twice that); the rim begins 0.15 units (at 1.3 tolerances) along the
+/// for `2 t / sin 5°`, 0.23 units at 1 (`Walls::wedged` reads them joined
+/// for twice that); the rim begins 0.15 units (at 1.3 tolerances) along the
 /// slope. The union is the wedge and the boss, one shell, as `main`
 /// builds it (at 1.3 and 1.9 tolerances, a block and a rod, at 1 and
 /// 1e3, as found, turned and turned 1e5 away: one shell, checked, its
