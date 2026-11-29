@@ -123,18 +123,15 @@
 //! **What is done with one** ([`super::near_approaches`], and `contact`'s
 //! evidence): two parts that come that near touch (zero thickness, the
 //! developer's rule of 2026-10-15). Two walls of one shell are read at the
-//! place between the two points as `within_a_shell` reads two faces at a
-//! place (2026-10-18): the walls are the faces around each entity but a
+//! place between the two points, the gap their distance, by the one
+//! reading of two walls of one shell (`super::walls`, 2026-10-18; the one
+//! `within_a_shell` asks): the walls are the faces around each entity but a
 //! face around both (the strip of a face the approach runs across, joined
 //! to its neighbours by the entities' own edges whatever the walls do);
-//! where a wall around the one and a wall around the other have a vertex in
-//! common within four times the tolerance of the place, an edge in common
-//! that passes that near, or an edge in common whose wedge reaches it
-//! (`wedged`: within twice the tolerance over the sine of half the faces'
-//! angle at the edge, up to a tenth of the smaller face, and beyond it
-//! where the gap is at least half what the faces' angle leaves there), they
-//! are joined there (a wedge, a wall that thins to a knife edge, a corner
-//! of a face sharper than the tolerance resolves) and left as they are
+//! where a wall around the one and a wall around the other are joined there
+//! by a vertex or an edge in common, or by the wedge an edge in common
+//! makes (a wedge, a wall that thins to a knife edge, a corner of a face
+//! sharper than the tolerance resolves), they are left as they are
 //! ([`Approach::joined`]); otherwise, between half and twice the tolerance
 //! apart, they are refused as too near to tell apart (2026-10-22): a web
 //! that thin, a strip of a face that narrow. `walls_apart` and the reading
@@ -148,8 +145,8 @@ use super::facetree::FaceTree;
 use super::freeform::is_freeform;
 use super::hits::speed_bound;
 use super::outline::{self, Outline, Sheet, Side};
-use super::regions::ANGLE_GUARD;
 use super::section::{self, Sections, Solid};
+use super::walls::Walls;
 use super::{BooleanResult, Operand, Reason};
 use craft3d_geom::{Cone, Curve3, Cylinder, NurbsCurve, Plane, Sphere, Surface};
 use craft3d_math::segment::{nearest_params, point_segment, segment_gap};
@@ -230,8 +227,8 @@ pub(super) struct Approach {
     pub parts: bool,
     /// In one shell, joined at the place between the two points by a face
     /// around each: a vertex or an edge in common there, or an edge in
-    /// common whose wedge reaches it (the readings of `within_a_shell`,
-    /// 2026-10-18; see the module). Left as it is.
+    /// common whose wedge reaches it (`super::walls`, 2026-10-18; see the
+    /// module). Left as it is.
     pub joined: bool,
     /// A face of the operands at each, for naming the pair: one of A and
     /// one of B where there are.
@@ -551,15 +548,13 @@ impl<'r> Topo<'r> {
     }
 
     /// Whether two entities of one shell are joined at `place`, `gap`
-    /// apart, as `within_a_shell` reads two faces at a place (2026-10-18):
-    /// a wall around the one and a wall around the other with a vertex in
-    /// common within four times the tolerance of the place, an edge in
-    /// common that passes that near, or an edge in common whose wedge
-    /// reaches it ([`Topo::wedged`]). The walls are the faces around each
-    /// but those around both: a face whose boundary holds both entities is
-    /// the one the approach runs across (a strip of it that narrow), and is
-    /// joined to the faces on either side of it by the entities' own edges
-    /// whatever the walls beside the strip do.
+    /// apart: a wall around the one and a wall around the other joined
+    /// there by the one reading of two walls of one shell
+    /// ([`super::walls`], 2026-10-18), joined or wedged. The walls are the
+    /// faces around each but those around both: a face whose boundary
+    /// holds both entities is the one the approach runs across (a strip of
+    /// it that narrow), and is joined to the faces on either side of it by
+    /// the entities' own edges whatever the walls beside the strip do.
     fn joined_at(&mut self, x: Ent, y: Ent, place: Vec3, gap: f64, near: f64) -> bool {
         let (fx, fy) = (self.faces(x), self.faces(y));
         for &f in fx.iter().chain(&fy) {
@@ -576,77 +571,21 @@ impl<'r> Topo<'r> {
             walls(fx.as_slice(), fy.as_slice()),
             walls(fy.as_slice(), fx.as_slice()),
         );
+        let reading = Walls::new(self.body, near, None);
         wx.iter().any(|&f| {
             wy.iter()
-                .any(|&g| f != g && self.faces_joined(f, g, place, gap, near))
+                .any(|&g| f != g && self.faces_joined(&reading, f, g, place, gap))
         })
     }
 
-    /// [`Topo::joined_at`] for faces `f` and `g`.
-    fn faces_joined(&self, f: u32, g: u32, place: Vec3, gap: f64, near: f64) -> bool {
-        let body = self.body;
-        let reach = 2.0 * near;
-        let by_vertex = common(self.face_vertex_list(f), self.face_vertex_list(g))
-            .iter()
-            .any(|&v| {
-                body.vertices
-                    .get(v as usize)
-                    .is_some_and(|vertex| vertex.point.distance(place) <= reach)
-            });
-        if by_vertex {
-            return true;
-        }
+    /// [`Topo::joined_at`] for faces `f` and `g`: joined at `place` by a
+    /// vertex or an edge they have in common, or wedged there, as
+    /// [`Walls`] reads them (without the reading through a third face).
+    fn faces_joined(&self, walls: &Walls<'_>, f: u32, g: u32, place: Vec3, gap: f64) -> bool {
+        let vertices = common(self.face_vertex_list(f), self.face_vertex_list(g));
         let edges = common(self.face_edge_list(f), self.face_edge_list(g));
-        !edges.is_empty() && self.wedged(f, g, &edges, place, gap, near)
-    }
-
-    /// Whether an edge `f` and `g` have in common joins them at `place`:
-    /// passing within four times the tolerance of it, or with `place` in
-    /// the wedge the two faces make at it, as `within_a_shell` › `wedged`
-    /// reads it: within `2t / sin(θ/2)` of the edge (θ the angle between
-    /// the faces, from their outward normals at the edge's point nearest the
-    /// place, which is its foot or its nearer end) up to a tenth of the
-    /// smaller face, and beyond that where the faces open (`sin(θ/2)` above
-    /// `ANGLE_GUARD`), the place is further from the edge than four times
-    /// the tolerance and the gap there is at least half of what two planes
-    /// leaving the edge at θ have (`gap ≥ d sin(θ/2)`).
-    fn wedged(&self, f: u32, g: u32, edges: &[u32], place: Vec3, gap: f64, near: f64) -> bool {
-        let body = self.body;
-        let reach = 2.0 * near;
-        let size = |h: u32| body.face_bbox(FaceId(h)).map_or(0.0, |b| b.diagonal());
-        let most = (0.1 * size(f).min(size(g))).max(reach);
-        let (Some(sf), Some(sg)) = (body.faces.get(f as usize), body.faces.get(g as usize)) else {
-            return false;
-        };
-        edges.iter().any(|&e| {
-            let Some(edge) = body.edges.get(e as usize) else {
-                return false;
-            };
-            let Some((t, _)) = outline::nearest(&edge.curve, edge.range, place) else {
-                return false;
-            };
-            let q = edge.curve.eval(t);
-            let d = q.distance(place);
-            let boxed = body.edge_bbox(EdgeId(e)).ok();
-            if boxed.is_some_and(|b| b.contains(place, reach)) && d <= reach {
-                return true;
-            }
-            let within = boxed.is_some_and(|b| b.contains(place, most));
-            match (sf.outward(q), sg.outward(q)) {
-                (Some(nf), Some(ng)) => {
-                    let half = (0.5 * (1.0 + nf.dot(ng))).max(0.0).sqrt();
-                    let margin = if half > 0.0 {
-                        near / half
-                    } else {
-                        f64::INFINITY
-                    };
-                    (within && d <= margin.max(reach).min(most))
-                        || (half > ANGLE_GUARD && d > reach && d <= margin && gap >= d * half)
-                }
-                // No normal there (an apex): the widest margin, no further.
-                _ => within && d <= most,
-            }
-        })
+        walls.joined(&vertices, &edges, place)
+            || walls.wedged(f as usize, g as usize, &edges, place, gap, false)
     }
 
     /// The shell an entity is in (`usize::MAX` where none is known).

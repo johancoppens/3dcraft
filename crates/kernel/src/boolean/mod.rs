@@ -70,6 +70,7 @@ mod section;
 mod sew;
 mod two_sheets;
 mod verify;
+mod walls;
 
 pub use contact::{
     Contact, ContactKind, Interference, MAX_CONTACT_POINTS, common_volume, contact, interference,
@@ -92,7 +93,7 @@ use craft3d_geom::{Curve3, GeomError};
 use craft3d_math::{Tolerance, Vec3};
 use craft3d_topo::{Body, BodyKind, EdgeId, FaceId, VertexId};
 use outline::locate;
-use regions::{ANGLE_GUARD, Half};
+use regions::Half;
 use section::Solid;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -929,15 +930,15 @@ fn run(
 /// [`zero_thickness`] (refused as zero thickness, the developer's rule of
 /// 2026-10-15; where that finds nothing at a place, refused here in its
 /// words, the two points being measured that near); two walls of one
-/// shell joined at the place between the two points by the readings of
-/// `within_a_shell` (a wedge, a wall that thins to a knife edge, a corner
-/// sharper than the tolerance resolves: accepted, 2026-10-18;
-/// `near::Approach::joined`) are left as they were; other walls of one
-/// shell between half and twice the tolerance apart (as near as the look
-/// found them) are refused as two points closer together than the
-/// tolerance can tell apart, naming a face of each (2026-10-22). Two walls
-/// of one shell within half the tolerance
-/// are left as they were (whether the shell touches itself there is owed:
+/// shell joined at the place between the two points by the one reading
+/// of two walls of one shell ([`walls`]: a wedge, a wall that thins to a
+/// knife edge, a corner sharper than the tolerance resolves: accepted,
+/// 2026-10-18; `near::Approach::joined`) are left as they were; other
+/// walls of one shell between half and twice the tolerance apart (as near
+/// as the look found them) are refused as two points closer together than
+/// the tolerance can tell apart, naming a face of each (2026-10-22). Two
+/// walls of one shell within half the tolerance are left as they were
+/// (whether the shell touches itself there is owed:
 /// docs/design/booleans.md).
 fn near_approaches(
     result: &BooleanResult,
@@ -1178,15 +1179,9 @@ impl FaceData {
             }
         }
         // The faces' boxes, grown by the distance (their size sets how far
-        // `within_a_shell` looks about a place).
-        let grown = |b: craft3d_math::Bbox3| {
-            b.corners().map(|(lo, hi)| {
-                let grow = Vec3::new(near, near, near);
-                (lo - grow, hi + grow)
-            })
-        };
+        // the reading of two walls looks about a place: `walls::grown_box`).
         let boxes: Vec<Option<(Vec3, Vec3)>> = (0..body.faces.len())
-            .map(|f| body.face_bbox(face_id(f)).ok().and_then(grown))
+            .map(|f| walls::grown_box(body, f, near))
             .collect();
         // Which faces may be at a place: those whose box holds it and the
         // box of what they hold too (a piece of a ball near where it is,
@@ -1448,21 +1443,18 @@ fn walls_apart(f: &outline::Outline, b: Vec3, g: &outline::Outline, near: f64, r
 /// The second half of [`zero_thickness`]: a shell that touches itself.
 /// Two faces of one shell that are both at a place (within twice the
 /// tolerance, not outside either boundary, their nearest points within
-/// twice the tolerance of each other) touch there unless they are joined
-/// there, by a vertex of both or an edge of both that passes within four
-/// times the tolerance of the place. In a manifold every point of a
-/// shell is inside one face, on one edge (two faces) or at one vertex
-/// (the faces around it), so two faces at one place with nothing of
-/// theirs in common there are two walls of the shell that meet: a
-/// result of zero thickness along a line or in a point, whether the
-/// parts that touch are separate shells or hang together elsewhere (the
-/// fuzzer's seed 5279, 2026-10-17: an edge of one operand lying along a
-/// face of the other, the union one shell through the volume both have
-/// in common). The margin for "joined" is twice that for "at", which
-/// covers faces that meet at an edge at 29° or more; at a sharper angle
-/// they stay within the tolerance of each other further from the edge,
-/// and the margin of a shared edge grows as 1 / sin(θ/2) (`wedged`), so
-/// that a wedge or a groove is never taken for two walls that touch.
+/// twice the tolerance of each other) touch there unless something of
+/// theirs joins them there: a result of zero thickness along a line or in
+/// a point, whether the parts that touch are separate shells or hang
+/// together elsewhere (the fuzzer's seed 5279, 2026-10-17: an edge of one
+/// operand lying along a face of the other, the union one shell through
+/// the volume both have in common). Whether they are joined, by a vertex
+/// or an edge of both or by the wedge an edge of both makes, is the one
+/// reading of [`walls`] (`Walls::joined`, `Walls::wedged`); around it,
+/// here, their feet further apart than twice the tolerance, the material
+/// between them thinning to nothing ([`walls_apart`]), and a third face at
+/// the place joined to one of them and making a wedge with the other
+/// (the wedge read with `opening`).
 ///
 /// `source` names a face of `body` by the face of an operand it is a
 /// piece of, for the refusal. With `only`, the pair of faces given is the
@@ -1490,7 +1482,7 @@ fn within_a_shell(
     } = *faces;
     let near = 2.0 * tol;
     let mut cleared = false;
-    let reach = 2.0 * near;
+    let walls = walls::Walls::new(body, near, Some(boxes));
     // Per face, its vertices and edges, each once, ascending.
     let mut parts: BTreeMap<usize, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
     let parts_of = |f: usize| -> (Vec<u32>, Vec<u32>) {
@@ -1503,136 +1495,6 @@ fn within_a_shell(
     };
     // The ids both ascending lists hold, merged in one pass.
     let common = craft3d_topo::common::<u32>;
-    // The point of edge `e` nearest `p`, inside its range; `Err` where the
-    // projection fails.
-    let on_edge = |e: u32, p: Vec3| -> Result<Option<Vec3>, ()> {
-        let Some(edge) = body.edge(craft3d_topo::EdgeId(e)) else {
-            return Ok(None);
-        };
-        let t = edge.curve.project(p).map_err(|_| ())?;
-        let (t0, t1) = edge.range;
-        let t = match edge.curve.period() {
-            Some(period) if period > 0.0 => t - ((t - t0) / period).floor() * period,
-            _ => t,
-        };
-        Ok((t >= t0 && t <= t1).then(|| edge.curve.eval(t)))
-    };
-    let joined = |vertices: &[u32], edges: &[u32], p: Vec3| -> bool {
-        let by_vertex = vertices.iter().any(|&v| {
-            body.vertices
-                .get(v as usize)
-                .is_some_and(|vertex| vertex.point.distance(p) <= reach)
-        });
-        by_vertex
-            || edges.iter().any(|&e| {
-                let in_box = body
-                    .edge_bbox(craft3d_topo::EdgeId(e))
-                    .is_ok_and(|b| b.contains(p, reach));
-                in_box
-                    && match on_edge(e, p) {
-                        // Not known to be joined: read as not joined, so
-                        // that a projection that fails never lets a touch
-                        // be built (2026-11-28). `Curve3::project` fails
-                        // only on a point that is not finite, which no
-                        // place here is, and on a numeric projection onto
-                        // an unbounded curve, which no edge of a checked
-                        // body is: nothing has taken this branch.
-                        Err(()) => false,
-                        Ok(q) => q.is_some_and(|q| q.distance(p) <= reach),
-                    }
-            })
-    };
-    // Faces that meet at a shared edge at an angle θ (between the planes
-    // they leave it in) stay within `near` of each other for
-    // `near / (2 sin(θ/2))` from it: past `reach` below about 29°. So a
-    // shared edge joins them at the place also when the place is within
-    // `near / sin(θ/2)` of it (twice that, for margin), θ read from the
-    // outward normals at the edge's nearest point (sin(θ/2) =
-    // sqrt((1 + n_f · n_g) / 2) for faces that leave the edge on one side
-    // of each other), up to `most`: one sliver of a wedge or a groove, not
-    // two walls.
-    //
-    // Beyond `most` (a tenth of the smaller face, which keeps the reading
-    // local) a shared edge still joins the faces at the place when the
-    // gap between them there, `gap`, is at least half of what two planes
-    // leaving the edge at θ have at that distance (`2 d sin(θ/2)`): they
-    // do not come back towards each other, the gap is the wedge's (a
-    // crack between faces at 1.19°, cut short by a third face 55 µm from
-    // a corner of a face that is itself that small: the Garabit pier's
-    // diagonal, 2026-10-21); it reads a wedge only at a place further from
-    // the edge than `reach` (a place on the edge is joined there by the
-    // reading above, or not at all: two blocks of a grid that share an
-    // edge). That reading, by the gap, asks the faces to open at the edge
-    // (sin(θ/2) above `ANGLE_GUARD`, the guard tangency is read by): by
-    // it faces tangent there make no wedge, and two gaps that meet where
-    // faces touch tangentially are two walls of the shell that meet (the
-    // block on a saddle's tangent plane). The first reading, within
-    // `most`, does not ask it: for faces tangent at the edge its margin
-    // `near / sin(θ/2)` has no bound, so they are joined anywhere within
-    // `most` of the edge (a wall that thins to a knife edge is one wall,
-    // as the near look reads it). With `opening` (the reading through a
-    // third face) only the reading by the gap counts, so there faces
-    // tangent at the edge make no wedge at all.
-    let wedged =
-        |f: usize, g: usize, edges: &[u32], p: Vec3, most: f64, gap: f64, opening: bool| -> bool {
-            let most = most.max(reach);
-            let faces = body.face(face_id(f)).zip(body.face(face_id(g)));
-            edges.iter().any(|&e| {
-                // An edge further than `most` joins nothing here by its box,
-                // only by the wedge's gap below.
-                let within = body
-                    .edge_bbox(craft3d_topo::EdgeId(e))
-                    .is_ok_and(|b| b.contains(p, most));
-                // The point of the edge nearest the place: its foot when that
-                // is inside the edge's range, otherwise the nearer end (the
-                // distance to the edge as a set of points: a wedge whose edge
-                // a third face cuts short at a vertex is still a wedge about
-                // that vertex, the Garabit pier's diagonal, 2026-10-21).
-                let nearest = match on_edge(e, p) {
-                    Ok(Some(q)) => Ok(Some(q)),
-                    Ok(None) => Ok(body.edge(craft3d_topo::EdgeId(e)).and_then(|edge| {
-                        let ends = [edge.start, edge.end]
-                            .map(|v| body.vertices.get(v.0 as usize).map(|v| v.point));
-                        match ends {
-                            [Some(a), Some(b)] => {
-                                Some(if a.distance(p) <= b.distance(p) { a } else { b })
-                            }
-                            [Some(a), None] | [None, Some(a)] => Some(a),
-                            [None, None] => None,
-                        }
-                    })),
-                    Err(()) => Err(()),
-                };
-                match nearest {
-                    // Its nearest point not known: no wedge (as in
-                    // `joined`, never taken for a place that is finite).
-                    Err(()) => false,
-                    Ok(None) => false,
-                    Ok(Some(q)) => {
-                        let angle =
-                            faces.and_then(|(sf, sg)| Some((sf.outward(q)?, sg.outward(q)?)));
-                        let Some((nf, ng)) = angle else {
-                            // No normal there (an apex, a pole): the widest
-                            // margin, and no further.
-                            return !opening && within && q.distance(p) <= most;
-                        };
-                        let half = (0.5 * (1.0 + nf.dot(ng))).max(0.0).sqrt();
-                        let margin = if half > 0.0 {
-                            near / half
-                        } else {
-                            f64::INFINITY
-                        };
-                        let d = q.distance(p);
-                        if opening && half <= ANGLE_GUARD {
-                            return false;
-                        }
-                        (!opening && within && d <= margin.max(reach).min(most))
-                            || (half > ANGLE_GUARD && d > reach && d <= margin && gap >= d * half)
-                    }
-                }
-            })
-        };
-
     for (index, &p) in meetings.iter().enumerate() {
         if !p.is_finite() {
             continue;
@@ -1711,28 +1573,21 @@ fn within_a_shell(
                     return Err(Stop::of(LOST));
                 };
                 let edges = common(fe, ge);
-                if joined(&common(fv, gv), &edges, p) {
+                if walls.joined(&common(fv, gv), &edges, p) {
                     cleared = true;
                     continue;
                 }
                 let (Some(a), Some(b)) = (foot(f, outlines), foot(g, outlines)) else {
                     continue;
                 };
-                let size = |f: usize| {
-                    boxes
-                        .get(f)
-                        .copied()
-                        .flatten()
-                        .map_or(0.0, |(lo, hi)| lo.distance(hi))
-                };
-                let reach = 0.1 * size(f).min(size(g));
-                if a.distance(b) > near || wedged(f, g, &edges, p, reach, a.distance(b), false) {
+                if a.distance(b) > near || walls.wedged(f, g, &edges, p, a.distance(b), false) {
                     cleared = true;
                     continue;
                 }
                 let (Some(Some(of)), Some(Some(og))) = (outlines.get(&f), outlines.get(&g)) else {
                     return Err(Stop::of(LOST));
                 };
+                let reach = walls.tenth(f, g);
                 if !(walls_apart(of, b, og, near, reach) && walls_apart(og, a, of, near, reach)) {
                     // Material between them, thinning to nothing: not
                     // two parts that touch (see `walls_apart`).
@@ -1764,10 +1619,9 @@ fn within_a_shell(
                     for ((x, xe, foot_x), (yv, ye)) in
                         [((f, fe, a), (gv, ge)), ((g, ge, b), (fv, fe))]
                     {
-                        if joined(&common(yv, hv), &common(ye, he), p) {
+                        if walls.joined(&common(yv, hv), &common(ye, he), p) {
                             let edges = common(xe, he);
-                            let reach = 0.1 * size(x).min(size(h));
-                            if wedged(x, h, &edges, p, reach, foot_x.distance(c), true) {
+                            if walls.wedged(x, h, &edges, p, foot_x.distance(c), true) {
                                 through = true;
                                 break;
                             }
