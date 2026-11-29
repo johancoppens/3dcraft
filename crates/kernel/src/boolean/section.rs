@@ -3108,10 +3108,18 @@ const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge o
 /// bound times the change of parameter, so a middle further than the
 /// tolerance plus that bound times the half width drops the pair. The
 /// longer piece of a pair is halved, down to pieces of the edge a
-/// quarter of the tolerance long. (For lines, circles and ellipses the
-/// bounds are proofs; for a rational spline the speed and bend bounds
-/// come from its Bézier nets and are estimates, so a crossing of a
-/// heavily weighted spline edge could in principle be missed.) A piece
+/// quarter of the tolerance long. (The speed and bend bounds are proofs
+/// for every kind, a rational spline's too, whatever its weights, where
+/// they are positive: `NurbsCurve::speed_bound` through the differences of
+/// its weighted control points seen from a point of the curve, and
+/// `NurbsCurve::turn_bound` from the nets of its Bézier pieces; until
+/// 2026-11-29 this said they were estimates for a rational spline, which
+/// they have not been since rational faces came in. But the bend bound is
+/// the second derivative's inside each knot span: across a knot repeated
+/// as often as the degree, where a spline's tangent may turn at once (a
+/// corner), a piece does not keep within it of its chord, and the chords'
+/// test can drop a pair that meets there; owed in the consolidation of
+/// 2026-11-28, item 5 (b).) A piece
 /// within the tolerance of the other edge at nine
 /// places along it lies along that edge (the checker's measure of an edge
 /// lying on something, sampled): the two share a stretch there, which

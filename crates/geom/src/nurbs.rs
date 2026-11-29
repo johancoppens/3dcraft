@@ -2816,6 +2816,11 @@ impl Bits for NurbsSurface {
 #[path = "nurbs_continued.rs"]
 mod continued;
 
+/// How fast a spline moves and bends over a range (`speed_bound`,
+/// `turn_bound`).
+#[path = "nurbs_bounds.rs"]
+mod bounds;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1149,7 +1149,8 @@ fn steps_shown(
 /// of it read as a few turns the other way. Shown by the first of: (1) the
 /// convex hull of the control points of the knot spans the half step meets
 /// in a wedge about the axis narrower than a quarter turn ([`Wedge`]); (2)
-/// for a polynomial spline, its speed bound ([`speed_bound`]) times the half
+/// its speed bound ([`speed_bound`], a rational spline's too since
+/// 2026-11-29: before, (2) was for a polynomial spline only) times the half
 /// step's width, over the least distance from the axis the stretch can have
 /// (its middle's less half that length: the distance from a line changes no
 /// faster than the point moves), less than a quarter turn (one evaluation
@@ -2034,52 +2035,48 @@ impl<'a> Pieces<'a> {
 /// cost more than following it.
 const MANY_SPANS: usize = 16;
 
-/// An upper bound on a polynomial spline's speed over its domain (its
-/// weights all alike): the longest of its derivative's control points
-/// `p (P[i+1] - P[i]) / (u[i+p+1] - u[i+1])` (*The NURBS Book* §3.3), whose
-/// hull holds the derivative. `None` for a rational spline, or where a
-/// derivative control point is not defined (`p + 1` equal knots inside: the
-/// curve may jump there).
+/// An upper bound on a spline's speed over its domain: `NurbsCurve::speed_bound`
+/// (its control polygon's, for a rational spline through the weighted
+/// differences seen from a point of the curve), the boolean's bound, which
+/// is also every other caller's since 2026-11-29 (the consolidation of
+/// 2026-11-28, item 5 (a)). `None` where it is infinite: a number in it
+/// not finite, a weight not positive, or a knot inside the domain repeated
+/// more often than the degree between two control points that differ (the
+/// curve may jump there). Until 2026-11-29 the regions had a bound of
+/// their own here, for a polynomial spline only (its weights all alike):
+/// the same bits where every weight is 1, and none for a rational spline.
 fn speed_bound(curve: &NurbsCurve) -> Option<f64> {
-    let weights = curve.weights();
-    let first = *weights.first()?;
-    if weights.iter().any(|w| *w != first) {
-        return None;
-    }
-    let (knots, ctrl, p) = (curve.knots(), curve.control_points(), curve.degree());
-    let mut most = 0.0_f64;
-    for (i, pair) in ctrl.windows(2).enumerate() {
-        let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
-            continue;
-        };
-        let lo = *knots.get(i + 1)?;
-        let hi = *knots.get(i + p + 1)?;
-        let gap = hi - lo;
-        if !(gap.is_finite() && gap > 0.0) {
-            return None;
-        }
-        most = most.max(p as f64 * (*b - *a).length() / gap);
-    }
-    most.is_finite().then_some(most)
+    let speed = curve.speed_bound(curve.domain());
+    speed.is_finite().then_some(speed)
 }
 
-/// An upper bound on how fast a polynomial spline's direction and speed
-/// change over its knot span `k` (the length of its second derivative
-/// there): the longest of the control points of its derivative's own
-/// derivative that reach into the span,
+/// An upper bound on how fast a spline's direction and speed change over
+/// its knot span `k` (the length of its second derivative there). For a
+/// polynomial spline (its weights all alike) the longest of the control
+/// points of its derivative's own derivative that reach into the span,
 /// `(p − 1) (Q[j+1] − Q[j]) / (u[j+p+1] − u[j+2])` for `j` from `k − p` to
 /// `k − 2`, `Q[j] = p (P[j+1] − P[j]) / (u[j+p+1] − u[j+1])` the
 /// derivative's (whose hull holds it; each of those gaps holds the span, so
 /// none is empty for a span that has a width). 0 for a spline of degree 1,
-/// a straight line over a span. `None` for a span the curve does not have
-/// or a number that is none. For a spline whose weights are all alike
-/// ([`speed_bound`]).
+/// a straight line over a span. For a rational spline, whose second
+/// derivative is no spline, the bound over its whole domain from the nets
+/// of its Bézier pieces (`NurbsCurve::turn_bound`, since 2026-11-29: until
+/// then a rational spline had no speed bound here, [`speed_bound`], and
+/// this was not asked of one). `None` for a span the curve does not have
+/// or a number that is none.
 fn bend_bound(curve: &NurbsCurve, k: usize) -> Option<f64> {
     let (knots, ctrl, p) = (curve.knots(), curve.control_points(), curve.degree());
     if k >= ctrl.len() {
         return None;
     }
     let first = k.checked_sub(p)?;
+    let weights = curve.weights();
+    if weights
+        .first()
+        .is_some_and(|w| weights.iter().any(|x| x != w))
+    {
+        return curve.turn_bound(curve.domain());
+    }
     let rate = |j: usize| -> Option<Vec3> {
         let gap = *knots.get(j + p + 1)? - *knots.get(j + 1)?;
         (gap.is_finite() && gap > 0.0)
@@ -3074,7 +3071,9 @@ mod tests {
     }
 
     /// The speed bound of a polynomial spline is above its speed sampled
-    /// finely; a rational spline, or one that may jump at a knot, has none.
+    /// finely, and so is a rational spline's (since 2026-11-29, the
+    /// boolean's bound, `NurbsCurve::speed_bound`: until then a rational
+    /// spline had none here); one that may jump at a knot has none.
     #[test]
     fn a_polynomial_spline_moves_no_faster_than_its_speed_bound() {
         let points = vec![
@@ -3096,7 +3095,18 @@ mod tests {
             "{fastest} {bound}"
         );
         let rational = winding(&tilted(), 1.0, 4, 1.0);
-        assert_eq!(speed_bound(&rational), None);
+        let bound = speed_bound(&rational).unwrap();
+        let (d0, d1) = rational.domain();
+        let fastest = (0..=4096)
+            .map(|k| {
+                let t = d0 + (d1 - d0) * k as f64 / 4096.0;
+                rational.derivatives(t).1.length()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            fastest <= bound && bound < 16.0 * fastest,
+            "{fastest} {bound}"
+        );
         // Four equal knots inside a cubic: the curve may jump there.
         let jumps = NurbsCurve::polynomial(
             3,
