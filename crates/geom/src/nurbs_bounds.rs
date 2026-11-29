@@ -160,7 +160,13 @@ impl NurbsCurve {
     /// apart. A smooth join is no corner: the quarters of a rational circle
     /// (`NurbsCurve::circle`, its knots twice for degree 2), a polyline
     /// whose legs run on along one line at one speed. The knots looked at
-    /// are those inside the range alone.
+    /// are those inside the range alone. The smooth join is told to
+    /// rounding: derivatives within 64 units in the last place of each
+    /// other are one, so a join kept as smooth may turn by that much, and
+    /// a stretch across it can leave the chord the bound gives by as much
+    /// more (the review of 2026-11-29 measured at most 15.3 units in the
+    /// last place of the stretch's length, where the tolerances the
+    /// callers hold it to are some 1e10 of them).
     pub fn corner_inside(&self, range: (f64, f64)) -> bool {
         let (d0, d1) = self.domain();
         let (lo, hi) = if range.0.is_nan() || range.1.is_nan() {
@@ -191,7 +197,9 @@ impl NurbsCurve {
 
     /// Whether the curve's tangent runs on at the knot `knots[j]`, repeated
     /// as often as the degree from `j` on: its derivative from either side
-    /// the same, to 64 units in the last place ([`NurbsCurve::corner_inside`]).
+    /// the same, to 64 units in the last place of the larger, rounding's
+    /// share ([`NurbsCurve::corner_inside`] says what a join so kept can
+    /// turn by and what that costs a chord).
     fn joins_smoothly(&self, j: usize) -> bool {
         let p = self.degree();
         let knots = self.knots();

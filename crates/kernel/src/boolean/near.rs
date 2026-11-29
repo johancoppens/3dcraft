@@ -1647,17 +1647,16 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 /// and its speed where that was less, halved by the larger reach), with a
 /// margin of 64 rounding errors of the largest coordinate. The points of
 /// the curves it evaluates are the look's work ([`Work`]).
+///
+/// For tests, of two edges alone: by the look's own path, each edge's
+/// curve made here ([`EdgeCurve::of`], which the look makes once) and
+/// [`curves_proven_apart`].
 #[cfg(test)]
 fn edges_apart(e1: &Edge, e2: &Edge, near: f64, work: &Work) -> bool {
-    use craft3d_geom::certify::curves_apart_counted;
-    let (c1, c2) = (&e1.curve, &e2.curve);
-    if past_domain(c1, e1.range) || past_domain(c2, e2.range) {
-        return false;
-    }
-    let (b1, b2) = (CurveBound::new(c1), CurveBound::new(c2));
-    let (apart, evaluated) = curves_apart_counted(&b1, e1.range, &b2, e2.range, near, APART);
-    work.add(evaluated);
-    apart == Apart::Yes
+    let ((c1, made_1), (c2, made_2)) = (EdgeCurve::of(e1), EdgeCurve::of(e2));
+    work.add(made_1.saturating_add(made_2));
+    c1.zip(c2)
+        .is_some_and(|(c1, c2)| curves_proven_apart(&c1, &c2, near, work))
 }
 
 /// [`edges_apart`] of two edges whose curves are made ready
@@ -3363,7 +3362,9 @@ mod tests {
         one_way(e1, e2).min(one_way(e2, e1))
     }
 
-    /// The bound of two edges ([`edges_apart`]) never passes over a pair
+    /// The bound of two edges ([`edges_apart`], the look's path: each
+    /// edge's curve and tree, and the same made once and asked again at
+    /// every threshold, as the look keeps them) never passes over a pair
     /// that comes nearer than its `near`: for lines, arcs of circles and of
     /// ellipses and pieces of cubic splines at random, every pair of kinds,
     /// crossed, near each other and apart, at 1e-3, 1 and 1e6, either way
@@ -3387,6 +3388,11 @@ mod tests {
                             let least = sampled_apart(&e1, &e2);
                             assert!(least.is_finite(), "kinds {one} and {two}");
                             let work = Work::new();
+                            // The look's curves, made once and asked at
+                            // every fraction, as the look asks one edge's
+                            // of every edge it pairs it with.
+                            let (c1, _) = EdgeCurve::of(&e1);
+                            let (c2, _) = EdgeCurve::of(&e2);
                             for (i, fraction) in
                                 [0.5, 0.9, 0.999, 1.001, 1.5].into_iter().enumerate()
                             {
@@ -3395,6 +3401,11 @@ mod tests {
                                     continue;
                                 }
                                 let either = edges_apart(&e1, &e2, near, &work);
+                                let reused =
+                                    c1.as_ref().zip(c2.as_ref()).is_some_and(|(c1, c2)| {
+                                        curves_proven_apart(c1, c2, near, &work)
+                                    });
+                                assert_eq!(reused, either, "kinds {one} and {two} at {k}");
                                 let apart = either || edges_apart(&e2, &e1, near, &work);
                                 assert!(
                                     !apart || least >= near,
