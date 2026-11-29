@@ -329,9 +329,12 @@ mod tests {
         ))
     }
 
+    /// A profile's control points, weights and knots.
+    type Profile = (Vec<Vec3>, Vec<f64>, Vec<f64>);
+
     /// A profile in the plane of `frame` (x, y), `k` the scale: a clamped
     /// cubic of six points with weights `own`.
-    fn profile(frame: &Frame, k: f64, own: &[f64; 6]) -> (Vec<Vec3>, Vec<f64>, Vec<f64>) {
+    fn profile(frame: &Frame, k: f64, own: &[f64; 6]) -> Profile {
         let at = [
             (0.0, 0.0),
             (3.0, 1.5),
@@ -354,7 +357,7 @@ mod tests {
     /// (`swap`).
     #[allow(clippy::too_many_arguments)]
     fn rowed(
-        (p, w, knots): &(Vec<Vec3>, Vec<f64>, Vec<f64>),
+        (p, w, knots): &Profile,
         d: Vec3,
         s: &[f64],
         beta: &[f64],
@@ -418,6 +421,10 @@ mod tests {
 
     const OWN: [f64; 6] = [1.0, 0.8, 1.3, 1.0, 0.7, 1.1];
 
+    /// The rows' parameters along the vector, their weight factors, their
+    /// degree and knots.
+    type Case = (&'static [f64], &'static [f64], usize, &'static [f64]);
+
     #[test]
     fn two_rows_of_degree_one_are_read_bit_for_bit_as_before() {
         // A sketch's wall extruded, polynomial and rational, the profile
@@ -464,7 +471,7 @@ mod tests {
         // profile is the first row's curve and every point of the surface
         // lies on the line along the vector through the profile's point of
         // the same parameter, to rounding; also the profile along v.
-        let cases: [(&[f64], &[f64], usize, &[f64]); 4] = [
+        let cases: [Case; 4] = [
             (
                 &[0.0, 0.5, 1.0],
                 &[1.0, 1.0, 1.0],
