@@ -133,6 +133,9 @@ impl Curve3 {
         search: Search,
     ) -> (Option<(f64, f64)>, Searched) {
         let mut searched = Searched::default();
+        if !(range.0.is_finite() && range.1.is_finite()) {
+            return (None, searched);
+        }
         let found = match self {
             Curve3::Ellipse(ellipse) => nearest_on_ellipse(ellipse, range, p, &mut searched),
             Curve3::Nurbs(spline) => {

@@ -645,13 +645,20 @@ fn a_place_or_range_that_is_not_finite_has_no_nearest_point() {
             assert_eq!(curve.nearest_in((0.0, 1.0), p), None, "{}", curve.kind());
         }
     }
-    for curve in curves.iter().skip(2) {
+    for curve in &curves {
         let p = frame.point(0.5, 0.5, 0.0);
-        assert_eq!(
-            curve.nearest_in((0.0, f64::NAN), p),
-            None,
-            "{}",
-            curve.kind()
-        );
+        for range in [
+            (0.0, f64::NAN),
+            (f64::NAN, 1.0),
+            (f64::NEG_INFINITY, 1.0),
+            (0.0, f64::INFINITY),
+        ] {
+            assert_eq!(
+                curve.nearest_in(range, p),
+                None,
+                "{} {range:?}",
+                curve.kind()
+            );
+        }
     }
 }
