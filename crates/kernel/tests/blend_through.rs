@@ -3107,8 +3107,10 @@ const ROWED: [(f64, f64, f64); 4] = [
 
 /// How near the review's oracle, relatively, a chamfer of the boss is
 /// built: the review found every right chamfer of the boss with two rows
-/// within 4.5e-15 of it, at every scale and frame.
-const ORACLE: f64 = 1e-12;
+/// within 4.5e-15 of it at every scale and frame, and its probe found
+/// these with three rows within 1.1e-15 at 1 and 1e6 (2026-11-29, Check
+/// 46266678886): to fourteen digits.
+const ORACLE: f64 = 1e-14;
 
 #[test]
 fn chamfers_carried_onto_a_spline_extruded_with_three_rows_are_held_as_with_two() {

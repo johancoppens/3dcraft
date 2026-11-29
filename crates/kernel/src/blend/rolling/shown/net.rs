@@ -103,7 +103,7 @@ impl<'a> Net<'a> {
     /// not positive and finite.
     pub(super) fn at(&self, i: usize, j: usize) -> Option<(Vec3, f64)> {
         let (count, rows) = self.counts();
-        if !(i < count && j < rows) {
+        if i >= count || j >= rows {
             return None;
         }
         let (_, nv) = self.nurbs.counts();
@@ -653,8 +653,9 @@ mod tests {
     #[test]
     fn a_net_too_short_along_its_rows_or_not_spline_is_no_extrusion() {
         let (nurbs, _) = three_rows(1.0);
-        // The vector no longer than the tolerance.
-        assert!(extrusion(&Surface::Nurbs(nurbs.clone()), 40.0).is_none());
+        // The vector (40 long, to the rounding of points 500 from the
+        // origin) no longer than the tolerance.
+        assert!(extrusion(&Surface::Nurbs(nurbs.clone()), 41.0).is_none());
         assert!(extrusion(&Surface::Nurbs(nurbs), f64::NAN).is_none());
         let plane = Surface::Plane(craft3d_geom::Plane::new(Frame::WORLD));
         assert!(extrusion(&plane, 1e-6).is_none());
