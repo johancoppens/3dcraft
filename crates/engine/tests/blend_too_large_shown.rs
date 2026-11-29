@@ -33,6 +33,11 @@
     clippy::print_stdout
 )]
 
+#[path = "blend_too_large_shown/review.rs"]
+mod review;
+#[path = "blend_too_large_shown/review2.rs"]
+mod review2;
+
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
 

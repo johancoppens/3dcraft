@@ -34,6 +34,8 @@
 )]
 
 mod common;
+#[path = "boolean_cut_along_a_touch/review.rs"]
+mod review;
 
 use common::rectangle;
 use craft3d_kernel::boolean::BooleanOp::{self, Intersect, Subtract};

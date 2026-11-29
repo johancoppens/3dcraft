@@ -56,7 +56,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use super::common;
 
 use common::polygon;
 use craft3d_kernel::KernelError;
@@ -189,7 +189,7 @@ fn boss(k: f64, frame: &Frame, d: f64, kind: Boss, slope: f64, z: f64) -> Body {
 }
 
 /// The first review's boss on a wedge's slope beside its knife edge
-/// (`boolean_near_approach_review.rs`, 5 degrees), at 10 degrees: the
+/// (`boolean_near_approach/review.rs`, 5 degrees), at 10 degrees: the
 /// foot's rim 1.3 or 1.9 tolerances over the bottom, which is
 /// `1.3 t / sin(slope)` to `1.9 t / sin(slope)` along the slope from the
 /// knife edge (7.5 to 10.9 tolerances). The rim lies on the slope, so the

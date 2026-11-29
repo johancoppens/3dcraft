@@ -32,6 +32,9 @@
     clippy::neg_cmp_op_on_partial_ord
 )]
 
+#[path = "fold_probe/review.rs"]
+mod review;
+
 use craft3d_geom::{Curve3, Line, NurbsCurve, NurbsSurface, Plane, RationalBezierPatch, Surface};
 use craft3d_io::{MeshFormat, StepBody, StepOptions, export_mesh, export_step};
 use craft3d_kernel::fillet::{Fade, FilletLawEdge, RadiusLaw, fillet_by_law};

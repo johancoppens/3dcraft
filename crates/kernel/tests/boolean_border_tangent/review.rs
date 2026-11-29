@@ -46,8 +46,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-mod boolean_common;
-mod common;
+use super::boolean_common;
+use super::common;
 
 use boolean_common::SCALES;
 use common::{arc, line};

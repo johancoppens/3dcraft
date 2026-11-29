@@ -56,7 +56,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use super::common;
 
 use common::{arc, line, polygon};
 use craft3d_kernel::KernelError;

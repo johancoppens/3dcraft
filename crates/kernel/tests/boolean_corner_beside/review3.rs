@@ -18,7 +18,7 @@
 //! with it.
 //!
 //! The pair: the second review's beaked rib and turned block
-//! (`boolean_corner_beside_review2.rs`), the beak and the block moved
+//! (`boolean_corner_beside/review2.rs`), the beak and the block moved
 //! [`SHIFT`] tolerances to the right together, so that the beak passes the
 //! block's edge as it did there (1.8987 tolerances from it), while the
 //! notch's two places stay where they were, 33 tolerances from the block
@@ -48,7 +48,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use super::common;
 
 use common::{arc, line, polygon};
 use craft3d_kernel::KernelError;
@@ -250,7 +250,7 @@ fn prism_rib(k: f64, frame: &Frame, tol: &Tolerance) -> Body {
     extrude(&profiles, frame, 0.0, 1.5 * k, tol).unwrap().body
 }
 
-/// The second review's rod (`boolean_corner_beside_review2.rs` ›
+/// The second review's rod (`boolean_corner_beside/review2.rs` ›
 /// `flat_rod`): radius 2, 20 long, its axis turned 25 degrees about y as
 /// the repair's block is, with a flat along its underside in the plane
 /// `y = d` tolerances, 20 tolerances under its axis, at scale `k` in

@@ -59,6 +59,7 @@
     clippy::indexing_slicing
 )]
 
+#[path = "../boolean_common/mod.rs"]
 mod boolean_common;
 
 use boolean_common::{boxed, rod};

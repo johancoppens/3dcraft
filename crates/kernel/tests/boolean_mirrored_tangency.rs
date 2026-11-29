@@ -50,6 +50,9 @@
     clippy::indexing_slicing
 )]
 
+#[path = "boolean_mirrored_tangency/review.rs"]
+mod review;
+
 use craft3d_geom::Surface;
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, VerifyOptions, boolean, verify};

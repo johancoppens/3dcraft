@@ -1109,14 +1109,14 @@ each published assembly as 0.2.0 answered it.
   source was read beneath is recorded where it is read (`AsmState::read_from`), and the files read are carried to the
   paths the saved assembly reads them by; before, the save also read the saved assembly's sources again with its own
   access (none) and they showed as failed until the next `assembly.follow`. The review (review-asm-save,
-  `crates/engine/tests/review_asm_save.rs`) found two more saves that said ok and wrote paths that did not lead to the
+  `crates/engine/tests/assembly_save_paths/review.rs`) found two more saves that said ok and wrote paths that did not lead to the
   files: two sources read beneath two folders (the agent given another folder between them; one folder for the whole
   assembly could not be right for both), and a relative save with a read root that is not the write root
   (`craft3d-cli serve --read-root a --write-root b`, paths written as if the file were beneath the read root). Both
   lead to their files now (a folder per source; the folder written into on disk), and a last check by text before the
   write refuses any path that would not. After the second, the open assembly holds a path that climbs out of its
   read root: it keeps showing the part, read before, but cannot follow it until opened again by its full path, and
-  the save says so (`notFollowed`). The second round of that review (`review_asm_save_2.rs`) found the check's text
+  the save says so (`notFollowed`). The second round of that review (`assembly_save_paths/review2.rs`) found the check's text
   comparison wrong in three places: a folder named `..x` taken for one that climbs out of the root (the session then
   followed one part while the file named another), a save into a folder reached through a link (the path led there by
   the link's spelling, not on disk), and a root spelled two ways (`alias` and its target: the agent's own session
@@ -1139,7 +1139,7 @@ each published assembly as 0.2.0 answered it.
   Windows share (`\\server\share\…`) as `/server/share/…`, so an assembly on a share cannot read its sources;
   `asm_paths::relink` compares shares written with backslashes, but reads `//server/share` as a path from the root
   (as Unix does), and the paths are read through `join` (a bug of its own). Tests:
-  `crates/engine/tests/assembly_save_paths.rs`, `crates/engine/tests/review_asm_save.rs`,
+  `crates/engine/tests/assembly_save_paths.rs`, `crates/engine/tests/assembly_save_paths/review.rs`,
   `crates/engine/src/asm_paths.rs`.
 - 2026-11-14 (assembly-trust, A-016 and A-036, for 0.2):
   - A-016: the rest solve was one Newton solve from the placement at the document's drives. A mechanism put together

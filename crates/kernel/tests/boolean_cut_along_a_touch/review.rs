@@ -51,7 +51,7 @@
     clippy::print_stdout
 )]
 
-mod common;
+use super::common;
 
 use common::{polygon, rectangle};
 use craft3d_kernel::KernelError;

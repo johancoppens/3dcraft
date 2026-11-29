@@ -7,6 +7,11 @@
 //! (`allowance::measured_asked`) is the measure the kernel calls a
 //! function of what is asked alone. The random design 20838232 replayed
 //! three times in one process: both, per group, side by side.
+//!
+//! A test binary of its own, not a module of `timeouts.rs` (2026-11-29,
+//! docs/testing.md › *A review's tests*): the count it measures, and that
+//! `timeouts.rs` bounds, depends on the process-wide pool of helper threads
+//! (`craft3d_math::pool`), so side by side the two would move each other's.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

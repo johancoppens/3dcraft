@@ -1,6 +1,6 @@
 //! Ignored in the gate (a probe: it prints and holds nothing; fold-check
 //! 2026-11-19, after the review): run it with
-//! `cargo test -p craft3d-engine --test fold_review -- --ignored --nocapture`.
+//! `cargo test -p craft3d-engine --test fold_probe -- --ignored --nocapture review::`.
 //!
 //! review-fold-design: a reviewer's probes of the design *A face folded
 //! over itself* (docs/design/verification.md), printed and held to
@@ -32,6 +32,7 @@
 )]
 #![allow(dead_code)]
 
+#[path = "../common/mod.rs"]
 mod common;
 
 use craft3d_doc::Document;

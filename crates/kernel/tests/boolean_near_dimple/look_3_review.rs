@@ -180,7 +180,7 @@ fn turned() -> Frame {
 /// The dimple review's ring of radius 3000 and tube 10 leaning `lean` rad
 /// from the turned frame's z towards its −y, over a plate whose top lies
 /// `gap` tolerances under the ring's lowest point (see
-/// `boolean_near_dimple_review.rs` › `ring_over_plate`). The ring first.
+/// `boolean_near_dimple/review.rs` › `ring_over_plate`). The ring first.
 fn ring_over_plate(lean: f64, gap: f64, tol: &Tolerance) -> (Body, Body) {
     let f = turned();
     let (major, minor) = (3000.0, 10.0);
