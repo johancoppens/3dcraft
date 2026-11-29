@@ -19,8 +19,13 @@
 //! a circle, branch and bound for an ellipse and a spline, the pieces
 //! carried on past a spline's domain), the distance to the edge as a set
 //! of points; an edge whose nearest point is not found (a spline whose
-//! search runs out) joins nothing, so that a search that fails never lets
-//! a touch be built.
+//! search runs out or whose speed bound is not finite) joins nothing, so
+//! that a search that fails never lets a touch be built. An ellipse whose
+//! search runs out (past 20 000 stretches) answers with its best sample
+//! instead of none (owed: `docs/design/booleans.md` › *Owed* › *Nearest
+//! points*): its distance is then read from above, on the refusal's side
+//! for [`Walls::joined`], and the wedge's angle perhaps at a point that is
+//! not the nearest.
 //!
 //! Who asks, and what each adds around the reading:
 //!
@@ -228,9 +233,10 @@ mod tests {
     )]
 
     use super::*;
-    use craft3d_geom::{Curve3, Line, NurbsCurve, Plane, Surface};
+    use craft3d_geom::{Circle, Curve3, Ellipse, Line, NurbsCurve, Plane, Surface};
     use craft3d_math::{Frame, Portable};
     use craft3d_topo::{BodyKind, Coedge};
+    use std::f64::consts::{PI, TAU};
 
     const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
 
@@ -396,6 +402,236 @@ mod tests {
                     assert!(tenth > 0.1 * raw(f).min(raw(g)), "{k} {f} {g}");
                 }
             }
+        }
+    }
+
+    // The review's cases (2026-11-29, `check/review-consol-walls`), where
+    // the choices of the merge decide: each asserts the reader's answer
+    // and the rule's reason for it.
+
+    /// A body of one edge on `curve` over `range`, its vertices the
+    /// curve's points at the range's ends; with `faces`, faces on z = 0
+    /// facing down and up on a loop of that edge (a knife edge).
+    fn one_edge(curve: Curve3, range: (f64, f64), faces: bool) -> (Body, u32) {
+        let mut body = Body::new(BodyKind::Solid);
+        let a = body.add_vertex(curve.eval(range.0));
+        let b = body.add_vertex(curve.eval(range.1));
+        let e = body.add_edge(curve, range, a, b);
+        if faces {
+            let on = body.add_loop(vec![Coedge {
+                edge: e,
+                reversed: false,
+            }]);
+            let flat = Surface::Plane(Plane::new(Frame::WORLD));
+            body.add_face(flat.clone(), true, vec![on]);
+            body.add_face(flat, false, vec![on]);
+        }
+        (body, e.0)
+    }
+
+    /// The least distance from `p` to the edge's points at `n + 1` even
+    /// steps of its range: a bound from above of the least there is.
+    fn brute(edge: &craft3d_topo::Edge, p: Vec3, n: usize) -> f64 {
+        let (t0, t1) = edge.range;
+        (0..=n)
+            .map(|i| {
+                edge.curve
+                    .eval(t0 + (t1 - t0) * i as f64 / n as f64)
+                    .distance(p)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Arcs of a circle and of two ellipses (a > b and a < b) whose ranges
+    /// cross the seam, start below zero or are a whole turn, at a ring of
+    /// places in and off the curve's plane, at three scales: the reader's
+    /// nearest point is a point of the range at the distance it gives, no
+    /// further than the nearest of 20 001 points of the range and no nearer
+    /// than that less the samples' spacing (the distance to the edge as a
+    /// set of points, whatever turn its parameters are on).
+    #[test]
+    fn arcs_across_the_seam_are_read_by_their_own_range() {
+        let ranges = [
+            (5.5, 7.0),
+            (-1.0, 0.7),
+            (0.0, TAU),
+            (TAU - 0.1, TAU + 0.2),
+            (2.0, 2.0 + PI),
+            (-3.0, -2.5),
+        ];
+        for k in SCALES {
+            let frame = Frame::new(
+                Vec3::new(0.3 * k, -0.2 * k, 0.1 * k),
+                Vec3::new(0.2, 0.3, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            // Each curve with the most its point moves per unit of its
+            // parameter.
+            let curves = [
+                (Curve3::Circle(Circle::new(frame, k).unwrap()), k),
+                (
+                    Curve3::Ellipse(Ellipse::new(frame, 3.0 * k, k).unwrap()),
+                    3.0 * k,
+                ),
+                (
+                    Curve3::Ellipse(Ellipse::new(frame, 0.2 * k, 2.0 * k).unwrap()),
+                    2.0 * k,
+                ),
+            ];
+            for (curve, speed) in curves {
+                for range in ranges {
+                    let (body, e) = one_edge(curve.clone(), range, false);
+                    let edge = body.edge(EdgeId(e)).unwrap();
+                    let walls = Walls::new(&body, 2e-3 * k, None);
+                    let spacing = speed * (range.1 - range.0) / 20_000.0;
+                    for i in 0..24 {
+                        let angle = TAU * f64::from(i) / 24.0 + 0.013;
+                        for radius in [0.0, 0.5, 0.99, 1.0, 1.01, 2.0, 4.0] {
+                            for z in [0.0, 0.3] {
+                                let (s, c) = angle.psin_cos();
+                                let p = frame.point(3.0 * radius * c * k, radius * s * k, z * k);
+                                let (q, d) = walls.nearest(e, p).unwrap();
+                                assert!((q.distance(p) - d).abs() <= 1e-12 * k);
+                                let b = brute(edge, p, 20_000);
+                                assert!(
+                                    d <= b * (1.0 + 1e-3) + 1e-12 * k
+                                        && b - d <= spacing + 1e-12 * k,
+                                    "{k} {range:?} {p:?}: the reader {d}, the samples {b}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A long thin ellipse (a = 10 k, b = 2.5 t), the edge its lower half,
+    /// a place half a tolerance above the centre: the whole curve comes
+    /// nearest on the upper half, 2 t off, outside the edge's range (where
+    /// `Curve3::project` finds it), and the ends are 10 k away; the arc
+    /// itself passes 3 t from the place, within the 4 that join, so the
+    /// edge joins the faces (an edge of both that passes that near). From
+    /// the upper half's top, 5 t from the arc, it does not.
+    #[test]
+    fn an_ellipse_arc_joins_by_its_own_piece_where_its_whole_curve_comes_nearer_outside_it() {
+        for k in SCALES {
+            let tol = 1e-3 * k;
+            let ellipse = Ellipse::new(Frame::WORLD, 10.0 * k, 2.5 * tol).unwrap();
+            let (body, e) = one_edge(Curve3::Ellipse(ellipse), (PI, TAU), false);
+            let p = Vec3::new(0.0, 0.5 * tol, 0.0);
+            let edge = body.edge(EdgeId(e)).unwrap();
+            let t = edge.curve.project(p).unwrap();
+            assert!(t < edge.range.0, "{k}: the whole curve's foot {t}");
+            assert!(edge.curve.eval(t).distance(p) < 2.5 * tol, "{k}");
+            let walls = Walls::new(&body, 2.0 * tol, None);
+            let (_, d) = walls.nearest(e, p).unwrap();
+            assert!((d - 3.0 * tol).abs() < 1e-4 * tol, "{k}: {d}");
+            assert!(walls.joined(&[0, 1], &[e], p), "{k}");
+            assert!(!walls.joined(&[0, 1], &[], p), "{k}: its ends are far");
+            let top = Vec3::new(0.0, 2.5 * tol, 0.0);
+            assert!(!walls.joined(&[0, 1], &[e], top), "{k}");
+        }
+    }
+
+    /// The hairpin as the edge of a knife edge (faces on z = 0 facing down
+    /// and up, each boxed 10 k × 10 k × 2 k, a tenth 1.428 k), a place 50 t
+    /// off its piece on the side of its second branch: the whole curve's
+    /// foot is on that branch, outside the range, and the edge's ends are
+    /// 5 k away, beyond a tenth of the face, so read at the nearer end no
+    /// wedge reaches the place; read at the piece's own point, 50 t away
+    /// and within the tenth, the knife edge joins its faces (the first
+    /// reading: one wall that thins to nothing). With `opening` it makes no
+    /// wedge (faces tangent at the edge).
+    #[test]
+    fn a_knife_edge_along_a_spline_is_read_at_its_own_nearest_point() {
+        for k in SCALES {
+            let tol = 1e-3 * k;
+            let h = 4.0 * tol;
+            let ctrl = vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(10.0 * k, 0.0, 0.0),
+                Vec3::new(10.0 * k, h, 0.0),
+                Vec3::new(0.0, h, 0.0),
+            ];
+            let curve =
+                NurbsCurve::polynomial(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0], ctrl).unwrap();
+            let (body, e) = one_edge(Curve3::Nurbs(curve), (0.0, 1.0), true);
+            let boxed = Some((Vec3::new(0.0, 0.0, -k), Vec3::new(10.0 * k, 10.0 * k, k)));
+            let boxes = vec![boxed; 2];
+            let walls = Walls::new(&body, 2.0 * tol, Some(&boxes));
+            let p = Vec3::new(5.0 * k, 50.0 * tol, 0.0);
+            let edge = body.edge(EdgeId(e)).unwrap();
+            assert!(edge.curve.project(p).unwrap() > 1.5, "{k}: the far branch");
+            let tenth = walls.tenth(0, 1);
+            assert!(
+                body.vertices.iter().all(|v| v.point.distance(p) > tenth),
+                "{k}: the ends beyond a tenth"
+            );
+            let (_, d) = walls.nearest(e, p).unwrap();
+            assert!((d - 50.0 * tol).abs() < 1e-6 * k && d < tenth, "{k}: {d}");
+            assert!(walls.wedged(0, 1, &[e], p, 0.0, false), "{k}");
+            assert!(!walls.wedged(0, 1, &[e], p, 0.0, true), "{k}");
+        }
+    }
+
+    /// A straight spline from 0 to 10 k whose edge's range runs on past its
+    /// domain to 15 k, a place 3 t off the edge at 12 k: `Curve3::project`
+    /// looks within the domain only (its foot the domain's end, 2 k away);
+    /// the edge's points are its curve over its range, carried on past the
+    /// domain, so its piece passes 3 t from the place and joins the faces.
+    #[test]
+    fn a_range_past_a_splines_domain_is_read_as_the_edge() {
+        for k in SCALES {
+            let tol = 1e-3 * k;
+            let ctrl = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0 * k, 0.0, 0.0)];
+            let curve = NurbsCurve::polynomial(1, vec![0.0, 0.0, 1.0, 1.0], ctrl).unwrap();
+            let (body, e) = one_edge(Curve3::Nurbs(curve), (0.0, 1.5), false);
+            let p = Vec3::new(12.0 * k, 3.0 * tol, 0.0);
+            let edge = body.edge(EdgeId(e)).unwrap();
+            let t = edge.curve.project(p).unwrap();
+            assert!(t <= 1.0, "{k}: the domain's {t}");
+            assert!(edge.curve.eval(t).distance(p) > 1.9 * k, "{k}");
+            let walls = Walls::new(&body, 2.0 * tol, None);
+            let (_, d) = walls.nearest(e, p).unwrap();
+            assert!((d - 3.0 * tol).abs() < 1e-6 * tol, "{k}: {d}");
+            assert!(walls.joined(&[0, 1], &[e], p), "{k}");
+            assert!(!walls.joined(&[0, 1], &[], p), "{k}: its ends are far");
+        }
+    }
+
+    /// The near look's tenth of a face, which was of its box as it is: a
+    /// knife edge on a line 38 t long, its faces boxed by that line (a
+    /// diagonal of 38 t, a tenth 3.8 t, below the 4 t `most` never goes
+    /// under; grown by twice the tolerance on every side 42.4 t, a tenth
+    /// 4.24 t). A place 4.1 t off its middle is within the grown tenth, so
+    /// the knife edge joins its faces there; at 4.3 t it does not. The band
+    /// the choice moves is at most 0.69 t wide (the diagonal of the growth,
+    /// 4√3 t, over ten). A face smaller than the tolerance: a tenth below
+    /// 4 t, so `most` is 4 t either way.
+    #[test]
+    fn the_near_looks_tenth_moves_by_at_most_the_grown_boxs_band() {
+        for k in SCALES {
+            let tol = 1e-3 * k;
+            let line = Line::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let (body, e) = one_edge(Curve3::Line(line), (0.0, 38.0 * tol), true);
+            let walls = Walls::new(&body, 2.0 * tol, None);
+            let raw = 0.1 * body.face_bbox(face_id(0)).unwrap().diagonal();
+            assert!(raw < 4.0 * tol, "{k}: {raw}");
+            assert!((walls.tenth(0, 1) - 4.238 * tol).abs() < 1e-3 * tol, "{k}");
+            assert!(walls.tenth(0, 1) - raw <= 0.4 * 3.0_f64.sqrt() * tol, "{k}");
+            let p = Vec3::new(19.0 * tol, 4.1 * tol, 0.0);
+            assert!(!walls.joined(&[0, 1], &[e], p), "{k}: beyond 4 t");
+            assert!(walls.wedged(0, 1, &[e], p, 0.0, false), "{k}");
+            let p = Vec3::new(19.0 * tol, 4.3 * tol, 0.0);
+            assert!(
+                !walls.wedged(0, 1, &[e], p, 0.0, false),
+                "{k}: beyond the band"
+            );
+            let (tiny, _) = one_edge(Curve3::Line(line), (0.0, 0.1 * tol), true);
+            let small = Walls::new(&tiny, 2.0 * tol, None);
+            assert!(small.tenth(0, 1) < 4.0 * tol, "{k}");
         }
     }
 }
