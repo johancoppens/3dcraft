@@ -70,6 +70,7 @@
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use super::super::law::share_along;
 use super::super::{BlendError, Reason, Use, edge_uses, lost, sine_at};
 use super::{End, Section, Shape, Side, bend, edges_at, faces_of_edge, refuse};
 use craft3d_geom::NurbsSurface;
@@ -324,10 +325,9 @@ impl Blend<'_> {
             }
             Shape::Cut { .. } => q,
         };
-        let t = self.data.curve.project(on).ok()?;
-        let (t0, t1) = self.data.range;
-        let s = (t - t0) / (t1 - t0);
-        s.is_finite().then_some(s)
+        // The spine runs on past the edge's ends: the whole curve's foot,
+        // turned towards the range on a periodic curve.
+        share_along(&self.data.curve, self.data.range, on)
     }
 }
 
