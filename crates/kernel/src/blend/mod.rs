@@ -762,7 +762,10 @@ const SMOOTH_SINE: f64 = 1e-6;
 
 /// How far the two faces of `edge` turn against each other where it
 /// passes nearest `point` (an end of it): the sine of the angle between
-/// their normals, `None` where the edge is not between two faces.
+/// their normals, `None` where the edge is not between two faces. Where
+/// it passes nearest is the edge's own nearest point, within its range
+/// (`Curve3::nearest_in`; until 2026-11-29 its whole curve's); one not
+/// found is an error, as a projection that failed was.
 fn sine_at(
     body: &Body,
     uses: &[Vec<Use>],
@@ -772,7 +775,12 @@ fn sine_at(
     let (Some(data), Some([a, b])) = (body.edge(edge), two_faces(uses, edge)) else {
         return Ok(None);
     };
-    let t = data.curve.project(point)?;
+    let (t, _) = data
+        .curve
+        .nearest_in(data.range, point)
+        .ok_or(GeomError::InvalidParameter(
+            "the nearest point of an edge to a place was not found",
+        ))?;
     let at = data.curve.eval(t);
     let (na, nb) = (outward(body, a.face, at)?, outward(body, b.face, at)?);
     // Normals of opposite sense (a knife edge) are as far apart as can be.

@@ -15,17 +15,15 @@
 //!   face sharper than the tolerance resolves).
 //!
 //! An edge's point nearest the place is the nearest point of the edge's
-//! piece within its range (`outline::nearest`: closed forms for a line and
-//! a circle, branch and bound for an ellipse and a spline, the pieces
-//! carried on past a spline's domain), the distance to the edge as a set
-//! of points; an edge whose nearest point is not found (a spline whose
-//! search runs out or whose speed bound is not finite) joins nothing, so
-//! that a search that fails never lets a touch be built. An ellipse whose
-//! search runs out (past 20 000 stretches) answers with its best sample
-//! instead of none (owed: `docs/design/booleans.md` › *Owed* › *Nearest
-//! points*): its distance is then read from above, on the refusal's side
-//! for [`Walls::joined`], and the wedge's angle perhaps at a point that is
-//! not the nearest.
+//! piece within its range (`outline::nearest`, `Curve3::nearest_in`:
+//! closed forms for a line and a circle, branch and bound for an ellipse
+//! and a spline, the pieces carried on past a spline's domain), the
+//! distance to the edge as a set of points; an edge whose nearest point is
+//! not found (a search that runs out, of an ellipse's stretches or of a
+//! spline's pieces, or a spline whose speed bound is not finite) joins
+//! nothing, so that a search that fails never lets a touch be built. Until
+//! 2026-11-29 an ellipse's search that ran out answered with its best
+//! sample (`docs/design/geometry.md` › *One nearest point of an edge*).
 //!
 //! Who asks, and what each adds around the reading:
 //!

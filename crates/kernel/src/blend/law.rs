@@ -698,12 +698,7 @@ impl<'a> Along<'a> {
     /// centre it gives lies along the edge (the law changes by less than
     /// the centre moves, so this settles).
     pub(crate) fn radius_on(&self, point: Vec3, normal: Vec3) -> Option<f64> {
-        let (t0, t1) = self.range;
-        let place = |p: Vec3| -> Option<f64> {
-            let t = self.curve.project(p).ok()?;
-            let s = (t - t0) / (t1 - t0);
-            s.is_finite().then_some(s)
-        };
+        let place = |p: Vec3| share_along(self.curve, self.range, p);
         let mut r = self.radius(place(point)?)?;
         for _ in 0..32 {
             let next = self.radius(place(point + normal * r)?)?;
@@ -717,9 +712,39 @@ impl<'a> Along<'a> {
     }
 }
 
+/// Where along the edge, its curve `curve` over `range` (from its start
+/// to its end), the foot of `p` on the whole curve lies, as the share `s`
+/// of the range (0 at its start, 1 at its end, below 0 or above 1 past
+/// them: the law and a blend's spine are read past the edge's ends, so the
+/// foot is the whole curve's, `Curve3::project`, not the edge's nearest
+/// point). A periodic curve's foot outside the range is turned by whole
+/// periods to within half a turn of the range's middle (`Curve3::lift`):
+/// `project` answers within the curve's first turn, and on an arc whose
+/// range runs past it (one the boolean's merge made across the seam) a
+/// place was read whole turns away until 2026-11-29
+/// (docs/design/geometry.md › *One nearest point of an edge*). The same
+/// rule changes the reading on an ordinary arc too, where the foot lies
+/// more than half a turn from the range's middle: on the arc (1, 2) a
+/// place at the angle 6.0 was read 4 past the end, and is now read 1.28
+/// before the start, the nearer reading. A foot inside the range is taken
+/// as it is, and a line's or a spline's always. `None` where the point has
+/// no foot or the share is not a number.
+pub(crate) fn share_along(curve: &Curve3, range: (f64, f64), p: Vec3) -> Option<f64> {
+    let (t0, t1) = range;
+    let foot = curve.project(p).ok()?;
+    let inside = foot >= t0.min(t1) && foot <= t0.max(t1);
+    let t = if inside {
+        foot
+    } else {
+        curve.lift(range, foot)
+    };
+    let s = (t - t0) / (t1 - t0);
+    s.is_finite().then_some(s)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Along, Fade, RadiusLaw};
+    use super::{Along, Fade, RadiusLaw, share_along};
     use craft3d_geom::{Circle, Curve3, Line, NurbsCurve};
     use craft3d_math::{Frame, Vec3};
     use craft3d_topo::EdgeId;
@@ -764,6 +789,44 @@ mod tests {
             let got = along.length_to(s).unwrap();
             assert!((got - 7.0 * quarter * s).abs() <= 1e-12, "{s}: {got}");
         }
+    }
+
+    /// A place beside an arc whose range runs past 2π (radius 7, from 5.5
+    /// to 7.0) is read on the arc's own turn: the place at 6.5, which the
+    /// whole circle's foot gives as 6.5 − 2π, is two thirds along, where
+    /// the law (3, a fade to 1 over 4 at the start) is 3. Until 2026-11-29
+    /// the foot was read as it is, at a share of −3.52, far before the
+    /// start, where the fade levels off to nothing: no radius. Places past
+    /// an end by less than half a turn are read past that end, before the
+    /// start or after the end, and a foot inside the range as it is.
+    #[test]
+    fn a_place_beside_an_arc_past_two_pi_is_read_on_the_arcs_own_turn() {
+        let circle = Curve3::Circle(Circle::new(Frame::WORLD, 7.0).unwrap());
+        let range = (5.5, 7.0);
+        let along = Along::new(
+            law(3.0, Some((1.0, 4.0)), None),
+            EdgeId(0),
+            &circle,
+            range,
+            1e-6,
+        )
+        .unwrap();
+        // Radius 6 at the angle 6.5, beside the arc, on its plane.
+        let point = circle.eval(6.5) * (6.0 / 7.0);
+        let s = share_along(&circle, range, point).unwrap();
+        assert!((s - 2.0 / 3.0).abs() <= 1e-12, "{s}");
+        assert_eq!(along.radius(2.0 / 3.0), Some(3.0));
+        // A ball below the place: its centre lies two thirds along too.
+        let r = along.radius_on(point, -Vec3::Z).unwrap();
+        assert!((r - 3.0).abs() <= 1e-12, "{r}");
+        for (angle, share) in [(5.0, -1.0 / 3.0), (7.6, 1.4), (6.0, 1.0 / 3.0)] {
+            let s = share_along(&circle, range, circle.eval(angle)).unwrap();
+            assert!((s - share).abs() <= 1e-12, "{angle}: {s}");
+        }
+        // A line's foot is its own wherever it lies.
+        let line = Curve3::Line(Line::new(Vec3::ZERO, Vec3::X).unwrap());
+        let s = share_along(&line, (2.0, 4.0), Vec3::new(9.0, 1.0, 0.0)).unwrap();
+        assert!((s - 3.5).abs() <= 1e-12, "{s}");
     }
 
     /// The length of a spline against a fine sum of chords, improved by

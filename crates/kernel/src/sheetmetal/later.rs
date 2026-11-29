@@ -565,6 +565,23 @@ pub fn later_cuts(
     Ok(found)
 }
 
+/// Whether `p` lies within twice the tolerance `tol` of one of `edges`:
+/// of its nearest point within its range (`Curve3::nearest_in`, an end
+/// where no point inside is nearer). Until 2026-11-29 the whole curve's
+/// foot within that distance and inside the range a turn either way
+/// (`t`, `t ± 2π`), or an end: on a line or a spline, whose parameter has
+/// no period, a point of its line up to 2π model units past either end
+/// of a straight edge was taken for a point of the part's own, so a later
+/// cut of a curved flange there went unseen. Not found reads as not on an
+/// edge.
+fn on_an_edge(edges: &[craft3d_topo::Edge], p: Vec3, tol: f64) -> bool {
+    edges.iter().any(|e| {
+        e.curve
+            .nearest_in(e.range, p)
+            .is_some_and(|(_, d)| d <= 2.0 * tol)
+    })
+}
+
 /// Every edge of `face` (a later body's face on a skin of curved flange
 /// `c`) is one of the part's own: three points of it (a quarter, half and
 /// three quarters along) lie within twice the tolerance of an edge of the
@@ -579,20 +596,7 @@ fn curved_skin_untouched(
     tol: f64,
 ) -> Result<(), KernelError> {
     let own = &part.solid.body;
-    let on_own = |p: Vec3| {
-        own.edges.iter().any(|e| {
-            let Ok(t) = e.curve.project(p) else {
-                return false;
-            };
-            let q = e.curve.eval(t);
-            let (a, b) = (e.curve.eval(e.range.0), e.curve.eval(e.range.1));
-            (q.distance(p) <= 2.0 * tol
-                && [t, t + std::f64::consts::TAU, t - std::f64::consts::TAU]
-                    .iter()
-                    .any(|t| (e.range.0 - 1e-12..=e.range.1 + 1e-12).contains(t)))
-                || [a, b].iter().any(|x| x.distance(p) <= 2.0 * tol)
-        })
-    };
+    let on_own = |p: Vec3| on_an_edge(&own.edges, p, tol);
     for l in &face.loops {
         let Some(lp) = body.loop_(*l) else { continue };
         for co in &lp.coedges {
@@ -612,4 +616,37 @@ fn curved_skin_untouched(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_an_edge;
+    use craft3d_geom::{Curve3, Line};
+    use craft3d_math::Vec3;
+    use craft3d_topo::{Body, BodyKind};
+
+    /// A straight edge of the part, 10 long, its parameter its length: a
+    /// point within the tolerance of its line 3 before its start or 4 past
+    /// its end is not on it (until 2026-11-29 both were, at the scale 1:
+    /// the line's foot a turn on, 3.28 and 7.72, lay inside the range), a
+    /// point on it or within twice the tolerance of an end is, and one 3
+    /// tolerances off its middle is not; at the scales 1e-3, 1 and 1e6.
+    #[test]
+    fn a_point_on_a_straight_edges_line_past_its_end_is_not_on_the_edge() {
+        for k in [1e-3, 1.0, 1e6] {
+            let tol = 1e-6 * k;
+            let mut body = Body::new(BodyKind::Solid);
+            let a = body.add_vertex(Vec3::ZERO);
+            let b = body.add_vertex(Vec3::new(10.0 * k, 0.0, 0.0));
+            let line = Curve3::Line(Line::new(Vec3::ZERO, Vec3::X).unwrap());
+            let _ = body.add_edge(line, (0.0, 10.0 * k), a, b);
+            let near =
+                |x: f64, y: f64| on_an_edge(&body.edges, Vec3::new(x * k, y * tol, 0.0), tol);
+            assert!(!near(-3.0, 0.5), "{k}: before the start");
+            assert!(!near(14.0, 0.5), "{k}: past the end");
+            assert!(near(5.0, 0.5), "{k}: on it");
+            assert!(near(10.0 + 1.5e-6, 0.0), "{k}: by its end");
+            assert!(!near(5.0, 3.0), "{k}: off its middle");
+        }
+    }
 }

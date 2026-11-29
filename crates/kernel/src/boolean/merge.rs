@@ -34,7 +34,7 @@
 //! loops and edges are spliced by their uses of each other, and positions
 //! only confirm that two edges continue each other.
 
-use super::outline::{lift, nearest};
+use super::outline::nearest;
 use super::sew::{Origin, Work, WorkEdge, root, unite};
 use super::{EdgeSource, LOST, Operand, Stop};
 use craft3d_geom::{Curve3, Surface};
@@ -310,7 +310,7 @@ fn joined(
             // The parameter of the far end, on the turn the edge gets to.
             let expected = edge_at + step * length;
             let t = first.curve.project(far_point).ok()?;
-            lift(&first.curve, (expected, expected), t)
+            first.curve.lift((expected, expected), t)
         }
         Curve3::Nurbs(_) => {
             // Only the very same curve, where one edge stops and the
