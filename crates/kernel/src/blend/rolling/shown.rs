@@ -44,8 +44,10 @@
 //! - where the face's kind gives the trace as a rational curve: a plane
 //!   (a line), a cylinder or a spline extruded along a direction (its
 //!   circle or profile carried along that direction into the plane: an
-//!   affine image), a cone (its circle carried from the apex into the
-//!   plane: a projective one), a sphere (a circle), a torus in a plane
+//!   affine image; a spline is one where its net is, with any number of
+//!   rows along the direction: [`net`]), a cone (its circle carried from
+//!   the apex into the plane: a projective one), a sphere (a circle), a
+//!   torus in a plane
 //!   through its axis (a circle of its tube), a spline surface of
 //!   revolution in a plane through its axis (its meridian turned into the
 //!   plane: [`turned`]; a plane across a circle about the axis is one):
@@ -83,13 +85,16 @@
 //! between.
 
 mod ball;
+mod net;
 mod turned;
+
+pub(in crate::blend) use net::extrusion;
 
 use super::{Item, Section, Shape, Side, Solver, Spine, first_section, refuse, scale_of};
 use crate::blend::{BlendError, Reason, Size};
 use crate::boolean::probe::{OnFace, Probe};
 use crate::chamfer::ChamferSize;
-use craft3d_geom::{Curve3, NurbsCurve, NurbsSurface, Surface};
+use craft3d_geom::{Curve3, NurbsCurve, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Vec3};
 use craft3d_topo::Body;
@@ -684,75 +689,4 @@ fn held_by_points(
     } else {
         Held::Clear
     }
-}
-
-/// A spline surface that is an extrusion: one direction of degree one
-/// with two rows of control points, each point of the second row the
-/// first one's moved by one vector, with the same weight. The profile (the
-/// first row's curve) and that vector; `None` otherwise. Also what
-/// `blend::carried` takes for a spline face beyond a smooth edge.
-pub(in crate::blend) fn extrusion(surface: &Surface, tol: f64) -> Option<(NurbsCurve, Vec3)> {
-    let owned;
-    let nurbs = match surface {
-        Surface::Nurbs(n) => n,
-        Surface::Bezier(patch) => {
-            owned = NurbsSurface::from_bezier(patch).ok()?;
-            &owned
-        }
-        _ => return None,
-    };
-    let (du, dv) = nurbs.degrees();
-    let (nu, nv) = nurbs.counts();
-    let (ctrl, weights) = (nurbs.control_points(), nurbs.weights());
-    // Which direction is linear; the profile runs along the other.
-    let linear_v = if dv == 1 && nv == 2 {
-        true
-    } else if du == 1 && nu == 2 {
-        false
-    } else {
-        return None;
-    };
-    let (count, degree, knots) = if linear_v {
-        (nu, du, nurbs.knots_u().to_vec())
-    } else {
-        (nv, dv, nurbs.knots_v().to_vec())
-    };
-    // The index of the profile's point `i` in the linear direction's row.
-    let index = |i: usize, row: usize| {
-        if linear_v {
-            i.checked_mul(nv)?.checked_add(row)
-        } else {
-            row.checked_mul(nv)?.checked_add(i)
-        }
-    };
-    let mut profile = Vec::with_capacity(count);
-    let mut profile_weights = Vec::with_capacity(count);
-    let mut shift: Option<Vec3> = None;
-    for i in 0..count {
-        let (first, second) = (index(i, 0)?, index(i, 1)?);
-        let (p, q) = (ctrl.get(first)?, ctrl.get(second)?);
-        let (w0, w1) = (weights.get(first)?, weights.get(second)?);
-        if !((w0 - w1).abs() <= 1e-12 * w0.abs()) {
-            return None;
-        }
-        let d = *q - *p;
-        match shift {
-            None => shift = Some(d),
-            Some(s) => {
-                if (d - s).length() > 1e-3 * tol {
-                    return None;
-                }
-            }
-        }
-        profile.push(*p);
-        profile_weights.push(*w0);
-    }
-    let d = shift?;
-    if !(d.length() > tol) {
-        return None;
-    }
-    Some((
-        NurbsCurve::new(degree, knots, profile, profile_weights).ok()?,
-        d,
-    ))
 }

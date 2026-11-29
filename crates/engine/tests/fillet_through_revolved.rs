@@ -261,15 +261,19 @@ fn the_fillets_clear_of_the_bead_are_built_as_before_bit_for_bit() {
 }
 
 #[test]
-#[ignore = "owed: a lofted wall's trace across the edge is no closed form the bead search has; \
-            built wrong today (fbca501f: 17920.692296972466 for the groove, 30079.30770302756 \
-            for the ridge, the two-section loft and the extrusion refused)"]
-fn owed_a_fillet_beside_a_bead_on_a_lofted_wall_is_refused() {
+fn a_fillet_beside_a_bead_on_a_wall_lofted_through_one_section_is_refused() {
     // The loft through three sections that are the same: geometrically the
     // extrusion, and every section across the rim is the same as the
     // extruded wall's, so the fillet of 7.75 has the bead 1.666e-2 inside
-    // its ball. The wall's spline is of degree three along the rim (a loft
-    // through two sections is of degree one, an extrusion, and refused).
+    // its ball (the section's oracle in the kernel's
+    // `fillet_through_revolved.rs`). Its net has more than two rows along
+    // the rim (a loft through two sections has two, of degree one), each
+    // the first moved along the rim at one parameter for every column:
+    // an extrusion by its definition, held by its profile carried into
+    // each plane across the rim since 2026-11-29 (`rolling::extrusion`).
+    // Until then it was held at points and built wrong (fbca501f, 0.3.0:
+    // 17920.692296972466 for the groove, 30079.30770302756 for the ridge;
+    // ignored as owed from 2026-11-26).
     for groove in [true, false] {
         let mut s = session();
         let faces = made(&mut s, groove, "loft");
