@@ -410,7 +410,7 @@ fn the_nearest_point_of_a_line_piece_is_its_foot_or_its_nearer_end() {
     for k in SCALES {
         let frame = tilted();
         let line = Curve3::Line(Line::new(frame.point(0.0, 0.0, 0.0) * k, frame.x()).unwrap());
-        let range = (-1.0 * k, 2.0 * k);
+        let range = (-k, 2.0 * k);
         for (along, off, expected) in [
             (0.5, 0.3, 0.5),
             (-3.0, 0.1, -1.0),
