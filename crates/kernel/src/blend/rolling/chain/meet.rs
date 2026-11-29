@@ -39,8 +39,7 @@
 
 use super::super::super::{BlendError, Reason, lost, refused};
 use super::super::{
-    Item, MAX_SAMPLES, Side, add_edge, add_vertex, curve_through, in_range, proven_on, refuse,
-    sign_change,
+    Item, MAX_SAMPLES, Side, add_edge, add_vertex, curve_through, proven_on, refuse, sign_change,
 };
 use super::{Chain, Computed, EndKind, Meet, MeetEnd, PieceMade, measure, prepare, splice_chain};
 use craft3d_geom::{Curve3, NurbsCurve, NurbsSurface, Surface};
@@ -449,7 +448,12 @@ fn work_out(
             *slot = p;
         }
         let (_, along, _) = arm.surface.derivatives(s, arm.v_own());
-        let at = third_data.curve.project(p).map_err(|_| not_built())?;
+        // The third edge's direction where it passes nearest the
+        // crossing: its own nearest point (`Curve3::nearest_in`).
+        let (at, _) = third_data
+            .curve
+            .nearest_in(third_data.range, p)
+            .ok_or_else(not_built)?;
         let (_, edge_along) = third_data.curve.derivatives(at);
         let sine = match (along.normalized(), edge_along.normalized()) {
             (Some(x), Some(y)) => x.cross(y).length(),
@@ -550,13 +554,15 @@ fn work_out(
     if !(t_short.distance(t) <= close) {
         return Err(not_built());
     }
-    // The third edge, from the vertex back to `r`.
+    // The third edge, from the vertex back to `r`: where on it `r` lies,
+    // its own nearest point (`Curve3::nearest_in`; until 2026-11-29 the
+    // whole curve's foot, turned into the range by whole periods).
     let data = third_data;
-    let third_at = in_range(data, data.curve.project(r).map_err(|_| not_built())?, tol);
+    let (third_at, off) = data.curve.nearest_in(data.range, r).ok_or_else(not_built)?;
     let (lo, hi) = data.range;
     // Strictly inside the third edge's range: it keeps a piece.
     let inside = third_at > lo && third_at < hi;
-    if !(inside && data.curve.eval(third_at).distance(r) <= close) {
+    if !(inside && off <= close) {
         return Err(refuse(edge, la.own(), Reason::FreeTooLarge));
     }
     let mut at = [[0.0; 2]; 2];

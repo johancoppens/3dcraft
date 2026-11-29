@@ -11,8 +11,7 @@
 use super::Reason;
 use super::chart::{About, Chart, TOO_CLOSE};
 use super::freeform::{PatchTree, is_freeform};
-use super::hits::speed_bound;
-use craft3d_geom::{Curve3, CurvePiece, Ellipse, NurbsCurve, Surface};
+use craft3d_geom::{Curve3, NurbsCurve, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Bbox3, Frame, Vec3};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI, TAU};
@@ -73,432 +72,20 @@ pub(super) const SLIVER: Reason =
 const STATIONS: [(f64, f64, usize); 3] = [(0.5, 1.0, 2), (0.2764, 0.618, 1), (0.7236, 0.382, 1)];
 const UNBOUNDED: Reason = "a face without a boundary on a surface that is not closed";
 
-/// `t` moved by whole periods to where it is closest to `range`.
-pub(super) fn lift(curve: &Curve3, range: (f64, f64), t: f64) -> f64 {
-    let Some(period) = curve.period() else {
-        return t;
-    };
-    let turns = ((0.5 * (range.0 + range.1) - t) / period).round();
-    if turns.is_finite() {
-        t + turns * period
-    } else {
-        t
-    }
-}
-
 /// The parameter within `range` of the point of the curve piece nearest to
-/// `p`, and its distance from `p`.
+/// `p`, and its distance from `p`: [`Curve3::nearest_in`], the one nearest
+/// point of an edge (moved to `craft3d_geom` by the consolidation of
+/// 2026-11-28, item 6), by the name the boolean's modules ask it by. A test
+/// on this thread can have a spline searched by stretches alone, as before
+/// 2026-11-21 (`section::tests::NO_PIECES`).
 pub(super) fn nearest(curve: &Curve3, range: (f64, f64), p: Vec3) -> Option<(f64, f64)> {
-    match curve {
-        Curve3::Ellipse(ellipse) => return nearest_on_ellipse(ellipse, range, p),
-        Curve3::Nurbs(_) => return nearest_on_spline(curve, range, p),
-        Curve3::Line(_) | Curve3::Circle(_) => {}
-    }
-    // On a line or a circle the distance grows with the parameter's
-    // distance from the nearest point of the whole curve, so clamping
-    // that into the range gives the nearest point of the piece.
-    let t = lift(curve, range, curve.project(p).ok()?);
-    let t = t.max(range.0).min(range.1);
-    let d = curve.eval(t).distance(p);
-    d.is_finite().then_some((t, d))
-}
-
-/// [`nearest`] for a piece of an ellipse, where the nearest point of the
-/// whole curve says little about the nearest point of a piece, and where a
-/// long ellipse has several near points close together around its tips.
-///
-/// Branch and bound: a stretch of the curve of length `l` between two
-/// points at distances `d0` and `d1` comes no closer than
-/// `min(d0, d1) − l / 2`. Stretches that cannot beat the best point found
-/// are dropped, the others halved; Newton's method polishes the result.
-fn nearest_on_ellipse(ellipse: &Ellipse, range: (f64, f64), p: Vec3) -> Option<(f64, f64)> {
-    let (a, b) = ellipse.semi_axes();
-    let (x, y, z) = ellipse.frame().local(p);
-    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
-        return None;
-    }
-    // The distance from `p` and the speed at `t`, from one sine and
-    // cosine: each point of the search is a stretch's end twice over.
-    let at = |t: f64| {
-        let (s, c) = t.psin_cos();
-        ((a * c - x).phypot(b * s - y), (a * s).phypot(b * c))
-    };
-    let distance = |t: f64| at(t).0;
-    // The speed is monotone between multiples of a quarter turn.
-    let fastest = |t0: f64, v0: f64, t1: f64, v1: f64| {
-        if (t0 / FRAC_PI_2).floor() != (t1 / FRAC_PI_2).floor() {
-            a.max(b)
-        } else {
-            v0.max(v1)
-        }
-    };
-    let (t0, t1) = range;
-    let ((d0, v0), (d1, v1)) = (at(t0), at(t1));
-    let mut best = if d0 <= d1 { (d0, t0) } else { (d1, t1) };
-    let mut stack = vec![(t0, d0, v0, t1, d1, v1)];
-    let mut steps = 0_usize;
-    while let Some((ta, da, va, tb, db, vb)) = stack.pop() {
-        steps += 1;
-        let length = fastest(ta, va, tb, vb) * (tb - ta);
-        // Not worth looking at: cannot be closer, or as short as rounding.
-        if steps > 20_000
-            || da.min(db) - 0.5 * length >= best.0
-            || length <= (1e-3 * best.0).max(1e-7 * a.max(b))
-        {
-            continue;
-        }
-        let tm = 0.5 * (ta + tb);
-        if !(tm > ta && tm < tb) {
-            continue;
-        }
-        let (dm, vm) = at(tm);
-        if dm < best.0 {
-            best = (dm, tm);
-        }
-        stack.push((ta, da, va, tm, dm, vm));
-        stack.push((tm, dm, vm, tb, db, vb));
-    }
-    let mut t = best.1;
-    for _ in 0..40 {
-        let (s, c) = t.psin_cos();
-        let (dx, dy) = (a * c - x, b * s - y);
-        // Half the derivative of the squared distance, and its slope.
-        let g = -dx * a * s + dy * b * c;
-        let slope = a * a * s * s + b * b * c * c - dx * a * c - dy * b * s;
-        if !(slope.is_finite() && slope > 0.0) {
-            break;
-        }
-        let next = (t - g / slope).max(t0).min(t1);
-        let moved = (next - t).abs();
-        t = next;
-        if moved <= 1e-15 {
-            break;
-        }
-    }
-    let d = distance(t);
-    let (d, t) = if d <= best.0 { (d, t) } else { best };
-    let distance = d.phypot(z);
-    distance.is_finite().then_some((t, distance))
-}
-
-/// How many stretches [`nearest_on_spline`] halves by the curve's one
-/// speed bound before it searches by the curve's Bézier pieces instead.
-const SPLINE_STRETCHES: usize = 20_000;
-
-/// How many pieces [`nearest_by_pieces`] looks at before it says that the
-/// nearest point was not found. What the search costs is set by the curve
-/// near the point (the pieces whose boxes come nearer than the nearest
-/// sample, down to a thousandth of that distance), not by how its
-/// parameter runs: an arc all at one distance from the point, the dearest
-/// there is, takes 16 380 a turn (a spline circle asked from its centre,
-/// counted on 2026-11-21): four turns in one curve are answered, twenty
-/// are not.
-const SPLINE_PIECES: usize = 200_000;
-
-/// The part of the size of a curve below which [`nearest_by_pieces`]
-/// halves a piece no further: the size is the diagonal of the box of the
-/// control points of the range searched, so the floor is the curve's own,
-/// a length. Newton's method finishes from a sample that near.
-const SPLINE_FLOOR: f64 = 1e-9;
-
-/// A control point of a rational Bézier piece in homogeneous form: the
-/// point times its weight, and the weight.
-type Weighted = (Vec3, f64);
-
-/// A part of a spline between two of its parameters, as the Bézier piece
-/// it is: every point of it lies in the box of its control points (its
-/// weights are positive), so no point of it is nearer to a point than
-/// that box is (`bound`).
-struct SplinePiece {
-    bound: f64,
-    lo: f64,
-    hi: f64,
-    /// The diagonal of the box of its control points.
-    size: f64,
-    net: Vec<Weighted>,
-}
-
-impl SplinePiece {
-    /// `None` when a weight is not positive and finite: no box of control
-    /// points is known to hold the piece. A curve's own weights are
-    /// positive (`NurbsCurve::new` refuses others) and cutting a piece in
-    /// two keeps them so; the one way to a weight that is not is a range
-    /// that goes on past the curve's domain, where the first or the last
-    /// piece is continued and a rational piece's weight can fall to
-    /// nothing and below, as its curve then runs off to infinity.
-    fn new(lo: f64, hi: f64, net: Vec<Weighted>, p: Vec3) -> Option<SplinePiece> {
-        let mut bbox = Bbox3::EMPTY;
-        for &(point, weight) in &net {
-            if !(weight.is_finite() && weight > 0.0) {
-                return None;
-            }
-            bbox.add(point * (1.0 / weight));
-        }
-        let (low, high) = bbox.corners()?;
-        let bound = (low - p).max(p - high).max(Vec3::ZERO).length();
-        Some(SplinePiece {
-            bound,
-            lo,
-            hi,
-            size: low.distance(high),
-            net,
-        })
-    }
-}
-
-/// Ordered so that a heap gives the piece with the least bound first, and
-/// of equals the one that comes first along the curve.
-impl Ord for SplinePiece {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other
-            .bound
-            .total_cmp(&self.bound)
-            .then(other.lo.total_cmp(&self.lo))
-    }
-}
-
-impl PartialOrd for SplinePiece {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for SplinePiece {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == std::cmp::Ordering::Equal
-    }
-}
-
-impl Eq for SplinePiece {}
-
-/// The two parts of a rational Bézier piece on either side of the share
-/// `s` of its parameter (de Casteljau's algorithm in homogeneous form:
-/// the same rational function over each part). With `s` outside 0 to 1 a
-/// part reaches past the piece, as the curve's evaluation does.
-fn split_net(net: &[Weighted], s: f64) -> (Vec<Weighted>, Vec<Weighted>) {
-    let mut row = net.to_vec();
-    let mut left = Vec::with_capacity(row.len());
-    let mut right = Vec::with_capacity(row.len());
-    while let (Some(&first), Some(&last)) = (row.first(), row.last()) {
-        left.push(first);
-        right.push(last);
-        row = row
-            .windows(2)
-            .filter_map(|pair| match pair {
-                &[(a, wa), (b, wb)] => Some((a.lerp(b, s), wa + (wb - wa) * s)),
-                _ => None,
-            })
-            .collect();
-    }
-    right.reverse();
-    (left, right)
-}
-
-/// The sample of the spline over `(t0, t1)` nearest to `p`, as its
-/// distance and parameter, starting from the sample `best`: a search that
-/// does not rest on how fast the parameter runs.
-///
-/// The curve is taken as its Bézier pieces, one per knot span, the first
-/// and the last cut (or continued) to the range. The piece whose box of
-/// control points is nearest to `p` is looked at first: sampled at its
-/// middle, and halved unless its box is no wider than the search resolves
-/// (a thousandth of the best distance, or [`SPLINE_FLOOR`] of the size of
-/// the range's control points); a piece whose box is no nearer than the
-/// best sample holds nothing nearer and is left. When the nearest box
-/// left is no nearer than the best sample, the best sample is the nearest
-/// to within that resolution.
-///
-/// The floor is a length of the curve itself. Until the review of
-/// 2026-11-21 it was the caller's, 1e-9 of the curve's length *by its
-/// speed bound*: where that bound is far above the curve's true speed (a
-/// rational spline whose weights lie decades apart) the floor was wider
-/// than any tolerance, the search stopped at the middle of a box that
-/// wide, and Newton's method did not always finish from there: a point
-/// of a curve was answered as 2.3 away from it.
-///
-/// `None` when the pieces cannot be had (a weight that is not positive, a
-/// range the curve's pieces do not reach) or more than [`SPLINE_PIECES`]
-/// were looked at: the nearest point was not found, and is not guessed.
-fn nearest_by_pieces(
-    curve: &NurbsCurve,
-    (t0, t1): (f64, f64),
-    p: Vec3,
-    distance: &dyn Fn(f64) -> f64,
-    mut best: (f64, f64),
-) -> Option<(f64, f64)> {
-    // A range past the domain: the pieces of the part within it, and the
-    // end pieces carried on past it cut and halved until their weights are
-    // positive (`NurbsCurve::continued_pieces`, 2026-11-26; a rational piece
-    // carried on whole can have a weight that is not, though its curve is
-    // finite there, and was not searched). A range within the domain as it
-    // always was.
-    let past = curve.runs_past_domain((t0, t1));
-    let (d0, d1) = curve.domain();
-    let (c0, c1) = if past {
-        (t0.max(d0), t1.min(d1))
-    } else {
-        (t0, t1)
-    };
-    // (Each piece with its points in homogeneous form from here on.)
-    let mut spans: Vec<CurvePiece> = if !past || c0 <= c1 {
-        curve
-            .bezier_pieces()
-            .into_iter()
-            .filter(|&((lo, hi), _)| hi > c0 && lo < c1)
-            .map(|(span, net)| (span, net.into_iter().map(|(q, w)| (q * w, w)).collect()))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // The first piece from where the range starts, the last to where it
-    // ends: a share of the piece's own parameter, within it or past it.
-    if let Some(((lo, hi), net)) = spans.first_mut()
-        && *lo != c0
-    {
-        *net = split_net(net, (c0 - *lo) / (*hi - *lo)).1;
-        *lo = c0;
-    }
-    if let Some(((lo, hi), net)) = spans.last_mut()
-        && *hi != c1
-    {
-        *net = split_net(net, (c1 - *lo) / (*hi - *lo)).0;
-        *hi = c1;
-    }
-    if past {
-        for (span, net) in curve.continued_pieces((t0, t1))? {
-            spans.push((span, net.into_iter().map(|(q, w)| (q * w, w)).collect()));
-        }
-    }
-    if spans.is_empty() {
-        return None;
-    }
-    let mut heap = std::collections::BinaryHeap::with_capacity(spans.len());
-    let mut extent = Bbox3::EMPTY;
-    for ((lo, hi), net) in spans {
-        let piece = SplinePiece::new(lo, hi, net, p)?;
-        // (Its weights are positive: the piece was made.)
-        for &(point, weight) in &piece.net {
-            extent.add(point * (1.0 / weight));
-        }
-        heap.push(piece);
-    }
-    let (low, high) = extent.corners()?;
-    let shortest = SPLINE_FLOOR * low.distance(high);
-    let mut looked = 0_usize;
-    while let Some(piece) = heap.pop() {
-        if piece.bound >= best.0 {
-            break;
-        }
-        looked += 1;
-        if looked > SPLINE_PIECES {
-            return None;
-        }
-        let tm = 0.5 * (piece.lo + piece.hi);
-        if !(tm > piece.lo && tm < piece.hi) {
-            continue;
-        }
-        let dm = distance(tm);
-        if dm < best.0 {
-            best = (dm, tm);
-        }
-        if piece.size <= (1e-3 * best.0).max(shortest) {
-            continue;
-        }
-        let (left, right) = split_net(&piece.net, 0.5);
-        for (lo, hi, net) in [(piece.lo, tm, left), (tm, piece.hi, right)] {
-            let half = SplinePiece::new(lo, hi, net, p)?;
-            if half.bound < best.0 {
-                heap.push(half);
-            }
-        }
-    }
     #[cfg(test)]
-    tests::LOOKED.with(|most| most.set(most.get().max(looked)));
-    Some(best)
-}
-
-/// [`nearest`] for a piece of a spline: branch and bound as for an ellipse,
-/// with the curve's speed bound, then Newton's method.
-///
-/// The speed bound is one number for the whole curve. Where the parameter
-/// runs far slower than that over a stretch (a hyperbola a plane cuts from
-/// a cone close to its apex has a quarter of its parameters within a
-/// hundredth of its length of its tip), a stretch there is proven no
-/// nearer only in pieces hundreds of times shorter than it needs, and the
-/// stretches run out before the rest of the curve is looked at. Until
-/// 2026-11-21 the search then answered with the nearest sample it had, a
-/// point of such a stretch, for a point that lies on the curve elsewhere:
-/// the place where an edge crosses a plane was not found again on its own
-/// edge, the cut there was left out, and the boolean built a body its own
-/// check refused (fuzz seed 118385). A search that runs out of stretches
-/// is now done again by the curve's Bézier pieces
-/// ([`nearest_by_pieces`]), whose bounds are the pieces' own; one that
-/// does not run out answers as it always did, bit for bit.
-fn nearest_on_spline(curve: &Curve3, range: (f64, f64), p: Vec3) -> Option<(f64, f64)> {
-    let speed = speed_bound(curve, range);
-    let (t0, t1) = range;
-    if !(speed.is_finite() && t0.is_finite() && t1.is_finite() && p.is_finite()) {
-        return None;
+    if super::section::tests::NO_PIECES.with(std::cell::Cell::get) {
+        return curve
+            .nearest_in_searched(range, p, craft3d_geom::Search::Stretches)
+            .0;
     }
-    let distance = |t: f64| curve.eval(t).distance(p);
-    let (d0, d1) = (distance(t0), distance(t1));
-    let mut best = if d0 <= d1 { (d0, t0) } else { (d1, t1) };
-    let shortest = 1e-9 * speed * (t1 - t0);
-    let mut stack = vec![(t0, d0, t1, d1)];
-    let mut steps = 0_usize;
-    let mut ran_out = false;
-    while let Some((ta, da, tb, db)) = stack.pop() {
-        steps += 1;
-        let length = speed * (tb - ta);
-        if da.min(db) - 0.5 * length >= best.0 || length <= (1e-3 * best.0).max(shortest) {
-            continue;
-        }
-        // A stretch that could hold a nearer point, and no steps left to
-        // look at it: what was found is not known to be the nearest.
-        if steps > SPLINE_STRETCHES {
-            ran_out = true;
-            break;
-        }
-        let tm = 0.5 * (ta + tb);
-        if !(tm > ta && tm < tb) {
-            continue;
-        }
-        let dm = distance(tm);
-        if dm < best.0 {
-            best = (dm, tm);
-        }
-        stack.push((ta, da, tm, dm));
-        stack.push((tm, dm, tb, db));
-    }
-    // (A test can have the answer as it was before 2026-11-21.)
-    #[cfg(test)]
-    let ran_out = ran_out && !super::section::tests::NO_PIECES.with(std::cell::Cell::get);
-    if ran_out && let Curve3::Nurbs(spline) = curve {
-        #[cfg(test)]
-        tests::RAN_OUT.with(|n| n.set(n.get() + 1));
-        best = nearest_by_pieces(spline, range, p, &distance, best)?;
-    }
-    // Newton on (C - p) · C', its slope by a central difference of C'.
-    let h = (t1 - t0) * 1e-6;
-    let mut t = best.1;
-    for _ in 0..40 {
-        let (c, d1) = curve.derivatives(t);
-        let g = (c - p).dot(d1);
-        let d2 = (curve.derivatives(t + h).1 - curve.derivatives(t - h).1) * (0.5 / h);
-        let slope = d1.length_squared() + (c - p).dot(d2);
-        if !(slope.is_finite() && slope > 0.0) {
-            break;
-        }
-        let next = (t - g / slope).max(t0).min(t1);
-        let moved = (next - t).abs();
-        t = next;
-        if moved <= 1e-15 * (t1 - t0) {
-            break;
-        }
-    }
-    let d = distance(t);
-    let (d, t) = if d <= best.0 { (d, t) } else { best };
-    d.is_finite().then_some((t, d))
+    curve.nearest_in(range, p)
 }
 
 /// The parameter of `p` on the curve piece, when it is within `tol` of it.
@@ -1915,24 +1502,14 @@ pub(super) fn line_in_box(
 }
 
 #[cfg(test)]
-#[path = "outline_domain_review.rs"]
-mod domain_review;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use craft3d_geom::{Circle, Cone, Cylinder, Line, NurbsCurve, Plane, Sphere, Torus};
+    use craft3d_geom::{
+        Circle, Cone, Cylinder, Ellipse, Line, NurbsCurve, Plane, SPLINE_FLOOR, Search, Sphere,
+        Torus,
+    };
     use craft3d_math::Frame;
     use std::f64::consts::{PI, TAU};
-
-    thread_local! {
-        /// How often a search for the nearest point of a spline on this
-        /// thread ran out of stretches and was done again by the curve's
-        /// pieces ([`nearest_by_pieces`]).
-        pub(super) static RAN_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        /// The most pieces one search by pieces on this thread looked at.
-        pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
 
     fn line(a: Vec3, b: Vec3, reversed: bool) -> Seg {
         Seg {
@@ -2419,6 +1996,19 @@ mod tests {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// [`nearest`], counting in `ran_out` the searches whose stretches ran
+    /// out and that went on by the curve's pieces.
+    fn counted(
+        curve: &Curve3,
+        range: (f64, f64),
+        p: Vec3,
+        ran_out: &mut usize,
+    ) -> Option<(f64, f64)> {
+        let (found, searched) = curve.nearest_in_searched(range, p, Search::Both);
+        *ran_out += usize::from(searched.ran_out);
+        found
+    }
+
     /// Fuzz seed 118385: a point of the hyperbola on the way up one arm
     /// (nearer to the tip than to the arm's end) was answered with the
     /// tip, 3.5 away, the search having spent its stretches around the
@@ -2430,12 +2020,12 @@ mod tests {
     fn the_nearest_point_of_a_spline_whose_parameter_crawls_is_the_nearest() {
         for c in [10.003936261680792e-3, 1e-3, 1e-4] {
             let (curve, whole) = hyperbola(c);
-            RAN_OUT.with(|n| n.set(0));
+            let mut ran_out = 0_usize;
             for range in [whole, (0.02, 0.61), (0.3, 0.97), (0.05, 0.3)] {
                 for k in 0..=100_u32 {
                     let at = range.0 + (range.1 - range.0) * f64::from(k) / 100.0;
                     let on = curve.eval(at);
-                    let (t, d) = nearest(&curve, range, on).unwrap();
+                    let (t, d) = counted(&curve, range, on, &mut ran_out).unwrap();
                     assert!(t >= range.0 && t <= range.1);
                     assert!(d <= 1e-12, "c {c}, {range:?}: {on:?} at {at} is {d} away");
                     assert!(curve.eval(t).distance(on) <= 1e-12);
@@ -2452,7 +2042,7 @@ mod tests {
                             continue;
                         }
                         let p = on + off;
-                        let (t, d) = nearest(&curve, range, p).unwrap();
+                        let (t, d) = counted(&curve, range, p, &mut ran_out).unwrap();
                         assert!(t >= range.0 && t <= range.1);
                         let least = brute(&curve, range, p);
                         assert!(d <= least + 1e-12, "c {c}, {range:?}: {d} against {least}");
@@ -2460,10 +2050,7 @@ mod tests {
                     }
                 }
             }
-            assert!(
-                RAN_OUT.with(std::cell::Cell::get) > 0,
-                "c {c}: no search ran out of stretches"
-            );
+            assert!(ran_out > 0, "c {c}: no search ran out of stretches");
         }
     }
 
@@ -2508,13 +2095,10 @@ mod tests {
                     _ => Vec3::new(unit() - 0.5, unit() - 0.5, unit() - 0.2) * 12.0,
                 };
                 let distance = |t: f64| curve.eval(t).distance(p);
-                let ends = (distance(range.0), distance(range.1));
-                let first = if ends.0 <= ends.1 {
-                    (ends.0, range.0)
-                } else {
-                    (ends.1, range.1)
-                };
-                let (d, t) = nearest_by_pieces(spline, range, p, &distance, first).unwrap();
+                // From the nearer end, as the search by stretches hands it
+                // its best sample.
+                let (found, _) = curve.nearest_in_searched(range, p, Search::Pieces);
+                let (t, d) = found.unwrap();
                 assert!(t >= range.0 && t <= range.1, "{t} outside {range:?}");
                 assert_eq!(d, distance(t));
                 let least = brute(curve, range, p);
@@ -2592,333 +2176,6 @@ mod tests {
                     "start {start}: ({x}, {y})"
                 );
                 assert!(x > 0.0 && x < 4.0 && y > 0.0 && y < 2.0, "start {start}");
-            }
-        }
-    }
-
-    /// A step of a seeded generator, in 0 to 1.
-    fn drawn(seed: &mut u64) -> f64 {
-        *seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (*seed >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// A point of the cube of side 1 about the origin.
-    fn drawn_point(seed: &mut u64) -> Vec3 {
-        Vec3::new(drawn(seed) - 0.5, drawn(seed) - 0.5, drawn(seed) - 0.5)
-    }
-
-    /// A clamped rational spline over 0 to 1 drawn from `seed`: degree 2
-    /// to 5, up to eight spans (a knot repeated now and then), its
-    /// weights over `decades`, its control points in a box of 10, three
-    /// of them within a thousandth of one place when `bunched`, so that
-    /// the parameter crawls there.
-    fn drawn_spline(seed: &mut u64, decades: f64, bunched: bool) -> NurbsCurve {
-        for _ in 0..200 {
-            let degree = 2 + (drawn(seed) * 4.0) as usize;
-            let count = degree + 1 + (drawn(seed) * 8.0) as usize;
-            let mut inner: Vec<f64> = (0..count - degree - 1)
-                .map(|_| 0.02 + 0.96 * drawn(seed))
-                .collect();
-            inner.sort_by(f64::total_cmp);
-            for k in 1..inner.len() {
-                if drawn(seed) < 0.15 {
-                    inner[k] = inner[k - 1];
-                }
-            }
-            let mut knots = vec![0.0; degree + 1];
-            knots.extend(inner);
-            knots.extend(std::iter::repeat_n(1.0, degree + 1));
-            let mut ctrl: Vec<Vec3> = (0..count).map(|_| drawn_point(seed) * 10.0).collect();
-            if bunched && count >= 5 {
-                let at = 1 + (drawn(seed) * (count - 4) as f64) as usize;
-                for k in 1..3 {
-                    ctrl[at + k] = ctrl[at] + drawn_point(seed) * 2e-3;
-                }
-            }
-            let weights: Vec<f64> = (0..count)
-                .map(|_| 10f64.ppowf(decades * (drawn(seed) - 0.5)))
-                .collect();
-            if let Ok(curve) = NurbsCurve::new(degree, knots, ctrl, weights) {
-                return curve;
-            }
-        }
-        panic!("no drawn spline was accepted");
-    }
-
-    /// The search by pieces rests on one thing: a piece is no nearer to a
-    /// point than the box of its control points, each divided by its
-    /// weight. Held on splines other than the hyperbola the repair was
-    /// made on (the review of 2026-11-21): rational ones whose weights
-    /// range over up to eight decades, some with control points bunched
-    /// so that the parameter crawls, cut unevenly as the first and last
-    /// piece of a range are. And the nearest point they give is as near
-    /// as any of 20 001 samples to within what the search resolves, by
-    /// the pieces alone and by `nearest` (on those with weights over
-    /// eight decades too, since the floor of the search by pieces is the
-    /// curve's own: 2026-11-21).
-    #[test]
-    fn a_piece_of_any_rational_spline_is_no_nearer_than_its_box() {
-        let mut seed = 2026_u64;
-        for round in 0..60_usize {
-            let decades = [0.0, 2.0, 4.0, 8.0][round % 4];
-            let spline = drawn_spline(&mut seed, decades, round % 3 == 0);
-            let curve = Curve3::Nurbs(spline.clone());
-            let what = format!("round {round}, weights over {decades} decades");
-            for ((lo, hi), net) in spline.bezier_pieces() {
-                let net: Vec<Weighted> = net.into_iter().map(|(q, w)| (q * w, w)).collect();
-                let mut stack = vec![(lo, hi, net, 0_usize)];
-                while let Some((lo, hi, net, depth)) = stack.pop() {
-                    let p = drawn_point(&mut seed) * 14.0;
-                    let piece = SplinePiece::new(lo, hi, net.clone(), p).unwrap();
-                    let samples: Vec<Vec3> = (0..=40)
-                        .map(|k| curve.eval(lo + (hi - lo) * f64::from(k) / 40.0))
-                        .collect();
-                    for q in &samples {
-                        assert!(
-                            piece.bound <= q.distance(p) + 1e-9,
-                            "{what}, ({lo}, {hi}): the box is {} away, a point of the piece {}",
-                            piece.bound,
-                            q.distance(p)
-                        );
-                        assert!(q.distance(samples[20]) <= piece.size + 1e-9, "{what}");
-                    }
-                    if depth < 3 {
-                        let (left, right) = split_net(&net, 0.37);
-                        let tm = lo + (hi - lo) * 0.37;
-                        stack.push((lo, tm, left, depth + 1));
-                        stack.push((tm, hi, right, depth + 1));
-                    }
-                }
-            }
-            for query in 0..8_usize {
-                let t0 = if query % 3 == 0 {
-                    0.0
-                } else {
-                    drawn(&mut seed) * 0.8
-                };
-                let t1 = if query % 3 == 0 {
-                    1.0
-                } else {
-                    t0 + 0.01 + drawn(&mut seed) * (0.99 - t0)
-                };
-                let range = (t0, t1);
-                let on = query % 2 == 0;
-                let p = if on {
-                    curve.eval(t0 + drawn(&mut seed) * (t1 - t0))
-                } else {
-                    drawn_point(&mut seed) * 14.0
-                };
-                let least = brute(&curve, range, p);
-                let distance = |t: f64| curve.eval(t).distance(p);
-                let ends = (distance(t0), distance(t1));
-                let first = if ends.0 <= ends.1 {
-                    (ends.0, t0)
-                } else {
-                    (ends.1, t1)
-                };
-                let (d, t) = nearest_by_pieces(&spline, range, p, &distance, first).unwrap();
-                assert!(t >= t0 && t <= t1, "{what}: {t} outside {range:?}");
-                assert!(
-                    d <= least * 1.0011 + 2.0 * floor_of(&spline, range) + 1e-12,
-                    "{what}, query {query}: the pieces give {d}, a sample {least}"
-                );
-                let (t, d) = nearest(&curve, range, p).unwrap();
-                assert!(t >= t0 && t <= t1, "{what}: {t} outside {range:?}");
-                assert!(
-                    d <= least * 1.001 + 1e-9,
-                    "{what}, query {query}: {d}, a sample {least}"
-                );
-                if on {
-                    assert!(
-                        d <= 1e-9,
-                        "{what}, query {query}: a point of the curve, {d} away"
-                    );
-                }
-            }
-        }
-    }
-
-    /// Past [`SPLINE_PIECES`] the nearest point is not found, and is not
-    /// guessed. Turns of a circle as one spline, asked from the centre,
-    /// are the dearest search there is, all of the curve at one distance:
-    /// 16 380 pieces a turn (measured by the review of 2026-11-21, Check
-    /// 44948558534). Four turns are answered; twenty are not, and the
-    /// answer is `None`, not the nearest sample so far. On the curve and
-    /// beside it the twenty turns are answered like any other. Until this
-    /// test nothing held the cap or what is said past it (with the cap
-    /// taken away, or with a sample answered past it, every test passed).
-    #[test]
-    fn a_search_that_runs_out_of_pieces_says_so() {
-        let frame = tilted();
-        let coil = |turns: usize| {
-            let s = std::f64::consts::FRAC_1_SQRT_2;
-            let square = [
-                (1.0, 0.0),
-                (1.0, 1.0),
-                (0.0, 1.0),
-                (-1.0, 1.0),
-                (-1.0, 0.0),
-                (-1.0, -1.0),
-                (0.0, -1.0),
-                (1.0, -1.0),
-            ];
-            let (mut ctrl, mut weights) = (Vec::new(), Vec::new());
-            let mut knots = vec![0.0, 0.0, 0.0];
-            for turn in 0..turns {
-                for (k, &(x, y)) in square.iter().enumerate() {
-                    ctrl.push(frame.point(2.0 * x, 2.0 * y, 0.0));
-                    weights.push(if k % 2 == 0 { 1.0 } else { s });
-                    if k % 2 == 1 {
-                        let at = turn as f64 + (k as f64 + 1.0) / 8.0;
-                        knots.extend([at, at]);
-                    }
-                }
-            }
-            ctrl.push(frame.point(2.0, 0.0, 0.0));
-            weights.push(1.0);
-            knots.push(turns as f64);
-            Curve3::Nurbs(NurbsCurve::new(2, knots, ctrl, weights).unwrap())
-        };
-        let (t, d) = nearest(&coil(4), (0.0, 4.0), frame.origin()).unwrap();
-        assert!((0.0..=4.0).contains(&t), "{t}");
-        assert!((d - 2.0).abs() <= 1e-9, "{d}");
-        let long = coil(20);
-        assert_eq!(nearest(&long, (0.0, 20.0), frame.origin()), None);
-        let (_, d) = nearest(&long, (0.0, 20.0), long.eval(18.3)).unwrap();
-        assert!(d <= 1e-9, "{d}");
-        let (t, d) = nearest(&long, (0.0, 20.0), frame.point(2.2, 0.3, 0.1)).unwrap();
-        assert!((0.0..=20.0).contains(&t), "{t}");
-        assert!((d - 0.2419889987792672).abs() <= 1e-9, "{d}");
-    }
-
-    /// Found by the review of 2026-11-21: the search by pieces stopped
-    /// halving a piece whose box was no wider than a floor that
-    /// `nearest_on_spline` handed it as 1e-9 of the curve's length *by its
-    /// speed bound*. Where that bound is far above the curve's true speed
-    /// (a rational spline whose weights lie far apart: the bound grows
-    /// with their ratio), that floor was far wider than any tolerance, the
-    /// search answered with the middle of a box that wide, and Newton's
-    /// method did not always finish from there: a point of a curve was
-    /// answered as 2.3 away from it. Measured on the build server (Check
-    /// 44949983905), points of drawn splines not found on their curve to
-    /// 1e-9: 83 of 600 with weights over eight decades, 23 of 600 over
-    /// six, none of 1800 over four, two and none (and before the search
-    /// by pieces 287, 277, 236, 158 and 13 of 600: what the repair of
-    /// 2026-11-21 mended). `section::edge_cuts` refuses such a place in a
-    /// bug's words; the other askers of `nearest` take the answer. The
-    /// floor is now the curve's own ([`SPLINE_FLOOR`] of the box of the
-    /// range's control points): every point of such a curve is found on
-    /// it. And a floor there is: without one the same points are found
-    /// too, by searches of up to 11 203 pieces where none here looks at
-    /// more than 58 (measured there).
-    #[test]
-    fn the_nearest_point_of_a_spline_with_weights_far_apart_is_the_nearest() {
-        let mut seed = 77_u64;
-        let mut wrong = Vec::new();
-        LOOKED.with(|most| most.set(0));
-        for round in 0..100_usize {
-            let curve = Curve3::Nurbs(drawn_spline(&mut seed, 8.0, round % 3 == 0));
-            for _ in 0..6 {
-                let at = drawn(&mut seed);
-                match nearest(&curve, (0.0, 1.0), curve.eval(at)) {
-                    Some((_, d)) if d <= 1e-9 => {}
-                    found => wrong.push(format!("round {round}: the point at {at}: {found:?}")),
-                }
-            }
-        }
-        assert!(
-            wrong.is_empty(),
-            "{} of 600:\n{}",
-            wrong.len(),
-            wrong.join("\n")
-        );
-        let most = LOOKED.with(std::cell::Cell::get);
-        assert!(most > 0 && most <= 120, "a search looked at {most} pieces");
-    }
-
-    /// The search by pieces asks every piece for positive weights
-    /// (`SplinePiece::new`), and a curve's own are. The one way to a
-    /// weight that is not is a range that goes on past the curve's domain:
-    /// the arc below, with a middle weight of 3, has the weight
-    /// `1 + 4 s (1 - s)` at the share `s` of its span, which is nothing at
-    /// `s = -0.207` and negative beyond. Continued to -0.1 the search
-    /// answers, as near as any sample; continued to -0.5 no box of control
-    /// points holds the piece, and it says so and does not guess. (With
-    /// the check taken away it answered there too.)
-    #[test]
-    fn a_range_continued_to_where_a_weight_is_not_positive_is_not_searched_by_pieces() {
-        let frame = tilted();
-        let spline = NurbsCurve::new(
-            2,
-            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-            vec![
-                frame.point(1.0, 0.0, 0.0),
-                frame.point(1.0, 1.0, 0.0),
-                frame.point(0.0, 1.0, 0.0),
-            ],
-            vec![1.0, 3.0, 1.0],
-        )
-        .unwrap();
-        let curve = Curve3::Nurbs(spline.clone());
-        for p in [frame.point(0.3, 0.2, 0.4), frame.point(2.0, -0.5, 0.0)] {
-            let distance = |t: f64| curve.eval(t).distance(p);
-            let first = (distance(1.0), 1.0);
-            let within = (-0.1, 1.0);
-            let (d, t) = nearest_by_pieces(&spline, within, p, &distance, first).unwrap();
-            assert!(t >= within.0 && t <= within.1, "{t}");
-            assert!(d <= brute(&curve, within, p) * 1.0011 + 1e-8, "{d}");
-            assert_eq!(
-                nearest_by_pieces(&spline, (-0.5, 1.0), p, &distance, first),
-                None
-            );
-        }
-        // The check itself: a piece with a weight that is not positive.
-        let net = |weight: f64| vec![(Vec3::X, 1.0), (Vec3::Y * weight, weight), (Vec3::Z, 1.0)];
-        assert!(SplinePiece::new(0.0, 1.0, net(0.5), Vec3::ZERO).is_some());
-        for weight in [0.0, -0.5, f64::NAN, f64::INFINITY] {
-            assert!(SplinePiece::new(0.0, 1.0, net(weight), Vec3::ZERO).is_none());
-        }
-    }
-
-    /// A rational quarter circle carried on ten spans past its domain stays
-    /// on its circle, its weight positive all the way, but the end piece
-    /// carried on whole has a negative weight (the Bernstein coefficients of
-    /// a positive function over a long stretch): until 2026-11-26 the search
-    /// by pieces gave up there, and a place where such an edge crosses a
-    /// plane was not found again on it (the turned segment of
-    /// `boolean_spline_past_domain.rs`). The end piece is now cut and
-    /// halved until its weights are positive (`continued_pieces`), and every
-    /// point of the curve there is found on it, before the start too.
-    #[test]
-    fn a_point_of_a_rational_spline_carried_far_past_its_domain_is_found_by_pieces() {
-        for k in [1e-3, 1.0, 1e6] {
-            let frame = tilted();
-            let spline = NurbsCurve::new(
-                2,
-                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                vec![
-                    frame.point(k, 0.0, 0.0),
-                    frame.point(k, k, 0.0),
-                    frame.point(0.0, k, 0.0),
-                ],
-                vec![1.0, 0.5_f64.sqrt(), 1.0],
-            )
-            .unwrap();
-            let curve = Curve3::Nurbs(spline.clone());
-            for (range, at) in [((0.0, 10.0), 7.3), ((0.0, 10.0), 3.41), ((-3.0, 1.0), -2.2)] {
-                let p = curve.eval(at);
-                let distance = |t: f64| curve.eval(t).distance(p);
-                let first = (distance(range.0), range.0);
-                // A sample within what the search resolves (its floor is a
-                // billionth of the curve's size); Newton's method finishes
-                // from it.
-                let (d, t) = nearest_by_pieces(&spline, range, p, &distance, first).unwrap();
-                assert!(d <= 1e-7 * k, "{k} {range:?} {at}: {d} at {t}");
-                assert!(t >= range.0 && t <= range.1, "{t}");
-                let (t, d) = nearest(&curve, range, p).unwrap();
-                assert!(d <= 1e-9 * k, "{k} {range:?} {at}: {d} at {t}");
             }
         }
     }

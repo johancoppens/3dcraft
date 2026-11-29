@@ -494,37 +494,41 @@ struct Near<'a> {
 }
 
 /// The neighbour's outward normal and inward direction where it is
-/// nearest `p`, and how far `p` is from its surface and from its boundary.
+/// nearest `p`, and how far `p` is from its surface and from its boundary
+/// ([`boundary_nearest`]).
 fn near_frame(near: &Near<'_>, p: Vec3) -> Option<(Vec3, Vec3, f64, f64)> {
     let (foot, normal) = near.layered.foot(p)?;
+    let (off_edge, d) = boundary_nearest(near.body, &near.coedges, p)?;
+    let tangent = (d - normal * d.dot(normal)).normalized()?;
+    let inward = normal.cross(tangent).normalized()?;
+    Some((normal, inward, foot.distance(p), off_edge))
+}
+
+/// How far `p` is from the boundary `coedges` of `body`, and the direction
+/// the loop runs in where it is nearest: the edges' own nearest points,
+/// each within its range (`Curve3::nearest_in`), and the edge's direction
+/// there. Until 2026-11-29 the whole curve's foot (`Curve3::project`): a
+/// foot below an arc's range was lifted a whole turn up (`ceil`) and
+/// clamped, so a place a hair before an arc's start was read at its far
+/// end, one above it was not lifted down, and the direction was read at
+/// the foot unclamped. An edge whose nearest point is not found is passed
+/// over, as one whose projection failed was; `None` where none is found.
+fn boundary_nearest(body: &Body, coedges: &[Coedge], p: Vec3) -> Option<(f64, Vec3)> {
     let mut best: Option<(f64, Vec3)> = None;
-    for coedge in &near.coedges {
-        let Some(edge) = near.body.edge(coedge.edge) else {
+    for coedge in coedges {
+        let Some(edge) = body.edge(coedge.edge) else {
             continue;
         };
-        let Ok(raw) = edge.curve.project(p) else {
+        let Some((t, distance)) = edge.curve.nearest_in(edge.range, p) else {
             continue;
         };
-        let s = match edge.curve.period() {
-            Some(period) if raw < edge.range.0 => {
-                // Into the edge's range by whole turns.
-                raw + ((edge.range.0 - raw) / period).ceil() * period
-            }
-            Some(_) => raw,
-            None => raw,
-        };
-        let clamped = s.clamp(edge.range.0, edge.range.1);
-        let distance = edge.curve.eval(clamped).distance(p);
-        let (_, d) = edge.curve.derivatives(s);
+        let (_, d) = edge.curve.derivatives(t);
         let d = if coedge.reversed { -d } else { d };
         if best.is_none_or(|(b, _)| distance < b) {
             best = Some((distance, d));
         }
     }
-    let (off_edge, d) = best?;
-    let tangent = (d - normal * d.dot(normal)).normalized()?;
-    let inward = normal.cross(tangent).normalized()?;
-    Some((normal, inward, foot.distance(p), off_edge))
+    best
 }
 
 /// What one boundary edge of the faces knows: its face, which way the
@@ -3068,6 +3072,42 @@ fn corners(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The boundary is read at each edge's own nearest point within its
+    /// range (consolidation of 2026-11-28, item 6), on a unit circle's
+    /// arcs, each way along: a place a hair before the start of the arc
+    /// (1, 2) is nearest that start (until 2026-11-29 read at its far end,
+    /// 0.959 away); a place on the arc (−1, 0.5) at the angle 6.0 is on it
+    /// (read at its far end, 0.763 away, the foot not lifted down); a place
+    /// nearer the start of the arc (5.5, 7.0) than its end is nearest that
+    /// start (the far end, 2.19 away). The direction is the edge's there,
+    /// the loop's way; held to the closed form.
+    #[test]
+    fn the_boundary_nearest_a_place_is_each_edges_own_nearest_point() {
+        let circle = Curve3::Circle(Circle::new(Frame::WORLD, 1.0).unwrap());
+        let at = |r: f64, angle: f64| Vec3::new(r * angle.pcos(), r * angle.psin(), 0.0);
+        let cases = [
+            ((1.0, 2.0), at(1.0005, 0.9999), 1.0),
+            ((-1.0, 0.5), at(1.0, 6.0), 6.0 - 2.0 * PI),
+            ((5.5, 7.0), at(1.2, 4.0), 5.5),
+        ];
+        for (range, p, t) in cases {
+            for reversed in [false, true] {
+                let mut body = Body::new(BodyKind::Sheet);
+                let a = body.add_vertex(circle.eval(range.0));
+                let b = body.add_vertex(circle.eval(range.1));
+                let edge = body.add_edge(circle.clone(), range, a, b);
+                let coedges = [Coedge { edge, reversed }];
+                let what = format!("{range:?}, reversed {reversed}");
+                let (d, along) = boundary_nearest(&body, &coedges, p).unwrap();
+                let expected = circle.eval(t).distance(p);
+                assert!((d - expected).abs() <= 1e-12, "{what}: {d} for {expected}");
+                let (_, tangent) = circle.derivatives(t);
+                let tangent = if reversed { -tangent } else { tangent };
+                assert!(along.distance(tangent) <= 1e-12, "{what}: {along:?}");
+            }
+        }
+    }
 
     /// The turn at a vertex is read to rounding near 0: two tangents a
     /// thousandth of the angular tolerance apart, whose dot is one unit in

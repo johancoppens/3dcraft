@@ -50,7 +50,7 @@
 //!
 //! The last test is a blocker of the branch: `continued_pieces` of a range
 //! that starts at or past the domain's end reaches back to the start of
-//! the last span, outside the range (`outline_domain_review.rs` shows what
+//! the last span, outside the range (`nearest_domain_review.rs` shows what
 //! the search by pieces answers then).
 
 // Test code: a failure in a helper is a failed test.
@@ -740,7 +740,7 @@ fn a_rational_spline_carried_on_to_where_its_weight_vanishes_has_no_hull_and_sho
 
 /// `continued_pieces` gives the end pieces "over the parts of `range` that
 /// lie past" the domain, what the boolean's search by pieces reads
-/// (`outline.rs` › `nearest_by_pieces`). For a range that starts at or
+/// (`nearest.rs` › `nearest_by_pieces`). For a range that starts at or
 /// past the domain's end, the piece is cut from the start of the last
 /// span instead (`continued`: `from` is the range's start only while it
 /// lies before the domain's end), so the search looks at parameters that

@@ -12,6 +12,7 @@ mod curve;
 mod extend;
 pub mod grid;
 pub mod intersect;
+mod nearest;
 pub mod network;
 mod nurbs;
 pub mod offset;
@@ -26,6 +27,8 @@ mod transform;
 pub mod trim;
 
 pub use curve::{Circle, Curve3, Ellipse, Line};
+#[doc(hidden)]
+pub use nearest::{SPLINE_FLOOR, Search, Searched};
 pub use nurbs::{
     AtU, AtV, BezierSpan, CurvePiece, DerivativeBounds, DerivativeCache, MAX_CONTROL_POINTS,
     NurbsCurve, NurbsSurface, RationalBezierPatch, hull_points_in, piece_points_over,
