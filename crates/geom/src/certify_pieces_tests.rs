@@ -300,24 +300,49 @@ fn an_arc_of_half_a_turn_is_held_by_its_sagitta() {
     }
 }
 
-/// Two lines 100 long side by side, a unit apart, slanting through space:
+/// Two straight splines 100 long side by side, a unit apart, slanting
+/// through space, each of eight knot spans (a polyline along a line):
 /// their boxes overlap all along, and before 2026-11-29 their pieces were
 /// compared pair by pair down the tree (the near look's own proof took
-/// their chords at once). The nodes hold their pieces over their whole
-/// ranges now: proven apart at the first pair, the roots.
+/// their chords at once, by their hulls). The nodes hold their pieces
+/// over their whole ranges now: proven apart at the first pair, the
+/// roots. Two lines likewise, each one piece now.
 #[test]
-fn two_long_lines_side_by_side_are_proven_apart_at_their_roots() {
+fn two_long_curves_side_by_side_are_proven_apart_at_their_roots() {
     for k in [1e-3, 1.0, 1e6] {
-        let along = Vec3::new(1.0, 1.0, 1.0);
+        let along = Vec3::new(1.0, 1.0, 1.0) * (100.0 * k / 3.0_f64.sqrt());
         let aside = Vec3::new(1.0, -1.0, 0.0) * (k / 2.0_f64.sqrt());
-        let one = Curve3::Line(Line::new(Vec3::ZERO, along).unwrap());
-        let two = Curve3::Line(Line::new(aside, along).unwrap());
+        let straight = |from: Vec3| {
+            let knots: Vec<f64> = [0.0]
+                .into_iter()
+                .chain((0..=8).map(f64::from))
+                .chain([8.0])
+                .collect();
+            let points = (0..=8)
+                .map(|i| from + along * (f64::from(i) / 8.0))
+                .collect();
+            Curve3::Nurbs(NurbsCurve::polynomial(1, knots, points).unwrap())
+        };
+        let (one, two) = (straight(Vec3::ZERO), straight(aside));
         let (b1, b2) = (CurveBound::new(&one), CurveBound::new(&two));
-        let range = (0.0, 100.0 * k);
-        let (apart, _) = curves_apart_counted(&b1, range, &b2, range, 0.5 * k, 1);
-        assert_eq!(apart, Apart::Yes, "{k}");
-        let (near, _) = curves_apart_counted(&b1, range, &b2, range, 1.001 * k, 1 << 12);
-        assert_ne!(near, Apart::Yes, "{k}");
+        let range = (0.0, 8.0);
+        assert_eq!(
+            curves_apart(&b1, range, &b2, range, 0.5 * k, 1),
+            Apart::Yes,
+            "{k}"
+        );
+        assert_ne!(
+            curves_apart(&b1, range, &b2, range, 1.001 * k, 1 << 12),
+            Apart::Yes,
+            "{k}"
+        );
+        let lines = |from: Vec3| Curve3::Line(Line::new(from, along).unwrap());
+        let (one, two) = (lines(Vec3::ZERO), lines(aside));
+        let (b1, b2) = (CurveBound::new(&one), CurveBound::new(&two));
+        assert_eq!(
+            curves_apart(&b1, (0.0, 100.0 * k), &b2, (0.0, 100.0 * k), 0.5 * k, 1),
+            Apart::Yes
+        );
     }
 }
 

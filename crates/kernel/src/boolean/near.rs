@@ -1580,13 +1580,15 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 /// 2026-11-29, one proof with the blends' and the mass's (the
 /// consolidation of 2026-11-28, item 5 (b)). Their curves are cut into
 /// pieces, each held within a reach of its chord (a line's none; an arc
-/// of a circle or an ellipse of at most half a turn its sagitta; a piece
-/// of a spline the farthest control point of its Bézier pieces cut to it,
-/// their convex hull, or the error of linear interpolation where that is
-/// less; any other the error of linear interpolation), under a tree of
-/// boxes: a pair is passed over where its boxes are, or its chords less
-/// both reaches are (`segment_gap` less its rounding), further apart than
-/// `near`; the others are split. Not proven where [`APART`] pairs were
+/// of a circle or an ellipse its sagitta up to half a turn, past that the
+/// distance halfway round to its nearer end; a piece of a spline the
+/// farthest control point of its Bézier pieces cut to it, their convex
+/// hull, or the error of linear interpolation where that is less), under
+/// a tree of boxes (an analytic curve one piece to start): a pair is
+/// passed over where its boxes are, or its chords less both reaches are
+/// (`segment_gap` less its rounding), further apart than `near`; the
+/// others are split, the piece whose reach is the larger, as the look's
+/// own proof halved its stretches. Not proven where [`APART`] pairs were
 /// looked at first, or two points of the edges are seen that near, and
 /// never for a spline edge whose range runs past its curve's domain
 /// ([`past_domain`]). Every point of each edge lies in a piece, so where

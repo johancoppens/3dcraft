@@ -3099,8 +3099,9 @@ const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge o
 /// (`craft3d_geom::certify::pieces_apart`, the test `curves_apart` makes
 /// of a pair, since 2026-11-29: one proof with the near look's, the
 /// blends' and the mass's): each piece lies within a reach of its chord
-/// (a line's none; an arc of at most half a turn its sagitta; a piece of
-/// a spline the farthest control point of its Bézier pieces cut to it,
+/// (a line's none; an arc its sagitta up to half a turn, past that the
+/// distance halfway round to its nearer end; a piece of a spline the
+/// farthest control point of its Bézier pieces cut to it,
 /// their convex hull, across its knots too, or within one Bézier piece
 /// the error of linear interpolation `max |C''| / 8` where that is less;
 /// any other that error), so the distance between the two chords (from

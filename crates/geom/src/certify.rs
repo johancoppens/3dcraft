@@ -85,7 +85,7 @@ use crate::{
 use craft3d_math::Portable;
 use craft3d_math::segment::{nearest_points, point_segment, segment_gap};
 use craft3d_math::{Bbox3, Vec3};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 /// Orders of derivative carried: 0 to 4, what the error of cubic Hermite
 /// interpolation needs.
@@ -1723,17 +1723,22 @@ impl CurveBound<'_> {
     /// since the consolidation of 2026-11-28, item 5 (b)):
     ///
     /// - **The error of linear interpolation**, `max |C''| / 8` (its Peano
-    ///   kernel keeps its sign, so it holds for vectors), or `max |C'|`
-    ///   where that is less, from the jets ([`CurveBound::jets`]): for a
-    ///   line, a circle or an ellipse over any range, and for a spline
-    ///   over one inside one of its Bézier pieces (the first and the last
-    ///   carried on past the domain as `eval` does). Across a knot a
-    ///   spline's derivatives may jump, and the bound does not hold.
-    /// - **An arc of at most half a turn**, its sagitta: within
-    ///   `2 R sin²(φ / 4)` of its chord, `φ` its angle; an arc of an
-    ///   ellipse within that of its larger semi-axis (the ellipse is a
-    ///   circle's arc stretched, which stretches no distance by more than
-    ///   that axis). A little less than `R φ² / 8`, the jets'.
+    ///   kernel keeps its sign, so it holds for vectors), or `max |C'| / 2`
+    ///   where that is less (every point is within half the piece of an
+    ///   end, so within that of the chord; `max |C'|` until 2026-11-29),
+    ///   from the jets ([`CurveBound::jets`]): for a line, a circle or an
+    ///   ellipse over any range, and for a spline over one inside one of
+    ///   its Bézier pieces (the first and the last carried on past the
+    ///   domain as `eval` does). Across a knot a spline's derivatives may
+    ///   jump, and the bound does not hold.
+    /// - **An arc of a circle**: of at most half a turn, its sagitta, within
+    ///   `2 R sin²(φ / 4)` of its chord, `φ` its angle (a little less than
+    ///   `R φ² / 8`, the jets'); of more, within `2 R sin(φ / 4)` of the
+    ///   nearer of its ends, the farthest the point halfway round is (`2 R`
+    ///   for a whole turn or more), which is never more than the near
+    ///   look's middle and speed gave, `R φ / 2`. An arc of an ellipse
+    ///   within that of its larger semi-axis (the ellipse is a circle's arc
+    ///   stretched, which stretches no distance by more than that axis).
     /// - **A spline over a range inside its domain**, across its knots too,
     ///   every weight involved positive: within the farthest of the
     ///   control points of its Bézier pieces cut to the range
@@ -1751,7 +1756,7 @@ impl CurveBound<'_> {
         let ends = [self.eval(a), self.eval(b)];
         let jets = if self.in_one_piece(a, b) {
             self.jets(a, b, ends[0])
-                .map(|jet| (get(&jet, 2) / 8.0).min(get(&jet, 1)))
+                .map(|jet| (get(&jet, 2) / 8.0).min(0.5 * get(&jet, 1)))
         } else {
             None
         };
@@ -1792,14 +1797,20 @@ impl CurveBound<'_> {
 
     /// The bound of the curve's own kind on how far it lies from its
     /// chord `ends` over `[a, b]` ([`CurveBound::span`]): a line none, an
-    /// arc of at most half a turn its sagitta, a spline inside its domain
-    /// the farthest of its cut pieces' control points. `None` where its
-    /// kind has none there, or a number in it is not one.
+    /// arc its sagitta up to half a turn and the distance halfway round
+    /// past that, a spline inside its domain the farthest of its cut
+    /// pieces' control points. `None` where its kind has none there, or a
+    /// number in it is not one.
     fn own_reach(&self, a: f64, b: f64, [p, q]: [Vec3; 2]) -> Option<f64> {
         let sagitta = |radius: f64| {
-            let quarter = (0.25 * (b - a)).psin();
-            let reach = 2.0 * radius * quarter * quarter;
-            (b - a <= PI && reach.is_finite()).then_some(reach)
+            let turn = b - a;
+            let quarter = (0.25 * turn.min(TAU)).psin();
+            let reach = if turn <= PI {
+                2.0 * radius * quarter * quarter
+            } else {
+                2.0 * radius * quarter
+            };
+            reach.is_finite().then_some(reach)
         };
         let spline = match self.curve {
             CurveRef::Curve(Curve3::Line(_)) => return Some(0.0),
@@ -1828,19 +1839,16 @@ impl CurveBound<'_> {
         reach.is_finite().then_some(reach)
     }
 
-    /// The pieces of `range` between its knots, each cut into `cuts`.
-    fn spans(&self, (lo, hi): (f64, f64), cuts: usize) -> Option<Vec<Span>> {
+    /// The pieces of `range` between its knots (an analytic curve's
+    /// whole range, which has none).
+    fn spans(&self, (lo, hi): (f64, f64)) -> Option<Vec<Span>> {
         let mut points = vec![lo];
         points.extend(self.breaks(lo, hi));
         points.push(hi);
         let mut out = Vec::new();
         for pair in points.windows(2) {
             let [a, b] = pair else { continue };
-            for k in 0..cuts {
-                let x = a + (b - a) * k as f64 / cuts as f64;
-                let y = a + (b - a) * (k + 1) as f64 / cuts as f64;
-                out.push(self.span(x, y)?);
-            }
+            out.push(self.span(*a, *b)?);
         }
         Some(out)
     }
@@ -1986,16 +1994,20 @@ enum Part {
 
 /// Whether the curve `a` over `range_a` and `b` over `range_b` keep more
 /// than `threshold` apart everywhere, proven. Each is cut into pieces at
-/// its knots, held within capsules round their chords (a radius from the
-/// least bound of its kind, [`CurveBound::span`]), with a tree of boxes
-/// over them. Pairs are looked at from the roots down: two whose boxes are
-/// more than the threshold apart are apart, and so are two whose chords
-/// are ([`chords_gap`] less both radii: two pieces, or two nodes holding
-/// the piece over all of their range, [`Tree`]); otherwise the larger side
-/// is split (a node into its halves, a piece halved), unless the points of
-/// the curves nearest where two pieces' chords meet are themselves within
-/// the threshold: then the curves come that close ([`Apart::No`]). At most
-/// `most` pairs are looked at; past that the answer is [`Apart::Unknown`].
+/// its knots (an analytic curve is one piece; eight until 2026-11-29),
+/// held within capsules round their chords (a radius from the least bound
+/// of its kind, [`CurveBound::span`]), with a tree of boxes over them.
+/// Pairs are looked at from the roots down: two whose boxes are more than
+/// the threshold apart are apart, and so are two whose chords are
+/// ([`chords_gap`] less both radii: two pieces, or two nodes holding the
+/// piece over all of their range, [`Tree`]); otherwise one side is split
+/// (a node into its halves, a piece halved): of two with chords the one
+/// whose radius is the larger, as the near look halved its stretches,
+/// else the one whose box is (always the box until 2026-11-29); unless the
+/// points of the curves nearest where two pieces' chords meet are
+/// themselves within the threshold: then the curves come that close
+/// ([`Apart::No`]). At most `most` pairs are looked at; past that the
+/// answer is [`Apart::Unknown`].
 ///
 /// One proof for every caller since 2026-11-29 (the consolidation of
 /// 2026-11-28, item 5 (b)): the boolean's near look had one of its own
@@ -2033,10 +2045,11 @@ pub fn curves_apart_counted(
     }
     let evaluated = std::cell::Cell::new(0_u64);
     let count = |pieces: u64| evaluated.set(evaluated.get().saturating_add(2 * pieces));
-    // Analytic curves have no knots: eight pieces to start from.
-    let cuts = |c: &CurveBound<'_>| if c.pieces.is_empty() { 8 } else { 1 };
+    // Analytic curves have no knots: one piece, halved as it is looked at
+    // (eight to start from until 2026-11-29, made for every pair however
+    // far apart: the near look's question is mostly of such pairs).
     let tree = |c: &CurveBound<'_>, range: (f64, f64)| {
-        let pieces = c.spans(range, cuts(c));
+        let pieces = c.spans(range);
         let tree = pieces.and_then(|pieces| Tree::new(c, pieces));
         // The pieces, and the nodes' pieces over their ranges.
         count(tree.as_ref().map_or(1, |t| t.nodes.len()) as u64);
@@ -2103,7 +2116,8 @@ pub fn curves_apart_counted(
         if box_distance(bx, by) > threshold {
             continue;
         }
-        if let (Some(px), Some(py)) = (as_whole(&ta, &x), as_whole(&tb, &y)) {
+        let wholes = (as_whole(&ta, &x), as_whole(&tb, &y));
+        if let (Some(px), Some(py)) = wholes {
             let [x0, x1] = px.ends;
             let [y0, y1] = py.ends;
             if chords_gap(x0, x1, y0, y1) - px.reach - py.reach > threshold {
@@ -2127,8 +2141,13 @@ pub fn curves_apart_counted(
                 return (Apart::No { at, distance }, evaluated.get());
             }
         }
-        // Split the larger side.
-        if size(bx) >= size(by) {
+        // Split the side whose chord holds it the more loosely, or the
+        // larger.
+        let first = match wholes {
+            (Some(px), Some(py)) => px.reach >= py.reach,
+            _ => size(bx) >= size(by),
+        };
+        if first {
             let Some([l, r]) = split(a, &ta, &x) else {
                 return (Apart::Unknown, evaluated.get());
             };
