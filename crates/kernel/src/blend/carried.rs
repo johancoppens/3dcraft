@@ -51,12 +51,19 @@
 //! A crease where the face ends, a foot past the face beyond, an edge
 //! between a face and itself are still left to the construction, which
 //! carries a cut line across none of them and refuses on its own; where
-//! the far edge of the face beyond is not found (an edge along the edge
-//! that is a line, or a spline that is one within the tolerance, shown by
-//! its control points: `straight_along`, since 2026-11-29; until then a
-//! line alone, so a spline face beyond with a spline far edge, fitted or
-//! imported, was not followed), that face beyond the foot is not followed,
-//! and the rest is held.
+//! the far edge of the face beyond is not found, that face beyond the foot
+//! is not followed, and the rest is held.
+//!
+//! **Edges along the edge** (`along_edges`). Where a face ends along its
+//! trace is found from its edges along the edge that are straight: a line
+//! along it, or since 2026-11-29 a spline that runs along it farther than
+//! the tolerance and lies within the tolerance of a line along it, shown
+//! by its control points (`straight_along`); until then a line alone. The
+//! same edges give the face before's smooth edge, where its trace ends and
+//! the cut line is carried across, and the far edge of every face beyond,
+//! a plane's and a cylinder's as a spline's, past which the face beyond the
+//! foot is not followed: so a fitted or an imported face whose edges are
+//! straight splines is held as an extruded one is.
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -321,7 +328,7 @@ fn along_edges(body: &Body, face: FaceId, across: &Across, tol: f64) -> Vec<(Edg
         let [Some(a), Some(b)] = ends else {
             continue;
         };
-        let Some(on) = straight_along(&data.curve, data.range, a, across.along, tol) else {
+        let Some(on) = straight_along(&data.curve, data.range, [a, b], across.along, tol) else {
             continue;
         };
         let (ta, tb) = (
@@ -337,19 +344,22 @@ fn along_edges(body: &Body, face: FaceId, across: &Across, tol: f64) -> Vec<(Edg
 }
 
 /// A point of the line along the unit `along` that the curve `curve` lies
-/// on over `range` (its edge starting at `start`), if it lies on one: a
-/// line along `along` to 1e-9 as a sine (its origin), or a spline whose
-/// control points over `range` all lie within `tol` of the line along
-/// `along` through `start` (`start`). The curve over `range` lies in the
-/// convex hull of those control points (every weight positive), and every
-/// point of that hull lies within `tol` of the line where its corners do
-/// (the points within a distance of a line are a convex set), so every
-/// point of the edge does: shown from the control points, not sampled. A
-/// circle or an ellipse is no line.
+/// on over `range` (its edge from `start` to `end`), if it lies on one: a
+/// line along `along` to 1e-9 as a sine (its origin), or a spline that runs
+/// along `along` farther than `tol` from end to end and whose control
+/// points over `range` all lie within `tol` of the line along `along`
+/// through `start` (`start`). The curve over `range` lies in the convex
+/// hull of those control points (every weight positive), and every point
+/// of that hull lies within `tol` of the line where its corners do (the
+/// points within a distance of a line are a convex set), so every point of
+/// the edge does: shown from the control points, not sampled. A spline
+/// edge no longer than about twice the tolerance lies within it of a line
+/// in any direction, so its run along `along` is asked too, as a line's
+/// direction is. A circle or an ellipse is no line.
 fn straight_along(
     curve: &Curve3,
     range: (f64, f64),
-    start: Vec3,
+    [start, end]: [Vec3; 2],
     along: Vec3,
     tol: f64,
 ) -> Option<Vec3> {
@@ -358,6 +368,11 @@ fn straight_along(
             (line.direction().cross(along).length() <= 1e-9).then(|| line.origin())
         }
         Curve3::Nurbs(spline) => {
+            // Along `along` from end to end, farther than the tolerance
+            // (`!(.. > ..)` is also true for NaN).
+            if !((end - start).dot(along).abs() > tol) {
+                return None;
+            }
             let hull = spline.hull_points(range)?;
             let off_line = |p: &Vec3| {
                 let offset = *p - start;
@@ -1009,23 +1024,41 @@ mod tests {
             let range = (0.0, 40.0 * k);
             // A line along it: its origin, as before; slanted by 1e-8: none.
             let line = Line::new(start, along).unwrap();
-            let got = straight_along(&Curve3::Line(line), range, start, along, tol);
+            let ends = [start, on(40.0)];
+            let got = straight_along(&Curve3::Line(line), range, ends, along, tol);
             assert_eq!(got, Some(line.origin()));
             let slanted = Line::new(start, along + Vec3::new(1e-8, 0.0, 0.0)).unwrap();
-            assert!(straight_along(&Curve3::Line(slanted), range, start, along, tol).is_none());
+            assert!(straight_along(&Curve3::Line(slanted), range, ends, along, tol).is_none());
             // A cubic spline on four points of the line, unevenly: the
             // edge's start. Its second point off the line by half the
             // tolerance: still within it; by twice: no line.
             let points = vec![on(0.0), on(7.0), on(31.0), on(40.0)];
             let straight = spline(points.clone());
-            let got = straight_along(&straight, (0.0, 1.0), start, along, tol);
+            let got = straight_along(&straight, (0.0, 1.0), ends, along, tol);
             assert_eq!(got, Some(start));
             for (by, held) in [(0.5, true), (2.0, false)] {
                 let mut bent = points.clone();
                 bent[1] += across * (by * tol);
-                let got = straight_along(&spline(bent), (0.0, 1.0), start, along, tol);
+                let got = straight_along(&spline(bent), (0.0, 1.0), ends, along, tol);
                 assert_eq!(got.is_some(), held, "{k} {by}");
             }
+            // A spline edge 0.8 tolerances long across the edge: every
+            // point within the tolerance of the line along it through its
+            // start (taken for one until the review of 2026-11-29), but it
+            // does not run along it, and is no edge along it, as a line
+            // across it is not; a spline edge along it, 1.5 tolerances
+            // long: one, its run past the tolerance.
+            let short = start + across * (0.8 * tol);
+            let points = vec![start, (start + short) * 0.5, short];
+            let got = straight_along(&spline(points), (0.0, 1.0), [start, short], along, tol);
+            assert!(got.is_none(), "{k}");
+            let short = start + along * (1.5 * tol);
+            let points = vec![start, (start + short) * 0.5, short];
+            let got = straight_along(&spline(points), (0.0, 1.0), [start, short], along, tol);
+            assert_eq!(got, Some(start), "{k}");
+            let line = Line::new(start, across).unwrap();
+            let got = straight_along(&Curve3::Line(line), range, [start, short], along, tol);
+            assert!(got.is_none(), "{k}");
             // Straight, but along another direction: no line along it.
             let other = Vec3::new(2.0, 1.0, 2.0) * (1.0 / 3.0);
             let points = vec![
@@ -1033,8 +1066,10 @@ mod tests {
                 start + other * (20.0 * k),
                 start + other * (40.0 * k),
             ];
+            let far = start + other * (40.0 * k);
             let sideways = spline(points);
-            assert!(straight_along(&sideways, (0.0, 1.0), start, along, tol).is_none());
+            let got = straight_along(&sideways, (0.0, 1.0), [start, far], along, tol);
+            assert!(got.is_none());
             // A polyline bent at the middle of its domain: straight over its
             // first half, which is all an edge over that range holds, not
             // over the whole.
@@ -1047,13 +1082,15 @@ mod tests {
                 )
                 .unwrap(),
             );
-            let half = straight_along(&polyline, (0.0, 0.5), start, along, tol);
+            let half = straight_along(&polyline, (0.0, 0.5), [start, on(20.0)], along, tol);
             assert_eq!(half, Some(start));
-            assert!(straight_along(&polyline, (0.0, 1.0), start, along, tol).is_none());
+            let bent = [start, on(20.0) + across * k];
+            assert!(straight_along(&polyline, (0.0, 1.0), bent, along, tol).is_none());
             // A circle is no line.
             let frame = Frame::new(start, along, across).unwrap();
             let circle = Curve3::Circle(Circle::new(frame, 5.0 * k).unwrap());
-            assert!(straight_along(&circle, (0.0, 1.0), start, along, tol).is_none());
+            let got = straight_along(&circle, (0.0, 1.0), [start, start], along, tol);
+            assert!(got.is_none());
         }
     }
 }
