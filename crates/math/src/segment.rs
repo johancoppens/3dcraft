@@ -9,7 +9,11 @@
 //! bits for every input are one function, and copies that differ (where a
 //! segment is a point, where two are parallel, where a product overflows)
 //! are functions of their own, each saying how it differs. Choosing one
-//! per question is the next step.
+//! per question is the next step. The proof that two curves are apart
+//! had a variant of its own for the nearest points, which left the first
+//! segment's share at 0 where the second was a point; it takes
+//! [`segment_gap`] for how near two chords come and [`nearest_points`] for
+//! where, and the variant is gone (2026-11-29).
 //!
 //! Only [`point_segment`], and [`segment_gap`] through it, take a segment
 //! whose squared length overflows (longer than about 1.3e154) as they
@@ -61,7 +65,9 @@ pub fn point_segment(p: Vec3, s0: Vec3, s1: Vec3) -> f64 {
 /// one segment, or between the insides of both, where it is the lines'),
 /// and the lines' distance is never more than the segments'. Zero for
 /// points that are not finite, and where an end's distance is not a
-/// number (which `f64::min` would drop).
+/// number (which `f64::min` would drop). (The boolean's near look; the
+/// proof that two curves are apart, `certify::curves_apart`, less what
+/// rounding could add to the ends' distances.)
 pub fn segment_gap(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f64 {
     if !(a0.is_finite() && a1.is_finite() && b0.is_finite() && b1.is_finite()) {
         return 0.0;
@@ -134,7 +140,8 @@ pub fn nearest_params(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> Option<(f64, f6
 /// Detection*, 5.1.9) with each case of a point taken apart: two points
 /// are their distance, and a point and a segment the point's projection
 /// onto it, clamped. Two segments are parallel where `a e − b²` is not
-/// above 0 (the face operations' passes).
+/// above 0 (the face operations' passes; where the proof that two curves
+/// are apart looks at the curves, `certify::curves_apart`).
 pub fn nearest_points(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (f64, f64, f64) {
     let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
     let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
@@ -170,45 +177,6 @@ pub fn nearest_points(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (f64, f64, f64)
     }
     let gap = (p0 + d1 * s).distance(q0 + d2 * t);
     (s, t, gap)
-}
-
-/// The shares (0 to 1) of the points of the segments `a0 a1` and `b0 b1`
-/// nearest each other, and how far apart those points are, as
-/// [`nearest_points`] finds them but in one formula for every case, with
-/// a guard on each division instead of a branch for a point. How it
-/// differs: where `b0 b1` is a point and `a0 a1` is not, the share along
-/// `a0 a1` is left at 0, so the distance is that from `a0` to the point,
-/// which may be more than the least (`nearest_points` projects the point
-/// onto the segment there); where `a0 a1` is a point, the two agree. (The
-/// proof that two curves are apart, `certify::curves_apart`, whose chords
-/// are points only where a piece of its curve does not move.)
-pub fn nearest_points_unbranched(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (f64, f64, f64) {
-    let (d1, d2, r) = (a1 - a0, b1 - b0, a0 - b0);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let (c, b) = (d1.dot(r), d1.dot(d2));
-    let denominator = a * e - b * b;
-    let mut s = if denominator > 0.0 {
-        ((b * f - c * e) / denominator).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let mut t = if e > 0.0 { (b * s + f) / e } else { 0.0 };
-    if t < 0.0 {
-        t = 0.0;
-        s = if a > 0.0 {
-            (-c / a).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-    } else if t > 1.0 {
-        t = 1.0;
-        s = if a > 0.0 {
-            ((b - c) / a).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-    }
-    (s, t, (a0 + d1 * s).distance(b0 + d2 * t))
 }
 
 /// The distance between the segments from `a.0` to `a.1` and from `b.0`
@@ -274,8 +242,6 @@ mod tests {
                 (s - 0.75).abs() < 1e-14 && (t - 0.5).abs() < 1e-14,
                 "{s} {t}"
             );
-            let (s2, t2, d2) = nearest_points_unbranched(a0, a1, b0, b1);
-            assert_eq!((s2, t2, d2), (s, t, d));
             assert_eq!(nearest_params(a0, a1, b0, b1), Some((s, t)));
             assert!(close(segments_apart((a0, a1), (b0, b1)), want));
             let gap = segment_gap(a0, a1, b0, b1);
@@ -296,22 +262,26 @@ mod tests {
         }
     }
 
-    /// Where the second segment is a point and the first is not, the
-    /// unbranched variant leaves the first's share at 0 and gives the
-    /// distance from its start, more than the least, which
-    /// [`nearest_points`] and [`segments_apart`] give; where the first is
-    /// the point, all agree. (A difference kept as it was found, for the
-    /// next step to choose by.)
+    /// A point beside the middle of a segment is measured from its
+    /// projection onto the segment, whichever of the two is given first:
+    /// by [`nearest_points`] (the shares and the distance), by
+    /// [`segments_apart`], and by [`segment_gap`] (at most the distance and
+    /// within rounding of it). (A variant that left the first segment's
+    /// share at 0 where the second was a point measured it from the
+    /// segment's start: the proof that two curves are apart took it, and
+    /// proved a loop that crosses a line apart from it; gone since, the
+    /// review of the consolidation of 2026-11-28, 5(a).)
     #[test]
-    fn the_unbranched_variant_measures_a_point_from_the_start() {
+    fn a_point_beside_a_segment_is_measured_from_its_projection_either_way_round() {
         let (a0, a1) = (v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0));
         let p = v(5.0, 1.0, 0.0);
         assert_eq!(nearest_points(a0, a1, p, p), (0.5, 0.0, 1.0));
+        assert_eq!(nearest_points(p, p, a0, a1), (0.0, 0.5, 1.0));
         assert_eq!(segments_apart((a0, a1), (p, p)), 1.0);
-        let (s, t, d) = nearest_points_unbranched(a0, a1, p, p);
-        assert_eq!((s, t), (0.0, 0.0));
-        assert_eq!(d, a0.distance(p));
-        assert_eq!(nearest_points_unbranched(p, p, a0, a1), (0.0, 0.5, 1.0));
+        assert_eq!(segments_apart((p, p), (a0, a1)), 1.0);
+        for gap in [segment_gap(a0, a1, p, p), segment_gap(p, p, a0, a1)] {
+            assert!(gap <= 1.0 && gap >= 1.0 - 1e-15, "{gap}");
+        }
     }
 
     /// Two segments nearer parallel than `a e − b² ≤ 1e-14 a e` take the

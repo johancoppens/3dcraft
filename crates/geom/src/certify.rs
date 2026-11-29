@@ -73,16 +73,15 @@
 //! allowance of [`ROUNDING_ULPS`] units in the last place of what enters
 //! the evaluations (the control net times the spread of its weights; the
 //! frame's origin, the radii and the parameters of an analytic kind) is
-//! added. For two curves, the closest points of nearly parallel chords are
-//! found through a difference that cancels, and up to `√ε` of their
-//! lengths is allowed.
+//! added. For two curves, how near the chords of two pieces come is
+//! bounded from below with its rounding taken off ([`chords_gap`]).
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::{BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface};
 use craft3d_math::Portable;
-use craft3d_math::segment::nearest_points_unbranched;
+use craft3d_math::segment::{nearest_points, point_segment, segment_gap};
 use craft3d_math::{Bbox3, Vec3};
 
 /// Orders of derivative carried: 0 to 4, what the error of cubic Hermite
@@ -1765,6 +1764,79 @@ fn box_distance((a0, a1): (Vec3, Vec3), (b0, b1): (Vec3, Vec3)) -> f64 {
     Bbox3::from_corners(a0, a1).gap(&Bbox3::from_corners(b0, b1))
 }
 
+/// A bound from below of how near the chords `x0 x1` and `y0 y1` of two
+/// pieces come, rounding included, whatever they are: either or both a
+/// point (a piece whose ends coincide: a closed piece of one span, a curve
+/// that is one point), parallel, crossing, or long. The greater of two
+/// bounds, each below the least distance but for rounding:
+///
+/// - [`segment_gap`]: the least distance is at an end of one chord or
+///   between the insides of both, where it is the distance between the
+///   lines through them; it takes the least of the four ends' distances
+///   and the lines' distance less what rounding could add to it. Where
+///   that allowance is more than the lines' distance (chords parallel to
+///   within rounding, which segments evaluated on two parallel curves
+///   are) it is 0.
+/// - The ends' least distance less how much nearer the insides can come:
+///   where the nearest points are inside both chords, the end nearest
+///   them along its chord, `m` from them (at most half the shorter
+///   chord), and the point `m` along the other chord the same way (tilted
+///   so that the two run within a right angle) are at most
+///   `m |u − w|` further apart than they (`u` and `w` the unit
+///   directions), and that point lies on the other chord. So the ends'
+///   least distance less half the shorter chord's length times `|u − w|`
+///   is below the least distance: for chords that are nearly parallel,
+///   by little. A point chord's ends are the chord: its distance to the
+///   other, exact.
+///
+/// An end's distance is to the point of the other chord at a share
+/// clamped to it, so it is never below the end's least but for the
+/// arithmetic of that share, that point and that distance: about twenty
+/// units in the last place of the largest point at most, and
+/// [`ROUNDING_ULPS`] of it are taken off (`|u − w|` is taken eight units
+/// up, for the rounding of the directions). Points or products past the
+/// largest number give no more than 0 or below. Chords so short that the
+/// square of their cross product leaves the normal range (the product of
+/// their lengths below about 1e-140) are held by their ends, which may be
+/// over by `√2` times the shorter one's length (3e-70 at most): the
+/// allowance covers that wherever a point is 1e-55 or more from the
+/// origin. (The nearest points of the two chords stood here before: a
+/// variant that leaves the first chord's share at 0 where the second
+/// chord is a point measured a piece whose ends coincide from the start of
+/// the other chord, not from its nearest point, and a loop that crosses a
+/// line was proven apart from it: the review of the consolidation of
+/// 2026-11-28, 5(a).)
+fn chords_gap(x0: Vec3, x1: Vec3, y0: Vec3, y1: Vec3) -> f64 {
+    let largest = [x0, x1, y0, y1]
+        .iter()
+        .map(|p| p.length())
+        .fold(0.0, f64::max);
+    let ends = [
+        point_segment(x0, y0, y1),
+        point_segment(x1, y0, y1),
+        point_segment(y0, x0, x1),
+        point_segment(y1, x0, x1),
+    ];
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let shorter = dx.length().min(dy.length());
+    let turn = if !(shorter > 0.0) {
+        // A point chord, or one whose length is not a number.
+        if shorter == 0.0 { 0.0 } else { f64::INFINITY }
+    } else if let (Some(u), Some(w)) = (dx.normalized(), dy.normalized()) {
+        let w = if u.dot(w) < 0.0 { -w } else { w };
+        (u - w).length() + 8.0 * f64::EPSILON
+    } else {
+        f64::INFINITY
+    };
+    let insides = if ends.iter().any(|d| d.is_nan()) {
+        f64::NEG_INFINITY
+    } else {
+        let [e0, e1, e2, e3] = ends;
+        e0.min(e1).min(e2).min(e3) - 0.5 * shorter * turn
+    };
+    segment_gap(x0, x1, y0, y1).max(insides) - ROUNDING_ULPS * f64::EPSILON * largest
+}
+
 /// A node of a [`Tree`]: the pieces it holds, its box, its children.
 type TreeNode = (usize, usize, (Vec3, Vec3), Option<[usize; 2]>);
 
@@ -1830,12 +1902,12 @@ enum Part {
 /// its knots, held within capsules round their chords (a radius from the
 /// bound on their second derivatives), with a tree of boxes over them.
 /// Pairs are looked at from the roots down: two whose boxes (or, for two
-/// pieces, whose capsules) are more than the threshold apart are apart;
-/// otherwise the larger side is split (a node into its halves, a piece
-/// halved), unless the points of the curves nearest where two pieces'
-/// chords meet are themselves within the threshold: then the curves come
-/// that close ([`Apart::No`]). At most `most` pairs are looked at; past
-/// that the answer is [`Apart::Unknown`].
+/// pieces, whose capsules: [`chords_gap`] less both radii) are more than
+/// the threshold apart are apart; otherwise the larger side is split (a
+/// node into its halves, a piece halved), unless the points of the curves
+/// nearest where two pieces' chords meet are themselves within the
+/// threshold: then the curves come that close ([`Apart::No`]). At most
+/// `most` pairs are looked at; past that the answer is [`Apart::Unknown`].
 pub fn curves_apart(
     a: &CurveBound<'_>,
     range_a: (f64, f64),
@@ -1909,14 +1981,13 @@ pub fn curves_apart(
         if let (Some(px), Some(py)) = (as_piece(&ta, &x), as_piece(&tb, &y)) {
             let [x0, x1] = px.ends;
             let [y0, y1] = py.ends;
-            let (s, t, chords) = nearest_points_unbranched(x0, x1, y0, y1);
-            // For nearly parallel chords the closest points are found
-            // through `a e − b²`, which cancels: the distance is taken as
-            // up to √ε of the chords' lengths less than computed.
-            let cancel = f64::EPSILON.sqrt() * (x0.distance(x1) + y0.distance(y1));
-            if chords - cancel - px.reach - py.reach > threshold {
+            if chords_gap(x0, x1, y0, y1) - px.reach - py.reach > threshold {
                 continue;
             }
+            // Where the curves may come that close: the points of the
+            // curves at the chords' nearest points (a point chord's
+            // projection onto the other where one is a point).
+            let (s, t, _) = nearest_points(x0, x1, y0, y1);
             let at = [
                 px.range.0 + s * (px.range.1 - px.range.0),
                 py.range.0 + t * (py.range.1 - py.range.0),
@@ -2815,6 +2886,158 @@ mod tests {
             curves_apart(&cb, (0.0, 1.0), &lb, (0.0, 1.0), 1e-5, 1),
             Apart::Unknown
         );
+    }
+
+    /// [`chords_gap`] is never above the least distance between two chords,
+    /// whatever they are, and within rounding of it where that is known in
+    /// closed form: a point beside the middle of a segment (either way
+    /// round: the review's case, measured from the segment's start before),
+    /// two points, two parallel segments side by side and end to end, two
+    /// that cross, two that are skew, two nearly parallel that cross, at
+    /// 1e-3, 1 and 1e6, by the origin and a thousand sizes from it; two
+    /// segments 2e200 long that cross and are skew. Then seeded random
+    /// pairs (points, parallel, crossing, nearly parallel and any) against
+    /// an upper bound of the test's own: 65 places along each segment,
+    /// each to its projection clamped onto the other, the least distance
+    /// between two points of the segments found.
+    #[test]
+    fn the_bound_on_two_chords_is_never_above_their_least_distance() {
+        let v = Vec3::new;
+        for k in [1e-3, 1.0, 1e6] {
+            for far in [0.0, 1e3] {
+                let o = v(far, -0.5 * far, 0.25 * far) * k;
+                let at = |x: f64, y: f64, z: f64| o + v(x, y, z) * k;
+                // Rounding: the bound takes off 64 units in the last place
+                // of the largest point; a millionth of a size from the
+                // closed form is far more than that and far less than any
+                // distance here.
+                let near = |gap: f64, want: f64, what: &str| {
+                    assert!(
+                        gap <= want && gap >= want - 1e-12 * (far + 20.0) * k,
+                        "{k:e} {far:e}, {what}: {gap:e} against {want:e}"
+                    );
+                };
+                let (a0, a1) = (at(0.0, 0.0, 0.0), at(10.0, 0.0, 0.0));
+                let p = at(5.0, 0.3, 0.0);
+                near(chords_gap(a0, a1, p, p), 0.3 * k, "a point second");
+                near(chords_gap(p, p, a0, a1), 0.3 * k, "a point first");
+                let q = at(1.0, 2.0, 2.0);
+                let pq = v(4.0, -1.7, -2.0).length() * k;
+                near(chords_gap(p, p, q, q), pq, "two points");
+                let (c0, c1) = (at(2.0, 3.0, 0.0), at(14.0, 3.0, 0.0));
+                near(chords_gap(a0, a1, c0, c1), 3.0 * k, "parallel side by side");
+                let (e0, e1) = (at(12.0, 3.0, 0.0), at(20.0, 3.0, 0.0));
+                let ends = 13.0_f64.sqrt() * k;
+                near(chords_gap(a0, a1, e0, e1), ends, "parallel end to end");
+                let (s0, s1) = (at(5.0, -1.0, 2.0), at(5.0, 1.0, 2.0));
+                near(chords_gap(a0, a1, s0, s1), 2.0 * k, "skew");
+                let (x0, x1) = (at(5.0, -1.0, 0.0), at(5.0, 1.0, 0.0));
+                assert!(chords_gap(a0, a1, x0, x1) <= 0.0, "{k:e} {far:e}: crossing");
+                let (n0, n1) = (at(0.0, -1e-9, 0.0), at(10.0, 1e-9, 0.0));
+                assert!(
+                    chords_gap(a0, a1, n0, n1) <= 0.0,
+                    "{k:e} {far:e}: nearly parallel"
+                );
+            }
+        }
+        let (left, right) = (v(-1e200, 0.0, 0.0), v(1e200, 0.0, 0.0));
+        assert!(chords_gap(left, right, v(0.0, -1.0, 0.0), v(0.0, 1.0, 0.0)) <= 0.0);
+        assert!(chords_gap(left, right, v(0.0, -1.0, 1.0), v(0.0, 1.0, 1.0)) <= 1.0);
+        // Seeded random pairs (splitmix64).
+        fn unit(state: &mut u64) -> f64 {
+            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        }
+        fn point(state: &mut u64, half: f64) -> Vec3 {
+            let (x, y, z) = (unit(state), unit(state), unit(state));
+            Vec3::new(x - 0.5, y - 0.5, z - 0.5) * (2.0 * half)
+        }
+        let mut state = 0x5EED_0000_2911_C0DE_u64;
+        let upper = |a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3| {
+            let along = |p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3| {
+                let d = q1 - q0;
+                (0..=64)
+                    .map(|i| {
+                        let p = p0 + (p1 - p0) * (f64::from(i) / 64.0);
+                        let t = if d.dot(d) > 0.0 {
+                            ((p - q0).dot(d) / d.dot(d)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        p.distance(q0 + d * t)
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            };
+            along(a0, a1, b0, b1).min(along(b0, b1, a0, a1))
+        };
+        let s = &mut state;
+        for case in 0..20_000_usize {
+            let scale = [1e-3, 1.0, 1e3, 1e6][case % 4];
+            let centre = point(s, 1e3) * scale;
+            let (a0, a1) = (
+                centre + point(s, 1.0) * scale,
+                centre + point(s, 1.0) * scale,
+            );
+            let (b0, b1) = match (case / 4) % 5 {
+                // A point.
+                0 => {
+                    let p = centre + point(s, 1.0) * scale;
+                    (p, p)
+                }
+                // Parallel.
+                1 => {
+                    let b0 = centre + point(s, 1.0) * scale;
+                    (b0, b0 + (a1 - a0) * (2.0 * unit(s) - 1.0))
+                }
+                // Through a point of the first.
+                2 => {
+                    let through = a0 + (a1 - a0) * unit(s);
+                    let w = point(s, 1.0) * scale;
+                    (through - w * unit(s), through + w * unit(s))
+                }
+                // Nearly parallel, through a point of the first.
+                3 => {
+                    let through = a0 + (a1 - a0) * unit(s);
+                    let w = (a1 - a0) + point(s, 1e-7) * scale;
+                    (through - w * unit(s), through + w * unit(s))
+                }
+                _ => (
+                    centre + point(s, 1.0) * scale,
+                    centre + point(s, 1.0) * scale,
+                ),
+            };
+            let (a0, a1) = if case.is_multiple_of(7) {
+                (a1, a1)
+            } else {
+                (a0, a1)
+            };
+            let bound = chords_gap(a0, a1, b0, b1);
+            let seen = upper(a0, a1, b0, b1);
+            assert!(bound <= seen, "#{case}: {bound:e} above {seen:e}");
+        }
+        // Parallel chords at a distance, turned off the axes, are held to
+        // it (`segment_gap` alone is 0 where their directions differ by
+        // rounding): within a millionth.
+        for case in 0..2_000_usize {
+            let scale = [1e-3, 1.0, 1e3, 1e6][case % 4];
+            let (a0, along) = (point(s, 1e3) * scale, point(s, 1.0) * scale);
+            let Some(across) = along.cross(point(s, 1.0)).normalized() else {
+                continue;
+            };
+            let gap = (0.01 + unit(s)) * scale;
+            let b0 = a0 + along * (unit(s) - 0.5) + across * gap;
+            let b1 = b0 + along * (0.2 + unit(s));
+            let bound = chords_gap(a0, a0 + along, b0, b1);
+            let seen = upper(a0, a0 + along, b0, b1);
+            assert!(bound <= seen, "#{case}: {bound:e} above {seen:e}");
+            assert!(
+                bound >= gap * (1.0 - 1e-6),
+                "#{case}: {bound:e} for {gap:e}"
+            );
+        }
     }
 
     /// Curves a known distance `d` from a surface everywhere: lines,

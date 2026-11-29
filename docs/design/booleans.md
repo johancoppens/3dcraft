@@ -110,7 +110,7 @@ A boundary edge of a sheet on a coincident face was not cut where it crosses the
 
 ### Rims beside an edge (2026-10-21, second review)
 
-`edge_crossings` dropped a piece of a rim only once its half width was under `(d − tol) / speed`, so a rim running beside an edge reached the cap on ordinary inputs and was refused in words that were not true. A second lower bound from the chords (`section::segments_apart`, less `hits::turn_bound · h² / 2` for each piece), over pairs of pieces halving the longer (4033f491). A rim within half a tolerance of the edge counts as reaching it; two tolerances or more inside, the top beyond is a part the sheet does not cross (`NOT_CROSSED`). Held to `sheets.rs` › `a_rim_beside_an_edge_of_the_face_is_told_apart_from_it`.
+`edge_crossings` dropped a piece of a rim only once its half width was under `(d − tol) / speed`, so a rim running beside an edge reached the cap on ordinary inputs and was refused in words that were not true. A second lower bound from the chords (`section::segments_apart` then, `craft3d_math::segment::segments_apart` since the consolidation of 2026-11-28, less `hits::turn_bound · h² / 2` for each piece), over pairs of pieces halving the longer (4033f491). A rim within half a tolerance of the edge counts as reaching it; two tolerances or more inside, the top beyond is a part the sheet does not cross (`NOT_CROSSED`). Held to `sheets.rs` › `a_rim_beside_an_edge_of_the_face_is_told_apart_from_it`.
 
 ### Slivers read at their boundary (2026-10-18, the Garabit pier's joint)
 
