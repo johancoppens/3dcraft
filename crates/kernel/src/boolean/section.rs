@@ -3100,7 +3100,8 @@ const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge o
 /// first, where both curves' bends are bounded and neither piece crosses
 /// a corner of its spline (`hits::crosses_corner`), each piece lies within
 /// `turn · h² / 2` of its chord (`hits::turn_bound_beside_corners`, h half
-/// its range), the cheap test; where that does not tell them apart,
+/// its range), the cheap test, main's; elsewhere (across a corner, a curve
+/// that may jump, a bend not bounded)
 /// `craft3d_geom::certify::pieces_apart` (the test `curves_apart` makes
 /// of a pair, since 2026-11-29: one proof with the near look's, the
 /// blends' and the mass's): each piece lies within a reach of its chord
@@ -3206,24 +3207,29 @@ fn edge_crossings(
             // item 1 (b); the reaches since its item 5 (b)).
             // The cheap test holds only across no corner, and where the
             // other curve cannot jump (a speed bound: the edge's own is
-            // finite here, or it was refused above).
-            if let Some((bend, other_bend)) = bends
-                && other_speed.is_finite()
-                && !super::hits::crosses_corner(&edge.curve, (lo, hi))
-                && !super::hits::crosses_corner(&piece.curve, (elo, ehi))
-            {
-                let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
-                let gap = segment_gap(
-                    edge.curve.eval(lo),
-                    edge.curve.eval(hi),
-                    piece.curve.eval(elo),
-                    piece.curve.eval(ehi),
-                );
-                if gap - stray > tol {
-                    continue;
+            // finite here, or it was refused above); elsewhere the merged
+            // one. (Both where the cheap one did not tell them apart cost
+            // the section 76 % more over `sheets.rs` than the cheap one
+            // alone, for pairs that the halving then tells apart anyway.)
+            let cheap = bends.filter(|_| {
+                other_speed.is_finite()
+                    && !super::hits::crosses_corner(&edge.curve, (lo, hi))
+                    && !super::hits::crosses_corner(&piece.curve, (elo, ehi))
+            });
+            let apart = match cheap {
+                Some((bend, other_bend)) => {
+                    let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
+                    let gap = segment_gap(
+                        edge.curve.eval(lo),
+                        edge.curve.eval(hi),
+                        piece.curve.eval(elo),
+                        piece.curve.eval(ehi),
+                    );
+                    gap - stray > tol
                 }
-            }
-            if pieces_apart(&edge_bound, (lo, hi), &piece_bound, (elo, ehi), tol) {
+                None => pieces_apart(&edge_bound, (lo, hi), &piece_bound, (elo, ehi), tol),
+            };
+            if apart {
                 continue;
             }
             let d = nearest(&piece.curve, (elo, ehi), edge.curve.eval(middle))

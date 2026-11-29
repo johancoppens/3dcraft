@@ -2101,25 +2101,40 @@ pub fn curves_apart_counted(
 /// asks many pairs of one curve ([`trees_apart`]: the boolean's near look,
 /// edge by edge, since 2026-11-29).
 pub struct CurveTree {
-    tree: Tree,
+    range: (f64, f64),
+    /// The piece over the whole range, where the curve's kind bounds one
+    /// ([`CurveBound::span`]): tried first, before any tree is made.
+    root: Option<Span>,
+    /// The tree of the pieces between knots, made the first time the roots
+    /// do not tell (`None` inside where a piece has no bound).
+    tree: std::cell::OnceCell<Option<Tree>>,
 }
 
 impl CurveBound<'_> {
-    /// The tree of the curve's pieces over `range` (between its knots; an
-    /// analytic curve one piece, halved as it is looked at: eight to start
-    /// from until 2026-11-29, made for every pair however far apart), and
-    /// how many points of the curve it evaluated (two for every piece made
-    /// or tried). `None` where the range is not finite or does not run
-    /// forward, or a piece has no bound.
+    /// The pieces of the curve over `range` for [`trees_apart`] (between its
+    /// knots; an analytic curve one piece, halved as it is looked at: eight
+    /// to start from until 2026-11-29, made for every pair however far
+    /// apart), and how many points of the curve it evaluated: the piece
+    /// over the whole range, two; the tree of the pieces is made only when
+    /// a pair needs it (since 2026-11-29: the review of the consolidation's
+    /// item 5, SHOULD 2, measured the near look's bound ten times as dear
+    /// as its own of before, most of it the trees of splines whose roots
+    /// were apart). `None` where the range is not finite or does not run
+    /// forward.
     pub fn tree(&self, range: (f64, f64)) -> (Option<CurveTree>, u64) {
         let (lo, hi) = range;
         if !(lo.is_finite() && hi.is_finite() && hi > lo) {
             return (None, 0);
         }
-        let tree = self.spans(range).and_then(|pieces| Tree::new(self, pieces));
-        // The pieces, and the nodes' pieces over their ranges.
-        let made = 2 * tree.as_ref().map_or(1, |t| t.nodes.len()) as u64;
-        (tree.map(|tree| CurveTree { tree }), made)
+        let root = self.span(lo, hi);
+        (
+            Some(CurveTree {
+                range,
+                root,
+                tree: std::cell::OnceCell::new(),
+            }),
+            2,
+        )
     }
 }
 
@@ -2137,9 +2152,35 @@ pub fn trees_apart(
     if !threshold.is_finite() {
         return (Apart::Unknown, 0);
     }
-    let (ta, tb) = (&ta.tree, &tb.tree);
     let evaluated = std::cell::Cell::new(0_u64);
     let count = |pieces: u64| evaluated.set(evaluated.get().saturating_add(2 * pieces));
+    // The roots first: two curves whose pieces over their whole ranges
+    // are apart by their boxes or their chords are apart, and no tree is
+    // made for them.
+    if let (Some(pa), Some(pb)) = (ta.root, tb.root) {
+        let [x0, x1] = pa.ends;
+        let [y0, y1] = pb.ends;
+        if box_distance(capsule_box(&pa), capsule_box(&pb)) > threshold
+            || chords_gap(x0, x1, y0, y1) - pa.reach - pb.reach > threshold
+        {
+            return (Apart::Yes, 0);
+        }
+    }
+    let made = |curve: &CurveBound<'_>, t: &CurveTree| {
+        if t.tree.get().is_none() {
+            let tree = curve
+                .spans(t.range)
+                .and_then(|pieces| Tree::new(curve, pieces));
+            // The pieces, and the nodes' pieces over their ranges.
+            count(tree.as_ref().map_or(1, |t| t.nodes.len()) as u64);
+            let _ = t.tree.set(tree);
+        }
+    };
+    made(a, ta);
+    made(b, tb);
+    let (Some(Some(ta)), Some(Some(tb))) = (ta.tree.get(), tb.tree.get()) else {
+        return (Apart::Unknown, evaluated.get());
+    };
     // A part's box, its size (what is split first), and its children.
     let bbox = |tree: &Tree, part: &Part| -> Option<(Vec3, Vec3)> {
         match part {
