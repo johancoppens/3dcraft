@@ -35,9 +35,13 @@
 //! to 0.005 rad near the origin, 0.03 rad with the part 1e3 from it and
 //! 0.05 rad 1e5 from it.
 //!
-//! A rational Bézier face (`Surface::Bezier`) is not looked at here, though
-//! `super::extrusion` converts one to a net to look at (owed): its trace is
-//! held by its points.
+//! The net is read through the extrusion's reader ([`super::net`]), which
+//! reads a Bézier face (`Surface::Bezier`) as the net it is, one span each
+//! way. A Bézier patch is polynomial (every weight one), and a polynomial
+//! net turns along no circle: a Bézier face is never one, and its trace is
+//! held by its points, as before the reader was shared (2026-11-29; the
+//! "rational Bézier face" owed here until then is no kind of face the
+//! kernel has).
 //!
 //! The rotational twin of an extrusion's trace (`super::extrusion`, the
 //! profile carried along the extrusion into the plane): there every plane
@@ -46,7 +50,8 @@
 //! a circle about the axis (the edge where a revolved wall meets the face
 //! beside it) is such a plane.
 
-use craft3d_geom::{NurbsCurve, NurbsSurface, Surface};
+use super::net::{self, Net};
+use craft3d_geom::{NurbsCurve, Surface};
 use craft3d_math::Vec3;
 
 /// Each span of the turning row is cut in this many parts, and its curve
@@ -58,9 +63,6 @@ const ROUND: u32 = 8;
 /// The control points are held to the form within this part of the
 /// tolerance.
 const SHARE: f64 = 1e-3;
-
-/// The weights are held to the product form within this relative part.
-const WEIGHTS: f64 = 1e-12;
 
 /// Three points of the turn whose sine at the third is no more than this
 /// give no axis: a turn of about six times this, in radians.
@@ -89,11 +91,9 @@ impl Turned {
     /// tolerance `tol` (see the module documentation); either direction
     /// may be the turn.
     pub(super) fn of(surface: &Surface, tol: f64) -> Option<Turned> {
-        // A rational Bézier face is not converted (owed; the module
-        // documentation): its trace is held by its points.
-        let Surface::Nurbs(nurbs) = surface else {
-            return None;
-        };
+        // A Bézier face is read as its net, every weight one (the module
+        // documentation).
+        let nurbs = net::spline(surface)?;
         if !(tol.is_finite() && tol > 0.0) {
             return None;
         }
@@ -103,7 +103,9 @@ impl Turned {
         if weights.iter().all(|&w| w == first) {
             return None;
         }
-        along(nurbs, true, tol).or_else(|| along(nurbs, false, tol))
+        // The turn along u (each row a meridian, the profile along v),
+        // then along v.
+        along(Net::new(&nurbs, false), tol).or_else(|| along(Net::new(&nurbs, true), tol))
     }
 
     /// The meridian in the plane through `e` square to `normal` (a unit
@@ -139,32 +141,19 @@ impl Turned {
     }
 }
 
-/// `nurbs` as a surface of revolution with the turn along u
-/// (`around_u`) or along v.
-fn along(nurbs: &NurbsSurface, around_u: bool, tol: f64) -> Option<Turned> {
-    let (du, dv) = nurbs.degrees();
-    let (nu, nv) = nurbs.counts();
-    let (control, weights) = (nurbs.control_points(), nurbs.weights());
-    let (rings, count, ring_degree, ring_knots, degree, knots) = if around_u {
-        (nu, nv, du, nurbs.knots_u(), dv, nurbs.knots_v())
-    } else {
-        (nv, nu, dv, nurbs.knots_v(), du, nurbs.knots_u())
-    };
+/// `net` as a surface of revolution whose rows are its meridian turned:
+/// the turn across the rows.
+fn along(net: Net<'_>, tol: f64) -> Option<Turned> {
+    let (count, rings) = net.counts();
+    let (ring_degree, ring_knots) = net.rows();
+    let (degree, knots) = net.profile();
     // A circle is a rational curve of degree two or more.
     if rings < 3 || ring_degree < 2 || count < 2 {
         return None;
     }
     // The control point and weight `i` along the turn of the profile's
     // point `j`.
-    let at = |i: usize, j: usize| -> Option<(Vec3, f64)> {
-        let k = if around_u {
-            i.checked_mul(nv)?.checked_add(j)?
-        } else {
-            j.checked_mul(nv)?.checked_add(i)?
-        };
-        let (p, w) = (*control.get(k)?, *weights.get(k)?);
-        (p.is_finite() && w.is_finite() && w > 0.0).then_some((p, w))
-    };
+    let at = |i: usize, j: usize| net.at(j, i);
     // The row that turns farthest.
     let mut far: Option<(f64, usize)> = None;
     for j in 0..count {
@@ -229,25 +218,24 @@ fn along(nurbs: &NurbsSurface, around_u: bool, tol: f64) -> Option<Turned> {
         reaches.push(r.max(0.0));
         profile_weights.push(w);
     }
-    let (_, star_weight) = at(0, star)?;
     // Every row: the first turned and stretched alike, its weights the
-    // first's times one factor.
+    // first's times one factor (the product form, held from the row that
+    // turns farthest).
     for i in 0..rings {
-        let (p, w) = at(i, star)?;
+        let (p, _) = at(i, star)?;
         let turn = split(p).1 * (1.0 / reach);
-        let factor = w / star_weight;
         for j in 0..count {
-            let (p, w) = at(i, j)?;
+            let (p, _) = at(i, j)?;
             let (h, out) = split(p);
-            let (h0, r0, w0) = (*heights.get(j)?, *reaches.get(j)?, *profile_weights.get(j)?);
-            let product = factor * w0;
-            let held = (h - h0).abs() <= slack
-                && (out - turn * r0).length() <= slack
-                && (w - product).abs() <= WEIGHTS * product;
+            let (h0, r0) = (*heights.get(j)?, *reaches.get(j)?);
+            let held = (h - h0).abs() <= slack && (out - turn * r0).length() <= slack;
             if !held {
                 return None;
             }
         }
+    }
+    if !net.product_form(star) {
+        return None;
     }
     // The turning row's curve on the circle of its radius.
     let mut spans: Vec<(f64, f64)> = Vec::new();
@@ -300,7 +288,7 @@ fn circle_through(p: Vec3, q: Vec3, s: Vec3) -> Option<(Vec3, Vec3)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft3d_geom::Curve3;
+    use craft3d_geom::{Curve3, NurbsSurface};
     use craft3d_math::{Frame, Portable};
 
     /// The unit circle's rational quadratic arcs over `turn` (at most a

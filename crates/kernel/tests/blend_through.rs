@@ -2711,16 +2711,31 @@ const THROUGH_TOO: [(f64, f64, f64, f64); 11] = [
 /// by the section, so the words are true; a hundredth under it built and
 /// the section; and the point of the boss just inside the arc where it
 /// reaches past the line at the size asked kept by it.
-fn assert_refused_through(frame: &Frame, k: f64, (phi, bend, b, a): (f64, f64, f64, f64)) {
+fn assert_refused_through(frame: &Frame, k: f64, case: (f64, f64, f64, f64)) {
+    let (phi, bend, _, _) = case;
+    let (body, ctrl) = spline_boss(frame, k, phi, bend, &tolerance(k));
+    assert_refused_through_on(&body, &ctrl, frame, k, case);
+}
+
+/// [`assert_refused_through`] on `body`, the spline boss or the same boss
+/// with its spline face drawn otherwise, `ctrl` the spline's points; the
+/// largest size said.
+fn assert_refused_through_on(
+    body: &Body,
+    ctrl: &[P; 4],
+    frame: &Frame,
+    k: f64,
+    (phi, bend, b, a): (f64, f64, f64, f64),
+) -> f64 {
     let what = format!("{phi}° bend {bend}, {b} and {a} at {k}");
     let tol = tolerance(k);
-    let (body, ctrl) = spline_boss(frame, k, phi, bend, &tol);
+    let ctrl = *ctrl;
     let v0 = 40.0 * spline_boss_section(phi, &ctrl) * k * k * k;
-    assert_close(mass(&body).volume, v0, "the spline boss");
+    assert_close(mass(body).volume, v0, "the spline boss");
     let c = spline_cut(phi, &ctrl, b, a).unwrap();
     assert!(c.on_spline.is_some() && c.past > 1e-3, "{what}: {}", c.past);
-    let (_, wall) = wall_of(&body, frame, k);
-    let error = wall_chamfer(&body, frame, k, b, a).unwrap_err();
+    let (_, wall) = wall_of(body, frame, k);
+    let error = wall_chamfer(body, frame, k, b, a).unwrap_err();
     let KernelError::ChamferTooLarge {
         face,
         distance,
@@ -2732,6 +2747,7 @@ fn assert_refused_through(frame: &Frame, k: f64, (phi, bend, b, a): (f64, f64, f
     };
     assert_eq!(face, wall, "{what}");
     assert_close(distance, b * k, "the distance said");
+    let said = largest;
     let s = largest / (b * k);
     assert!(s > 0.0 && s < 1.0, "{what}: {largest}");
     for i in 1..=8 {
@@ -2747,7 +2763,7 @@ fn assert_refused_through(frame: &Frame, k: f64, (phi, bend, b, a): (f64, f64, f
     let fits = spline_cut(phi, &ctrl, s * b, s * a).unwrap();
     assert!(spline_depth(&fits, s * a, s * b) <= DEEP, "{what}: {s}");
     assert_spline_chamfer(
-        &body,
+        body,
         frame,
         k,
         (phi, &ctrl),
@@ -2756,7 +2772,7 @@ fn assert_refused_through(frame: &Frame, k: f64, (phi, bend, b, a): (f64, f64, f
         &fits,
         &what,
     );
-    let made = wall_chamfer(&body, frame, k, s * b, s * a).unwrap();
+    let made = wall_chamfer(body, frame, k, s * b, s * a).unwrap();
     let inward = [C[0] - c.deepest[0], C[1] - c.deepest[1]];
     let reach = inward[0].phypot(inward[1]);
     let q = [
@@ -2767,13 +2783,14 @@ fn assert_refused_through(frame: &Frame, k: f64, (phi, bend, b, a): (f64, f64, f
         .iter()
         .map(|x| frame.point(x * k, q[0] * k, q[1] * k))
         .collect();
-    for (name, solid) in [("before", &body), ("after", &made.body)] {
+    for (name, solid) in [("before", body), ("after", &made.body)] {
         let places = classify_points(solid, &points, &tol).unwrap();
         assert!(
             places.iter().all(|p| *p == Place::Inside),
             "{what}: {name} {places:?}"
         );
     }
+    said
 }
 
 #[test]
@@ -2965,7 +2982,10 @@ fn a_chamfer_carried_onto_a_spline_whose_section_changes_along_the_edge_is_not_b
     // the construction, which does not hold it either (built, unchecked);
     // now not built, the face beyond named and the words saying why. A
     // chamfer whose cut line stays on the arc is built as beside the
-    // extruded spline: the section's region added.
+    // extruded spline: the section's region added. Its net: a column whose
+    // middle point lies off the line of its first and last
+    // (`rolling::extrusion` holds every column to one line along one
+    // vector; the other two ways a net is no extrusion are below).
     for k in [1e-3, 1.0, 1e3, 1e6] {
         let tol = tolerance(k);
         for frame in frames(k) {
@@ -2988,6 +3008,217 @@ fn a_chamfer_carried_onto_a_spline_whose_section_changes_along_the_edge_is_not_b
                 40.0 * section_area(2.0, 4.0, true) * k * k * k,
                 &what,
             );
+        }
+    }
+}
+
+/// How the spline boss's spline face is drawn over again with three rows
+/// along the edge, the middle one halfway between the first and the last
+/// (the same surface, the review's family C: plan/chamfer-spline-beyond/
+/// review): of degree two, or of degree one with a knot in the middle.
+#[derive(Clone, Copy, Debug)]
+enum Rows {
+    Quadratic,
+    Knot,
+}
+
+/// What is changed at the third column's middle control point (of four;
+/// the first two, which give the face's tangent plane along the arc, are
+/// left as they are), so that the net is no extrusion's: its weight times
+/// a factor (the weights not in product form), or the point moved along
+/// its column's line to another part of the way (the columns' parameters
+/// not the same).
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    None,
+    Weight(f64),
+    Along(f64),
+}
+
+/// The spline boss of `phi` and `bend` with its spline face drawn with
+/// three rows (`rows`) and `change` made, valid: the body, that face and
+/// the spline's points.
+fn rowed_boss(
+    frame: &Frame,
+    k: f64,
+    (phi, bend): (f64, f64),
+    rows: Rows,
+    change: Change,
+    tol: &Tolerance,
+) -> (Body, FaceId, [P; 4]) {
+    let (mut body, ctrl) = spline_boss(frame, k, phi, bend, tol);
+    let index = body
+        .faces
+        .iter()
+        .position(|f| matches!(f.surface, Surface::Nurbs(_)))
+        .unwrap();
+    let Surface::Nurbs(spline) = &body.faces[index].surface else {
+        panic!("not a spline");
+    };
+    let ((du, dv), (nu, nv)) = (spline.degrees(), spline.counts());
+    assert_eq!((dv, nv), (1, 2));
+    let mut control = Vec::new();
+    let mut weights = Vec::new();
+    let pairs = spline.control_points().chunks(nv);
+    for (i, (row, w)) in pairs.zip(spline.weights().chunks(nv)).enumerate() {
+        let (p, q) = (row[0], row[1]);
+        let (middle, factor) = match change {
+            Change::Along(part) if i == 2 => (p + (q - p) * part, 1.0),
+            Change::Weight(factor) if i == 2 => ((p + q) * 0.5, factor),
+            _ => ((p + q) * 0.5, 1.0),
+        };
+        control.extend([p, middle, q]);
+        weights.extend([w[0], w[0] * factor, w[1]]);
+    }
+    let (degree, knots) = match rows {
+        Rows::Quadratic => (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        Rows::Knot => (1, vec![0.0, 0.0, 0.5, 1.0, 1.0]),
+    };
+    let surface = craft3d_geom::NurbsSurface::new(
+        du,
+        degree,
+        spline.knots_u().to_vec(),
+        knots,
+        nu,
+        3,
+        control,
+        weights,
+    )
+    .unwrap();
+    body.faces[index].surface = Surface::Nurbs(surface);
+    assert_eq!(check(&body, tol), [], "the boss with three rows");
+    (body, FaceId(index as u32), ctrl)
+}
+
+/// The review's family C (plan/chamfer-spline-beyond/review/README.md):
+/// the boss at −10° bent 0.3 chamfered `b` along the wall and `a` along
+/// the top, and its volume per k³ by the review's oracle (`oracle.py`,
+/// independent of the kernel: the section after the chamfer by Green's
+/// theorem round it, the spline in the power basis and the arcs in closed
+/// form, exact; the foot on the spline by its one sign change; times the
+/// length 40). The first three are carried onto the spline, the last
+/// stays on the arc.
+const ROWED: [(f64, f64, f64); 4] = [
+    (5.0, 2.0, 27_568.646_167_564_17),
+    (6.0, 3.0, 27_696.445_308_187_45),
+    (8.0, 3.0, 27_765.230_055_621_523),
+    (4.0, 2.0, 27_549.025_440_279_43),
+];
+
+/// How near the review's oracle, relatively, a chamfer of the boss is
+/// built: the review found every right chamfer of the boss with two rows
+/// within 4.5e-15 of it, at every scale and frame.
+const ORACLE: f64 = 1e-12;
+
+#[test]
+fn chamfers_carried_onto_a_spline_extruded_with_three_rows_are_held_as_with_two() {
+    // The same extruded face drawn with three rows along the edge, of
+    // degree two or of degree one with an inner knot: an extrusion by its
+    // definition (every column of its net on one line along one vector,
+    // at the same parameters, its weights in product form), so its trace
+    // across the edge is its profile carried there, as with two rows.
+    // Until 2026-11-29 only two rows of degree one were read so, and these
+    // chamfers, built right by 0.3.0, were refused as not held (the
+    // review's 18 of 18). Built, the review's oracle to `ORACLE` and the
+    // section by this file's own to 1e-9, a point of the region filled and
+    // the points beside it as they were; 6 along the wall and 0.5 along
+    // the top, whose line runs through the arc, refused as too large for
+    // the wall as with two rows (`assert_refused_through_on`), the size
+    // said the two rows' to 1e-9. At the four scales in three frames.
+    let (phi, bend) = (-10.0, 0.3);
+    let mut worst = 0.0_f64;
+    for k in [1e-3, 1.0, 1e3, 1e6] {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            let (two, ctrl) = spline_boss(&frame, k, phi, bend, &tol);
+            let largest = assert_refused_through_on(&two, &ctrl, &frame, k, (phi, bend, 6.0, 0.5));
+            for rows in [Rows::Quadratic, Rows::Knot] {
+                let (body, _, ctrl) = rowed_boss(&frame, k, (phi, bend), rows, Change::None, &tol);
+                for (b, a, oracle) in ROWED {
+                    let what = format!("{rows:?}, {b} and {a} at {k}");
+                    let made = wall_chamfer(&body, &frame, k, b, a)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(check(&made.body, &tol), [], "{what}");
+                    let volume = mass(&made.body).volume / (k * k * k);
+                    let off = (volume - oracle).abs() / oracle;
+                    worst = worst.max(off);
+                    assert!(off <= ORACLE, "{what}: {volume} against {oracle}");
+                    let c = spline_cut(phi, &ctrl, b, a).unwrap();
+                    if c.on_spline.is_some() {
+                        let carried = (phi, &ctrl);
+                        assert_spline_chamfer(&body, &frame, k, carried, (b, a), false, &c, &what);
+                    }
+                }
+                let case = (phi, bend, 6.0, 0.5);
+                let said = assert_refused_through_on(&body, &ctrl, &frame, k, case);
+                assert_close(said, largest, "the size said");
+            }
+        }
+    }
+    println!("three rows: within {worst:e} of the review's oracle");
+}
+
+/// Asserts that the chamfers of `body` (the spline boss whose spline face,
+/// `face`, is drawn with three rows as no extrusion) carried onto that
+/// face are not built, the face named and the words saying why, and that
+/// one whose cut line stays on the arc is built, the section's region
+/// added.
+fn assert_not_held(body: &Body, face: FaceId, frame: &Frame, k: f64, what: &str) {
+    let tol = tolerance(k);
+    for (b, a) in [(5.0, 2.0), (6.0, 0.5)] {
+        let error = wall_chamfer(body, frame, k, b, a).unwrap_err();
+        let KernelError::Chamfer {
+            face: named,
+            reason,
+            ..
+        } = &error
+        else {
+            panic!("{what}: {error}");
+        };
+        assert_eq!(*named, Some(face), "{what}: {error}");
+        assert!(reason.contains("not worked out"), "{what}: {reason}");
+    }
+    let made = wall_chamfer(body, frame, k, 4.0, 2.0).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(check(&made.body, &tol), [], "{what}");
+    let added = mass(&made.body).volume - mass(body).volume;
+    assert_close(added, 40.0 * section_area(2.0, 4.0, true) * k * k * k, what);
+}
+
+#[test]
+fn a_chamfer_carried_onto_three_rows_whose_weights_do_not_factor_is_not_built() {
+    // The third column's middle weight half as much again: every column
+    // still on its line at the same parameters, but the weights are not
+    // the profile's times the row's, so from row to row the profile's
+    // points are weighted otherwise and the section changes along the
+    // edge. Not held, as a face whose section changes along the edge is.
+    for k in [1e-3, 1.0, 1e3, 1e6] {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            for rows in [Rows::Quadratic, Rows::Knot] {
+                let change = Change::Weight(1.5);
+                let (body, face, _) = rowed_boss(&frame, k, (-10.0, 0.3), rows, change, &tol);
+                assert_not_held(&body, face, &frame, k, &format!("{rows:?} at {k}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_chamfer_carried_onto_three_rows_whose_columns_lie_at_other_parameters_is_not_built() {
+    // The third column's middle point moved along its line to 0.6 of the
+    // way, the others' at a half: every column still on a line along one
+    // vector, the weights in product form, but at other parameters, so
+    // the surface's points at one parameter across the rows do not lie in
+    // one plane across the edge and the section changes along it. Not
+    // held.
+    for k in [1e-3, 1.0, 1e3, 1e6] {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            for rows in [Rows::Quadratic, Rows::Knot] {
+                let change = Change::Along(0.6);
+                let (body, face, _) = rowed_boss(&frame, k, (-10.0, 0.3), rows, change, &tol);
+                assert_not_held(&body, face, &frame, k, &format!("{rows:?} at {k}"));
+            }
         }
     }
 }
