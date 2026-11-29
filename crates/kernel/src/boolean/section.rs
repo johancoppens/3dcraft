@@ -16,7 +16,7 @@ use super::{
     Vertices, face_id, geometry,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
+use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
@@ -3097,21 +3097,40 @@ const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge o
 ///
 /// Branch and bound over pairs of a piece of the edge and a piece of the
 /// other edge, with two lower bounds on how near they come. The chords:
-/// each piece lies within `turn · h² / 2` of its chord (`turn` bounds the
-/// curve's second derivative, `hits::turn_bound`; h is half the piece's
-/// parameter range), so the distance between the two chords less both
-/// strays bounds the distance between the pieces from below, and pieces
-/// side by side at any distance beyond the tolerance are dropped as soon
-/// as their chords hug them (at once for two lines). And the middle:
-/// the distance from the middle of the edge's piece to the other piece
-/// (`nearest`) changes along the piece by no more than the edge's speed
-/// bound times the change of parameter, so a middle further than the
-/// tolerance plus that bound times the half width drops the pair. The
-/// longer piece of a pair is halved, down to pieces of the edge a
-/// quarter of the tolerance long. (For lines, circles and ellipses the
-/// bounds are proofs; for a rational spline the speed and bend bounds
-/// come from its Bézier nets and are estimates, so a crossing of a
-/// heavily weighted spline edge could in principle be missed.) A piece
+/// first, where both curves' bends are bounded and neither piece crosses
+/// a corner of its spline (`hits::crosses_corner`), each piece lies within
+/// `turn · h² / 2` of its chord (`hits::turn_bound_beside_corners`, h half
+/// its range), the cheap test, main's; elsewhere (across a corner, a curve
+/// that may jump, a bend not bounded)
+/// `craft3d_geom::certify::pieces_apart` (the test `curves_apart` makes
+/// of a pair, since 2026-11-29: one proof with the near look's, the
+/// blends' and the mass's): each piece lies within a reach of its chord
+/// (a line's none; an arc its sagitta up to half a turn, past that the
+/// distance halfway round to its nearer end; a piece of a spline the
+/// farthest control point of its Bézier pieces cut to it,
+/// their convex hull, across its knots too, or within one Bézier piece
+/// the error of linear interpolation `max |C''| / 8` where that is less;
+/// any other that error), so the distance between the two chords (from
+/// below, `segment_gap` less its rounding) less both reaches bounds the
+/// distance between the pieces from below, and pieces side by side at
+/// any distance beyond the tolerance are dropped as soon as their chords
+/// hug them (at once for two lines). And the middle: the distance from
+/// the middle of the edge's piece to the other piece (`nearest`) changes
+/// along the piece by no more than the edge's speed bound
+/// (`hits::speed_bound`, `NurbsCurve::speed_bound` for a spline) times the
+/// change of parameter, so a middle further than the tolerance plus that
+/// bound times the half width drops the pair. The longer piece of a pair
+/// is halved, down to pieces of the edge a quarter of the tolerance long.
+/// The bounds are proofs for every kind, a rational spline's too where
+/// its weights are positive (until 2026-11-29 this said a rational
+/// spline's were estimates; they have been proofs since rational faces
+/// came in). Until 2026-11-29 each piece was held to its chord by
+/// `hits::turn_bound · h² / 2` (h half its range), the second
+/// derivative's bound inside each knot span: across a knot repeated as
+/// often as the degree, where a spline's tangent turns at once (a
+/// corner; a spline of degree 1 bends by 0 between its knots), a piece
+/// does not keep within that of its chord, and a pair that meets at the
+/// corner could be dropped. A piece
 /// within the tolerance of the other edge at nine
 /// places along it lies along that edge (the checker's measure of an edge
 /// lying on something, sampled): the two share a stretch there, which
@@ -3140,6 +3159,7 @@ fn edge_crossings(
         return Err(Stop::of(LOST).at(named));
     }
     let edge_box = own.edge_box(id);
+    let edge_bound = CurveBound::new(&edge.curve);
     for crossed in other.edges_near(face, |bx| bx.meets(&edge_box, 2.0 * tol)) {
         let piece = other.body.edge(crossed).ok_or(Stop::of(LOST))?;
         let (Some(p0), Some(p1)) = (other.body.vertex(piece.start), other.body.vertex(piece.end))
@@ -3151,14 +3171,19 @@ fn edge_crossings(
                 .map(|(_, d)| d)
                 .ok_or(Stop::of(LOST).at(named))
         };
-        // How far a piece of either curve strays from its chord: the
-        // point at a parameter is within turn · h² / 2 of the point the
-        // same share of the way along the chord (h the half width of the
-        // piece's parameter range). `None` without a bound: then only
-        // the edge is halved, and its pieces are told by the distance
-        // from their middle alone.
-        let bends = super::hits::turn_bound(&edge.curve, edge.range)
-            .zip(super::hits::turn_bound(&piece.curve, piece.range))
+        let piece_bound = CurveBound::new(&piece.curve);
+        // How much both curves bend, beside their corners (`None` without
+        // a bound): only then is the other edge halved too, and a pair of
+        // pieces across no corner of either is first told by its chords
+        // less `turn · h² / 2` (the cheap test, as before 2026-11-29; the
+        // merged one after it where that does not tell them apart: the
+        // review of 2026-11-29, SHOULD 2, measured the merged test alone
+        // 64 % dearer over `sheets.rs`).
+        let bends = super::hits::turn_bound_beside_corners(&edge.curve, edge.range)
+            .zip(super::hits::turn_bound_beside_corners(
+                &piece.curve,
+                piece.range,
+            ))
             .filter(|(a, b)| a.is_finite() && b.is_finite());
         let other_speed = super::hits::speed_bound(&piece.curve, piece.range);
         let (e0, e1) = piece.range;
@@ -3175,25 +3200,37 @@ fn edge_crossings(
             let (other_middle, other_half) = (0.5 * (elo + ehi), 0.5 * (ehi - elo));
             let reach = speed * half;
             // Apart by more than the tolerance where the chords of the
-            // two pieces, less how far each piece strays from its chord,
+            // two pieces, less how far each piece can be from its chord,
             // are: two pieces running side by side at any distance
-            // beyond the tolerance are told apart at once.
-            if let Some((bend, other_bend)) = bends {
-                let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
-                // A bound from below of how near the chords come (until
-                // 2026-11-29 the distance of the points of the lines'
-                // solution, which for two chords that cross within about
-                // 1e-7 rad of parallel is far above it: the consolidation
-                // of 2026-11-28, step (b)).
-                let gap = segment_gap(
-                    edge.curve.eval(lo),
-                    edge.curve.eval(hi),
-                    piece.curve.eval(elo),
-                    piece.curve.eval(ehi),
-                );
-                if gap - stray > tol {
-                    continue;
+            // beyond the tolerance are told apart at once (the chords'
+            // distance from below since the consolidation of 2026-11-28,
+            // item 1 (b); the reaches since its item 5 (b)).
+            // The cheap test holds only across no corner, and where the
+            // other curve cannot jump (a speed bound: the edge's own is
+            // finite here, or it was refused above); elsewhere the merged
+            // one. (Both where the cheap one did not tell them apart cost
+            // the section 76 % more over `sheets.rs` than the cheap one
+            // alone, for pairs that the halving then tells apart anyway.)
+            let cheap = bends.filter(|_| {
+                other_speed.is_finite()
+                    && !super::hits::crosses_corner(&edge.curve, (lo, hi))
+                    && !super::hits::crosses_corner(&piece.curve, (elo, ehi))
+            });
+            let apart = match cheap {
+                Some((bend, other_bend)) => {
+                    let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
+                    let gap = segment_gap(
+                        edge.curve.eval(lo),
+                        edge.curve.eval(hi),
+                        piece.curve.eval(elo),
+                        piece.curve.eval(ehi),
+                    );
+                    gap - stray > tol
                 }
+                None => pieces_apart(&edge_bound, (lo, hi), &piece_bound, (elo, ehi), tol),
+            };
+            if apart {
+                continue;
             }
             let d = nearest(&piece.curve, (elo, ehi), edge.curve.eval(middle))
                 .map(|(_, d)| d)

@@ -18,9 +18,9 @@ use super::freeform::is_freeform;
 use super::outline::Sheet;
 use super::poly::Poly;
 use craft3d_geom::intersect::{CurveHit, CurveIntersection, intersect_curve_surface};
-use craft3d_geom::{Curve3, GeomError, NurbsCurve, Surface};
+use craft3d_geom::{Curve3, GeomError, Surface};
 use craft3d_math::Portable;
-use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_math::{Tolerance, Vec3};
 
 const FREEFORM: &str = craft3d_math::bug_text!(
     "a freeform (Bézier or NURBS) surface that was not indexed for booleans"
@@ -78,75 +78,22 @@ pub(super) fn signed_distance(sheet: Sheet, p: Vec3) -> Option<f64> {
 }
 
 /// An upper bound on the speed of the curve over `range`: the length
-/// travelled per unit of parameter. A spline's is its control polygon's,
-/// which bounds it over its domain; where the range runs past the domain
-/// (`NurbsCurve::eval` carries the end spans on there) the larger of that
-/// and the bound of the end pieces carried on
-/// (`NurbsCurve::continued_derivative_bounds`; infinite where they have
-/// none, so that nothing is proven clear by it). Before 2026-11-26 it took
-/// no range, and a spline edge past its domain could move faster than it
-/// said. A range within the domain gets the same bound, bit for bit.
+/// travelled per unit of parameter. A spline's is
+/// `NurbsCurve::speed_bound` (its control polygon's over its domain; past
+/// it the larger of that and the bound of the end pieces carried on,
+/// infinite where they have none; infinite where a number it is made of is
+/// not finite, a weight is not positive, or the curve may jump at a knot),
+/// which stood here until 2026-11-29 and moved to `craft3d_geom` word for
+/// word, with the regions' refusal of a jump (the consolidation of
+/// 2026-11-28, item 5 (a)). Before 2026-11-26 it took no range, and a
+/// spline edge past its domain could move faster than it said. A range
+/// within the domain gets the same bound, bit for bit.
 pub(crate) fn speed_bound(curve: &Curve3, range: (f64, f64)) -> f64 {
     match curve {
         Curve3::Line(_) => 1.0,
         Curve3::Circle(c) => c.radius(),
         Curve3::Ellipse(e) => e.semi_axes().0.max(e.semi_axes().1),
-        Curve3::Nurbs(c) => {
-            let within = spline_speed_bound(c);
-            if !c.runs_past_domain(range) {
-                return within;
-            }
-            c.continued_derivative_bounds(range)
-                .map_or(f64::INFINITY, |(first, _)| within.max(first))
-        }
-    }
-}
-
-/// [`speed_bound`] of a spline over its domain. Infinite where a number it
-/// is made of is not finite (2026-11-28, the re-review of the near look's
-/// bound of an edge against a face: a control polygon wider than about
-/// 1.3e154 has a box whose diagonal overflows, `0 × ∞` was not a number in
-/// every span, `f64::max` dropped it, and a straight spline from 0 to 2e154
-/// was said to have no speed), and where a weight is not a positive
-/// number: never a smaller bound.
-fn spline_speed_bound(c: &NurbsCurve) -> f64 {
-    // The derivative of a B-spline is a B-spline over the scaled
-    // differences of its control points; for a rational curve the
-    // differences of the weighted points, seen from a point of the
-    // curve, are bounded through the size of the control polygon.
-    let degree = c.degree();
-    let (knots, points, weights) = (c.knots(), c.control_points(), c.weights());
-    let size = Bbox3::from_points(points.iter().copied()).diagonal();
-    if !size.is_finite() || !weights.iter().all(|w| w.is_finite() && *w > 0.0) {
-        return f64::INFINITY;
-    }
-    let (mut lightest, mut heaviest) = (f64::INFINITY, 0.0_f64);
-    for &w in weights {
-        lightest = lightest.min(w);
-        heaviest = heaviest.max(w);
-    }
-    let mut bound = 0.0_f64;
-    for (i, (pair, weight)) in points.windows(2).zip(weights.windows(2)).enumerate() {
-        let (Some(&lo), Some(&hi)) = (knots.get(i + 1), knots.get(i + degree + 1)) else {
-            continue;
-        };
-        let (&[a, b], &[wa, wb]) = (pair, weight) else {
-            continue;
-        };
-        if hi > lo {
-            let reach = heaviest * a.distance(b) + (wb - wa).abs() * size;
-            let span = degree as f64 * reach / (hi - lo);
-            if !span.is_finite() {
-                return f64::INFINITY;
-            }
-            bound = bound.max(span);
-        }
-    }
-    let speed = bound / lightest;
-    if speed.is_finite() {
-        speed
-    } else {
-        f64::INFINITY
+        Curve3::Nurbs(c) => c.speed_bound(range),
     }
 }
 
@@ -156,7 +103,11 @@ fn spline_speed_bound(c: &NurbsCurve) -> f64 {
 /// near "near" is: within that distance of the surface its level sets are
 /// at most twice as curved as it is. `None` where there is no such bound
 /// (a cone, whose curvature has no limit towards the apex; a spline). Of
-/// the curve over `range` ([`speed_bound`], [`turn_bound`]).
+/// the curve over `range` ([`speed_bound`], [`turn_bound_beside_corners`]):
+/// it holds a stretch across no corner of a spline, and `numeric` asks
+/// for one stretch by stretch ([`crosses_corner`]; since 2026-11-29, the
+/// review of the consolidation's item 5, SHOULD 1: asked over the whole
+/// range, a spline with a corner had no bend over any stretch of it).
 fn bend_bound(curve: &Curve3, range: (f64, f64), surface: &Surface) -> Option<(f64, f64)> {
     let (curvature, zone) = match surface {
         Surface::Plane(_) => (0.0, f64::INFINITY),
@@ -169,77 +120,52 @@ fn bend_bound(curve: &Curve3, range: (f64, f64), surface: &Surface) -> Option<(f
         Surface::Cone(_) | Surface::Bezier(_) | Surface::Nurbs(_) => return None,
     };
     let speed = speed_bound(curve, range);
-    let turn = turn_bound(curve, range)?;
+    let turn = turn_bound_beside_corners(curve, range)?;
     let bound = speed * speed * curvature + turn;
     (bound.is_finite() && zone > 0.0).then_some((bound, zone))
 }
 
 /// How much the curve bends over `range`, at most: its second derivative
 /// per unit of parameter squared. `None` where no finite bound comes out.
-/// A spline's over its domain is read off its control points; where the
-/// range runs past the domain, the larger of that and the bound of the end
-/// pieces carried on (`NurbsCurve::continued_derivative_bounds`, none where
-/// they have none), as [`speed_bound`]. A range within the domain gets the
-/// same bound, bit for bit.
+/// A spline's is `NurbsCurve::turn_bound` (read off its control points
+/// over its domain, from the nets of its Bézier pieces for a rational one;
+/// past the domain the larger of that and the bound of the end pieces
+/// carried on, none where they have none), which stood here until
+/// 2026-11-29, as [`speed_bound`]. None across a corner (a knot inside
+/// the range repeated as often as the degree, where the tangent may turn
+/// at once; since 2026-11-29: before, the bound of either side, which a
+/// stretch across the corner does not keep to, and 0 for a spline of
+/// degree 1, so that `numeric` and `curve_hits_freeform` took a stretch
+/// across a corner as bending by no more than that). A range within the
+/// domain and across no corner gets the same bound, bit for bit.
 pub(super) fn turn_bound(curve: &Curve3, range: (f64, f64)) -> Option<f64> {
     match curve {
         Curve3::Line(_) => Some(0.0),
         Curve3::Circle(c) => Some(c.radius()),
         Curve3::Ellipse(e) => Some(e.semi_axes().0.max(e.semi_axes().1)),
-        Curve3::Nurbs(c) => {
-            let within = spline_turn_bound(c);
-            if !c.runs_past_domain(range) {
-                return within;
-            }
-            let (_, second) = c.continued_derivative_bounds(range)?;
-            within.map(|bound| bound.max(second))
-        }
+        Curve3::Nurbs(c) => c.turn_bound(range),
     }
 }
 
-/// [`turn_bound`] of a spline over its domain.
-fn spline_turn_bound(c: &NurbsCurve) -> Option<f64> {
-    // The second derivative of a polynomial spline is a spline
-    // over the second differences of its control points, each
-    // scaled by the knot spans it straddles (*The NURBS Book*
-    // 3.3), and lies in their hull.
-    // A rational spline's second derivative is no spline, but it
-    // is bounded through the nets of its Bézier pieces all the
-    // same (`NurbsCurve::derivative_bounds`).
-    if c.weights().iter().any(|&w| (w - 1.0).abs() > 1e-12) {
-        return c.derivative_bounds().map(|(_, second)| second);
+/// [`turn_bound`] as if no corner lay inside `range`
+/// (`NurbsCurve::turn_bound_beside_corners`, the bound of the second
+/// derivative wherever there is one): for a caller that asks stretch by
+/// stretch whether one crosses a corner ([`crosses_corner`]).
+pub(super) fn turn_bound_beside_corners(curve: &Curve3, range: (f64, f64)) -> Option<f64> {
+    match curve {
+        Curve3::Nurbs(c) => c.turn_bound_beside_corners(range),
+        Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => turn_bound(curve, range),
     }
-    let (degree, knots, points) = (c.degree(), c.knots(), c.control_points());
-    if degree < 2 {
-        return Some(0.0);
+}
+
+/// Whether a corner of a spline lies inside `range` (`NurbsCurve::corner_inside`:
+/// a knot repeated as often as the degree where the tangent turns, or more
+/// often), where [`turn_bound_beside_corners`] holds nothing.
+pub(super) fn crosses_corner(curve: &Curve3, range: (f64, f64)) -> bool {
+    match curve {
+        Curve3::Nurbs(c) => c.corner_inside(range),
+        Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => false,
     }
-    let first: Vec<Vec3> = points
-        .windows(2)
-        .enumerate()
-        .map(|(i, pair)| {
-            let (Some(&lo), Some(&hi), &[a, b]) =
-                (knots.get(i + 1), knots.get(i + degree + 1), pair)
-            else {
-                return Vec3::ZERO;
-            };
-            if hi > lo {
-                (b - a) * (degree as f64 / (hi - lo))
-            } else {
-                Vec3::ZERO
-            }
-        })
-        .collect();
-    let mut bound = 0.0_f64;
-    for (i, pair) in first.windows(2).enumerate() {
-        let (Some(&lo), Some(&hi), &[a, b]) = (knots.get(i + 2), knots.get(i + degree + 1), pair)
-        else {
-            continue;
-        };
-        if hi > lo {
-            bound = bound.max((b - a).length() * ((degree - 1) as f64) / (hi - lo));
-        }
-    }
-    bound.is_finite().then_some(bound)
 }
 
 /// What a stretch of the curve is with respect to the surface.
@@ -503,6 +429,7 @@ fn numeric(
         if let Some((bend, zone)) = bend
             && value.abs() <= zone
             && stray <= zone
+            && !crosses_corner(curve, (a, b))
         {
             let slope = (f(b) - f(a)).abs() / (b - a) + 2.0 * bend * half;
             stray = stray.min(slope * half);
@@ -1553,9 +1480,15 @@ fn curve_hits_freeform(
     // the surface less how far the curve can leave the chord, and
     // one on the surface by its ends and how much it and the surface
     // can bend between them.
-    let turn = turn_bound(curve, range);
+    // The bend beside the corners, once; a stretch across a corner is
+    // bounded by nothing of it (since 2026-11-29: asked over the whole
+    // range, none at all where the range held a corner).
+    let turn = turn_bound_beside_corners(curve, range);
     let lower_stretch = turn.map(|turn| {
         move |a: f64, b: f64, needed: f64| {
+            if crosses_corner(curve, (a, b)) {
+                return f64::NEG_INFINITY;
+            }
             let fat = 0.125 * turn * (b - a) * (b - a);
             tree.segment_lower_bound(
                 curve.eval(a),
@@ -1567,12 +1500,13 @@ fn curve_hits_freeform(
     });
     let within = turn.map(|turn| {
         move |a: f64, b: f64| {
-            tree.stretch_within(
-                curve.eval(a),
-                curve.eval(b),
-                turn * (b - a) * (b - a),
-                tolerance.linear,
-            )
+            !crosses_corner(curve, (a, b))
+                && tree.stretch_within(
+                    curve.eval(a),
+                    curve.eval(b),
+                    turn * (b - a) * (b - a),
+                    tolerance.linear,
+                )
         }
     });
     numeric(
@@ -1878,10 +1812,13 @@ mod tests {
             )
             .unwrap();
             let curve = Curve3::Nurbs(spline.clone());
-            let within = spline_speed_bound(&spline);
+            let within = spline.speed_bound(spline.domain());
             assert_eq!(speed_bound(&curve, (0.0, 1.0)).to_bits(), within.to_bits());
             assert_eq!(speed_bound(&curve, (0.3, 0.6)).to_bits(), within.to_bits());
-            assert_eq!(turn_bound(&curve, (0.1, 0.9)), spline_turn_bound(&spline));
+            assert_eq!(
+                turn_bound(&curve, (0.1, 0.9)),
+                spline.turn_bound(spline.domain())
+            );
             let mut beyond = false;
             for range in [(-0.5, 1.0), (0.0, 1.6), (-0.3, 1.3), (1.2, 1.5)] {
                 let speed = speed_bound(&curve, range);
@@ -2887,5 +2824,84 @@ mod tests {
             (speed / 2e148 - 1.0).abs() < 1e-12,
             "a spline 2e148 long bounded at {speed:e}"
         );
+    }
+
+    /// A spline with a corner that lies on a surface up to its corner and
+    /// then leaves it (the review of 2026-11-29, SHOULD 1; its cases): of
+    /// degree 1, and of degree 3 with the knot three times, on a plane and
+    /// along a ruling of a cylinder, the corner at 0.5 and at 0.4, at
+    /// 1e-3, 1 and 1e6. With the turn bound none across the corner and the
+    /// bend asked over the whole range, every stretch was judged by the
+    /// speed alone and all 24 were refused at the edge of tolerance; the
+    /// bend is asked per stretch now, only those across the corner go
+    /// without it, and all 24 are answered, as `main` answered them (on a
+    /// bound that did not hold across the corner). Every hit is on the
+    /// curve's range and within the tolerance of the surface.
+    #[test]
+    fn a_cornered_spline_partly_on_a_surface_is_answered() {
+        let mut answered = 0;
+        for k in [1e-3, 1.0, 1e6] {
+            let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+            let plane = Surface::Plane(Plane::new(Frame::WORLD));
+            let cylinder = Surface::Cylinder(Cylinder::new(Frame::WORLD, k).unwrap());
+            for corner in [0.5, 0.4] {
+                let on_plane = [
+                    Vec3::ZERO,
+                    Vec3::new(1.0, 0.0, 0.0) * k,
+                    Vec3::new(2.0, 0.0, 1.0) * k,
+                ];
+                let on_cylinder = [
+                    Vec3::new(1.0, 0.0, 0.0) * k,
+                    Vec3::new(1.0, 0.0, 1.0) * k,
+                    Vec3::new(2.0, 0.5, 2.0) * k,
+                ];
+                for (name, [a, c, b], surface) in [
+                    ("on a plane", on_plane, &plane),
+                    ("along a cylinder", on_cylinder, &cylinder),
+                ] {
+                    let third = 1.0 / 3.0;
+                    let curves = [
+                        NurbsCurve::polynomial(1, vec![0.0, 0.0, corner, 1.0, 1.0], vec![a, c, b]),
+                        NurbsCurve::polynomial(
+                            3,
+                            vec![
+                                0.0, 0.0, 0.0, 0.0, corner, corner, corner, 1.0, 1.0, 1.0, 1.0,
+                            ],
+                            vec![
+                                a,
+                                a + (c - a) * third,
+                                a + (c - a) * (2.0 * third),
+                                c,
+                                c + (b - c) * third,
+                                c + (b - c) * (2.0 * third),
+                                b,
+                            ],
+                        ),
+                    ];
+                    for spline in curves {
+                        let spline = spline.unwrap();
+                        assert!(spline.corner_inside((0.0, 1.0)));
+                        let curve = Curve3::Nurbs(spline);
+                        let found = curve_hits(&curve, (0.0, 1.0), Sheet::bare(surface), &tol);
+                        println!("{name}, corner at {corner}, at {k}: {found:?}");
+                        match found {
+                            Ok(CurveIntersection::Hits(hits)) => {
+                                for hit in hits {
+                                    assert!((0.0..=1.0).contains(&hit.t), "{name} {k}: {}", hit.t);
+                                    let d =
+                                        signed_distance(Sheet::bare(surface), curve.eval(hit.t))
+                                            .unwrap();
+                                    assert!(d.abs() <= 2.0 * tol.linear, "{name} {k}: {d:e}");
+                                }
+                            }
+                            Ok(CurveIntersection::OnSurface) => {}
+                            Err(e) => panic!("{name}, corner at {corner}, at {k}: {e:?}"),
+                        }
+                        answered += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(answered, 24);
     }
 }

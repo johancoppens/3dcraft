@@ -248,70 +248,6 @@ fn nearest_on_ellipse(
     distance.is_finite().then_some((t, distance))
 }
 
-/// An upper bound on the speed of the spline over `range`: the length
-/// travelled per unit of parameter. Its control polygon's, which bounds it
-/// over its domain; where the range runs past the domain
-/// ([`NurbsCurve::eval`] carries the end spans on there) the larger of
-/// that and the bound of the end pieces carried on
-/// ([`NurbsCurve::continued_derivative_bounds`]; infinite where they have
-/// none). The boolean's `hits::speed_bound` for a spline, bit for bit (the
-/// consolidation of 2026-11-28 makes the two one in item 5:
-/// `NurbsCurve::speed_bound`).
-fn speed_bound(spline: &NurbsCurve, range: (f64, f64)) -> f64 {
-    let within = spline_speed_bound(spline);
-    if !spline.runs_past_domain(range) {
-        return within;
-    }
-    spline
-        .continued_derivative_bounds(range)
-        .map_or(f64::INFINITY, |(first, _)| within.max(first))
-}
-
-/// [`speed_bound`] of a spline over its domain. Infinite where a number it
-/// is made of is not finite (a control polygon wider than about 1.3e154
-/// has a box whose diagonal overflows), and where a weight is not a
-/// positive number: never a smaller bound.
-fn spline_speed_bound(c: &NurbsCurve) -> f64 {
-    // The derivative of a B-spline is a B-spline over the scaled
-    // differences of its control points; for a rational curve the
-    // differences of the weighted points, seen from a point of the
-    // curve, are bounded through the size of the control polygon.
-    let degree = c.degree();
-    let (knots, points, weights) = (c.knots(), c.control_points(), c.weights());
-    let size = Bbox3::from_points(points.iter().copied()).diagonal();
-    if !size.is_finite() || !weights.iter().all(|w| w.is_finite() && *w > 0.0) {
-        return f64::INFINITY;
-    }
-    let (mut lightest, mut heaviest) = (f64::INFINITY, 0.0_f64);
-    for &w in weights {
-        lightest = lightest.min(w);
-        heaviest = heaviest.max(w);
-    }
-    let mut bound = 0.0_f64;
-    for (i, (pair, weight)) in points.windows(2).zip(weights.windows(2)).enumerate() {
-        let (Some(&lo), Some(&hi)) = (knots.get(i + 1), knots.get(i + degree + 1)) else {
-            continue;
-        };
-        let (&[a, b], &[wa, wb]) = (pair, weight) else {
-            continue;
-        };
-        if hi > lo {
-            let reach = heaviest * a.distance(b) + (wb - wa).abs() * size;
-            let span = degree as f64 * reach / (hi - lo);
-            if !span.is_finite() {
-                return f64::INFINITY;
-            }
-            bound = bound.max(span);
-        }
-    }
-    let speed = bound / lightest;
-    if speed.is_finite() {
-        speed
-    } else {
-        f64::INFINITY
-    }
-}
-
 /// A control point of a rational Bézier piece in homogeneous form: the
 /// point times its weight, and the weight.
 type Weighted = (Vec3, f64);
@@ -560,7 +496,14 @@ fn nearest_on_spline(
         return nearest_by_pieces(spline, range, p, &distance, first, searched)
             .map(|(d, t)| (t, d));
     }
-    let speed = speed_bound(spline, range);
+    // The spline's speed bound over the range (`NurbsCurve::speed_bound`,
+    // the boolean's bound, which a private copy of it stood for here until
+    // the consolidation's item 5 came in): infinite where the curve may
+    // jump at a knot (or a number in it is not finite), and the search
+    // then finds nothing (`None`, which every caller reads as no point of
+    // the edge known that near), where the copy searched on a bound the
+    // curve does not keep to across the jump.
+    let speed = spline.speed_bound(range);
     if !(speed.is_finite() && t0.is_finite() && t1.is_finite() && p.is_finite()) {
         return None;
     }

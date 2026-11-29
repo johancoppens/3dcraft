@@ -67,14 +67,15 @@
 //! between samples bounded below by the edge's speed, and only the stretches
 //! that may come within twice the tolerance searched closer (golden
 //! sections). Two edges are first bounded from below on both sides
-//! ([`edges_apart`], since 2026-11-25: a line by its chord, an arc of a
-//! circle or an ellipse of at most half a turn by its chord and sagitta, a
-//! piece of a spline by its chord and the control points of the spans it
-//! crosses (their convex hull) or by its middle and its speed, any other
-//! piece by its middle and its speed, halved where they may come that
-//! near; never a spline edge whose range runs past its curve's domain),
-//! and passed over, before any nearest point is sought, where every pair
-//! of their stretches is proven further apart. An edge and a face likewise
+//! ([`edges_apart`], since 2026-11-25; since 2026-11-29 by
+//! `craft3d_geom::certify::curves_apart`, one proof with the blends' and
+//! the mass's: pieces held within a reach of their chords, a line's none,
+//! an arc of up to half a turn its sagitta, a piece of a spline the
+//! control points of its Bézier pieces cut to it (their convex hull) or
+//! the error of linear interpolation, under a tree of boxes; never a
+//! spline edge whose range runs past its curve's domain), and passed
+//! over, before any nearest point is sought, where every pair of their
+//! pieces is proven further apart. An edge and a face likewise
 //! ([`edge_off_face`], since 2026-11-26): the edge's stretches, each
 //! against the face's whole surface (in closed form for a plane, a
 //! cylinder and a ball; from below for a cone and a ring) and against the
@@ -148,11 +149,12 @@ use super::outline::{self, Outline, Sheet, Side};
 use super::section::{self, Sections, Solid};
 use super::walls::Walls;
 use super::{BooleanResult, Operand, Reason};
+use craft3d_geom::certify::{Apart, CurveBound, CurveTree, trees_apart};
 use craft3d_geom::{Cone, Curve3, Cylinder, NurbsCurve, Plane, Sphere, Surface};
-use craft3d_math::segment::{nearest_params, point_segment, segment_gap};
+use craft3d_math::segment::{nearest_params, point_segment};
 use craft3d_math::{Bbox3, Portable, Vec3};
 use craft3d_topo::{Body, Edge, EdgeId, FaceId, common, share};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
@@ -175,8 +177,9 @@ const END: f64 = 1e-7;
 /// ring measured against it before the box of what it holds is made and
 /// read ([`Look::away_from_piece`]).
 const HELD_AFTER: u32 = 8;
-/// Pairs of stretches of two edges compared by [`edges_apart`], at most,
-/// before it gives up and the edges are searched as before.
+/// Pairs of pieces of two edges looked at by [`edges_apart`], at most
+/// (`curves_apart`'s budget), before it gives up and the edges are
+/// searched as before.
 const APART: usize = 32;
 /// Stretches of an edge compared with a face by [`edge_off_face`], at
 /// most, before it gives up and the edge is searched as before.
@@ -695,6 +698,32 @@ struct Look<'r, 'x> {
     tol: f64,
     near: f64,
     work: Work,
+    /// Each edge's curve made ready for [`edges_apart`] once, with the tree
+    /// of its pieces over its range ([`EdgeCurve`]), body by body (since
+    /// 2026-11-29: made for every pair before, which cost the bound ten
+    /// times the look's own of before).
+    curves: Vec<Vec<OnceCell<Option<EdgeCurve<'r>>>>>,
+}
+
+/// An edge's curve ready for the bound of two edges ([`edges_apart`]): the
+/// curve and the tree of its pieces over the edge's range.
+struct EdgeCurve<'r> {
+    bound: CurveBound<'r>,
+    tree: CurveTree,
+}
+
+impl<'r> EdgeCurve<'r> {
+    /// Of `edge`, and how many of its points that evaluated; `None` for a
+    /// spline edge whose range runs past its curve's domain
+    /// ([`past_domain`]), or one with no tree.
+    fn of(edge: &'r Edge) -> (Option<EdgeCurve<'r>>, u64) {
+        if past_domain(&edge.curve, edge.range) {
+            return (None, 0);
+        }
+        let bound = CurveBound::new(&edge.curve);
+        let (tree, made) = bound.tree(edge.range);
+        (tree.map(|tree| EdgeCurve { bound, tree }), made)
+    }
 }
 
 fn look<'r, 'x>(
@@ -716,6 +745,10 @@ fn look<'r, 'x>(
         .chain(&sections.beside)
         .map(|&(fa, fb)| (index(fa), index(fb)))
         .collect();
+    let curves = bodies
+        .iter()
+        .map(|body| body.edges.iter().map(|_| OnceCell::new()).collect())
+        .collect();
     let mut look = Look {
         whence,
         topos: bodies.into_iter().map(Topo::new).collect(),
@@ -725,6 +758,7 @@ fn look<'r, 'x>(
         tol,
         near,
         work: Work::new(),
+        curves,
     };
     let looked = look.run();
     crate::work::near_worked(look.work.done());
@@ -1117,6 +1151,21 @@ impl<'r, 'x> Look<'r, 'x> {
         p.is_finite().then_some(p)
     }
 
+    /// The edge's curve ready for the bound of two edges, made once a look
+    /// ([`EdgeCurve`]; its points evaluated counted as the look's work).
+    fn edge_curve(&self, who: Who) -> Option<&EdgeCurve<'r>> {
+        let Ent::Edge(e) = who.1 else {
+            return None;
+        };
+        let cell = self.curves.get(who.0)?.get(e as usize)?;
+        cell.get_or_init(|| {
+            let (made, evaluated) = EdgeCurve::of(self.edge(who)?);
+            self.work.add(evaluated);
+            made
+        })
+        .as_ref()
+    }
+
     fn edge(&self, who: Who) -> Option<&'r Edge> {
         let Ent::Edge(e) = who.1 else {
             return None;
@@ -1250,7 +1299,8 @@ impl<'r, 'x> Look<'r, 'x> {
         }
         // Before any nearest point is sought: two edges proven further
         // apart than twice the tolerance everywhere give nothing below.
-        if edges_apart(e1, e2, near, work) {
+        let made = self.edge_curve(x).zip(self.edge_curve(y));
+        if made.is_some_and(|(c1, c2)| curves_proven_apart(c1, c2, near, work)) {
             return None;
         }
         // Along the edge whose nearest points are the dearer to find (a
@@ -1421,9 +1471,12 @@ impl<'r, 'x> Look<'r, 'x> {
     }
 }
 
-/// A stretch of an edge's curve, for [`edges_apart`]: every point of the
-/// curve over `range` lies within `reach` of the segment from `a` to `b`
-/// (of the point, where they are one).
+/// A stretch of an edge's curve, for [`edge_off_face`] and [`own_box`]
+/// (and for [`edges_apart`] until 2026-11-29, which asks
+/// `craft3d_geom::certify::curves_apart` since: its pieces' reaches are
+/// these and the error of linear interpolation, the least): every point
+/// of the curve over `range` lies within `reach` of the segment from `a`
+/// to `b` (of the point, where they are one).
 #[derive(Clone, Copy, Debug)]
 struct Stretch {
     range: (f64, f64),
@@ -1570,69 +1623,49 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 }
 
 /// Whether two edges are proven further apart than `near` everywhere
-/// (2026-11-25): their curves' stretches ([`Stretch`]) compared two by
-/// two, a pair whose segments' least distance ([`segment_gap`], a bound
-/// from below) less both reaches exceeds `near` passed over, the others
-/// halved (the stretch with the larger reach) until every pair is passed
-/// over; not proven where [`APART`] pairs were compared first, or a pair
-/// of chords or points with no reach comes that near, or a stretch can be
-/// halved no further, and never for a spline edge whose range runs past its
-/// curve's domain ([`past_domain`]). Every point of each edge lies in a stretch, so where
+/// (2026-11-25): by `craft3d_geom::certify::curves_apart` since
+/// 2026-11-29, one proof with the blends' and the mass's (the
+/// consolidation of 2026-11-28, item 5 (b)). Their curves are cut into
+/// pieces, each held within a reach of its chord (a line's none; an arc
+/// of a circle or an ellipse its sagitta up to half a turn, past that the
+/// distance halfway round to its nearer end; a piece of a spline the
+/// farthest control point of its Bézier pieces cut to it, their convex
+/// hull, or the error of linear interpolation where that is less), under
+/// a tree of boxes (an analytic curve one piece to start): a pair is
+/// passed over where its boxes are, or its chords less both reaches are
+/// (`segment_gap` less its rounding), further apart than `near`; the
+/// others are split, the piece whose reach is the larger, as the look's
+/// own proof halved its stretches. Not proven where [`APART`] pairs were
+/// looked at first, or two points of the edges are seen that near, and
+/// never for a spline edge whose range runs past its curve's domain
+/// ([`past_domain`]). Every point of each edge lies in a piece, so where
 /// this holds no two points of them, however found, are nearer than
 /// `near`, and the search it spares would find no approach: passing the
-/// pair over changes no answer. A margin of rounding (64 rounding errors
-/// of the largest coordinate) on top.
+/// pair over changes no answer. Until 2026-11-29 the look had a proof of
+/// its own here, over [`Stretch`]es (the whole edge first, a spline's by
+/// the hull of the control points of the spans it crosses, or its middle
+/// and its speed where that was less, halved by the larger reach), with a
+/// margin of 64 rounding errors of the largest coordinate. The points of
+/// the curves it evaluates are the look's work ([`Work`]).
+///
+/// For tests, of two edges alone: by the look's own path, each edge's
+/// curve made here ([`EdgeCurve::of`], which the look makes once) and
+/// [`curves_proven_apart`].
+#[cfg(test)]
 fn edges_apart(e1: &Edge, e2: &Edge, near: f64, work: &Work) -> bool {
-    let (c1, c2) = (&e1.curve, &e2.curve);
-    if past_domain(c1, e1.range) || past_domain(c2, e2.range) {
-        return false;
-    }
-    let (s1, s2) = (speed_bound(c1, e1.range), speed_bound(c2, e2.range));
-    if !(s1.is_finite() && s2.is_finite() && s1 >= 0.0 && s2 >= 0.0) {
-        return false;
-    }
-    let (Some(p), Some(q)) = (
-        Stretch::of(c1, e1.range, s1, work),
-        Stretch::of(c2, e2.range, s2, work),
-    ) else {
-        return false;
-    };
-    let largest = [p.a, p.b, q.a, q.b].into_iter().fold(0.0_f64, |m, v| {
-        m.max(v.x.abs()).max(v.y.abs()).max(v.z.abs())
-    });
-    let limit = near + 64.0 * f64::EPSILON * (largest + p.reach + q.reach);
-    if !limit.is_finite() {
-        return false;
-    }
-    let mut stack = vec![(p, q)];
-    let mut compared = 0usize;
-    while let Some((p, q)) = stack.pop() {
-        compared += 1;
-        if compared > APART {
-            return false;
-        }
-        let gap = segment_gap(p.a, p.b, q.a, q.b);
-        if gap - p.reach - q.reach > limit {
-            continue;
-        }
-        if p.reach <= 0.0 && q.reach <= 0.0 {
-            return false;
-        }
-        if p.reach >= q.reach {
-            let Some((p1, p2)) = p.halves(c1, s1, work) else {
-                return false;
-            };
-            stack.push((p2, q));
-            stack.push((p1, q));
-        } else {
-            let Some((q1, q2)) = q.halves(c2, s2, work) else {
-                return false;
-            };
-            stack.push((p, q2));
-            stack.push((p, q1));
-        }
-    }
-    true
+    let ((c1, made_1), (c2, made_2)) = (EdgeCurve::of(e1), EdgeCurve::of(e2));
+    work.add(made_1.saturating_add(made_2));
+    c1.zip(c2)
+        .is_some_and(|(c1, c2)| curves_proven_apart(&c1, &c2, near, work))
+}
+
+/// [`edges_apart`] of two edges whose curves are made ready
+/// ([`EdgeCurve`], each once a look): the same answer, the trees not made
+/// again for every pair.
+fn curves_proven_apart(c1: &EdgeCurve<'_>, c2: &EdgeCurve<'_>, near: f64, work: &Work) -> bool {
+    let (apart, evaluated) = trees_apart(&c1.bound, &c1.tree, &c2.bound, &c2.tree, near, APART);
+    work.add(evaluated);
+    apart == Apart::Yes
 }
 
 /// Whether an edge is proven further than `near` from every point the
@@ -2742,6 +2775,7 @@ mod tests {
     use crate::boolean::{BooleanOp, Interference, boolean, interference};
     use crate::primitives;
     use craft3d_geom::{Circle, Ellipse, Line, NurbsSurface, Torus};
+    use craft3d_math::segment::segment_gap;
     use craft3d_math::{Frame, Tolerance};
     use craft3d_topo::{BodyKind, Coedge, VertexId};
     use std::cell::Cell;
@@ -3328,7 +3362,9 @@ mod tests {
         one_way(e1, e2).min(one_way(e2, e1))
     }
 
-    /// The bound of two edges ([`edges_apart`]) never passes over a pair
+    /// The bound of two edges ([`edges_apart`], the look's path: each
+    /// edge's curve and tree, and the same made once and asked again at
+    /// every threshold, as the look keeps them) never passes over a pair
     /// that comes nearer than its `near`: for lines, arcs of circles and of
     /// ellipses and pieces of cubic splines at random, every pair of kinds,
     /// crossed, near each other and apart, at 1e-3, 1 and 1e6, either way
@@ -3352,6 +3388,11 @@ mod tests {
                             let least = sampled_apart(&e1, &e2);
                             assert!(least.is_finite(), "kinds {one} and {two}");
                             let work = Work::new();
+                            // The look's curves, made once and asked at
+                            // every fraction, as the look asks one edge's
+                            // of every edge it pairs it with.
+                            let (c1, _) = EdgeCurve::of(&e1);
+                            let (c2, _) = EdgeCurve::of(&e2);
                             for (i, fraction) in
                                 [0.5, 0.9, 0.999, 1.001, 1.5].into_iter().enumerate()
                             {
@@ -3360,6 +3401,11 @@ mod tests {
                                     continue;
                                 }
                                 let either = edges_apart(&e1, &e2, near, &work);
+                                let reused =
+                                    c1.as_ref().zip(c2.as_ref()).is_some_and(|(c1, c2)| {
+                                        curves_proven_apart(c1, c2, near, &work)
+                                    });
+                                assert_eq!(reused, either, "kinds {one} and {two} at {k}");
                                 let apart = either || edges_apart(&e2, &e1, near, &work);
                                 assert!(
                                     !apart || least >= near,
