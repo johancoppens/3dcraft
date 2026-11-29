@@ -11,7 +11,7 @@
 use super::Reason;
 use super::chart::{About, Chart, TOO_CLOSE};
 use super::freeform::{PatchTree, is_freeform};
-use craft3d_geom::{Curve3, Ellipse, NurbsCurve, Surface};
+use craft3d_geom::{Curve3, NurbsCurve, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Bbox3, Frame, Vec3};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI, TAU};
@@ -1505,7 +1505,8 @@ pub(super) fn line_in_box(
 mod tests {
     use super::*;
     use craft3d_geom::{
-        Circle, Cone, Cylinder, Line, NurbsCurve, Plane, SPLINE_FLOOR, Search, Sphere, Torus,
+        Circle, Cone, Cylinder, Ellipse, Line, NurbsCurve, Plane, SPLINE_FLOOR, Search, Sphere,
+        Torus,
     };
     use craft3d_math::Frame;
     use std::f64::consts::{PI, TAU};
