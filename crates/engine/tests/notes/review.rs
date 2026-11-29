@@ -8,7 +8,7 @@
 //! caps allow; a published Jig without the thread. The tests marked
 //! `ignore` are the review's findings: they fail on 5d8452a7 and pass once
 //! the finding is mended (`cargo test -p craft3d-engine --test
-//! review_ux_notes -- --ignored`).
+//! notes -- --ignored review::`).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,7 +17,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use super::common;
 
 use common::plain::run;
 use common::{error, session, session_in, workdir};

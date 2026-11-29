@@ -34,6 +34,7 @@
 )]
 
 mod common;
+mod review;
 
 use common::circle;
 use craft3d_kernel::boolean::BooleanOp::{self, Intersect, Subtract, Union};

@@ -36,6 +36,9 @@
     clippy::indexing_slicing
 )]
 
+mod look_3_review;
+mod review;
+
 use craft3d_geom::{NurbsSurface, Surface};
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, BooleanResult, Interference, boolean, interference};

@@ -44,6 +44,9 @@
 )]
 
 mod common;
+mod edge_face_review;
+mod review;
+mod review2;
 
 use common::{arc, line, polygon};
 use craft3d_kernel::KernelError;
@@ -482,7 +485,7 @@ fn not_united(a: &Body, b: &Body, tol: &Tolerance, what: &str, faults: &mut Vec<
     }
 }
 
-/// The second review's rib with a beak (`boolean_corner_beside_review2.rs`
+/// The second review's rib with a beak (`boolean_corner_beside/review2.rs`
 /// on `check/review3-wing-eighth-point`), with or without the notch, and
 /// moved `shift` tolerances to the right along its top (the third
 /// review's far beak), 1.5 thick, at scale `k` in `frame`.

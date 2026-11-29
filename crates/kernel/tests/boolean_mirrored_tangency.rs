@@ -50,6 +50,8 @@
     clippy::indexing_slicing
 )]
 
+mod review;
+
 use craft3d_geom::Surface;
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, VerifyOptions, boolean, verify};

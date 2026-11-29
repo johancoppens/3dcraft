@@ -37,6 +37,8 @@
 // `!(x <= y)` is deliberate: unlike `x > y` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod review;
+
 use craft3d_kernel::boolean::{BooleanOp, boolean};
 use craft3d_kernel::primitives;
 use craft3d_math::{Frame, Portable, Tolerance, Vec3};

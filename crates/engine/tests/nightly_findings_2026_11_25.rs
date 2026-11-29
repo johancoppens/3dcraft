@@ -35,6 +35,8 @@
     clippy::indexing_slicing
 )]
 
+mod review;
+
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
 

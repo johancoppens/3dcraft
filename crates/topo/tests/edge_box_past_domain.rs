@@ -10,6 +10,8 @@
 // Test code: a failure in a helper is a failed test.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+mod review;
+
 use craft3d_geom::{Curve3, Line, NurbsCurve, Plane, Surface};
 use craft3d_math::{Bbox3, Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, BodyKind, Coedge, Defect, EdgeId, check};

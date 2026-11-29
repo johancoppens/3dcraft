@@ -11,7 +11,7 @@
 //! of the march:
 //!
 //! - `held`, as the review of the fold holds a crossing (copied from
-//!   `meet_fold_review.rs`): every curve on both surfaces and in the box,
+//!   `meet_fold/review.rs`): every curve on both surfaces and in the box,
 //!   on the crossing, as long as the crossing away from the points where
 //!   its curves cross or pass close, and every place of the crossing there
 //!   on a curve;

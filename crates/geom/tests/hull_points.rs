@@ -4,6 +4,8 @@
 // Test code: a failure in a helper is a failed test.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+mod review;
+
 use craft3d_geom::{NurbsCurve, hull_points_in, piece_points_over};
 use craft3d_math::{Bbox3, Frame, Vec3};
 

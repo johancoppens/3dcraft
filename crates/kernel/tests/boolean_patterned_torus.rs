@@ -42,6 +42,8 @@
     clippy::print_stdout
 )]
 
+mod review;
+
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::BooleanOp::{Intersect, Subtract, Union};
 use craft3d_kernel::boolean::{BooleanOp, BooleanOptions, VerifyOptions, boolean, verify};

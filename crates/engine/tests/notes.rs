@@ -16,6 +16,7 @@
 )]
 
 mod common;
+mod review;
 
 use common::plain::run;
 use common::{error, session, session_in, workdir};

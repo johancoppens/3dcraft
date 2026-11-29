@@ -16,7 +16,7 @@
 //!   that curve, between its two feet. So from the ball's centre every ray
 //!   in that plane between the feet meets the body first at the fillet face,
 //!   at exactly r. The centres, the feet's directions and the curve's tangent
-//!   (`fillet_run_back_review/rays.txt`) are worked out outside the code
+//!   (`fillet_run_back/review/rays.txt`) are worked out outside the code
 //!   (`plan/run-back-fillets/review/scripts/rays.py`: the centre curve of
 //!   `volume_oracle.py` for 20791978 and 20821184, and the review's own for
 //!   random design 20813467, `geometry_f.py`), only where the ball's centre
@@ -43,7 +43,7 @@ type Steps = Vec<(&'static str, Value)>;
 type V = [f64; 3];
 
 /// The rows of `rays.txt`: per seed and radius, places along the edge.
-const RAYS: &str = include_str!("fillet_run_back_review/rays.txt");
+const RAYS: &str = include_str!("review/rays.txt");
 
 /// Where across the arc (from the foot on the first face to the foot on
 /// the second) the rays from the centre are cast.
@@ -614,7 +614,7 @@ fn below(s: &mut Session, feature: &str, plane: &Value) -> f64 {
 /// faces (in what the fillet takes away) back towards it, in through the
 /// fillet at h; from a point h inside the ball out towards it, out through
 /// the fillet at h.
-const SURFACE: &str = include_str!("fillet_run_back_review/surface.txt");
+const SURFACE: &str = include_str!("review/surface.txt");
 
 #[test]
 fn seed_20813467_where_its_second_piece_starts_the_fillet_is_the_balls() {
@@ -692,7 +692,7 @@ fn seed_20813467_lines_through_where_its_second_piece_starts() {
 
 /// The rows of `ends.txt`: places near each end of an edge, the fillet run
 /// on past it and cut by the third face there.
-const ENDS: &str = include_str!("fillet_run_back_review/ends.txt");
+const ENDS: &str = include_str!("review/ends.txt");
 
 /// Where across the arc `ends.txt` holds its rays.
 const ACROSS_ENDS: [f64; 4] = [0.1, 0.37, 0.63, 0.9];

@@ -33,6 +33,9 @@
     clippy::print_stdout
 )]
 
+mod review;
+mod review2;
+
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
 

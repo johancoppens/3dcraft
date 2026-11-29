@@ -22,7 +22,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use super::common;
 
 use common::plain::run;
 use common::{error, workdir};

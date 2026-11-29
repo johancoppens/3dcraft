@@ -55,6 +55,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 mod common;
+mod review;
 
 use common::*;
 use craft3d_geom::Surface;

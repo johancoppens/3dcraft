@@ -25,7 +25,7 @@
     clippy::print_stdout
 )]
 
-mod common;
+use super::common;
 
 use common::{arc, line};
 use craft3d_kernel::boolean::BooleanOp::Subtract;

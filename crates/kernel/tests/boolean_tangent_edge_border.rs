@@ -39,6 +39,7 @@
 )]
 
 mod common;
+mod review;
 
 use common::{arc, line};
 use craft3d_kernel::KernelError;
