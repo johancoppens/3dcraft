@@ -1301,18 +1301,22 @@ fn a_rim_beside_an_edge_of_the_face_is_told_apart_from_it() {
 
 /// A sheet whose rim has a corner beyond an edge of the face it lies on:
 /// a rectangle 2 × 1 on the top of the block 4 × 3 × 1 whose side at x = 3
-/// is a spline of degree 1 out to (5, 1.5) and back (a corner, as a STEP
-/// file's polyline B-spline is read), crossing the top's edge at x = 4
-/// twice. Until 2026-11-29 the section's first test held a piece of the
-/// rim to its chord by the spline's bend bound, which is 0 for a degree of
-/// 1, and passed the whole rim over (its chord is a unit from that edge):
-/// the crossings were not found and the top not divided there (the probe
-/// of that day: no cut where the merged test finds two). The pieces are
-/// held by their hull since (`craft3d_geom::certify::pieces_apart`). The
-/// rim's hits on the block's side read the same bound across the corner
-/// (`hits.rs` › `numeric`), and with the section repaired alone the trim
-/// was refused by the boolean's check, an edge through the corner; the
-/// turn bound is none across a corner since. Trimmed to closed forms (2 of
+/// is a spline out to (5, 1.5) and back, two straight legs and a corner
+/// (of degree 1, as a STEP file's polyline is read; of degree 2 with its
+/// middle knot twice and of degree 3 with it thrice, as a composite curve
+/// is joined), crossing the top's edge at x = 4 twice. Until 2026-11-29
+/// the section's first test held a piece of the rim to its chord by the
+/// spline's bend bound, which is the bound of either side of the corner
+/// (0 for a degree of 1), and passed the whole rim over (its chord is a
+/// unit from that edge): the crossings were not found and the top not
+/// divided there; and the rim's hits on the block's side read the same
+/// bound across the corner (`hits.rs` › `numeric`). On `main` the trim
+/// that keeps what lies outside was the false *"the result is empty"*
+/// (0.25 of the sheet lies outside), the trim that keeps what lies inside
+/// was refused by the boolean's own check and the cut at the edge of
+/// tolerance (the review of 2026-11-29, at every degree). The pieces are
+/// held by their hull since (`craft3d_geom::certify::pieces_apart`), and
+/// the turn bound is none across a corner. Trimmed to closed forms (2 of
 /// the rectangle and 0.75 of the triangle inside), and cut: all of the
 /// block behind the sheet. At three scales.
 #[test]
@@ -1320,7 +1324,7 @@ fn a_rim_with_a_corner_beyond_an_edge_of_the_face_divides_it() {
     for k in SCALES {
         let tol = tolerance(k);
         let block = boxed(k, [0.0, 0.0, 0.0], [4.0, 3.0, 1.0]);
-        let mut sheet = rectangle([1.0, 1.0], [3.0, 2.0], &level(1.0, k), k);
+        let sheet = rectangle([1.0, 1.0], [3.0, 2.0], &level(1.0, k), k);
         let at = |v: craft3d_topo::VertexId, sheet: &Body| sheet.vertices[v.0 as usize].point;
         let side = sheet
             .edges
@@ -1334,23 +1338,44 @@ fn a_rim_with_a_corner_beyond_an_edge_of_the_face_divides_it() {
             at(sheet.edges[side].start, &sheet),
             at(sheet.edges[side].end, &sheet),
         );
-        let corner = Vec3::new(5.0 * k, 1.5 * k, k);
-        let spline = craft3d_geom::NurbsCurve::polynomial(
-            1,
-            vec![0.0, 0.0, 0.5, 1.0, 1.0],
-            vec![a, corner, b],
-        )
-        .unwrap();
-        sheet.edges[side].curve = Curve3::Nurbs(spline);
-        sheet.edges[side].range = (0.0, 1.0);
-        let what = format!("a rim with a corner beyond the edge, at {k}");
-        assert_eq!(check(&sheet, &tol), [], "{what}");
-        assert_close(mass(&sheet).area, 3.0 * k * k, &what);
-        trimmed(&sheet, &block, k, 2.75, &what);
-        assert_empty(&block, &sheet, BooleanOp::Subtract, k);
-        let behind = solve(&block, &sheet, BooleanOp::Intersect, k);
-        assert_eq!(check(&behind.body, &tol), [], "{what}");
-        assert_close(mass(&behind.body).volume, 12.0 * k * k * k, &what);
+        let c = Vec3::new(5.0 * k, 1.5 * k, k);
+        let third = 1.0 / 3.0;
+        // Two straight legs and a corner: of degree 1; of degree 2, its
+        // middle knot twice; of degree 3, thrice (the review's three).
+        let splines = [
+            craft3d_geom::NurbsCurve::polynomial(1, vec![0.0, 0.0, 0.5, 1.0, 1.0], vec![a, c, b]),
+            craft3d_geom::NurbsCurve::polynomial(
+                2,
+                vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+                vec![a, (a + c) * 0.5, c, (c + b) * 0.5, b],
+            ),
+            craft3d_geom::NurbsCurve::polynomial(
+                3,
+                vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0],
+                vec![
+                    a,
+                    a + (c - a) * third,
+                    a + (c - a) * (2.0 * third),
+                    c,
+                    c + (b - c) * third,
+                    c + (b - c) * (2.0 * third),
+                    b,
+                ],
+            ),
+        ];
+        for (degree, spline) in (1..).zip(splines) {
+            let mut sheet = sheet.clone();
+            sheet.edges[side].curve = Curve3::Nurbs(spline.unwrap());
+            sheet.edges[side].range = (0.0, 1.0);
+            let what = format!("a rim of degree {degree} with a corner beyond the edge, at {k}");
+            assert_eq!(check(&sheet, &tol), [], "{what}");
+            assert_close(mass(&sheet).area, 3.0 * k * k, &what);
+            trimmed(&sheet, &block, k, 2.75, &what);
+            assert_empty(&block, &sheet, BooleanOp::Subtract, k);
+            let behind = solve(&block, &sheet, BooleanOp::Intersect, k);
+            assert_eq!(check(&behind.body, &tol), [], "{what}");
+            assert_close(mass(&behind.body).volume, 12.0 * k * k * k, &what);
+        }
     }
 }
 

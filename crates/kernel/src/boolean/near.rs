@@ -149,12 +149,12 @@ use super::outline::{self, Outline, Sheet, Side};
 use super::section::{self, Sections, Solid};
 use super::walls::Walls;
 use super::{BooleanResult, Operand, Reason};
-use craft3d_geom::certify::{Apart, CurveBound, curves_apart_counted};
+use craft3d_geom::certify::{Apart, CurveBound, CurveTree, trees_apart};
 use craft3d_geom::{Cone, Curve3, Cylinder, NurbsCurve, Plane, Sphere, Surface};
 use craft3d_math::segment::{nearest_params, point_segment};
 use craft3d_math::{Bbox3, Portable, Vec3};
 use craft3d_topo::{Body, Edge, EdgeId, FaceId, common, share};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
@@ -698,6 +698,32 @@ struct Look<'r, 'x> {
     tol: f64,
     near: f64,
     work: Work,
+    /// Each edge's curve made ready for [`edges_apart`] once, with the tree
+    /// of its pieces over its range ([`EdgeCurve`]), body by body (since
+    /// 2026-11-29: made for every pair before, which cost the bound ten
+    /// times the look's own of before).
+    curves: Vec<Vec<OnceCell<Option<EdgeCurve<'r>>>>>,
+}
+
+/// An edge's curve ready for the bound of two edges ([`edges_apart`]): the
+/// curve and the tree of its pieces over the edge's range.
+struct EdgeCurve<'r> {
+    bound: CurveBound<'r>,
+    tree: CurveTree,
+}
+
+impl<'r> EdgeCurve<'r> {
+    /// Of `edge`, and how many of its points that evaluated; `None` for a
+    /// spline edge whose range runs past its curve's domain
+    /// ([`past_domain`]), or one with no tree.
+    fn of(edge: &'r Edge) -> (Option<EdgeCurve<'r>>, u64) {
+        if past_domain(&edge.curve, edge.range) {
+            return (None, 0);
+        }
+        let bound = CurveBound::new(&edge.curve);
+        let (tree, made) = bound.tree(edge.range);
+        (tree.map(|tree| EdgeCurve { bound, tree }), made)
+    }
 }
 
 fn look<'r, 'x>(
@@ -719,6 +745,10 @@ fn look<'r, 'x>(
         .chain(&sections.beside)
         .map(|&(fa, fb)| (index(fa), index(fb)))
         .collect();
+    let curves = bodies
+        .iter()
+        .map(|body| body.edges.iter().map(|_| OnceCell::new()).collect())
+        .collect();
     let mut look = Look {
         whence,
         topos: bodies.into_iter().map(Topo::new).collect(),
@@ -728,6 +758,7 @@ fn look<'r, 'x>(
         tol,
         near,
         work: Work::new(),
+        curves,
     };
     let looked = look.run();
     crate::work::near_worked(look.work.done());
@@ -1120,6 +1151,21 @@ impl<'r, 'x> Look<'r, 'x> {
         p.is_finite().then_some(p)
     }
 
+    /// The edge's curve ready for the bound of two edges, made once a look
+    /// ([`EdgeCurve`]; its points evaluated counted as the look's work).
+    fn edge_curve(&self, who: Who) -> Option<&EdgeCurve<'r>> {
+        let Ent::Edge(e) = who.1 else {
+            return None;
+        };
+        let cell = self.curves.get(who.0)?.get(e as usize)?;
+        cell.get_or_init(|| {
+            let (made, evaluated) = EdgeCurve::of(self.edge(who)?);
+            self.work.add(evaluated);
+            made
+        })
+        .as_ref()
+    }
+
     fn edge(&self, who: Who) -> Option<&'r Edge> {
         let Ent::Edge(e) = who.1 else {
             return None;
@@ -1253,7 +1299,8 @@ impl<'r, 'x> Look<'r, 'x> {
         }
         // Before any nearest point is sought: two edges proven further
         // apart than twice the tolerance everywhere give nothing below.
-        if edges_apart(e1, e2, near, work) {
+        let made = self.edge_curve(x).zip(self.edge_curve(y));
+        if made.is_some_and(|(c1, c2)| curves_proven_apart(c1, c2, near, work)) {
             return None;
         }
         // Along the edge whose nearest points are the dearer to find (a
@@ -1600,13 +1647,24 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 /// and its speed where that was less, halved by the larger reach), with a
 /// margin of 64 rounding errors of the largest coordinate. The points of
 /// the curves it evaluates are the look's work ([`Work`]).
+#[cfg(test)]
 fn edges_apart(e1: &Edge, e2: &Edge, near: f64, work: &Work) -> bool {
+    use craft3d_geom::certify::curves_apart_counted;
     let (c1, c2) = (&e1.curve, &e2.curve);
     if past_domain(c1, e1.range) || past_domain(c2, e2.range) {
         return false;
     }
     let (b1, b2) = (CurveBound::new(c1), CurveBound::new(c2));
     let (apart, evaluated) = curves_apart_counted(&b1, e1.range, &b2, e2.range, near, APART);
+    work.add(evaluated);
+    apart == Apart::Yes
+}
+
+/// [`edges_apart`] of two edges whose curves are made ready
+/// ([`EdgeCurve`], each once a look): the same answer, the trees not made
+/// again for every pair.
+fn curves_proven_apart(c1: &EdgeCurve<'_>, c2: &EdgeCurve<'_>, near: f64, work: &Work) -> bool {
+    let (apart, evaluated) = trees_apart(&c1.bound, &c1.tree, &c2.bound, &c2.tree, near, APART);
     work.add(evaluated);
     apart == Apart::Yes
 }

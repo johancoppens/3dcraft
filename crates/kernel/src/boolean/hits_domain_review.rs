@@ -30,8 +30,11 @@
 //! `d835d891`'s bound left that turn out (its second derivative's control
 //! point over the empty gap), and a stretch across it does not keep to it
 //! (`sheets.rs` › `a_rim_with_a_corner_beyond_an_edge_of_the_face_divides_it`).
-//! Over such a range the turn and bend bounds are held to none here, and
-//! to `d835d891`'s bits over every other.
+//! Over such a range the turn bound is held to none here (a smooth join,
+//! which the random control points never make, is no corner), and to
+//! `d835d891`'s bits over every other. The bend bound keeps those bits
+//! over every range: `numeric` asks it once and holds a stretch to it only
+//! where the stretch crosses no corner (the review of 2026-11-29, SHOULD 1).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -295,7 +298,7 @@ fn within_the_domain_the_bounds_and_the_box_of_a_spline_are_those_of_d835d891_bi
             for (surface, bend) in surfaces(k).iter().zip(&bends) {
                 assert_eq!(
                     bend_bound(&curve, range, surface).map(|(b, z)| [b.to_bits(), z.to_bits()]),
-                    bend.filter(|_| !corner),
+                    *bend,
                     "bend {range:?}: {c:?}"
                 );
             }

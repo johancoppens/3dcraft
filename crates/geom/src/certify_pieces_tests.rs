@@ -63,8 +63,11 @@ fn knots(rng: &mut Rng, count: usize, degree: usize, most: usize) -> Vec<f64> {
 /// A curve of `kind` about `size` near `centre`, and a range of it: 0 a
 /// line; 1 an arc of a circle, 2 of an ellipse, of up to a whole turn; 3 a
 /// cubic spline with corners among its knots; 4 a spline of degree 1 (a
-/// polyline); 5 a rational cubic, its weights 0.2 to 5. A spline's range
-/// is a part of its domain, across its knots or inside one span.
+/// polyline); 5 a rational cubic, its weights 0.2 to 5; 6 a quadratic
+/// with knots repeated up to three times (it jumps there); 7 a quadratic
+/// over a range past the end of its domain ([`past_the_end`]). A spline's
+/// range is a part of its domain, across its knots or inside one span,
+/// but for 7.
 fn random_curve(rng: &mut Rng, kind: usize, size: f64, centre: Vec3) -> (Curve3, (f64, f64)) {
     let origin = rng.point(centre, size);
     let frame = rng.frame(origin);
@@ -116,8 +119,45 @@ fn random_curve(rng: &mut Rng, kind: usize, size: f64, centre: Vec3) -> (Curve3,
         }
         3 => spline(rng, 3, false, 3),
         4 => spline(rng, 1, false, 1),
-        _ => spline(rng, 3, true, 2),
+        5 => spline(rng, 3, true, 2),
+        6 => spline(rng, 2, false, 3),
+        _ => past_the_end(rng, origin, size),
     }
+}
+
+/// A quadratic spline whose range runs from inside its last knot span to
+/// past the end of its domain, which half the time ends on a span of no
+/// width (the end knot repeated, the knots after it not: `eval` carries
+/// that empty span's function on there, which is no Bézier piece's).
+fn past_the_end(rng: &mut Rng, origin: Vec3, size: f64) -> (Curve3, (f64, f64)) {
+    let degree = 2;
+    let count = 4 + rng.below(4);
+    let empty = rng.next() < 0.5;
+    let mut knots = vec![0.0; degree + 1];
+    let mut value = 0.0;
+    for _ in degree + 1..count {
+        value += 0.3 + rng.next();
+        knots.push(value);
+    }
+    let end = if empty {
+        value
+    } else {
+        value + 0.3 + rng.next()
+    };
+    knots.push(end);
+    knots.push(end + 0.5 + rng.next());
+    knots.push(end + 1.5 + rng.next());
+    let points = (0..count).map(|_| rng.point(origin, size)).collect();
+    let curve = NurbsCurve::polynomial(degree, knots.clone(), points).unwrap();
+    let (_, d1) = curve.domain();
+    let last = knots
+        .iter()
+        .copied()
+        .filter(|k| *k < d1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let a = 0.5 * (last + d1);
+    let b = d1 + (d1 - last) * (0.2 + 0.8 * rng.next());
+    (Curve3::Nurbs(curve), (a, b))
 }
 
 /// The least distance between two curves over their ranges, sampled at
@@ -137,10 +177,12 @@ fn sampled_least(a: &Curve3, ra: (f64, f64), b: &Curve3, rb: (f64, f64)) -> f64 
 }
 
 /// Neither the test of a pair of pieces nor the whole proof ever says two
-/// pieces are apart where they come within the threshold: 3 456 random
+/// pieces are apart where they come within the threshold: 6 144 random
 /// pairs of every two kinds (lines, arcs of circles and ellipses of up to
-/// a whole turn, cubic splines with corners, polylines, rational cubics;
-/// spline ranges across knots and inside one span), overlapping and 1, 4
+/// a whole turn, cubic splines with corners, polylines, rational cubics,
+/// quadratics that jump, quadratics past the end of a domain that may end
+/// on an empty span; spline ranges across knots and inside one span; the
+/// last two kinds since the review of 2026-11-29, MUST 1), overlapping and 1, 4
 /// and 40 sizes apart, at 1e-3, 1 and 1e6, by the origin and a thousand
 /// sizes from it, each asked both ways round at a threshold a thousandth
 /// above the least distance sampled (and half again above it). And the
@@ -149,12 +191,12 @@ fn sampled_least(a: &Curve3, ra: (f64, f64), b: &Curve3, rb: (f64, f64)) -> f64 
 #[test]
 fn pieces_within_the_threshold_are_never_proven_apart() {
     let mut rng = Rng(0x5eed_2026_1129);
-    let mut proven = [0_usize; 36];
+    let mut proven = [0_usize; 64];
     let mut tried = 0;
     for k in [1e-3, 1.0, 1e6] {
         for centre in [Vec3::ZERO, Vec3::new(1e3, -2e3, 5e2) * k] {
-            for one in 0..6 {
-                for two in 0..6 {
+            for one in 0..8 {
+                for two in 0..8 {
                     for apart in [0.0, 1.0, 4.0, 40.0] {
                         for _ in 0..domain_cases() {
                             let (a, ra) = random_curve(&mut rng, one, k, centre);
@@ -179,7 +221,7 @@ fn pieces_within_the_threshold_are_never_proven_apart() {
                                         "kinds {one} and {two} at {k}: apart at {threshold:e}, sampled {least:e}: {a:?} {ra:?} {b:?} {rb:?}"
                                     );
                                 } else if pieces {
-                                    proven[6 * one + two] += 1;
+                                    proven[8 * one + two] += 1;
                                 }
                             }
                         }
@@ -188,13 +230,13 @@ fn pieces_within_the_threshold_are_never_proven_apart() {
             }
         }
     }
-    assert_eq!(tried, 3 * 2 * 36 * 4 * domain_cases());
+    assert_eq!(tried, 3 * 2 * 64 * 4 * domain_cases());
     for (pair, count) in proven.iter().enumerate() {
         assert!(
             *count > 0,
             "kinds {} and {}: none proven",
-            pair / 6,
-            pair % 6
+            pair / 8,
+            pair % 8
         );
     }
 }
@@ -384,4 +426,90 @@ fn pieces_apart_takes_bad_input_without_panicking() {
     let s = CurveBound::new(&curve);
     assert!(!pieces_apart(&s, (-0.5, 1.0), &b, (0.0, 1.0), 0.1));
     assert!(pieces_apart(&s, (0.0, 1.0), &b, (0.0, 1.0), 0.1));
+}
+
+/// The review's counterexample (2026-11-29, MUST 1): a spline of degree 1
+/// on the knots 0, 0, 1, 1, 2, 2 jumps at 1 from (1, 0, 0) to (1, 1, 0);
+/// a line through (0.9, −0.1, 0) along y crosses its first leg at
+/// (0.9, 0, 0). Its piece `[0, 1]` was held by the jets of its own
+/// polynomial to the chord from (0, 0, 0) to `eval(1)`, the next piece's
+/// first point, which passes 0.566 from the line: proven apart. It is seen
+/// close now, both ways round and at three scales, and the pair's test
+/// never passes it over.
+#[test]
+fn a_spline_that_jumps_is_never_proven_apart_from_a_line_it_crosses() {
+    for k in [1e-3, 1.0, 1e6] {
+        let jumps = NurbsCurve::polynomial(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
+            vec![
+                Vec3::ZERO,
+                Vec3::new(1.0, 0.0, 0.0) * k,
+                Vec3::new(1.0, 1.0, 0.0) * k,
+                Vec3::new(2.0, 1.0, 0.0) * k,
+            ],
+        )
+        .unwrap();
+        assert!(jumps.eval(1.0 - 1e-12).distance(jumps.eval(1.0)) > 0.9 * k);
+        let spline = Curve3::Nurbs(jumps);
+        let line = Curve3::Line(Line::new(Vec3::new(0.9, -0.1, 0.0) * k, Vec3::Y).unwrap());
+        let (bs, bl) = (CurveBound::new(&spline), CurveBound::new(&line));
+        let across = (0.0, 0.2 * k);
+        let threshold = 0.01 * k;
+        for (a, ra, b, rb) in [
+            (&bs, (0.0, 2.0), &bl, across),
+            (&bl, across, &bs, (0.0, 2.0)),
+        ] {
+            assert!(matches!(
+                curves_apart(a, ra, b, rb, threshold, 1 << 12),
+                Apart::No { .. }
+            ));
+        }
+        for range in [(0.0, 1.0), (0.0, 2.0), (0.5, 1.0)] {
+            assert!(
+                !pieces_apart(&bs, range, &bl, across, threshold),
+                "{k} {range:?}"
+            );
+            assert!(
+                !pieces_apart(&bl, across, &bs, range, threshold),
+                "{k} {range:?}"
+            );
+        }
+    }
+}
+
+/// Past the end of a domain that ends on a span of no width (the review,
+/// MUST 1): a quadratic on the knots 0, 1, 2, 3, 3, 4, 5 is evaluated at
+/// 3.5 as the empty span's function carried on, which is no Bézier
+/// piece's. A segment beside the curve as evaluated there is never proven
+/// apart from it.
+#[test]
+fn past_an_empty_end_span_the_last_piece_holds_nothing() {
+    let curve = NurbsCurve::polynomial(
+        2,
+        vec![0.0, 1.0, 2.0, 3.0, 3.0, 4.0, 5.0],
+        vec![
+            Vec3::ZERO,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(2.0, -1.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
+        ],
+    )
+    .unwrap();
+    assert_eq!(curve.domain(), (2.0, 3.0));
+    let at = curve.eval(3.5);
+    let spline = Curve3::Nurbs(curve);
+    let beside = Curve3::Line(Line::new(at + Vec3::new(0.0, 0.0, 0.05), Vec3::Z).unwrap());
+    let (bs, bp) = (CurveBound::new(&spline), CurveBound::new(&beside));
+    for range in [(2.5, 3.5), (3.0, 3.5), (2.0, 4.0)] {
+        assert!(
+            !pieces_apart(&bs, range, &bp, (0.0, 0.01), 0.1),
+            "{range:?}"
+        );
+        assert_ne!(
+            curves_apart(&bs, range, &bp, (0.0, 0.01), 0.1, 1 << 12),
+            Apart::Yes,
+            "{range:?}"
+        );
+    }
 }

@@ -1231,6 +1231,13 @@ fn spline_steps(
     // read for them).
     let speed = std::cell::OnceCell::new();
     let bends: std::cell::RefCell<BTreeMap<usize, Option<f64>>> = Default::default();
+    // A rational spline's bend is one number for every span (its Bézier
+    // nets', `bend_bound`): made once.
+    let weights = curve.weights();
+    let rational = weights
+        .first()
+        .is_some_and(|w| weights.iter().any(|x| x != w));
+    let rational_bend = std::cell::OnceCell::new();
     let bend_over = |a: f64, b: f64, made: &mut usize| -> Option<f64> {
         // The spans the stretch lies in, up to the one it ends in (not one
         // that only starts where it ends).
@@ -1256,7 +1263,11 @@ fn spline_steps(
             before = Some(k);
             let bend = *bends.borrow_mut().entry(k).or_insert_with(|| {
                 *made += degree;
-                bend_bound(curve, k)
+                if rational {
+                    *rational_bend.get_or_init(|| bend_bound(curve, k))
+                } else {
+                    bend_bound(curve, k)
+                }
             });
             most = most.max(bend?);
         }
@@ -2060,7 +2071,8 @@ fn speed_bound(curve: &NurbsCurve) -> Option<f64> {
 /// none is empty for a span that has a width). 0 for a spline of degree 1,
 /// a straight line over a span. For a rational spline, whose second
 /// derivative is no spline, the bound from the nets of its Bézier pieces,
-/// asked of the span (`NurbsCurve::turn_bound`, since 2026-11-29: until
+/// beside its corners, the same for every span
+/// (`NurbsCurve::turn_bound_beside_corners`, since 2026-11-29: until
 /// then a rational spline had no speed bound here, [`speed_bound`], and
 /// this was not asked of one). `None` for a span the curve does not have
 /// or a number that is none.
@@ -2075,9 +2087,9 @@ fn bend_bound(curve: &NurbsCurve, k: usize) -> Option<f64> {
         .first()
         .is_some_and(|w| weights.iter().any(|x| x != w))
     {
-        // The span's own: inside it the tangent turns at no knot.
-        let span = (*knots.get(k)?, *knots.get(k + 1)?);
-        return curve.turn_bound(span);
+        // Inside a span the tangent turns at no knot: the bound of the
+        // second derivative beside the corners, one number for the curve.
+        return curve.turn_bound_beside_corners(curve.domain());
     }
     let rate = |j: usize| -> Option<Vec3> {
         let gap = *knots.get(j + p + 1)? - *knots.get(j + 1)?;

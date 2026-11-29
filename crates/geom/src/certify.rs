@@ -1777,7 +1777,16 @@ impl CurveBound<'_> {
 
     /// Whether `[a, b]` lies in one Bézier piece of a spline, as the jets
     /// read it (the piece that holds the middle; the first and the last
-    /// carried on past the domain), or the curve is not a spline.
+    /// carried on past the domain), and the curve as [`CurveBound::eval`]
+    /// gives it is that piece's function at both ends; or the curve is not
+    /// a spline. Not where `b` is the piece's end and a knot there is
+    /// repeated more often than the degree (the curve may jump: `eval` at
+    /// the knot takes the next piece's first point, and the chord drawn to
+    /// it is not the piece's), nor past the end of a domain that ends on a
+    /// knot span of no width (`eval` carries that span's function on, which
+    /// is no piece's). The jets held such a piece until 2026-11-29 (the
+    /// review of the consolidation's item 5: a spline of degree 1 that
+    /// jumps was proven apart from a line it crosses).
     fn in_one_piece(&self, a: f64, b: f64) -> bool {
         let count = self.pieces.len();
         if count == 0 {
@@ -1792,7 +1801,42 @@ impl CurveBound<'_> {
         let Some(((lo, hi), _)) = self.pieces.get(index) else {
             return false;
         };
-        (index == 0 || a >= *lo) && (index + 1 == count || b <= *hi)
+        let inside = (index == 0 || a >= *lo) && (index + 1 == count || b <= *hi);
+        if !inside {
+            return false;
+        }
+        let Some(spline) = self.spline() else {
+            return true;
+        };
+        let (knots, degree) = (spline.knots(), spline.degree());
+        if index + 1 < count && b >= *hi {
+            let repeated = knots.iter().filter(|&&k| k == *hi).count();
+            if repeated > degree {
+                return false;
+            }
+        }
+        if index + 1 == count && b > *hi {
+            let last = spline.control_points().len();
+            let carried = match (
+                last.checked_sub(1).and_then(|i| knots.get(i)),
+                knots.get(last),
+            ) {
+                (Some(x), Some(y)) => x < y,
+                _ => false,
+            };
+            if !carried {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The spline, where the curve is one.
+    fn spline(&self) -> Option<&NurbsCurve> {
+        match self.curve {
+            CurveRef::Curve(Curve3::Nurbs(c)) | CurveRef::Nurbs(c) => Some(c),
+            CurveRef::Curve(Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_)) => None,
+        }
     }
 
     /// The bound of the curve's own kind on how far it lies from its
@@ -2039,25 +2083,63 @@ pub fn curves_apart_counted(
     threshold: f64,
     most: usize,
 ) -> (Apart, u64) {
-    let valid = |(lo, hi): (f64, f64)| lo.is_finite() && hi.is_finite() && hi > lo;
-    if !(valid(range_a) && valid(range_b) && threshold.is_finite()) {
+    if !threshold.is_finite() {
         return (Apart::Unknown, 0);
     }
+    let (ta, made_a) = a.tree(range_a);
+    let (tb, made_b) = b.tree(range_b);
+    let made = made_a.saturating_add(made_b);
+    let (Some(ta), Some(tb)) = (ta, tb) else {
+        return (Apart::Unknown, made);
+    };
+    let (apart, evaluated) = trees_apart(a, &ta, b, &tb, threshold, most);
+    (apart, evaluated.saturating_add(made))
+}
+
+/// The pieces of a curve over a range under their tree of boxes
+/// ([`curves_apart`]), made once by [`CurveBound::tree`] for a caller that
+/// asks many pairs of one curve ([`trees_apart`]: the boolean's near look,
+/// edge by edge, since 2026-11-29).
+pub struct CurveTree {
+    tree: Tree,
+}
+
+impl CurveBound<'_> {
+    /// The tree of the curve's pieces over `range` (between its knots; an
+    /// analytic curve one piece, halved as it is looked at: eight to start
+    /// from until 2026-11-29, made for every pair however far apart), and
+    /// how many points of the curve it evaluated (two for every piece made
+    /// or tried). `None` where the range is not finite or does not run
+    /// forward, or a piece has no bound.
+    pub fn tree(&self, range: (f64, f64)) -> (Option<CurveTree>, u64) {
+        let (lo, hi) = range;
+        if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+            return (None, 0);
+        }
+        let tree = self.spans(range).and_then(|pieces| Tree::new(self, pieces));
+        // The pieces, and the nodes' pieces over their ranges.
+        let made = 2 * tree.as_ref().map_or(1, |t| t.nodes.len()) as u64;
+        (tree.map(|tree| CurveTree { tree }), made)
+    }
+}
+
+/// [`curves_apart_counted`] of two curves whose trees are made
+/// ([`CurveBound::tree`]): `ta` of `a`, `tb` of `b`; the points evaluated
+/// are those of the pairs alone.
+pub fn trees_apart(
+    a: &CurveBound<'_>,
+    ta: &CurveTree,
+    b: &CurveBound<'_>,
+    tb: &CurveTree,
+    threshold: f64,
+    most: usize,
+) -> (Apart, u64) {
+    if !threshold.is_finite() {
+        return (Apart::Unknown, 0);
+    }
+    let (ta, tb) = (&ta.tree, &tb.tree);
     let evaluated = std::cell::Cell::new(0_u64);
     let count = |pieces: u64| evaluated.set(evaluated.get().saturating_add(2 * pieces));
-    // Analytic curves have no knots: one piece, halved as it is looked at
-    // (eight to start from until 2026-11-29, made for every pair however
-    // far apart: the near look's question is mostly of such pairs).
-    let tree = |c: &CurveBound<'_>, range: (f64, f64)| {
-        let pieces = c.spans(range);
-        let tree = pieces.and_then(|pieces| Tree::new(c, pieces));
-        // The pieces, and the nodes' pieces over their ranges.
-        count(tree.as_ref().map_or(1, |t| t.nodes.len()) as u64);
-        tree
-    };
-    let (Some(ta), Some(tb)) = (tree(a, range_a), tree(b, range_b)) else {
-        return (Apart::Unknown, evaluated.get());
-    };
     // A part's box, its size (what is split first), and its children.
     let bbox = |tree: &Tree, part: &Part| -> Option<(Vec3, Vec3)> {
         match part {
@@ -2110,13 +2192,13 @@ pub fn curves_apart_counted(
         if looked > most {
             return (Apart::Unknown, evaluated.get());
         }
-        let (Some(bx), Some(by)) = (bbox(&ta, &x), bbox(&tb, &y)) else {
+        let (Some(bx), Some(by)) = (bbox(ta, &x), bbox(tb, &y)) else {
             return (Apart::Unknown, evaluated.get());
         };
         if box_distance(bx, by) > threshold {
             continue;
         }
-        let wholes = (as_whole(&ta, &x), as_whole(&tb, &y));
+        let wholes = (as_whole(ta, &x), as_whole(tb, &y));
         if let (Some(px), Some(py)) = wholes {
             let [x0, x1] = px.ends;
             let [y0, y1] = py.ends;
@@ -2124,7 +2206,7 @@ pub fn curves_apart_counted(
                 continue;
             }
         }
-        if let (Some(px), Some(py)) = (as_piece(&ta, &x), as_piece(&tb, &y)) {
+        if let (Some(px), Some(py)) = (as_piece(ta, &x), as_piece(tb, &y)) {
             let [x0, x1] = px.ends;
             let [y0, y1] = py.ends;
             // Where the curves may come that close: the points of the
@@ -2148,13 +2230,13 @@ pub fn curves_apart_counted(
             _ => size(bx) >= size(by),
         };
         if first {
-            let Some([l, r]) = split(a, &ta, &x) else {
+            let Some([l, r]) = split(a, ta, &x) else {
                 return (Apart::Unknown, evaluated.get());
             };
             stack.push((r, y));
             stack.push((l, y));
         } else {
-            let Some([l, r]) = split(b, &tb, &y) else {
+            let Some([l, r]) = split(b, tb, &y) else {
                 return (Apart::Unknown, evaluated.get());
             };
             stack.push((x, r));

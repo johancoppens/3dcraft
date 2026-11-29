@@ -20,6 +20,7 @@ use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
+use craft3d_math::segment::segment_gap;
 use craft3d_math::{Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3095,8 +3096,12 @@ const CROSSING_UNRESOLVED: Reason = "where an edge of one body crosses an edge o
 /// is found between the two curves, for curves and surfaces of any kind.
 ///
 /// Branch and bound over pairs of a piece of the edge and a piece of the
-/// other edge, with two lower bounds on how near they come. The chords
-/// (`craft3d_geom::certify::pieces_apart`, the test `curves_apart` makes
+/// other edge, with two lower bounds on how near they come. The chords:
+/// first, where both curves' bends are bounded and neither piece crosses
+/// a corner of its spline (`hits::crosses_corner`), each piece lies within
+/// `turn · h² / 2` of its chord (`hits::turn_bound_beside_corners`, h half
+/// its range), the cheap test; where that does not tell them apart,
+/// `craft3d_geom::certify::pieces_apart` (the test `curves_apart` makes
 /// of a pair, since 2026-11-29: one proof with the near look's, the
 /// blends' and the mass's): each piece lies within a reach of its chord
 /// (a line's none; an arc its sagitta up to half a turn, past that the
@@ -3166,13 +3171,18 @@ fn edge_crossings(
                 .ok_or(Stop::of(LOST).at(named))
         };
         let piece_bound = CurveBound::new(&piece.curve);
-        // Whether both curves bend by a known amount (`None` without a
-        // bound): only then is the other edge halved too. (Until
-        // 2026-11-29 these bounds were also how far a piece strayed from
-        // its chord, `turn · h² / 2`, and the chords were read only
-        // where both were known.)
-        let bends = super::hits::turn_bound(&edge.curve, edge.range)
-            .zip(super::hits::turn_bound(&piece.curve, piece.range))
+        // How much both curves bend, beside their corners (`None` without
+        // a bound): only then is the other edge halved too, and a pair of
+        // pieces across no corner of either is first told by its chords
+        // less `turn · h² / 2` (the cheap test, as before 2026-11-29; the
+        // merged one after it where that does not tell them apart: the
+        // review of 2026-11-29, SHOULD 2, measured the merged test alone
+        // 64 % dearer over `sheets.rs`).
+        let bends = super::hits::turn_bound_beside_corners(&edge.curve, edge.range)
+            .zip(super::hits::turn_bound_beside_corners(
+                &piece.curve,
+                piece.range,
+            ))
             .filter(|(a, b)| a.is_finite() && b.is_finite());
         let other_speed = super::hits::speed_bound(&piece.curve, piece.range);
         let (e0, e1) = piece.range;
@@ -3194,6 +3204,25 @@ fn edge_crossings(
             // beyond the tolerance are told apart at once (the chords'
             // distance from below since the consolidation of 2026-11-28,
             // item 1 (b); the reaches since its item 5 (b)).
+            // The cheap test holds only across no corner, and where the
+            // other curve cannot jump (a speed bound: the edge's own is
+            // finite here, or it was refused above).
+            if let Some((bend, other_bend)) = bends
+                && other_speed.is_finite()
+                && !super::hits::crosses_corner(&edge.curve, (lo, hi))
+                && !super::hits::crosses_corner(&piece.curve, (elo, ehi))
+            {
+                let stray = 0.5 * (bend * half * half + other_bend * other_half * other_half);
+                let gap = segment_gap(
+                    edge.curve.eval(lo),
+                    edge.curve.eval(hi),
+                    piece.curve.eval(elo),
+                    piece.curve.eval(ehi),
+                );
+                if gap - stray > tol {
+                    continue;
+                }
+            }
             if pieces_apart(&edge_bound, (lo, hi), &piece_bound, (elo, ehi), tol) {
                 continue;
             }

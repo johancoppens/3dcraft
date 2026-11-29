@@ -132,6 +132,16 @@ impl NurbsCurve {
         if self.corner_inside(range) {
             return None;
         }
+        self.turn_bound_beside_corners(range)
+    }
+
+    /// [`NurbsCurve::turn_bound`] as if no corner lay inside `range`: the
+    /// second derivative's bound wherever there is one, the old bound
+    /// (until 2026-11-29 the turn bound itself). It holds a stretch to its
+    /// chord, or a distance along it to its bend, only over a stretch
+    /// across no corner ([`NurbsCurve::corner_inside`]): a caller that asks
+    /// stretch by stretch makes it once and asks for a corner each time.
+    pub fn turn_bound_beside_corners(&self, range: (f64, f64)) -> Option<f64> {
         let within = self.turn_bound_within();
         if !self.runs_past_domain(range) {
             return within;
@@ -140,33 +150,78 @@ impl NurbsCurve {
         within.map(|bound| bound.max(second))
     }
 
-    /// Whether a knot strictly inside `range` (its two parameters in either
-    /// order; one that is not a number covers the domain) and strictly
-    /// inside the domain is repeated at least as often as the degree.
-    fn corner_inside(&self, range: (f64, f64)) -> bool {
+    /// Whether a corner lies strictly inside `range` (its two parameters in
+    /// either order; one that is not a number makes it the domain) and the
+    /// domain: a knot repeated more often than the degree (where the curve
+    /// may jump), or as often as the degree where the tangent turns, its
+    /// one-sided derivatives `p w₍ⱼ₋₂₎ (P₍ⱼ₋₁₎ − P₍ⱼ₋₂₎) / (u − u₋)` and
+    /// `p w₍ⱼ₎ (P₍ⱼ₎ − P₍ⱼ₋₁₎) / (u₊ − u)` over `w₍ⱼ₋₁₎` (the point at the knot
+    /// is `P₍ⱼ₋₁₎`) more than 64 units in the last place of the larger
+    /// apart. A smooth join is no corner: the quarters of a rational circle
+    /// (`NurbsCurve::circle`, its knots twice for degree 2), a polyline
+    /// whose legs run on along one line at one speed. The knots looked at
+    /// are those inside the range alone.
+    pub fn corner_inside(&self, range: (f64, f64)) -> bool {
         let (d0, d1) = self.domain();
-        let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
-        let (lo, hi) = if r0 <= r1 {
-            (r0.max(d0), r1.min(d1))
-        } else {
+        let (lo, hi) = if range.0.is_nan() || range.1.is_nan() {
             (d0, d1)
+        } else {
+            (range.0.min(range.1).max(d0), range.0.max(range.1).min(d1))
         };
         let degree = self.degree();
         let knots = self.knots();
-        let mut i = 0;
+        let mut i = knots.partition_point(|k| *k <= lo);
         while let Some(&value) = knots.get(i) {
+            if value >= hi {
+                break;
+            }
             let run = knots
                 .iter()
                 .skip(i)
                 .take_while(|&&k| k == value)
                 .count()
                 .max(1);
-            if value > lo && value < hi && run >= degree {
+            if run > degree || (run == degree && !self.joins_smoothly(i)) {
                 return true;
             }
             i += run;
         }
         false
+    }
+
+    /// Whether the curve's tangent runs on at the knot `knots[j]`, repeated
+    /// as often as the degree from `j` on: its derivative from either side
+    /// the same, to 64 units in the last place ([`NurbsCurve::corner_inside`]).
+    fn joins_smoothly(&self, j: usize) -> bool {
+        let p = self.degree();
+        let knots = self.knots();
+        let (Some(before), Some(&u), Some(&next)) = (
+            j.checked_sub(1).and_then(|i| knots.get(i)),
+            knots.get(j),
+            knots.get(j + p),
+        ) else {
+            return false;
+        };
+        let (Some(i0), Some(i1)) = (j.checked_sub(2), j.checked_sub(1)) else {
+            return false;
+        };
+        let (Some(a), Some(b), Some(c)) = (
+            self.homogeneous.get(i0),
+            self.homogeneous.get(i1),
+            self.homogeneous.get(j),
+        ) else {
+            return false;
+        };
+        let (left, right) = (u - *before, next - u);
+        if left <= 0.0 || right <= 0.0 || b.w <= 0.0 {
+            return false;
+        }
+        let point = |h: &super::H| h.p * (1.0 / h.w);
+        let from_left = (point(b) - point(a)) * (a.w / left);
+        let from_right = (point(c) - point(b)) * (c.w / right);
+        let largest = from_left.length().max(from_right.length());
+        let off = (from_left - from_right).length();
+        off.is_finite() && largest.is_finite() && off <= 64.0 * f64::EPSILON * largest
     }
 
     /// [`NurbsCurve::turn_bound`] over the domain.
@@ -555,5 +610,47 @@ mod tests {
         );
         assert!(smooth.turn_bound((f64::NAN, f64::NAN)).is_some());
         assert_eq!(cornered.turn_bound((f64::NAN, f64::NAN)), None);
+        // A range with one parameter that is not a number is the domain.
+        assert_eq!(polyline.turn_bound((f64::NAN, 0.75)), None);
+        assert_eq!(polyline.turn_bound((0.25, f64::NAN)), None);
+        // Beside its corners the bound is the old one, whatever the range.
+        assert_eq!(
+            cornered
+                .turn_bound_beside_corners((0.0, 1.0))
+                .map(f64::to_bits),
+            turn_on_fc9daf91(&cornered).map(f64::to_bits)
+        );
+    }
+
+    /// A knot repeated as often as the degree where the tangent runs on at
+    /// one speed is no corner: the quarters of a rational circle (knots
+    /// twice, degree 2) keep their turn bound over the whole circle, and a
+    /// polyline whose legs run on along one line at one speed keeps its 0;
+    /// the same polyline with its legs at two speeds, or turned, has a
+    /// corner.
+    #[test]
+    fn a_smooth_join_is_no_corner() {
+        let circle = NurbsCurve::circle(&Frame::WORLD, 2.5).unwrap();
+        assert!(!circle.corner_inside(circle.domain()));
+        assert_eq!(
+            circle.turn_bound(circle.domain()).map(f64::to_bits),
+            turn_on_fc9daf91(&circle).map(f64::to_bits)
+        );
+        let line = |middle: Vec3| {
+            NurbsCurve::polynomial(
+                1,
+                vec![0.0, 0.0, 0.5, 1.0, 1.0],
+                vec![Vec3::ZERO, middle, Vec3::new(2.0, 0.0, 0.0)],
+            )
+            .unwrap()
+        };
+        let straight = line(Vec3::new(1.0, 0.0, 0.0));
+        assert!(!straight.corner_inside((0.0, 1.0)));
+        assert_eq!(straight.turn_bound((0.0, 1.0)), Some(0.0));
+        assert!(line(Vec3::new(0.5, 0.0, 0.0)).corner_inside((0.0, 1.0)));
+        assert!(line(Vec3::new(1.0, 1e-6, 0.0)).corner_inside((0.0, 1.0)));
+        // Past the domain no knot inside it is a corner of the range.
+        assert!(!line(Vec3::new(1.0, 1.0, 0.0)).corner_inside((0.6, 1.4)));
+        assert!(line(Vec3::new(1.0, 1.0, 0.0)).corner_inside((-0.4, 0.6)));
     }
 }
