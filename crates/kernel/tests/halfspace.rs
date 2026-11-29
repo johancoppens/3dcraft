@@ -738,7 +738,7 @@ fn counts_of(body: &Body) -> (usize, usize, usize) {
 /// level plane across what is left crosses that edge twice. From half the
 /// cone's height up, the crossing on the way up the first arm was found
 /// and then not found again on the edge (the nearest point of the edge
-/// to it was answered as the tip, 3.5 away: `outline::nearest_on_spline`
+/// to it was answered as the tip, 3.5 away: `nearest_on_spline`
 /// ran out of stretches), so the circle and the line the level plane cuts
 /// were never imprinted and the boolean built a body of two faces, which
 /// its own check refused as invalid. Both sides of the level plane, held

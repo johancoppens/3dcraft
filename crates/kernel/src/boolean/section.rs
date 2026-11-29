@@ -742,7 +742,7 @@ fn edge_cuts(
                         // is a cut lost, and the curves it would have cut
                         // then divide nothing (fuzz seed 118385, where
                         // the search for the nearest point of the edge
-                        // gave up: `outline::nearest_on_spline`).
+                        // gave up: `craft3d_geom`, `nearest_on_spline`).
                         if matches!(edge.curve, Curve3::Nurbs(_)) {
                             return Err(Stop::of(HIT_LOST).at(named));
                         }
@@ -3550,7 +3550,7 @@ pub(super) mod tests {
         /// A search for the nearest point of a spline on this thread
         /// that runs out of stretches answers with the nearest sample it
         /// has, as all did before 2026-11-21, and is not done again by
-        /// the curve's pieces (`outline::nearest_on_spline`).
+        /// the curve's pieces (`craft3d_geom::Search::Stretches`).
         pub(in crate::boolean) static NO_PIECES: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
         /// Booleans on this thread note no pair of faces whose curve has
