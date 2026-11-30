@@ -21,12 +21,20 @@
 //! of 1 cm, leave faces and points between half and twice the tolerance
 //! apart, and the boolean refuses them, as the developer decided on
 //! 2026-10-22 (docs/decisions.md: exact bodies stay exact; a snap at a
-//! working tolerance only when a real model needs it). **They are the test
-//! cases for that snap, tolerant snapping, which is owed** (the boolean
-//! checklist of docs/roadmap.md): once it is built, each is to build,
-//! closed, within the snap's reach of the volume `roof_volume` gives for
-//! its numbers (375.86995, 376.88800 and 376.46680 m³ for `_a`, `_b` and
-//! `_c`).
+//! working tolerance only when a real model needs it). At the default
+//! tolerance of 1e-6 m the same three build, closed and valid to the deep
+//! check, at the volume `roof_volume` gives for their numbers (375.86995,
+//! 376.88800 and 376.46680 m³ for `_a`, `_b` and `_c`), their corners
+//! split as the split L's are. They are not test cases for that snap,
+//! which runs the refused boolean at one working tolerance: run at ten
+//! document tolerances from 1e-6 m to 0.2 m (Check 46373532406,
+//! 2026-11-30), each is refused at 1 cm and at every coarser one (2, 4, 10
+//! and 20 cm, the snap's 4 × 1 cm among them), some pair of nearly
+//! coplanar planes or of the corners they make lying in the band at each:
+//! for `_a`, taking the west pair (6.3 to 9.0 mm apart) as one needs 1.8 cm
+//! or more, keeping the south pair (25.6 to 29.9 mm apart) as two 1.28 cm
+//! or less. What their author wants, planes that meet in one point, means
+//! moving the planes they were given.
 
 #![allow(
     clippy::unwrap_used,
@@ -111,13 +119,18 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 /// at the first that fails. A `file.export` writes into a folder of this
 /// run's own.
 fn run_script(name: &str, more: &[(&str, Value)]) -> Ran {
+    run_steps(name, script(name), more)
+}
+
+/// Runs `steps`, the script `name` as given or changed, then the steps
+/// `more`, as `run_script` runs them.
+fn run_steps(name: &str, mut steps: Vec<(String, Value)>, more: &[(&str, Value)]) -> Ran {
     let mut session = Session::new(Workspace::unrestricted());
     session.execute("file.new", &json!({})).unwrap();
     let run = RUNS.fetch_add(1, Ordering::Relaxed);
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("nearly-meeting-planes-{name}-{run}"));
     std::fs::create_dir_all(&out).unwrap();
-    let mut steps = script(name);
     steps.extend(
         more.iter()
             .map(|(id, params)| ((*id).to_string(), params.clone())),
@@ -150,7 +163,11 @@ fn run_script(name: &str, more: &[(&str, Value)]) -> Ran {
 /// closed mesh at the default quality and valid to the deep check. Its
 /// measured volume and its triangles.
 fn built(name: &str, more: &[(&str, Value)]) -> (f64, u64) {
-    let mut ran = run_script(name, more);
+    closed_and_valid(name, run_script(name, more))
+}
+
+/// What `built` asks of a run of the script `name`.
+fn closed_and_valid(name: &str, mut ran: Ran) -> (f64, u64) {
     assert_eq!(ran.stopped, None, "{name}");
     for (id, result) in &ran.results {
         assert_ne!(result["status"], "failed", "{name}: {id} {result}");
@@ -486,9 +503,11 @@ fn l_hip_exact_builds_closed_at_its_closed_form() {
 
 /// Every plane's height and pitch perturbed (seed 13) at a tolerance of
 /// 1e-6 m: the points where four planes met split into edges of 0.94 to
-/// 8 mm, so 82 triangles, 2 × 43 - 4 (no count of its corners but the
-/// kernel's: a regression pin). Its volume is its planes', worked out
-/// without the kernel (the outside user measured 375.9154 m³ on 0.2.1).
+/// 8 mm, so 82 triangles, 2 × 43 - 4: a regression pin, for the body its
+/// numbers describe has 32 corners (counted as for the three refused at
+/// 1 cm, below), so eleven of the mesh's vertices are no corner of it (not
+/// traced). Its volume is its planes', worked out without the kernel (the
+/// outside user measured 375.9154 m³ on 0.2.1).
 #[test]
 fn l_hip_noisy_split_builds_closed_with_its_corners_split() {
     let (volume, triangles) = built("l_hip_noisy_split", &[]);
@@ -547,7 +566,7 @@ fn the_l_hip_cut_by_planes_is_the_l_hip_of_slabs() {
     );
 }
 
-// ------------------------------------------- the three refused: tolerant snapping, owed
+// ----------------------------------- the three refused at 1 cm, built at 1e-6 m
 
 /// The script `name` refused at the union of its wings in the words
 /// `kind`: every step before the union regenerated, both wings built, the
@@ -560,8 +579,8 @@ fn the_l_hip_cut_by_planes_is_the_l_hip_of_slabs() {
 /// between 0.2.1 and 0.3.0): other words here are not a regression by
 /// themselves, so long as the union is still refused at the edge of
 /// tolerance: the expectation then follows the new words, with the reason
-/// logged. A body built here is a change to look at, until the snap is
-/// built, which is to build it.
+/// logged. A body built here is a change to look at: a snap at one working
+/// tolerance does not build them (the module's text).
 fn refused_at_the_union(name: &str, kind: &str) {
     let ran = run_script(name, &[]);
     let (id, error) = ran
@@ -624,4 +643,60 @@ fn l_hip_noisy_refused_1cm_c_is_refused_as_a_piece_of_a_face_within_tolerance() 
         "l_hip_noisy_refused_1cm_c",
         "a piece of a face lies within tolerance of a face it is not coincident with",
     );
+}
+
+/// The script `name` run at the default tolerance, 1e-6 m: its own
+/// `file.new` given no `tolerance` (the 1 cm it gives is asserted), the
+/// same document as the probe of Check 46373532406 made by setting the
+/// tolerance to 1e-6. What `built` asks of it, and its volume and
+/// triangles.
+///
+/// The numbers the three tests below hold come from that probe's run (on
+/// ab43cc1c, 2026-11-30, never merged), not from this code: each built one
+/// closed body valid to the deep check, 5.7e-14, 0 and 1.1e-13 m³ from
+/// `roof_volume`, with 56, 48 and 58 triangles. 56 and 48 are 2 × 30 - 4
+/// and 2 × 26 - 4: the bodies the numbers of `_a` and `_b` describe have
+/// 30 and 26 corners, counted without the kernel (the points where three
+/// of their sixteen planes meet at which the planes that bound the body
+/// there span space; with the edges and faces counted alike, V - E + F =
+/// 2), so their meshes have no vertex but the corners. `_c`'s body has 30
+/// corners too, so its 58 has one vertex that is no corner (not traced):
+/// a regression pin, as the split L's 82 is.
+fn built_at_the_default_tolerance(name: &str) -> (f64, u64) {
+    let mut steps = script(name);
+    let (id, params) = &mut steps[0];
+    assert_eq!(id.as_str(), "file.new", "{name}");
+    let given = params.as_object_mut().unwrap().remove("tolerance");
+    assert_eq!(given, Some(json!(0.01)), "{name}");
+    closed_and_valid(name, run_steps(name, steps, &[]))
+}
+
+/// Seed 10 at 1e-6 m: the west pair of planes, 6.3 to 9.0 mm apart, is two
+/// places.
+#[test]
+fn l_hip_noisy_refused_1cm_a_builds_at_the_default_tolerance() {
+    let name = "l_hip_noisy_refused_1cm_a";
+    let (volume, triangles) = built_at_the_default_tolerance(name);
+    assert_volume(volume, roof_volume(name), "the half-spaces");
+    assert_eq!(triangles, 56);
+}
+
+/// Seed 1 at 1e-6 m: its nearest two corners, 0.3 mm apart, are two
+/// places.
+#[test]
+fn l_hip_noisy_refused_1cm_b_builds_at_the_default_tolerance() {
+    let name = "l_hip_noisy_refused_1cm_b";
+    let (volume, triangles) = built_at_the_default_tolerance(name);
+    assert_volume(volume, roof_volume(name), "the half-spaces");
+    assert_eq!(triangles, 48);
+}
+
+/// Seed 4 at 1e-6 m: the south pair of planes, 7.7 to 20.6 mm apart, is
+/// two places.
+#[test]
+fn l_hip_noisy_refused_1cm_c_builds_at_the_default_tolerance() {
+    let name = "l_hip_noisy_refused_1cm_c";
+    let (volume, triangles) = built_at_the_default_tolerance(name);
+    assert_volume(volume, roof_volume(name), "the half-spaces");
+    assert_eq!(triangles, 58);
 }
