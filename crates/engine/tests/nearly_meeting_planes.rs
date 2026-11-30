@@ -26,15 +26,18 @@
 //! check, at the volume `roof_volume` gives for their numbers (375.86995,
 //! 376.88800 and 376.46680 m³ for `_a`, `_b` and `_c`), their corners
 //! split as the split L's are. They are not test cases for that snap,
-//! which runs the refused boolean at one working tolerance: run at ten
-//! document tolerances from 1e-6 m to 0.2 m (Check 46373532406,
-//! 2026-11-30), each is refused at 1 cm and at every coarser one (2, 4, 10
-//! and 20 cm, the snap's 4 × 1 cm among them), some pair of nearly
-//! coplanar planes or of the corners they make lying in the band at each:
-//! for `_a`, taking the west pair (6.3 to 9.0 mm apart) as one needs 1.8 cm
-//! or more, keeping the south pair (25.6 to 29.9 mm apart) as two 1.28 cm
-//! or less. What their author wants, planes that meet in one point, means
-//! moving the planes they were given.
+//! which retries the refused union at one working tolerance, four times
+//! theirs: run at ten document tolerances from 1e-6 m to 0.2 m (Check
+//! 46373532406, 2026-11-30), each is refused at the union at every one
+//! run from 1 cm up (1, 2, 4, 10 and 20 cm), the document at 4 cm standing
+//! in for the snap's. For `_a` a pair of nearly coplanar roof planes lies
+//! in the band at 1, 2 and 4 cm: taking the west pair (6.3 to 9.0 mm
+//! apart) as one needs 1.8 cm or more, keeping the south pair (25.6 to
+//! 29.9 mm apart) as two 1.28 cm or less, and from 6 cm both pairs are
+//! one; at 10 and 20 cm its refusals come from elsewhere in the
+//! construction, naming a slab's far face 37 to 40 m below the roof (as
+//! `_b`'s at 2 cm and `_c`'s at 20 cm do). What their author wants, planes
+//! that meet in one point, means moving the planes they were given.
 
 #![allow(
     clippy::unwrap_used,
@@ -503,11 +506,13 @@ fn l_hip_exact_builds_closed_at_its_closed_form() {
 
 /// Every plane's height and pitch perturbed (seed 13) at a tolerance of
 /// 1e-6 m: the points where four planes met split into edges of 0.94 to
-/// 8 mm, so 82 triangles, 2 × 43 - 4: a regression pin, for the body its
-/// numbers describe has 32 corners (counted as for the three refused at
-/// 1 cm, below), so eleven of the mesh's vertices are no corner of it (not
-/// traced). Its volume is its planes', worked out without the kernel (the
-/// outside user measured 375.9154 m³ on 0.2.1).
+/// 8 mm. 82 triangles, 2 × 43 - 4, a regression pin: the body its numbers
+/// describe has 32 corners (counted as for the three refused at 1 cm,
+/// below), and the tessellator cuts long straight edges in front of those
+/// short ones at eleven points more (`crates/tess/src/long.rs`: seven
+/// along arm A's 4.06 m ridge, four on two valleys from the split hip).
+/// Its volume is its planes', worked out without the kernel (the outside
+/// user measured 375.9154 m³ on 0.2.1).
 #[test]
 fn l_hip_noisy_split_builds_closed_with_its_corners_split() {
     let (volume, triangles) = built("l_hip_noisy_split", &[]);
@@ -579,8 +584,9 @@ fn the_l_hip_cut_by_planes_is_the_l_hip_of_slabs() {
 /// between 0.2.1 and 0.3.0): other words here are not a regression by
 /// themselves, so long as the union is still refused at the edge of
 /// tolerance: the expectation then follows the new words, with the reason
-/// logged. A body built here is a change to look at: a snap at one working
-/// tolerance does not build them (the module's text).
+/// logged. A body built here is a change to look at: a document at 4 cm,
+/// standing in for a snap at one working tolerance, did not build them
+/// (the module's text).
 fn refused_at_the_union(name: &str, kind: &str) {
     let ran = run_script(name, &[]);
     let (id, error) = ran
@@ -660,8 +666,12 @@ fn l_hip_noisy_refused_1cm_c_is_refused_as_a_piece_of_a_face_within_tolerance() 
 /// of their sixteen planes meet at which the planes that bound the body
 /// there span space; with the edges and faces counted alike, V - E + F =
 /// 2), so their meshes have no vertex but the corners. `_c`'s body has 30
-/// corners too, so its 58 has one vertex that is no corner (not traced):
-/// a regression pin, as the split L's 82 is.
+/// corners too: its 58 has one point more, the middle of the 4.71 m valley
+/// between `A_north`'s and `B_west`'s roofs, which the tessellator cuts
+/// because the split hip's short edges lie in front of it
+/// (`crates/tess/src/long.rs`). Such a cut adds two triangles wherever
+/// that rule asks for one, so all three counts pin the tessellator too;
+/// the corners explain 56 and 48, they do not require them.
 fn built_at_the_default_tolerance(name: &str) -> (f64, u64) {
     let mut steps = script(name);
     let (id, params) = &mut steps[0];
