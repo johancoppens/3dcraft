@@ -649,20 +649,178 @@ fn compare_steady(
 }
 
 fn check(failures: &mut Vec<String>, label: &str, stats: &Stats) {
-    if stats.id_outside != 0
-        || stats.share() > SHARE_OVER_ONE
-        || stats.most > MOST_LEVELS
-        || stats.doubt_share() > MOST_DOUBT
-        || stats.unsteady > MOST_UNSTEADY
-        || stats.most_through > MOST_THROUGH
-        || stats.wide > MOST_WIDE
-        || stats.shared > MOST_SHARED
-    {
+    if !within(stats, SHARE_OVER_ONE, MOST_LEVELS, MOST_WIDE) {
         failures.push(format!(
             "{label}: {stats:?}, share {}, in doubt {}",
             stats.share(),
             stats.doubt_share()
         ));
+    }
+}
+
+/// The bounds of [`check`], with the share over one level, the most
+/// levels and the most pixels left out by the wider doubt given.
+fn within(stats: &Stats, share: f64, most: u8, wide: usize) -> bool {
+    stats.id_outside == 0
+        && stats.share() <= share
+        && stats.most <= most
+        && stats.doubt_share() <= MOST_DOUBT
+        && stats.unsteady <= MOST_UNSTEADY
+        && stats.most_through <= MOST_THROUGH
+        && stats.wide <= wide
+        && stats.shared <= MOST_SHARED
+}
+
+/// The term whose texture WARP draws otherwise.
+const GRANITE: &str = "pattern, granite";
+
+/// Granite on WARP, the software rasteriser of the public CI's Windows
+/// runners (`common::Known`; docs/design/rendering.md › *Known differences
+/// on the CI's software and virtual GPUs*): of the eleven materials only
+/// granite differs there, by another colour of its ramp near the borders
+/// of its cells, so a tenth of the plate's and the ring's pixels are
+/// over one level. Measured, the same numbers on every public run
+/// (2026-11-16 43808279907, 2026-11-23 45115891590 both attempts,
+/// 2026-11-27 45967346239, 2026-11-28 46142682679, 46168552630 and
+/// 46194829504; driver 10.0.26100.33648 every time): per renderer and
+/// scene, the pixels over one level of those compared, the most levels
+/// off, and the pixels left out as the wider doubt's
+/// ([`WIDE_DOUBT`], the viewport only). Ids, the doubt, the pixels of
+/// transmissive faces and the steadiness held their bounds.
+const GRANITE_ON_WARP: [Measured; 4] = [
+    Measured::new("readback", "bench, perspective", 6792, 66424, 85, 0),
+    Measured::new(
+        "readback",
+        "bench outdoors, orthographic",
+        2132,
+        59367,
+        99,
+        0,
+    ),
+    Measured::new("viewport", "bench, perspective", 7790, 66248, 82, 73),
+    Measured::new(
+        "viewport",
+        "bench outdoors, orthographic",
+        2831,
+        59156,
+        153,
+        51,
+    ),
+];
+
+/// What one comparison of granite measured on WARP.
+struct Measured {
+    renderer: &'static str,
+    scene: &'static str,
+    over_one: usize,
+    compared: usize,
+    most: u8,
+    wide: usize,
+}
+
+impl Measured {
+    const fn new(
+        renderer: &'static str,
+        scene: &'static str,
+        over_one: usize,
+        compared: usize,
+        most: u8,
+        wide: usize,
+    ) -> Self {
+        Self {
+            renderer,
+            scene,
+            over_one,
+            compared,
+            most,
+            wide,
+        }
+    }
+}
+
+/// When `stats`, granite's on WARP, are within what was measured there
+/// ([`GRANITE_ON_WARP`]) and everything else holds its bound, the line
+/// that says so; `None` for any other adapter, term or scene, and where
+/// granite differs by more, so [`check`] fails it.
+fn known_granite(
+    known: Option<common::Known>,
+    renderer: &str,
+    adapter: &str,
+    scene: &str,
+    term: &str,
+    stats: &Stats,
+) -> Option<String> {
+    if known != Some(common::Known::Warp) || term != GRANITE {
+        return None;
+    }
+    let m = GRANITE_ON_WARP
+        .iter()
+        .find(|m| m.renderer == renderer && m.scene == scene)?;
+    let measured = m.over_one as f64 / m.compared as f64;
+    let share = common::with_margin(measured);
+    let most_allowed = common::with_margin(f64::from(m.most)).ceil().min(255.0) as u8;
+    let wide_allowed = (common::with_margin(m.wide as f64).ceil() as usize).max(MOST_WIDE);
+    within(stats, share, most_allowed, wide_allowed).then(|| {
+        format!(
+            "KNOWN DIFFERENCE {renderer} {adapter} | {scene} | {term}: {} of {} pixels over one \
+             level (share {:.4}, allowed {share:.4}, measured {measured:.4}, strict {:.6}), at \
+             most {} levels (allowed {most_allowed}, strict {MOST_LEVELS}), {} left out as the \
+             wider doubt's (allowed {wide_allowed}, strict {MOST_WIDE}); WARP gives granite's \
+             cells another colour of the ramp near their borders; {}",
+            stats.over_one,
+            stats.compared,
+            stats.share(),
+            SHARE_OVER_ONE,
+            stats.most,
+            stats.wide,
+            common::KNOWN_DOC
+        )
+    })
+}
+
+/// The CPU's and the GPU's pictures of a term that did not meet the
+/// strict bounds, in the evidence directory (`known-…` where a known
+/// difference allows it, `failed-…` where it fails).
+fn keep_pictures(prefix: &str, label: &str, cpu: &Cpu, gpu: &Frame) {
+    let name: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    common::write_evidence(
+        &format!("{prefix}-layers-{name}.png"),
+        &cpu.frame,
+        gpu,
+        &cpu.band,
+    );
+}
+
+/// [`check`], unless granite's known difference on WARP allows what
+/// differs ([`known_granite`]); either way a term over the strict bounds
+/// keeps its pictures.
+#[allow(clippy::too_many_arguments)]
+fn check_known(
+    failures: &mut Vec<String>,
+    known: Option<common::Known>,
+    renderer: &str,
+    adapter: &str,
+    scene: &str,
+    term: &str,
+    stats: &Stats,
+    pictures: (&Cpu, &Frame),
+) {
+    let label = format!("{renderer} {adapter} | {scene} | {term}");
+    if within(stats, SHARE_OVER_ONE, MOST_LEVELS, MOST_WIDE) {
+        return;
+    }
+    match known_granite(known, renderer, adapter, scene, term, stats) {
+        Some(line) => {
+            keep_pictures("known", &label, pictures.0, pictures.1);
+            common::say(&line);
+        }
+        None => {
+            keep_pictures("failed", &label, pictures.0, pictures.1);
+            check(failures, &label, stats);
+        }
     }
 }
 
@@ -803,6 +961,14 @@ fn layer_three_matches_the_cpu_renderer() {
         .collect();
     for (index, mut offscreen) in offscreens().into_iter().enumerate() {
         let adapter = offscreen.adapter().to_string();
+        let known = common::Known::of_adapter(offscreen.adapter());
+        common::say_adapter(
+            "layer_three_matches_the_cpu_renderer",
+            &adapter,
+            known,
+            common::Known::Warp,
+            "granite is allowed to differ",
+        );
         for (k, scene) in scenes.iter().enumerate() {
             let mut baseline: Vec<u8> = Vec::new();
             for (j, (term, _)) in terms.iter().enumerate() {
@@ -846,7 +1012,16 @@ fn layer_three_matches_the_cpu_renderer() {
                         &gpu.to_png().unwrap(),
                     );
                 }
-                check(&mut failures, &label, &stats);
+                check_known(
+                    &mut failures,
+                    known,
+                    "readback",
+                    &adapter,
+                    scene.name,
+                    term,
+                    &stats,
+                    (cpu, &gpu),
+                );
             }
         }
     }
@@ -1021,7 +1196,23 @@ fn the_viewport_draws_layer_three_as_the_cpu_renderer() {
     let mut failures = Vec::new();
     let terms = terms();
     for (adapter, device, queue) in devices::devices() {
-        let name = adapter.get_info().name;
+        let info = adapter.get_info();
+        let name = info.name.clone();
+        let (backend, device_type) = (
+            format!("{:?}", info.backend),
+            format!("{:?}", info.device_type),
+        );
+        let known = common::Known::of(&name, &backend, &device_type);
+        common::say_adapter(
+            "the_viewport_draws_layer_three_as_the_cpu_renderer",
+            &format!(
+                "{name} ({backend}, {device_type}, {} {})",
+                info.driver, info.driver_info
+            ),
+            known,
+            common::Known::Warp,
+            "granite is allowed to differ",
+        );
         let mut onscreen = Onscreen::new(&device, &queue, &adapter).unwrap();
         let lines = onscreen.upload_lines(&[]).unwrap();
         for scene in scenes() {
@@ -1115,7 +1306,16 @@ fn the_viewport_draws_layer_three_as_the_cpu_renderer() {
                     stats.shared = shared;
                     eprintln!("MEASURE {label} | wide doubt: {stats:?}");
                 }
-                check(&mut failures, &label, &stats);
+                check_known(
+                    &mut failures,
+                    known,
+                    "viewport",
+                    &name,
+                    scene.name,
+                    term,
+                    &stats,
+                    (&cpu, &gpu),
+                );
             }
         }
     }

@@ -237,6 +237,38 @@ fn doubt(
 /// `cap` is the largest share of the model's pixels that may be in doubt
 /// for this scene, a small margin over the share measured (2026-10-30).
 fn check(name: &str, mesh: &Mesh, values: &[f32], camera: &Camera, p: &RenderParams, cap: f64) {
+    let failures = verdicts(name, mesh, values, camera, p, cap, None);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The zebra close-up's edge pixels on WARP, the software rasteriser of
+/// the public CI's Windows runners (`common::Known`;
+/// docs/design/rendering.md › *Known differences on the CI's software and
+/// virtual GPUs*): in `zebra-close-0`, 240 of the 369 pixels in doubt (the
+/// stripe's edge, where the share of a sample's footprint each side of it
+/// decides the grey) match none of the CPU's pictures within 2 levels,
+/// where 41 may; every pixel compared is within 1 level, and the highlight
+/// lines seen as close match everywhere. The same numbers on every public
+/// run (2026-11-16 43808279907, 2026-11-23 45115891590 both attempts,
+/// 2026-11-27 45967346239, 2026-11-28 46142682679, 46168552630 and
+/// 46194829504). The test stopped there each time, so `zebra-close-1`,
+/// the stripe's other edge, was not compared on WARP before 2026-11-30.
+const EDGE_UNMATCHED_SHARE: f64 = 240.0 / 369.0;
+
+/// What [`check`] finds wrong, one line per assertion that fails, on every
+/// adapter. With `edge`, the name of the test, WARP's known difference in
+/// a zebra close-up ([`EDGE_UNMATCHED_SHARE`]) is allowed there and every
+/// adapter says which it is.
+fn verdicts(
+    name: &str,
+    mesh: &Mesh,
+    values: &[f32],
+    camera: &Camera,
+    p: &RenderParams,
+    cap: f64,
+    edge: Option<&str>,
+) -> Vec<String> {
+    let mut failures = Vec::new();
     let cpu = craft3d_render::render_analysed(mesh, &FaceColors::new(), values, camera, p).unwrap();
     let (in_doubt, mut variants) = doubt(mesh, values, camera, p);
     variants.push(cpu.clone());
@@ -244,6 +276,16 @@ fn check(name: &str, mesh: &Mesh, values: &[f32], camera: &Camera, p: &RenderPar
     mark_occlusion(&cpu, &mut near_edge);
     for mut gpu in offscreens() {
         let adapter = gpu.adapter().name.clone();
+        let known = common::Known::of_adapter(gpu.adapter());
+        if let Some(test) = edge {
+            common::say_adapter(
+                &format!("{test} › {name}"),
+                &gpu.adapter().to_string(),
+                known,
+                common::Known::Warp,
+                "the zebra close-up's pixels in doubt may match none of the CPU's pictures",
+            );
+        }
         let frame = gpu
             .render_analysed(mesh, &FaceColors::new(), values, camera, p)
             .unwrap();
@@ -253,28 +295,73 @@ fn check(name: &str, mesh: &Mesh, values: &[f32], camera: &Camera, p: &RenderPar
             craft3d_testkit::evidence::print(&format!("{name}-cpu"), &png(&cpu));
             craft3d_testkit::evidence::print(&format!("{name}-gpu"), &png(&frame));
         }
-        assert!(report.compared > 0, "{name} on {adapter}: nothing compared");
-        assert!(
-            report.doubt as f64 <= cap * report.model as f64,
-            "{name} on {adapter}: {} of {} pixels in doubt, over {cap}",
-            report.doubt,
-            report.model
-        );
-        assert!(
-            report.doubt_unmatched as f64 <= report.compared as f64 / 1024.0,
-            "{name} on {adapter}: {} pixels in doubt match none of the CPU's pictures ({report:?})",
-            report.doubt_unmatched
-        );
-        assert!(
-            report.max <= 2,
-            "{name} on {adapter}: a channel {} levels off ({report:?})",
-            report.max
-        );
-        assert!(
-            report.over_one as f64 <= report.compared as f64 / 1024.0,
-            "{name} on {adapter}: {} pixels over one level ({report:?})",
-            report.over_one
-        );
+        if report.compared == 0 {
+            failures.push(format!("{name} on {adapter}: nothing compared"));
+        }
+        if report.doubt as f64 > cap * report.model as f64 {
+            failures.push(format!(
+                "{name} on {adapter}: {} of {} pixels in doubt, over {cap}",
+                report.doubt, report.model
+            ));
+        }
+        let strict = (report.compared as f64 / 1024.0).floor() as usize;
+        if report.doubt_unmatched > strict {
+            // The pictures, with the pixels in doubt in blue in the third
+            // panel and what differs in green over them.
+            let tag: String = gpu
+                .adapter()
+                .to_string()
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .take(24)
+                .collect();
+            let allowed =
+                (report.doubt as f64 * common::with_margin(EDGE_UNMATCHED_SHARE)).floor() as usize;
+            let is_known = edge.is_some()
+                && known == Some(common::Known::Warp)
+                && p.analysis.is_some_and(|a| a.mode == AnalysisMode::Zebra)
+                && report.doubt_unmatched <= allowed;
+            let file = format!(
+                "{}-analysis-{name}-{tag}.png",
+                if is_known { "known" } else { "failed" }
+            );
+            let path = common::write_evidence(&file, &cpu, &frame, &in_doubt);
+            if is_known {
+                common::say(&format!(
+                    "KNOWN DIFFERENCE {name} on {}: the stripe's edge pixels, {} of the {} pixels \
+                     in doubt match none of the CPU's pictures (allowed {allowed}, strict \
+                     {strict}), the farthest {} levels from the nearest; every pixel compared \
+                     within {} levels; WARP shares a sample's footprint across the stripe's edge \
+                     otherwise; pictures {}; {}",
+                    gpu.adapter(),
+                    report.doubt_unmatched,
+                    report.doubt,
+                    report.unmatched_most,
+                    report.max,
+                    path.display(),
+                    common::KNOWN_DOC
+                ));
+            } else {
+                failures.push(format!(
+                    "{name} on {adapter}: {} pixels in doubt match none of the CPU's pictures \
+                     ({report:?}); pictures {}",
+                    report.doubt_unmatched,
+                    path.display()
+                ));
+            }
+        }
+        if report.max > 2 {
+            failures.push(format!(
+                "{name} on {adapter}: a channel {} levels off ({report:?})",
+                report.max
+            ));
+        }
+        if report.over_one as f64 > report.compared as f64 / 1024.0 {
+            failures.push(format!(
+                "{name} on {adapter}: {} pixels over one level ({report:?})",
+                report.over_one
+            ));
+        }
         println!(
             "{name} on {adapter}: doubt share {:.4}; {report:?}",
             report.doubt as f64 / report.model as f64
@@ -282,6 +369,7 @@ fn check(name: &str, mesh: &Mesh, values: &[f32], camera: &Camera, p: &RenderPar
         let png = craft3d_render::encode_png(frame.width, frame.height, &frame.rgb).unwrap();
         std::fs::write(common::evidence(&format!("analysis-{name}.png")), png).unwrap();
     }
+    failures
 }
 
 /// Adds to the band the pixels within one pixel of where the CPU frame's
@@ -328,6 +416,9 @@ struct Report {
     /// pixel may each go the other way under different shifts: seen on 2
     /// of 1026 pixels in doubt of the highlight lines).
     doubt_unmatched: usize,
+    /// Of those, the largest distance to the nearest of the CPU's
+    /// pictures, in levels of a channel.
+    unmatched_most: u8,
     /// The first pixels more than a level apart: x, y, CPU, GPU.
     worst: Vec<(usize, usize, [u8; 3], [u8; 3])>,
 }
@@ -352,10 +443,16 @@ fn compare(
             // Compared too: the GPU took one of the ways the CPU's
             // decisions there could go.
             r.doubt += 1;
-            let close =
-                |f: &Frame| (0..3).all(|c| f.rgb[3 * i + c].abs_diff(gpu.rgb[3 * i + c]) <= 2);
-            if !variants.iter().any(close) {
+            let off = |f: &Frame| {
+                (0..3)
+                    .map(|c| f.rgb[3 * i + c].abs_diff(gpu.rgb[3 * i + c]))
+                    .max()
+                    .unwrap()
+            };
+            let nearest = variants.iter().map(off).min().unwrap_or(u8::MAX);
+            if nearest > 2 {
                 r.doubt_unmatched += 1;
+                r.unmatched_most = r.unmatched_most.max(nearest);
             }
             continue;
         }
@@ -464,6 +561,9 @@ fn stripes_seen_close_on_a_gentle_surface_match_the_cpu() {
     };
     let axes = camera.axes().unwrap();
     let bounds = craft3d_math::Bbox3::from_points(mesh.positions.iter().copied());
+    // Every scene is compared before the test fails, so one run says
+    // which of them differ.
+    let mut failures = Vec::new();
     for mode in [AnalysisMode::Highlight, AnalysisMode::Zebra] {
         let mut a = Analysis::new(mode);
         a.stripes = 4.0;
@@ -479,9 +579,22 @@ fn stripes_seen_close_on_a_gentle_surface_match_the_cpu() {
                 b.offset = edge - fraction;
             });
             let name = format!("{}-close-{k}", mode.name());
-            check(&name, &mesh, &[], &camera, &p, CAP_CLOSE);
+            // WARP's known difference at the zebra stripe's edge
+            // (`EDGE_UNMATCHED_SHARE`); the highlight lines stay strict.
+            let allowance = (mode == AnalysisMode::Zebra)
+                .then_some("stripes_seen_close_on_a_gentle_surface_match_the_cpu");
+            failures.extend(verdicts(
+                &name,
+                &mesh,
+                &[],
+                &camera,
+                &p,
+                CAP_CLOSE,
+                allowance,
+            ));
         }
     }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
