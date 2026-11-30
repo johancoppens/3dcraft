@@ -2559,12 +2559,15 @@ where it failed. The measured numbers and their runs are at the constants named 
   and `v2` against the CPU's; if they differ, `cellular3` keeps the two nearest without the chained
   `second = best; value2 = value` (each candidate's distance and value, then `select`), checked on RADV, lavapipe
   and Metal.
-- **The zebra close-up's edge on WARP** (`gpu/tests/analysis.rs` ›
-  `stripes_seen_close_on_a_gentle_surface_match_the_cpu`; `EDGE_SCENE`, `EDGE_UNMATCHED`). In `zebra-close-0` 240
-  of the 369 pixels in doubt (where the stripe's edge crosses a pixel's samples) match none of the CPU's pictures
-  within 2 levels, where 41 may (1/1024 of those compared); every pixel compared is within 1 level, and the
-  highlight lines seen as close match everywhere. Allowed in `zebra-close-0` only, up to 264; how far such a pixel
-  is from the nearest CPU picture was not measured before and is printed now. *Cause, as far as
+- **The zebra close-up's edges on WARP** (`gpu/tests/analysis.rs` ›
+  `stripes_seen_close_on_a_gentle_surface_match_the_cpu`; `EDGES_ON_WARP`). In `zebra-close-0`, the stripe's first
+  edge, 240 of the 369 pixels in doubt (where the stripe's edge crosses a pixel's samples) match none of the CPU's
+  pictures within 2 levels, where 41 may (1/1024 of those compared); in `zebra-close-1`, its other edge, 233 of
+  368. That one was first compared on WARP on 2026-11-30 (46379569811, the same numbers in both attempts, jobs
+  141715197654 and 141855398601), since the test had stopped at the first edge until then. In both every pixel
+  compared is within 1 level and an unmatched pixel at most 5 levels from the nearest CPU picture, and the
+  highlight lines seen as close match everywhere. Allowed in those two scenes only, each to its own count and a
+  tenth: 264 and 257. *Cause, as far as
   known:* such a pixel's grey is the share of its sample's footprint on each side of the edge, and the footprint
   comes from `dpdxFine`/`dpdyFine` of the interpolated position (`scene.wgsl`), here about 10⁻⁴ of a period a
   sample, which WARP's derivatives give otherwise. *What mends it:* the footprint from the projection's own
@@ -2601,8 +2604,9 @@ where it failed. The measured numbers and their runs are at the constants named 
 
 Before 2026-11-30 the stripes, the cut and the grid tests stopped at their first failure (the two of layer three
 already gathered theirs), so the stripe's other edge (`zebra-close-1`), the cut scenes after the two above, and the
-`slanted` section of the grid were never compared on those adapters. They are held strictly there; the three tests
-now compare every scene before failing (a cut test stops after ten failing scenes), so the first public run after
-2026-11-30 measures them, and one that differs is added with its own numbers or mended. The four conditions of
-these four expectation changes are in the workshop's records (`plan/ci-0.3/RECORDS.md` §10) and its dev log of
-2026-11-30.
+`slanted` section of the grid were never compared on those adapters. They were held strictly there; the three tests
+now compare every scene before failing (a cut test stops after ten failing scenes), and the first public run after
+the change (46379569811, 2026-11-30) measured them: the later cut scenes on Apple's device and `slanted` on
+lavapipe met the strict bounds, and `zebra-close-1` on WARP differed as `zebra-close-0` does, so it was added with
+its own count (above). The four conditions of these expectation changes are in the workshop's records
+(`plan/ci-0.3/RECORDS.md` §10) and its dev log of 2026-11-30.

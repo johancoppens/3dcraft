@@ -141,7 +141,7 @@
 //! (the macOS runners) differ from the CPU renderer in a few scenes, by
 //! the same bytes on every public run since 2026-11-16, and every other
 //! adapter tested meets them: granite (`layers.rs`) and the edge pixels of
-//! `zebra-close-0` (`analysis.rs`) on WARP, the see-through tie in two
+//! the two zebra close-ups (`analysis.rs`) on WARP, the see-through tie in two
 //! scenes (`section.rs`) on Apple's device. Those tests allow, on that
 //! adapter only ([`Known`]) and in those scenes only, what each scene
 //! measured there with a margin of [`KNOWN_MARGIN`], say so in the log
