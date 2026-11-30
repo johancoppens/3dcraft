@@ -138,16 +138,17 @@
 //! # Known differences of two of the public CI's adapters
 //!
 //! Microsoft's WARP (the Windows runners) and Apple's Paravirtual device
-//! (the macOS runners) differ from the CPU renderer in three comparisons,
-//! by the same bytes on every public run since 2026-11-16, and every other
-//! adapter tested meets them: granite (`layers.rs`) and the zebra
-//! close-up's edge pixels (`analysis.rs`) on WARP, the see-through tie
-//! (`section.rs`) on Apple's device. Those tests allow, on that adapter
-//! only ([`Known`]) and in that comparison only, what was measured there
-//! with a margin of [`KNOWN_MARGIN`], say so in the log ([`say`]) and keep
-//! their pictures; above it they fail as before. Their causes and what
-//! mends them: docs/design/rendering.md › *Known differences on the CI's
-//! software and virtual GPUs* (2026-11-30).
+//! (the macOS runners) differ from the CPU renderer in a few scenes, by
+//! the same bytes on every public run since 2026-11-16, and every other
+//! adapter tested meets them: granite (`layers.rs`) and the edge pixels of
+//! `zebra-close-0` (`analysis.rs`) on WARP, the see-through tie in two
+//! scenes (`section.rs`) on Apple's device. Those tests allow, on that
+//! adapter only ([`Known`]) and in those scenes only, what each scene
+//! measured there with a margin of [`KNOWN_MARGIN`], say so in the log
+//! ([`say`]) and keep their pictures; above it, and in every other scene,
+//! they fail as before. Their causes and what mends them:
+//! docs/design/rendering.md › *Known differences on the CI's software and
+//! virtual GPUs* (2026-11-30).
 
 #![allow(
     dead_code,
@@ -1263,6 +1264,12 @@ impl Known {
 /// `measured` with the margin: the most a known difference may come to.
 pub fn with_margin(measured: f64) -> f64 {
     measured * KNOWN_MARGIN
+}
+
+/// A count measured with the margin, a tenth rounded up to a whole one
+/// (21 gives 24, 27 gives 30): the most a known difference may count.
+pub fn count_with_margin(measured: usize) -> usize {
+    measured + measured.div_ceil(10)
 }
 
 /// A line on the test's output that the harness does not hold back, so a

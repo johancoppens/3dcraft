@@ -758,8 +758,8 @@ fn known_granite(
         .find(|m| m.renderer == renderer && m.scene == scene)?;
     let measured = m.over_one as f64 / m.compared as f64;
     let share = common::with_margin(measured);
-    let most_allowed = common::with_margin(f64::from(m.most)).ceil().min(255.0) as u8;
-    let wide_allowed = (common::with_margin(m.wide as f64).ceil() as usize).max(MOST_WIDE);
+    let most_allowed = common::count_with_margin(usize::from(m.most)).min(255) as u8;
+    let wide_allowed = common::count_with_margin(m.wide).max(MOST_WIDE);
     within(stats, share, most_allowed, wide_allowed).then(|| {
         format!(
             "KNOWN DIFFERENCE {renderer} {adapter} | {scene} | {term}: {} of {} pixels over one \

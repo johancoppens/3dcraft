@@ -244,21 +244,25 @@ fn check(name: &str, mesh: &Mesh, values: &[f32], camera: &Camera, p: &RenderPar
 /// The zebra close-up's edge pixels on WARP, the software rasteriser of
 /// the public CI's Windows runners (`common::Known`;
 /// docs/design/rendering.md › *Known differences on the CI's software and
-/// virtual GPUs*): in `zebra-close-0`, 240 of the 369 pixels in doubt (the
-/// stripe's edge, where the share of a sample's footprint each side of it
-/// decides the grey) match none of the CPU's pictures within 2 levels,
-/// where 41 may; every pixel compared is within 1 level, and the highlight
-/// lines seen as close match everywhere. The same numbers on every public
-/// run (2026-11-16 43808279907, 2026-11-23 45115891590 both attempts,
-/// 2026-11-27 45967346239, 2026-11-28 46142682679, 46168552630 and
-/// 46194829504). The test stopped there each time, so `zebra-close-1`,
-/// the stripe's other edge, was not compared on WARP before 2026-11-30.
-const EDGE_UNMATCHED_SHARE: f64 = 240.0 / 369.0;
+/// virtual GPUs*): in [`EDGE_SCENE`], 240 ([`EDGE_UNMATCHED`]) of the 369
+/// pixels in doubt (the stripe's edge, where the share of a sample's
+/// footprint each side of it decides the grey) match none of the CPU's
+/// pictures within 2 levels, where 41 may; every pixel compared is within
+/// 1 level, and the highlight lines seen as close match everywhere. The
+/// same numbers on every public run (2026-11-16 43808279907, 2026-11-23
+/// 45115891590 both attempts, 2026-11-27 45967346239, 2026-11-28
+/// 46142682679, 46168552630 and 46194829504). The test stopped there each
+/// time, so `zebra-close-1`, the stripe's other edge, was not compared on
+/// WARP before 2026-11-30; it is held strictly there, and a public run
+/// measures it.
+const EDGE_SCENE: &str = "zebra-close-0";
+const EDGE_UNMATCHED: usize = 240;
+const EDGE_DOUBT: usize = 369;
 
 /// What [`check`] finds wrong, one line per assertion that fails, on every
 /// adapter. With `edge`, the name of the test, WARP's known difference in
-/// a zebra close-up ([`EDGE_UNMATCHED_SHARE`]) is allowed there and every
-/// adapter says which it is.
+/// [`EDGE_SCENE`] ([`EDGE_UNMATCHED`]) is allowed there and every adapter
+/// says which it is.
 fn verdicts(
     name: &str,
     mesh: &Mesh,
@@ -283,7 +287,7 @@ fn verdicts(
                 &gpu.adapter().to_string(),
                 known,
                 common::Known::Warp,
-                "the zebra close-up's pixels in doubt may match none of the CPU's pictures",
+                "in this scene its pixels in doubt may match none of the CPU's pictures",
             );
         }
         let frame = gpu
@@ -315,11 +319,10 @@ fn verdicts(
                 .filter(char::is_ascii_alphanumeric)
                 .take(24)
                 .collect();
-            let allowed =
-                (report.doubt as f64 * common::with_margin(EDGE_UNMATCHED_SHARE)).floor() as usize;
+            let allowed = common::count_with_margin(EDGE_UNMATCHED);
             let is_known = edge.is_some()
+                && name == EDGE_SCENE
                 && known == Some(common::Known::Warp)
-                && p.analysis.is_some_and(|a| a.mode == AnalysisMode::Zebra)
                 && report.doubt_unmatched <= allowed;
             let file = format!(
                 "{}-analysis-{name}-{tag}.png",
@@ -329,10 +332,10 @@ fn verdicts(
             if is_known {
                 common::say(&format!(
                     "KNOWN DIFFERENCE {name} on {}: the stripe's edge pixels, {} of the {} pixels \
-                     in doubt match none of the CPU's pictures (allowed {allowed}, strict \
-                     {strict}), the farthest {} levels from the nearest; every pixel compared \
-                     within {} levels; WARP shares a sample's footprint across the stripe's edge \
-                     otherwise; pictures {}; {}",
+                     in doubt match none of the CPU's pictures (allowed {allowed}, measured \
+                     {EDGE_UNMATCHED} of {EDGE_DOUBT}, strict {strict}), the farthest {} levels \
+                     from the nearest; every pixel compared within {} levels; WARP shares a \
+                     sample's footprint across the stripe's edge otherwise; pictures {}; {}",
                     gpu.adapter(),
                     report.doubt_unmatched,
                     report.doubt,
@@ -579,9 +582,10 @@ fn stripes_seen_close_on_a_gentle_surface_match_the_cpu() {
                 b.offset = edge - fraction;
             });
             let name = format!("{}-close-{k}", mode.name());
-            // WARP's known difference at the zebra stripe's edge
-            // (`EDGE_UNMATCHED_SHARE`); the highlight lines stay strict.
-            let allowance = (mode == AnalysisMode::Zebra)
+            // WARP's known difference at the zebra stripe's edge, in the
+            // one scene that showed it (`EDGE_SCENE`); the other three
+            // stay strict.
+            let allowance = (name == EDGE_SCENE)
                 .then_some("stripes_seen_close_on_a_gentle_surface_match_the_cpu");
             failures.extend(verdicts(
                 &name,

@@ -2532,20 +2532,20 @@ mend), or the build server's Mesa moving off the development snapshot.
 
 The public CI's hosted runners have no graphics card of their own: Linux draws on Mesa's lavapipe (Vulkan, a CPU
 device), Windows on Microsoft's WARP (DirectX 12, a CPU device), macOS on Apple's Paravirtual device (Metal, the GPU
-of a virtual machine). Four comparisons with the CPU renderer differ on one of them, by the same bytes on every
-public run that reached them, from 2026-11-16 (43808279907) to 2026-11-28 (46194829504), while every other adapter
-that runs them meets them: the build server's Radeon 8060S (RADV, and radeonsi and lavapipe in the three GPU tests)
-and the other two runners. For 0.3.x
-they are recorded as known differences of those adapters, and they are mended in the renderer for 0.4 (the
-developer, 2026-11-30). The test allows the difference **only on that adapter**, matched by exactly what its
-`AdapterInfo` says (`common::Known` in `crates/gpu/tests`; `is_lavapipe` in `grid_shown.rs`), **only in that
-comparison**, and **only up to what was measured there, with a margin of a tenth**; above it, or anywhere else,
-it fails as before, and every other comparison of the test stays as strict as on every other adapter. Each such
-test says in its log which adapter it ran on (`KNOWN-DIFFERENCES … on <adapter>: …`) and, where it used the
-allowance, what differed by how much against it, why, and where this section is (`KNOWN DIFFERENCE …`); these
-lines pass the test harness's capture, so a passing run's log has them. The pictures are kept in
-`target/evidence/gpu/`, which the public CI uploads: `known-…` and `failed-…` for granite and the stripes,
-`failed-…` as before for the cut and the grid. The measured numbers and their runs are at the constants named below.
+of a virtual machine). Four comparisons with the CPU renderer differ on one of them, in a few scenes, by the same
+bytes on every public run that reached them, from 2026-11-16 (43808279907) to 2026-11-28 (46194829504), while every
+other adapter that runs them meets them: the build server's Radeon 8060S (RADV, and radeonsi and lavapipe in the
+three GPU tests) and the other two runners. For 0.3.x they are recorded as known differences of those adapters,
+and they are mended in the renderer for 0.4 (the developer, 2026-11-30). The test allows the difference **only on
+that adapter**, matched by exactly what its `AdapterInfo` says (`common::Known` in `crates/gpu/tests`;
+`is_lavapipe` in `grid_shown.rs`), **only in the scene that differed and only in the counts that differed**, and
+**only up to what that scene measured there, with a margin of a tenth** (a count rounded up to a whole one); above
+it, in every other scene, and in every other count, it fails as before, as on every other adapter. Each such test
+says in its log which adapter it ran on (`KNOWN-DIFFERENCES … on <adapter>: …`) and, where it used the allowance,
+what differed by how much against the allowance and what was measured, why, and where this section is (`KNOWN
+DIFFERENCE …`); these lines pass the test harness's capture, so a passing run's log has them. The pictures are kept
+in `target/evidence/gpu/`, which the public CI uploads: `known-…` where an allowance passed the scene, `failed-…`
+where it failed. The measured numbers and their runs are at the constants named below.
 
 - **Granite on WARP** (`gpu/tests/layers.rs` › `layer_three_matches_the_cpu_renderer` and
   `the_viewport_draws_layer_three_as_the_cpu_renderer`; `GRANITE_ON_WARP`). Of the eleven terms only
@@ -2560,11 +2560,11 @@ lines pass the test harness's capture, so a passing run's log has them. The pict
   `second = best; value2 = value` (each candidate's distance and value, then `select`), checked on RADV, lavapipe
   and Metal.
 - **The zebra close-up's edge on WARP** (`gpu/tests/analysis.rs` ›
-  `stripes_seen_close_on_a_gentle_surface_match_the_cpu`; `EDGE_UNMATCHED_SHARE`). In `zebra-close-0` 240 of the 369
-  pixels in doubt (where the stripe's edge crosses a pixel's samples) match none of the CPU's pictures within 2
-  levels, where 41 may (1/1024 of those compared); every pixel compared is within 1 level, and the highlight lines
-  seen as close match everywhere. Allowed in the zebra close-ups only, as a share of their pixels in doubt; how far
-  such a pixel is from the nearest CPU picture was not measured before and is printed now. *Cause, as far as
+  `stripes_seen_close_on_a_gentle_surface_match_the_cpu`; `EDGE_SCENE`, `EDGE_UNMATCHED`). In `zebra-close-0` 240
+  of the 369 pixels in doubt (where the stripe's edge crosses a pixel's samples) match none of the CPU's pictures
+  within 2 levels, where 41 may (1/1024 of those compared); every pixel compared is within 1 level, and the
+  highlight lines seen as close match everywhere. Allowed in `zebra-close-0` only, up to 264; how far such a pixel
+  is from the nearest CPU picture was not measured before and is printed now. *Cause, as far as
   known:* such a pixel's grey is the share of its sample's footprint on each side of the edge, and the footprint
   comes from `dpdxFine`/`dpdyFine` of the interpolated position (`scene.wgsl`), here about 10⁻⁴ of a period a
   sample, which WARP's derivatives give otherwise. *What mends it:* the footprint from the projection's own
@@ -2572,11 +2572,13 @@ lines pass the test harness's capture, so a passing run's log has them. The pict
   decide it.
 - **The see-through tie on Apple's Paravirtual device** (`gpu/tests/section.rs` ›
   `cut_open_reference_solids_match_the_cpu_renderer` and `hatch_classes_of_parts_match_the_cpu_renderer`;
-  `TIE_PIXELS`). In `section-sphere-3-x1-seethrough` 21 pixels outside the band over the colour tolerance (at most
-  27 levels off) and 22 of the band's 1 946 over it (where 16 may); in
+  `TIES_ON_PARAVIRTUAL`). In `section-sphere-3-x1-seethrough` 21 pixels outside the band over the colour tolerance
+  (at most 27 levels off) and 22 of the band's 1 946 over it (where 16 may); in
   `hatched-section-classes-round2-oblique-seethrough`, blocks that touch at a millionfold scale, 18 pixels (32
-  levels) and 99 of 8 017 (where 63 may); ids and distances within their tolerances. Allowed in the see-through
-  scenes of those two tests only. In the pictures, the ball's pixels just inside the cap's outline take more of the
+  levels) and 99 of 8 017 (where 63 may); ids and distances within their tolerances. Allowed in those two scenes
+  only, each up to its own numbers and a tenth: the ball 24 pixels, 30 levels and 25 in the band, the blocks 20,
+  36 and 109; every see-through scene compared before them on that device met the strict bounds and still has to.
+  In the pictures, the ball's pixels just inside the cap's outline take more of the
   cap's colour, where the CPU's layer behind the cap is the ball's inside, and the blocks' pixels lie in pairs of
   columns where two blocks touch. *Cause, as far as known:* the open finding *the see-through tie of faces that
   touch* (*A direction per part*, above): two surfaces at one depth behind a see-through front, a tie this device
@@ -2584,18 +2586,23 @@ lines pass the test harness's capture, so a passing run's log has them. The pict
   peel (the first face in the mesh's order behind the front), then the ignored
   `the_see_through_tie_of_touching_parts_with_and_without_classes` and these scenes again.
 - **The grid's strays on lavapipe** (`ui-egui/tests/grid_shown.rs` › `the_direct_path_cuts_the_grid_as_the_oracle_does`;
-  `STRAYS_ON_LAVAPIPE`). In the see-through picture of the `flipped` section, 14 of the GPU's 2 530 pixels of the
-  grid's ink have no CPU ink within two pixels, where 12 may (1/200); the CPU's ink the GPU misses (3 of 2 527) and
-  every other picture are within their bounds. Since 2026-11-23 (45115891590). Allowed in a see-through picture
-  only, as a share of the GPU's ink. In the pictures of 46194829504 they are single pixels on the hatch lines of the
+  `STRAYS_PICTURE`, `STRAYS_ON_LAVAPIPE`). In the see-through picture of the `flipped` section, 14 of the GPU's
+  2 530 pixels of the grid's ink have no CPU ink within two pixels, where 12 may (1/200); the CPU's ink the GPU
+  misses (3 of 2 527) and every other picture are within their bounds (`across y`, see-through too, has none of
+  7 804). Since 2026-11-23 (45115891590). Allowed in that picture only, up to 16. **Not lavapipe's alone:** the
+  build server's RADV has 12 of 2 526 in the same picture, exactly its strict bound (12 × 200 ≤ 2 526; Check
+  46374851853), so a small change can flip the test there too. In the pictures of 46194829504 they are single
+  pixels on the hatch lines of the
   see-through cap, 9 to 17 levels darker than the CPU's, with no line of the grid within two pixels: there the GPU's
   picture with the sketches and its picture without them differ by more than the 24 levels that make ink, so a
   pixel of the cap's hatching is not the same in two frames that differ only in the sketches drawn over them.
   *Cause:* not known. *What mends it:* the direct path's see-through hatched cap drawn twice on lavapipe without
   the sketches and with them, compared pixel by pixel, to find what the overlay changes.
 
-Before 2026-11-30 each of these tests stopped at its first failure, so the stripe's other edge (`zebra-close-1`),
-the cut scenes after the two above, and the `slanted` section of the grid were never compared on those adapters.
-The allowance holds for them at the measured size; they now compare every scene before failing (at most ten
-scenes of a cut test), so one public run shows any that differ more. The four expectations and their conditions
-are in the dev log of 2026-11-30.
+Before 2026-11-30 the stripes, the cut and the grid tests stopped at their first failure (the two of layer three
+already gathered theirs), so the stripe's other edge (`zebra-close-1`), the cut scenes after the two above, and the
+`slanted` section of the grid were never compared on those adapters. They are held strictly there; the three tests
+now compare every scene before failing (a cut test stops after ten failing scenes), so the first public run after
+2026-11-30 measures them, and one that differs is added with its own numbers or mended. The four conditions of
+these four expectation changes are in the workshop's records (`plan/ci-0.3/RECORDS.md` §10) and its dev log of
+2026-11-30.

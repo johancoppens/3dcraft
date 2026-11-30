@@ -675,12 +675,15 @@ fn alone(of: &[bool], near: &[bool], width: usize, reach: i64) -> Vec<usize> {
 /// Where a direct picture and the oracle's part, kept for whoever reads
 /// the failure: both pictures with the sketches, and the GPU's with its
 /// strays red and the CPU's ink it misses blue, in `target/evidence/gpu/`
-/// (which the public CI keeps), and the first strays with their colours.
+/// (which the public CI keeps) as `<prefix>-grid-…` (`failed`, or `known`
+/// where a known difference allows it), and the first strays with their
+/// colours.
 /// 2026-11-23 and 2026-11-27, lavapipe on the public CI: 14 strays of 2530
 /// (flipped, see-through 0.5) and no picture to say where they lie; the
 /// pictures of 2026-11-28 (run 46194829504) show single pixels on the
 /// see-through cap's hatch lines ([`STRAYS_ON_LAVAPIPE`]).
 fn keep_evidence(
+    prefix: &str,
     label: &str,
     width: usize,
     gpu_rgb: &[u8],
@@ -709,7 +712,7 @@ fn keep_evidence(
         ("cpu", cpu_rgb),
         ("strays", marked.as_slice()),
     ] {
-        let path = dir.join(format!("failed-grid-{name}-{what}.png"));
+        let path = dir.join(format!("{prefix}-grid-{name}-{what}.png"));
         let png = craft3d_render::encode_png(width as u32, height as u32, rgb).unwrap();
         std::fs::write(&path, png).unwrap();
         println!("evidence: {}", path.display());
@@ -732,18 +735,22 @@ const KNOWN_DOC: &str =
 /// The strays of the direct path on lavapipe, Mesa's software Vulkan on
 /// the public CI's Linux runners (docs/design/rendering.md › *Known
 /// differences on the CI's software and virtual GPUs*): in the
-/// see-through picture of the `flipped` section, 14 pixels of the GPU's
-/// 2530 of the grid's ink have none of the CPU's within two pixels, where
-/// 12 may (1/200); single pixels on the see-through cap's hatch lines, 9
-/// to 17 levels darker than the CPU's. The same numbers on every public
-/// run (2026-11-23 45115891590 both attempts, 2026-11-27 45967346239,
-/// 2026-11-28 46142682679, 46168552630 and 46194829504); every other
-/// picture and the CPU's ink the GPU misses within their bounds. The test
-/// stopped there each time, so the `slanted` section was not compared on
-/// lavapipe before 2026-11-30. Allowed there, in a see-through picture
-/// only: that share of the GPU's ink with a margin of a tenth.
-const STRAYS_ON_LAVAPIPE: f64 = 14.0 / 2530.0;
-const KNOWN_MARGIN: f64 = 1.1;
+/// see-through picture of the `flipped` section ([`STRAYS_PICTURE`]), 14
+/// pixels of the GPU's 2530 of the grid's ink have none of the CPU's within
+/// two pixels, where 12 may (1/200); single pixels on the see-through
+/// cap's hatch lines, 9 to 17 levels darker than the CPU's. The same
+/// numbers on every public run (2026-11-23 45115891590 both attempts,
+/// 2026-11-27 45967346239, 2026-11-28 46142682679, 46168552630 and
+/// 46194829504); every other picture (`across y`, see-through too: 0 of
+/// 7804) and the CPU's ink the GPU misses within their bounds. RADV on the
+/// build server has 12 of 2526 in the same picture, at its bound (Check
+/// 46374851853). Allowed in that picture only: 14 with a margin of a
+/// tenth, rounded up. The test stopped there each time, so the `slanted`
+/// section was not compared on lavapipe before 2026-11-30; it is held
+/// strictly there, and a public run measures it.
+const STRAYS_PICTURE: &str = "flipped, see-through 0.5";
+const STRAYS_ON_LAVAPIPE: usize = 14;
+const STRAYS_INK: usize = 2530;
 
 /// Whether the render state's adapter is lavapipe: Vulkan, a CPU device,
 /// and `llvmpipe` in its name or its driver (lavapipe calls its device
@@ -787,8 +794,8 @@ fn the_direct_path_cuts_the_grid_as_the_oracle_does() {
         format!(
             "KNOWN-DIFFERENCES the_direct_path_cuts_the_grid_as_the_oracle_does on {adapter}: \
              lavapipe (Vulkan, Cpu, \"llvmpipe\" in its name or driver), so the GPU's strays in \
-             a see-through picture are allowed up to what was measured there with a margin of a \
-             tenth; everything else strict ({KNOWN_DOC})"
+             the picture `{STRAYS_PICTURE}` are allowed up to what that picture measured there \
+             with a margin of a tenth; everything else strict ({KNOWN_DOC})"
         )
     } else {
         format!(
@@ -843,22 +850,30 @@ fn the_direct_path_cuts_the_grid_as_the_oracle_does() {
             say(&format!(
                 "{label}: grid ink {gpu_ink} GPU, {cpu_ink} CPU; {stray} GPU pixels with no CPU ink near, {missing} CPU pixels with no GPU ink near"
             ));
-            if stray * 200 > gpu_ink || missing * 50 > cpu_ink {
-                keep_evidence(&label, width, gpu_with, cpu_with, &strays, &lacking);
-            }
-            if stray * 200 > gpu_ink {
-                let allowed = (gpu_ink as f64 * STRAYS_ON_LAVAPIPE * KNOWN_MARGIN).floor() as usize;
-                if lavapipe && transparency > 0.0 && stray <= allowed {
-                    say(&format!(
-                        "KNOWN DIFFERENCE {label} on {adapter}: {stray} GPU pixels of {gpu_ink} \
-                         with no CPU ink near (allowed {allowed}, strict {}); single pixels on \
-                         the see-through cap's hatch lines, cause not known; pictures \
-                         failed-grid-* in target/evidence/gpu; {KNOWN_DOC}",
-                        gpu_ink / 200
-                    ));
+            // The strays lavapipe is known to have, in the one picture
+            // that showed them (`STRAYS_PICTURE`), a tenth over what it
+            // measured, rounded up.
+            let allowed = STRAYS_ON_LAVAPIPE + STRAYS_ON_LAVAPIPE.div_ceil(10);
+            let strays_over = stray * 200 > gpu_ink;
+            let known = strays_over && lavapipe && label == STRAYS_PICTURE && stray <= allowed;
+            if strays_over || missing * 50 > cpu_ink {
+                let prefix = if known && missing * 50 <= cpu_ink {
+                    "known"
                 } else {
-                    failures.push(format!("{label}: {stray} of {gpu_ink}"));
-                }
+                    "failed"
+                };
+                keep_evidence(prefix, &label, width, gpu_with, cpu_with, &strays, &lacking);
+            }
+            if known {
+                say(&format!(
+                    "KNOWN DIFFERENCE {label} on {adapter}: {stray} GPU pixels of {gpu_ink} with no \
+                     CPU ink near (allowed {allowed}, measured {STRAYS_ON_LAVAPIPE} of \
+                     {STRAYS_INK}, strict {}); single pixels on the see-through cap's hatch lines, \
+                     cause not known; pictures *-grid-* in target/evidence/gpu; {KNOWN_DOC}",
+                    gpu_ink / 200
+                ));
+            } else if strays_over {
+                failures.push(format!("{label}: {stray} of {gpu_ink}"));
             }
             if missing * 50 > cpu_ink {
                 failures.push(format!("{label}: {missing} of {cpu_ink} missing"));
