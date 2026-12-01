@@ -395,9 +395,12 @@ fn two_rings_side_by_side_through_each_other() {
                 &what,
             );
             for (target, tool) in [(&a, &b), (&b, &a)] {
-                let refused = boolean(target, tool, Subtract, &tol).unwrap_err();
+                let refused = match boolean(target, tool, Subtract, &tol) {
+                    Ok(_) => panic!("{what}: one ring less the other is built"),
+                    Err(e) => e.to_string(),
+                };
                 assert!(
-                    refused.to_string().contains("zero thickness"),
+                    refused.contains("zero thickness"),
                     "{what}: one ring less the other: {refused}"
                 );
             }
