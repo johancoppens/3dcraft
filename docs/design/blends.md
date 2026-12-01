@@ -239,7 +239,7 @@ The construction in place below the threshold and the path above it stand to the
 - A size past an exact fit is said *"just below X"* of the X that itself builds since this work (the arm's 4 at 4.5): the search finds X between builds and failures and says what it tried, not whether X fits.
 - A border that comes to lie on an edge of another loop of its face (a pocket's straight side), or along an edge it shares no vertex with (the strip past a slot's end taken whole, which would leave the face in two): refused as running off its face, not built.
 - An exact size that is still not built: six of the 19 above are said too large *"just below"* the very size asked (20814002's three chamfers of 2.5 on an L whose arm is 2.5 wide, two of them ending in one vertex and so not routed in place): the same design through the tools (*Faces a blend uses up exactly* › *Still refused*, and the roadmap's line on sizes that are exactly a size of the body), or a border along an edge it shares no vertex with (above). Which of the six is which was not traced.
-- `topo::check` passes a face whose loop a spline edge crosses (the thin L's round): the region rule's chords, not looked into here; the blend no longer builds such a cut, and regeneration's mesh check refused it.
+- `topo::check` passes a face whose loop a spline edge crosses (the thin L's round, on the base): why was not looked into here; the blend no longer builds such a cut, and regeneration's mesh check refused it.
 
 ## Findings
 

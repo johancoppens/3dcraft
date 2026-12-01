@@ -291,10 +291,9 @@ fn lies_along(body: &Body, a: Coedge, b: Coedge, tolerance: &Tolerance) -> Optio
         (a.edge, b.edge, far_a, None, Some(far_b))
     } else if let Some(t) = inside(eb, pa) {
         (a.edge, b.edge, far_a, Some(t), None)
-    } else if let Some(t) = inside(ea, pb) {
-        (b.edge, a.edge, far_b, Some(t), None)
     } else {
-        return None;
+        let t = inside(ea, pb)?;
+        (b.edge, a.edge, far_b, Some(t), None)
     };
     let (es, el) = (body.edge(short)?, body.edge(long)?);
     let stretch = stretch_of(el, hinge, at);

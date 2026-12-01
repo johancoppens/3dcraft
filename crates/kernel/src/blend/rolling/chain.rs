@@ -1701,8 +1701,8 @@ fn splice_chain(
     // on the two faces it lies between. One that does not runs over an
     // edge of that face: the blend reaches past it. (Until 2026-12-01
     // these were held by the check of the whole body alone, whose answer
-    // was handed on as an invalid body, and which follows a curved cut in
-    // a few chords.)
+    // was handed on as an invalid body, and which passed a round's cut
+    // arc through an inside corner of the face at the end.)
     let mut cut: Vec<FaceId> = pieces.iter().flat_map(|p| p.faces).collect();
     for kind in ends.iter().flatten() {
         if let EndKind::Third(em) = kind {
