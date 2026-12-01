@@ -5156,4 +5156,215 @@ pub(super) mod tests {
             assert_eq!(left, want, "x {x0} to {x1}, {off:e} beside");
         }
     }
+
+    /// A stretch over `range` of `curve`, as `along_arc` reads one: its
+    /// curve and its range (the vertices and the faces are not asked).
+    fn stretch_over(curve: &Curve3, range: (f64, f64)) -> Stretch {
+        Stretch {
+            curve: curve.clone(),
+            range,
+            start: 0,
+            end: 1,
+            fa: 0,
+            fb: 0,
+            inside_a: true,
+            inside_b: false,
+            crossing: true,
+        }
+    }
+
+    /// The straight pieces from each of nine points to the next, the
+    /// parameter from 0 to 1 and point `i` at `i / 8`: a stretch whose
+    /// places asked by `along_arc` are the seven points between its ends.
+    fn through_eighths(points: &[Vec3; 9]) -> Curve3 {
+        let mut knots = vec![0.0];
+        knots.extend((0..=8).map(|i| f64::from(i) / 8.0));
+        knots.push(1.0);
+        Curve3::Nurbs(craft3d_geom::NurbsCurve::polynomial(1, knots, points.to_vec()).unwrap())
+    }
+
+    /// `along_arc` holds a piece to the arc it was matched with, at the
+    /// seven eighths of the piece's parameters (the reviews of 2026-12-01:
+    /// until the first, three places against the nearest piece of the whole
+    /// boundary). True for the arc's own piece and for a curve within the
+    /// tolerance of it at the seven; false for a curve that has the arc's
+    /// ends, its middle and its quarter points and leaves it by two
+    /// tolerances at one odd eighth, for a piece that lies along another
+    /// piece of the boundary (the next piece of the same edge, or an edge
+    /// two tolerances beside), and for a range or a tolerance that is no
+    /// number. On a line, a circle and a spline, at four scales.
+    #[test]
+    fn along_arc_holds_a_piece_to_the_arc_it_was_matched_with() {
+        use craft3d_math::Frame;
+        for k in [1e-3, 1.0, 1e3, 1e6] {
+            let tol = 1e-6 * k;
+
+            // A straight edge along x, the arc its part from 0 to 8.
+            let at = |i: u32, off: f64| Vec3::new(f64::from(i) * k, off * tol, 0.0);
+            let edge = Curve3::Line(craft3d_geom::Line::through(at(0, 0.0), at(8, 0.0)).unwrap());
+            let arc = (0.0, 8.0 * k);
+            assert!(
+                along_arc(&edge, arc, &stretch_over(&edge, arc), tol),
+                "scale {k}: the arc's own piece"
+            );
+            let beside = |offs: [f64; 9]| {
+                let mut points = [Vec3::ZERO; 9];
+                for (i, (point, off)) in (0..).zip(points.iter_mut().zip(offs)) {
+                    *point = at(i, off);
+                }
+                through_eighths(&points)
+            };
+            let weaving = beside([0.0, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, 0.0]);
+            assert!(
+                along_arc(&edge, arc, &stretch_over(&weaving, (0.0, 1.0)), tol),
+                "scale {k}: half a tolerance beside the line at the seven places"
+            );
+            // An edge two tolerances beside the arc, as the other side of a
+            // slot that narrow.
+            let other = Curve3::Line(craft3d_geom::Line::through(at(0, 2.0), at(8, 2.0)).unwrap());
+            for j in 1..8_usize {
+                let mut offs = [0.0; 9];
+                offs[j] = 2.0;
+                let curve = beside(offs);
+                let stretch = stretch_over(&curve, (0.0, 1.0));
+                assert!(
+                    !along_arc(&edge, arc, &stretch, tol),
+                    "scale {k}: two tolerances off the line at {j}/8 only"
+                );
+                // At every eighth it is within the tolerance of a piece of
+                // the boundary, the arc or the edge beside it: the nearest
+                // piece of the whole boundary does not refuse it.
+                for i in 0..=8 {
+                    let p = curve.eval(f64::from(i) / 8.0);
+                    assert!(
+                        locate(&edge, arc, p, tol).is_some()
+                            || locate(&other, arc, p, tol).is_some(),
+                        "scale {k}: {j}/8 off, the place {i}/8"
+                    );
+                }
+                // Off at an odd eighth it has the arc's ends, its middle
+                // and its quarter points: three places do not refuse it.
+                if j % 2 == 1 {
+                    for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                        assert!(
+                            locate(&edge, arc, curve.eval(t), tol).is_some(),
+                            "scale {k}: {j}/8 off, on the arc at {t}"
+                        );
+                    }
+                }
+            }
+            // A piece that lies along another piece of the boundary: the
+            // edge beside, and the same edge past the arc's end.
+            assert!(
+                !along_arc(&edge, arc, &stretch_over(&other, arc), tol),
+                "scale {k}: along the edge two tolerances beside"
+            );
+            assert!(along_arc(&other, arc, &stretch_over(&other, arc), tol));
+            let next = (8.0 * k, 16.0 * k);
+            assert!(
+                !along_arc(&edge, arc, &stretch_over(&edge, next), tol),
+                "scale {k}: along the next piece of the same edge"
+            );
+            assert!(along_arc(&edge, next, &stretch_over(&edge, next), tol));
+
+            // No number: refused, as a piece that is not along the arc.
+            let own = stretch_over(&edge, arc);
+            assert!(!along_arc(
+                &edge,
+                arc,
+                &stretch_over(&edge, (f64::NAN, f64::NAN)),
+                tol
+            ));
+            assert!(!along_arc(
+                &edge,
+                arc,
+                &stretch_over(&edge, (0.0, f64::NAN)),
+                tol
+            ));
+            assert!(!along_arc(
+                &edge,
+                arc,
+                &stretch_over(&edge, (0.0, f64::INFINITY)),
+                tol
+            ));
+            assert!(!along_arc(&edge, (f64::NAN, f64::NAN), &own, tol));
+            assert!(!along_arc(&edge, arc, &own, f64::NAN));
+            // An arc of no length is not the arc of a piece that has one.
+            assert!(!along_arc(&edge, (4.0 * k, 4.0 * k), &own, tol));
+
+            // An arc of a circle of radius 5 about the origin.
+            let r = 5.0 * k;
+            let frame = Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X).unwrap();
+            let circle = Curve3::Circle(craft3d_geom::Circle::new(frame, r).unwrap());
+            let arc = (0.5, 2.0);
+            assert!(
+                along_arc(&circle, arc, &stretch_over(&circle, arc), tol),
+                "scale {k}: the circle's own piece"
+            );
+            // Its chords from eighth to eighth, each of the seven points
+            // between moved outwards by `out` tolerances.
+            let chords = |out: [f64; 9]| {
+                let mut points = [Vec3::ZERO; 9];
+                for (i, (point, by)) in (0..).zip(points.iter_mut().zip(out)) {
+                    let on = circle.eval(arc.0 + (arc.1 - arc.0) * f64::from(i) / 8.0);
+                    *point = on * (1.0 + by * tol / r);
+                }
+                through_eighths(&points)
+            };
+            assert!(
+                along_arc(
+                    &circle,
+                    arc,
+                    &stretch_over(&chords([0.0; 9]), (0.0, 1.0)),
+                    tol
+                ),
+                "scale {k}: the circle's chords, on it at the seven places"
+            );
+            for j in 1..8_usize {
+                let mut out = [0.0; 9];
+                out[j] = 2.0;
+                assert!(
+                    !along_arc(&circle, arc, &stretch_over(&chords(out), (0.0, 1.0)), tol),
+                    "scale {k}: two tolerances outside the circle at {j}/8 only"
+                );
+                out[j] = -0.5;
+                assert!(
+                    along_arc(&circle, arc, &stretch_over(&chords(out), (0.0, 1.0)), tol),
+                    "scale {k}: half a tolerance inside the circle at {j}/8"
+                );
+            }
+            assert!(
+                !along_arc(&circle, arc, &stretch_over(&circle, (2.0, 3.5)), tol),
+                "scale {k}: along the next piece of the same circle"
+            );
+
+            // An arc of a spline, and the same spline moved off its plane.
+            let spline = |off: f64| {
+                let ctrl = [(0.0, 0.0), (2.0, 3.0), (6.0, -3.0), (8.0, 0.0)]
+                    .iter()
+                    .map(|&(x, y)| Vec3::new(x * k, y * k, off * tol))
+                    .collect();
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                Curve3::Nurbs(craft3d_geom::NurbsCurve::polynomial(3, knots, ctrl).unwrap())
+            };
+            let arc = (0.2, 0.9);
+            let curve = spline(0.0);
+            assert!(
+                along_arc(&curve, arc, &stretch_over(&curve, arc), tol),
+                "scale {k}: the spline's own piece"
+            );
+            assert!(
+                along_arc(&curve, arc, &stretch_over(&spline(0.5), arc), tol),
+                "scale {k}: half a tolerance off the spline"
+            );
+            assert!(
+                !along_arc(&curve, arc, &stretch_over(&spline(2.0), arc), tol),
+                "scale {k}: two tolerances off the spline"
+            );
+            assert!(
+                !along_arc(&curve, arc, &stretch_over(&curve, (0.0, 0.2)), tol),
+                "scale {k}: along the piece of the spline before the arc"
+            );
+        }
+    }
 }
