@@ -106,6 +106,19 @@ pub fn thicken_with(
 /// [`thicken_with`] held to the document's cap on an entity's own tolerance
 /// (`loosest`; `None` for the default, `topo::DEFAULT_LOOSEST` times the
 /// linear tolerance): a body with loose entities above it is refused.
+///
+/// A body without loose entities whose layer is refused only because
+/// the boolean of its two bodies was refused at the edge of
+/// tolerance is tried once more with that boolean at four times the
+/// tolerance (at most the cap; `loose_op::run_snapping`, since
+/// 2026-12-01): what that builds may have loose entities
+/// (`Body::tolerances`), each measured, at most at four times the
+/// tolerance and never above the cap, and where it does not build the
+/// first refusal is returned. Whatever is built without that second try
+/// is bit for bit what it was before it existed. (No such layer is known:
+/// the offset that makes the two bodies refuses a face within about twice
+/// the tolerance of another part of the body before the boolean is asked,
+/// `tests/tool_snap.rs`.)
 pub fn thicken_with_capped(
     body: &Body,
     faces: &[FaceId],

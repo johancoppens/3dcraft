@@ -653,14 +653,21 @@ mod tests {
             let tol = tolerance(k);
             let snap = Snap::within(&tol, None).unwrap();
             for (frame, map) in frames(k) {
-                // Cut: a tool that ends 1.5 tolerances from a face it
-                // does not cut (thicken's shape, the lump in both bodies).
-                let what = format!("scale {k}, {frame}, the layer beside a lump");
+                // Cut: a cutter 3 × 6 × 3 that takes a notch 2 × 6 × 1 out
+                // of the top of a cube of 10 and ends, past the cube's
+                // side, 1.5 tolerances from the face of a second lump
+                // 4 × 14 × 14 that it does not cut (as a blend's tool goes
+                // on past the end of its edge).
+                let what = format!("scale {k}, {frame}, a cutter that ends beside a lump");
                 let cut = |gap: f64, snap: Option<Snap>| {
-                    let (body, outer) = layer(k, gap, &map);
+                    let cube = boxed(k, [0.0, 0.0, 0.0], [10.0, 10.0, 10.0], &map);
+                    let x = 11.0 + gap * 1e-6;
+                    let lump = boxed(k, [x, -2.0, -2.0], [x + 4.0, 12.0, 12.0], &map);
+                    let body = craft3d_topo::merge(&[&cube, &lump]).unwrap().0;
+                    let cutter = boxed(k, [8.0, 2.0, 9.0], [11.0, 8.0, 12.0], &map);
                     boolean_for_tool(
-                        &outer,
                         &body,
+                        &cutter,
                         BooleanOp::Subtract,
                         &body,
                         &tol,
@@ -673,7 +680,7 @@ mod tests {
                     other => wrong.push(format!("{what}: without the snap: {other:?}")),
                 }
                 match cut(1.5, Some(snap)) {
-                    Ok(result) => wrong.extend(held(&result, 40.0, k, &what)),
+                    Ok(result) => wrong.extend(held(&result, 1000.0 - 12.0 + 784.0, k, &what)),
                     Err(e) => wrong.push(format!("{what}: with the snap: {e}")),
                 }
                 // 2.5 tolerances off: the boolean as it was, bit for bit.
@@ -720,6 +727,49 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Thicken's two bodies with a second lump beside the face the layer's
+    /// rim is continued along, 1.5 tolerances off (a pair thicken itself
+    /// never asks of the boolean: the offset that makes the second body
+    /// refuses it first, `crates/kernel/tests/tool_snap.rs`): at four times
+    /// the tolerance the boolean refuses it as well (measured 2026-12-01),
+    /// and the snap then answers with the first refusal, word for word.
+    /// Should the boolean come to build it, it is held as every snapped
+    /// result is.
+    #[test]
+    fn a_tool_boolean_the_wider_tolerance_does_not_build_keeps_its_first_refusal() {
+        for k in SCALES {
+            let tol = tolerance(k);
+            let snap = Snap::within(&tol, None).unwrap();
+            for (frame, map) in frames(k) {
+                let what = format!("scale {k}, {frame}, the layer beside a lump");
+                let (body, outer) = layer(k, 1.5, &map);
+                let ask = |snap: Option<Snap>| {
+                    boolean_for_tool(
+                        &outer,
+                        &body,
+                        BooleanOp::Subtract,
+                        &body,
+                        &tol,
+                        &trusted(),
+                        snap,
+                    )
+                };
+                let plain = ask(None);
+                assert!(
+                    matches!(&plain, Err(e) if refused_at_edge(e)),
+                    "{what}: {plain:?}"
+                );
+                match ask(Some(snap)) {
+                    Ok(result) => {
+                        let wrong = held(&result, 40.0, k, &what);
+                        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+                    }
+                    refused => assert_eq!(refused, plain, "{what}"),
+                }
+            }
+        }
     }
 
     #[test]

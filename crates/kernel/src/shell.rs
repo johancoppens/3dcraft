@@ -458,6 +458,17 @@ pub fn shell_with(
 /// [`shell_with`] held to the document's cap on an entity's own tolerance
 /// (`loosest`; `None` for the default, `topo::DEFAULT_LOOSEST` times the
 /// linear tolerance): a body with loose entities above it is refused.
+///
+/// A body without loose entities whose shell is refused only because
+/// one of its own booleans (the hollow opened through a face, the solid
+/// less the hollow) was refused at the edge of tolerance is tried once
+/// more with that boolean at four times the tolerance (at most the cap;
+/// `loose_op::run_snapping`, since 2026-12-01): what that builds may have
+/// loose entities
+/// (`Body::tolerances`), each measured, at most at four times the
+/// tolerance and never above the cap, and where it does not build the
+/// first refusal is returned. Whatever is built without that second try
+/// is bit for bit what it was before it existed.
 pub fn shell_with_capped(
     body: &Body,
     thickness: f64,
