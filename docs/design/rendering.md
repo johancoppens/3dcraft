@@ -4,7 +4,7 @@ Pictures: the CPU reference renderer (`craft3d-render`, the display oracle), the
 
 ## Method
 
-**One picture, two renderers.** Both take the same input (a mesh with face ids, edge polylines, a camera, `RenderParams`: colour, per-face colours, highlight, opacity, section) and give the same `Frame` (colour, face ids, view distance). The CPU renderer is the definition: a rasteriser with a depth buffer, smooth two-sided shading, supersampling and an id buffer, in `f64`. The GPU renderer draws the same picture with wgpu (offscreen and read back, or `Onscreen` on the window's own device into a texture shown as it is, multisampled), with reversed depth, and is held to the CPU within a documented tolerance: equal face ids and colours within a level outside a band of one pixel around feature edges, distances within a bound derived from `f32` rounding, a counted share inside the band. Parity tests run on every adapter of the machine and fail, not skip, without one.
+**One picture, two renderers.** Both take the same input (a mesh with face ids, edge polylines, a camera, `RenderParams`: colour, per-face colours, highlight, opacity, section) and give the same `Frame` (colour, face ids, view distance). The CPU renderer is the definition: a rasteriser with a depth buffer, smooth two-sided shading, supersampling and an id buffer, in `f64`. The GPU renderer draws the same picture with wgpu (offscreen and read back, or `Onscreen` on the window's own device into a texture shown as it is, multisampled), with reversed depth, and is held to the CPU within a documented tolerance: equal face ids and colours within a level outside a band of one pixel around feature edges, distances within a bound derived from `f32` rounding, a counted share inside the band. Parity tests run on every adapter of the machine and fail, not skip, without one. Four comparisons allow a measured difference on one of the public CI's software or virtual adapters, there only, until the renderer mends it (*Known differences on the CI's software and virtual GPUs*, 2026-11-30).
 
 **What a picture can show.** *See-through* (opacity below 1): the front surface blended over the nearest surface strictly behind it, exactly and order-independently; on the GPU two depth layers (depth peeling, with a key per sample when multisampled) and the CPU's own blend as a table. *A section plane*: samples on the cut side are left out, and the plane is drawn as a cap where the number of surfaces left out along the ray is odd (inside a closed body); on the GPU the count is a blend pass. *Highlights* and *colours of their own* per face; datums as translucent planes, lines and points. Without any of these the picture is the plain one, bit for bit. Pictures made without a window (`view.render`, `craft3d-cli render`, a Jig's `thumb.png`, the example thumbnails) are drawn on the viewport's light background since 2026-10-23 (`background: "dark"` keeps the renderer's dark grey).
 
@@ -239,9 +239,9 @@ in the plain look, with the reason kept (`Onscreen::studio_failure`); the viewpo
 the simpler look (no shadows, no occlusion, `backend::cpu_look`): full PCSS and GTAO on its one thread
 would hold the page up. The window prepares an environment on a thread of its own
 (`LookSpec::prepared_if_ready`) and draws plain until it is ready, then again (the frame key has the
-environment's readiness; the window looks again every 100 ms while it waits); `ui.screenshot` and
-`view.render` wait for it. The split-sum table does not depend on the environment and is computed once
-per process (`brdf::shared_lut`).
+environment's readiness; the window looks again every 100 ms while it waits); `ui.screenshot`,
+`view.render` and the frames of a frame-exact recording (`ui.advance`) wait for it. The split-sum table
+does not depend on the environment and is computed once per process (`brdf::shared_lut`).
 
 **WebGL2.** The simpler path (`studio::simpler`): in the browser on WebGL2 the viewport draws the studio
 look without shadows and without occlusion (`Onscreen::studio_as_drawn` turns them off, so the CPU
@@ -672,6 +672,37 @@ clock, while `Shell::animating` (a popover or the drawer fading in, by egui's
 `Shell::look_settling` as still averaging. `ui-egui/tests/look_settling.rs` drives frames at chosen
 times; the offscreen path itself needs a GPU and was checked by looking: the first studio picture of a
 fresh window at 760 × 900 shows the studio look with its popover opaque.
+
+*The same in a frame-exact recording* (2026-11-28, check/ci-0.3). `ui.advance` drew its frames once the
+window had settled, which waited for the scene and the averaging but not for the look, so the frames
+after the studio look was switched on were plain until its thread had prepared the environment. On the
+public CI's macOS runner (Apple's Paravirtual device, a busy three-core machine) the frame test
+`app::tests::a_frame_exact_frame_is_one_pass_unless_it_waits_for_the_average` found the viewport not
+averaging after a change of view (one pass a frame where 16 were asked for), while the Strix, quicker,
+had the environment ready in time. The cause is read from the code, not seen on that runner: the
+viewport averages while the studio look is drawn on the window's device and its frames are not all
+summed (`Onscreen::converging`); it is drawn plain while the environment is prepared, or where the
+device cannot make its passes (`Onscreen::studio_failure`), and `ui-egui/tests/play_light.rs`, which
+prepares the look first, averages on the direct path on the same runner (at 800 × 560). Fixed: `Desk::advance_frames` prepares the look before each frame, as
+the picture of the window does (`Shell::prepare_look`). `app::tests::a_frame_exact_frame_waits_for_the_studio_looks_environment`
+records one frame right after switching on an environment no other test of the binary prepares; the
+frame test asserts the average where the shell says it averages (`Shell::converging`) and otherwise
+prints the reason the shell gives (not drawn on the window's device; `Shell::studio_failure`), failing
+when it gives none. The review of the fix found two more ways for such a frame to depend on timing or
+order. On OpenGL the first studio frame is the plain one that says the look is being prepared
+(`announce_step`), and a frame-exact frame was that frame when it came first: a frame-exact frame now
+makes the look at once and never says it (`announce_step_recorded`, `Shell::frame_exact`). And the
+window's thread and the thread `prepared_if_ready` started could both prepare one environment, the
+later replacing the cached `Arc`, so a frame after it started its average again and uploaded the
+environment once more (`ProgressKey::same` and `ensure_env` compare by `Arc::ptr_eq`): `bundled::register`
+keeps an environment that is kept already. On WARP the first studio pass on a device is mostly a one-time
+cost (its pipelines made, the environment uploaded): in public CI 46168552630 one such pass at 800 × 500
+took 131.7 s while a second test did the same on its own device (the two ended 0.12 s apart), where the
+whole frame test with at least six studio passes had taken 106 s alone (46142682679, a runner of the same
+kind); with the two sharing the machine at most evenly, at least about 58 s of a first pass is that cost
+and a pass alone at most about 8 s. The frame test now draws its first studio
+passes before the timed recordings and prints them, and the two app tests that draw the studio look on
+a device run one at a time.
 
 ### Layer 3: materials (2026-10-30)
 
@@ -2496,3 +2527,86 @@ driver, a machine other than the build server.
 *What would settle it.* Mesa's debug symbols for that build (what inside `si_shader_select` was not there, and
 whether the race is between contexts of one screen or within one context against the compiler queue: Mesa's to
 mend), or the build server's Mesa moving off the development snapshot.
+
+### Known differences on the CI's software and virtual GPUs (2026-11-30)
+
+The public CI's hosted runners have no graphics card of their own: Linux draws on Mesa's lavapipe (Vulkan, a CPU
+device), Windows on Microsoft's WARP (DirectX 12, a CPU device), macOS on Apple's Paravirtual device (Metal, the GPU
+of a virtual machine). Four comparisons with the CPU renderer differ on one of them, in a few scenes, by the same
+bytes on every public run that reached them, from 2026-11-16 (43808279907) to 2026-11-28 (46194829504), while every
+other adapter that runs them meets them: the build server's Radeon 8060S (RADV, and radeonsi and lavapipe in the
+three GPU tests) and the other two runners. For 0.3.x they are recorded as known differences of those adapters,
+and they are mended in the renderer for 0.4 (the developer, 2026-11-30). The test allows the difference **only on
+that adapter**, matched by exactly what its `AdapterInfo` says (`common::Known` in `crates/gpu/tests`;
+`is_lavapipe` in `grid_shown.rs`), **only in the scene that differed and only in the counts that differed**, and
+**only up to what that scene measured there, with a margin of a tenth** (a count rounded up to a whole one); above
+it, in every other scene, and in every other count, it fails as before, as on every other adapter. Each such test
+says in its log which adapter it ran on (`KNOWN-DIFFERENCES … on <adapter>: …`) and, where it used the allowance,
+what differed by how much against the allowance and what was measured, why, and where this section is (`KNOWN
+DIFFERENCE …`); these lines pass the test harness's capture, so a passing run's log has them. The pictures are kept
+in `target/evidence/gpu/`, which the public CI uploads: `known-…` where an allowance passed the scene, `failed-…`
+where it failed. The measured numbers and their runs are at the constants named below.
+
+- **Granite on WARP** (`gpu/tests/layers.rs` › `layer_three_matches_the_cpu_renderer` and
+  `the_viewport_draws_layer_three_as_the_cpu_renderer`; `GRANITE_ON_WARP`). Of the eleven terms only
+  `pattern, granite` differs. Readback: 6 792 of 66 424 pixels over one level (a share of 0.102) and at most 85
+  levels in the perspective bench, 2 132 of 59 367 (0.036) and 99 levels in the orthographic one; the viewport 0.118
+  and 82 levels (73 pixels left out as the wider doubt's), 0.048 and 153 (51). The bounds elsewhere: 1/4096, 8
+  levels, 1 pixel. *Cause, as far as known:* `speckle` reads the same `cellular3` (`studio.wgsl`) for the nearest
+  cell and matches within a level; granite alone also reads the second nearest (`f2`, `v2`) and blends within 0.08
+  of a border, a band of about the share that differs, and its worst pixels take another colour of its ramp: the
+  second nearest cell is taken otherwise on WARP, not proven. *What mends it:* a probe on WARP that draws `f2 − f1`
+  and `v2` against the CPU's; if they differ, `cellular3` keeps the two nearest without the chained
+  `second = best; value2 = value` (each candidate's distance and value, then `select`), checked on RADV, lavapipe
+  and Metal.
+- **The zebra close-up's edges on WARP** (`gpu/tests/analysis.rs` ›
+  `stripes_seen_close_on_a_gentle_surface_match_the_cpu`; `EDGES_ON_WARP`). In `zebra-close-0`, the stripe's first
+  edge, 240 of the 369 pixels in doubt (where the stripe's edge crosses a pixel's samples) match none of the CPU's
+  pictures within 2 levels, where 41 may (1/1024 of those compared); in `zebra-close-1`, its other edge, 233 of
+  368. That one was first compared on WARP on 2026-11-30 (46379569811, the same numbers in both attempts, jobs
+  141715197654 and 141855398601), since the test had stopped at the first edge until then. In both every pixel
+  compared is within 1 level and an unmatched pixel at most 5 levels from the nearest CPU picture, and the
+  highlight lines seen as close match everywhere. Allowed in those two scenes only, each to its own count and a
+  tenth: 264 and 257. *Cause, as far as
+  known:* such a pixel's grey is the share of its sample's footprint on each side of the edge, and the footprint
+  comes from `dpdxFine`/`dpdyFine` of the interpolated position (`scene.wgsl`), here about 10⁻⁴ of a period a
+  sample, which WARP's derivatives give otherwise. *What mends it:* the footprint from the projection's own
+  derivative (the camera is in the uniforms) instead of the screen's, so the adapter's interpolation does not
+  decide it.
+- **The see-through tie on Apple's Paravirtual device** (`gpu/tests/section.rs` ›
+  `cut_open_reference_solids_match_the_cpu_renderer` and `hatch_classes_of_parts_match_the_cpu_renderer`;
+  `TIES_ON_PARAVIRTUAL`). In `section-sphere-3-x1-seethrough` 21 pixels outside the band over the colour tolerance
+  (at most 27 levels off) and 22 of the band's 1 946 over it (where 16 may); in
+  `hatched-section-classes-round2-oblique-seethrough`, blocks that touch at a millionfold scale, 18 pixels (32
+  levels) and 99 of 8 017 (where 63 may); ids and distances within their tolerances. Allowed in those two scenes
+  only, each up to its own numbers and a tenth: the ball 24 pixels, 30 levels and 25 in the band, the blocks 20,
+  36 and 109; every see-through scene compared before them on that device met the strict bounds and still has to.
+  In the pictures, the ball's pixels just inside the cap's outline take more of the
+  cap's colour, where the CPU's layer behind the cap is the ball's inside, and the blocks' pixels lie in pairs of
+  columns where two blocks touch. *Cause, as far as known:* the open finding *the see-through tie of faces that
+  touch* (*A direction per part*, above): two surfaces at one depth behind a see-through front, a tie this device
+  breaks otherwise; a real Apple GPU has not been seen. *What mends it:* the tie broken by a rule of its own in the
+  peel (the first face in the mesh's order behind the front), then the ignored
+  `the_see_through_tie_of_touching_parts_with_and_without_classes` and these scenes again.
+- **The grid's strays on lavapipe** (`ui-egui/tests/grid_shown.rs` › `the_direct_path_cuts_the_grid_as_the_oracle_does`;
+  `STRAYS_PICTURE`, `STRAYS_ON_LAVAPIPE`). In the see-through picture of the `flipped` section, 14 of the GPU's
+  2 530 pixels of the grid's ink have no CPU ink within two pixels, where 12 may (1/200); the CPU's ink the GPU
+  misses (3 of 2 527) and every other picture are within their bounds (`across y`, see-through too, has none of
+  7 804). Since 2026-11-23 (45115891590). Allowed in that picture only, up to 16. **Not lavapipe's alone:** the
+  build server's RADV has 12 of 2 526 in the same picture, exactly its strict bound (12 × 200 ≤ 2 526; Check
+  46374851853), so a small change can flip the test there too. In the pictures of 46194829504 they are single
+  pixels on the hatch lines of the
+  see-through cap, 9 to 17 levels darker than the CPU's, with no line of the grid within two pixels: there the GPU's
+  picture with the sketches and its picture without them differ by more than the 24 levels that make ink, so a
+  pixel of the cap's hatching is not the same in two frames that differ only in the sketches drawn over them.
+  *Cause:* not known. *What mends it:* the direct path's see-through hatched cap drawn twice on lavapipe without
+  the sketches and with them, compared pixel by pixel, to find what the overlay changes.
+
+Before 2026-11-30 the stripes, the cut and the grid tests stopped at their first failure (the two of layer three
+already gathered theirs), so the stripe's other edge (`zebra-close-1`), the cut scenes after the two above, and the
+`slanted` section of the grid were never compared on those adapters. They were held strictly there; the three tests
+now compare every scene before failing (a cut test stops after ten failing scenes), and the first public run after
+the change (46379569811, 2026-11-30) measured them: the later cut scenes on Apple's device and `slanted` on
+lavapipe met the strict bounds, and `zebra-close-1` on WARP differed as `zebra-close-0` does, so it was added with
+its own count (above). The four conditions of these expectation changes are in the workshop's records
+(`plan/ci-0.3/RECORDS.md` §10) and its dev log of 2026-11-30.
