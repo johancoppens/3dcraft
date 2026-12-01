@@ -604,14 +604,25 @@ fn a_vertex_off_its_edges_by_more_than_the_cap_is_refused_with_the_gap() {
         "{error}"
     );
     assert!(error.contains("refused rather than moved"), "{error}");
-    // And the cap the file needs (2026-12-01): the gap with the record's
-    // margin, 1.125e-2, rounded up to two digits (the words are the
-    // code's: a regression test of them).
+    // And the cap that reads it (2026-12-01): the gap, 1e-2, rounded up
+    // to two digits (1e-2, or 1.1e-2 where the rounding of the measure
+    // puts the gap a hair above it), how to set it, and that another
+    // entity may need more (the words are the code's: a regression test
+    // of them).
+    let named: f64 = error
+        .split("; a cap of ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no cap named in {error}"));
+    assert!((1e-2..=1.1e-2).contains(&named), "{named:e} in {error}");
     for words in [
-        "the file needs a cap of at least 1.2e-2 for this ",
-        " (12000 times the tolerance): `document.setTolerance` with {\"loosest\": 1.2e-2} raises the cap from 1e-3",
+        format!("; a cap of {named:e} in the document's unit reads this "),
+        format!(
+            "`document.setTolerance` with {{\"loosest\": {named:e}}} raises the cap from 1e-3; another edge or corner of the file may need more"
+        ),
     ] {
-        assert!(error.contains(words), "`{words}` in {error}");
+        assert!(error.contains(&words), "`{words}` in {error}");
     }
 }
 

@@ -117,6 +117,17 @@ fn edited(from: &str, to: &str) -> String {
     json.replacen(from, to, 1)
 }
 
+/// `document` as a file of a version before 79 reads: without a cap on an
+/// entity's own tolerance of its own, it is given the default it was
+/// saved under, 1000 times its linear tolerance (`migrate::v78_to_v79`,
+/// the developer's decision of 2026-12-01).
+fn as_before_79(mut document: Document) -> Document {
+    if document.tolerance.loosest.is_none() {
+        document.tolerance.loosest = Some(1000.0 * document.tolerance.linear);
+    }
+    document
+}
+
 fn load_error(manifest: &str) -> FormatError {
     let from_file = from_bytes(&file_with(manifest)).unwrap_err();
     let direct = from_manifest_json(manifest.as_bytes()).unwrap_err();
@@ -169,7 +180,7 @@ fn saving_twice_gives_the_same_bytes() {
 fn the_manifest_of_a_small_document_is_exactly_this() {
     let expected = r#"{
   "format": "3dcraft",
-  "format_version": 78,
+  "format_version": 79,
   "document": {
     "units": {
       "length": "mm",
@@ -1841,7 +1852,10 @@ fn a_sketch_pattern_is_written_like_this_and_round_trips() {
     }
     // A version-17 file has no patterns; it reads as it is.
     let older = edited(&version_field(), "\"format_version\": 17");
-    assert_eq!(from_manifest_json(older.as_bytes()).unwrap(), small());
+    assert_eq!(
+        from_manifest_json(older.as_bytes()).unwrap(),
+        as_before_79(small())
+    );
 }
 
 /// Places of image points in a file that are not in the form a document
@@ -1989,14 +2003,17 @@ fn image_places_are_written_like_this_and_round_trip() {
     assert!(from_manifest_json(odd.as_bytes()).is_err());
     // A version-19 file has none; it reads as it is.
     let older = edited(&version_field(), "\"format_version\": 19");
-    assert_eq!(from_manifest_json(older.as_bytes()).unwrap(), small());
+    assert_eq!(
+        from_manifest_json(older.as_bytes()).unwrap(),
+        as_before_79(small())
+    );
 }
 
 /// Version 69: a periodic spline says so (`periodic`, written only when
 /// true), round trips, and one that does not close is refused, not read.
 #[test]
 fn a_periodic_spline_is_written_like_this_and_round_trips() {
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let mut doc = small();
     let mut sketch = Sketch::new(SketchPlane::default());
     let p: Vec<EntityId> = [(0.0, 0.0), (4.0, 1.0), (5.0, 5.0), (1.0, 4.0)]
@@ -2016,7 +2033,7 @@ fn a_periodic_spline_is_written_like_this_and_round_trips() {
     doc.validate().unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     assert_eq!(
         value["document"]["features"][1]["kind"]["entities"][4]["geometry"],
         serde_json::json!({"type": "spline", "degree": 3, "control": [1, 2, 3, 4, 1], "periodic": true})
@@ -2969,7 +2986,7 @@ fn a_fillet_is_written_like_this_and_round_trips() {
 #[test]
 fn edges_by_their_own_names_are_written_like_this_and_round_trip() {
     use craft3d_doc::{Chamfer, ChamferSize, Fillet, NameRole, PersistentName};
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let face = |n: u64| PersistentName::new(FeatureId(1), NameRole::Face, vec![n]);
     let face_json = |n: u64| serde_json::json!({"feature": 1, "role": "face", "sources": [n]});
     // An edge of the fillet's body named by its faces and a face near it,
@@ -3028,7 +3045,7 @@ fn edges_by_their_own_names_are_written_like_this_and_round_trip() {
     assert_eq!(doc.validate(), Ok(()));
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let features = value["document"]["features"].as_array().unwrap();
     let n = features.len();
     assert_eq!(
@@ -3107,7 +3124,7 @@ fn a_sweep_is_written_like_this_and_round_trips() {
 #[test]
 fn a_sweep_along_two_rails_is_written_like_this_and_round_trips() {
     use craft3d_doc::{FeatureId, Sweep, SweepScale};
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     for (scale, written) in [
         (
             SweepScale::Uniform,
@@ -3132,7 +3149,7 @@ fn a_sweep_along_two_rails_is_written_like_this_and_round_trips() {
         .unwrap();
         let json = to_manifest_json(&doc).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["format_version"], 78);
+        assert_eq!(value["format_version"], 79);
         let features = value["document"]["features"].as_array().unwrap();
         assert_eq!(features[features.len() - 1]["kind"], written);
         assert_eq!(from_manifest_json(json.as_bytes()).unwrap(), doc);
@@ -3162,7 +3179,7 @@ fn a_sweep_along_two_rails_is_written_like_this_and_round_trips() {
 #[test]
 fn a_sweep_with_an_up_direction_is_written_like_this_and_round_trips() {
     use craft3d_doc::{AxisRef, FeatureId, PersistentName, Sweep, SweepScale, WorldAxis};
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let edge: [PersistentName; 2] = [
         "F2:side(e1)".parse().unwrap(),
         "F2:startCap".parse().unwrap(),
@@ -3202,7 +3219,7 @@ fn a_sweep_with_an_up_direction_is_written_like_this_and_round_trips() {
         .unwrap();
         let json = to_manifest_json(&doc).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["format_version"], 78);
+        assert_eq!(value["format_version"], 79);
         let features = value["document"]["features"].as_array().unwrap();
         assert_eq!(
             features[features.len() - 1]["kind"]["up"],
@@ -4715,8 +4732,12 @@ fn a_version_20_file_opens_unchanged_and_is_saved_as_the_current_version() {
     let old = json.replacen(&version_field(), "\"format_version\": 20", 1);
     assert_ne!(old, json);
     let opened = from_manifest_json(old.as_bytes()).unwrap();
-    assert_eq!(opened, doc);
-    assert_eq!(to_manifest_json(&opened).unwrap(), json);
+    let before = as_before_79(doc);
+    assert_eq!(opened, before);
+    assert_eq!(
+        to_manifest_json(&opened).unwrap(),
+        to_manifest_json(&before).unwrap()
+    );
 }
 
 /// A fill (format 22): a sheet of the flat faces a sketch's profiles
@@ -4747,7 +4768,7 @@ fn a_fill_is_written_like_this_and_round_trips() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let features = value["document"]["features"].as_array().unwrap();
     assert_eq!(
         features[1]["kind"],
@@ -4765,8 +4786,11 @@ fn a_fill_is_written_like_this_and_round_trips() {
     let old = older.replacen(&version_field(), "\"format_version\": 21", 1);
     assert_ne!(old, older);
     let opened = from_manifest_json(old.as_bytes()).unwrap();
-    assert_eq!(opened, small());
-    assert_eq!(to_manifest_json(&opened).unwrap(), older);
+    assert_eq!(opened, as_before_79(small()));
+    assert_eq!(
+        to_manifest_json(&opened).unwrap(),
+        to_manifest_json(&as_before_79(small())).unwrap()
+    );
 }
 
 #[test]
@@ -4897,7 +4921,7 @@ fn a_screw_pattern_is_written_like_this_and_round_trips() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let features = value["document"]["features"].as_array().unwrap();
     assert_eq!(
         features[1]["kind"],
@@ -4920,8 +4944,11 @@ fn a_screw_pattern_is_written_like_this_and_round_trips() {
     let old = older.replacen(&version_field(), "\"format_version\": 22", 1);
     assert_ne!(old, older);
     let opened = from_manifest_json(old.as_bytes()).unwrap();
-    assert_eq!(opened, small());
-    assert_eq!(to_manifest_json(&opened).unwrap(), older);
+    assert_eq!(opened, as_before_79(small()));
+    assert_eq!(
+        to_manifest_json(&opened).unwrap(),
+        to_manifest_json(&as_before_79(small())).unwrap()
+    );
 }
 
 /// A split (format 24): one lump of a body of several as a body of its
@@ -4955,7 +4982,7 @@ fn a_split_is_written_like_this_and_round_trips() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let features = value["document"]["features"].as_array().unwrap();
     let face_json = serde_json::json!({"feature": 3, "role": "copy", "sources": [0],
         "of": {"feature": 1, "role": "face", "sources": [4]}});
@@ -4979,8 +5006,11 @@ fn a_split_is_written_like_this_and_round_trips() {
     let old = older.replacen(&version_field(), "\"format_version\": 23", 1);
     assert_ne!(old, older);
     let opened = from_manifest_json(old.as_bytes()).unwrap();
-    assert_eq!(opened, small());
-    assert_eq!(to_manifest_json(&opened).unwrap(), older);
+    assert_eq!(opened, as_before_79(small()));
+    assert_eq!(
+        to_manifest_json(&opened).unwrap(),
+        to_manifest_json(&as_before_79(small())).unwrap()
+    );
 }
 
 /// An import (format 25): the feature names the file's bytes by their
@@ -5010,7 +5040,7 @@ fn an_import_is_written_like_this_and_round_trips() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     assert_eq!(
         value["document"]["features"][2]["kind"],
         serde_json::json!({"type": "import", "file_name": "part.step", "solid": 1, "sha256": sha})
@@ -5054,15 +5084,20 @@ fn an_import_is_written_like_this_and_round_trips() {
     let old = older.replacen(&version_field(), "\"format_version\": 24", 1);
     assert_ne!(old, older);
     let opened = from_manifest_json(old.as_bytes()).unwrap();
-    assert_eq!(opened, small());
-    assert_eq!(to_manifest_json(&opened).unwrap(), older);
+    assert_eq!(opened, as_before_79(small()));
+    assert_eq!(
+        to_manifest_json(&opened).unwrap(),
+        to_manifest_json(&as_before_79(small())).unwrap()
+    );
 }
 
 #[test]
 fn the_cap_on_entity_tolerances_is_kept_and_absent_means_the_default() {
     let mut document = Document::new(Units::default());
     let plain = to_manifest_json(&document).unwrap();
-    // Not written when it is the default: older files and newer ones agree.
+    // Not written when it is the default (10 000 times the linear
+    // tolerance since format 79; a file of an older version without one
+    // is given the 1000 times it was saved under, `as_before_79`).
     assert!(!plain.contains("loosest"));
     assert_eq!(
         from_manifest_json(plain.as_bytes())
@@ -5078,8 +5113,15 @@ fn the_cap_on_entity_tolerances_is_kept_and_absent_means_the_default() {
     assert_eq!(back.tolerance.loosest_linear(), 5e-4);
     assert_eq!(
         craft3d_doc::Tolerance::default().loosest_linear(),
-        1000.0 * craft3d_doc::Tolerance::default().linear
+        10_000.0 * craft3d_doc::Tolerance::default().linear
     );
+    // An older file without a cap of its own keeps the one it was saved
+    // under, saved from now on as its own.
+    let older = plain.replacen(&version_field(), "\"format_version\": 78", 1);
+    assert_ne!(older, plain);
+    let read = from_manifest_json(older.as_bytes()).unwrap();
+    assert_eq!(read.tolerance.loosest, Some(1000.0 * read.tolerance.linear));
+    assert!(to_manifest_json(&read).unwrap().contains("\"loosest\": "));
 }
 
 /// A document whose imported files together would make a `.3dcraft` file
@@ -5225,7 +5267,7 @@ fn hidden_features_are_written_like_this_and_round_trip() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     assert_eq!(value["document"]["hidden"], serde_json::json!([1]));
     let read = from_manifest_json(json.as_bytes()).unwrap();
     assert_eq!(read, doc);
@@ -5244,7 +5286,10 @@ fn hidden_features_are_written_like_this_and_round_trip() {
     let older = to_manifest_json(&small()).unwrap();
     let old = older.replacen(&version_field(), "\"format_version\": 29", 1);
     assert_ne!(old, older);
-    assert_eq!(from_manifest_json(old.as_bytes()).unwrap(), small());
+    assert_eq!(
+        from_manifest_json(old.as_bytes()).unwrap(),
+        as_before_79(small())
+    );
 }
 
 /// Tables (version 33): written like this, read back the same, a choice
@@ -5290,7 +5335,7 @@ fn tables_are_written_like_this_and_round_trip() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     assert_eq!(
         value["document"]["tables"],
         serde_json::json!([{"name": "belt", "key": "profile",
@@ -5327,7 +5372,7 @@ fn a_condition_is_written_like_this_and_round_trips() {
     doc.feature_mut(id).unwrap().when = Some(Expr::new("lid && 2 > 1"));
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     assert_eq!(value["document"]["features"][0]["when"], "lid && 2 > 1");
     assert_eq!(from_manifest_json(json.as_bytes()).unwrap(), doc);
     assert_eq!(from_bytes(&to_bytes(&doc).unwrap()).unwrap(), doc);
@@ -5367,7 +5412,7 @@ fn formula_curves_and_live_splines_are_written_like_this_and_round_trip() {
     .unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let entities = &value["document"]["features"][1]["kind"]["entities"];
     assert_eq!(
         entities[3]["geometry"],
@@ -5396,7 +5441,7 @@ fn formula_curves_and_live_splines_are_written_like_this_and_round_trip() {
 #[test]
 fn the_spacing_of_a_live_spline_is_written_like_this_and_round_trips() {
     use craft3d_doc::SplineSpacing;
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let mut doc = small();
     let sketch = doc
         .add_feature(Some("S"), FeatureKind::Sketch(Sketch::default()))
@@ -5413,7 +5458,7 @@ fn the_spacing_of_a_live_spline_is_written_like_this_and_round_trips() {
     doc.validate().unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let entities = &value["document"]["features"][1]["kind"]["entities"];
     assert_eq!(
         entities[4]["geometry"],
@@ -5490,7 +5535,7 @@ fn a_developable_and_an_unfold_are_written_like_this_and_round_trip() {
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["format_version"], FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let features = value["document"]["features"].as_array().unwrap();
     let n = features.len();
     assert_eq!(features[n - 2]["kind"]["type"], "developable");
@@ -5511,8 +5556,11 @@ fn a_developable_and_an_unfold_are_written_like_this_and_round_trip() {
     let old = older.replacen(&version_field(), "\"format_version\": 38", 1);
     assert_ne!(old, older);
     let opened = from_manifest_json(old.as_bytes()).unwrap();
-    assert_eq!(opened, small());
-    assert_eq!(to_manifest_json(&opened).unwrap(), older);
+    assert_eq!(opened, as_before_79(small()));
+    assert_eq!(
+        to_manifest_json(&opened).unwrap(),
+        to_manifest_json(&as_before_79(small())).unwrap()
+    );
 }
 
 #[test]
@@ -6384,7 +6432,7 @@ fn sheet_metal_curved_flanges_are_written_like_this_and_round_trip() {
 #[test]
 fn a_grid_surface_is_written_like_this_and_round_trips() {
     use craft3d_doc::{GridPoints, GridSpacing, SurfaceGrid};
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let e = |s: &str| Expr::new(s);
     let mut doc = small();
     doc.add_feature(
@@ -6418,7 +6466,7 @@ fn a_grid_surface_is_written_like_this_and_round_trips() {
     .unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let features = value["document"]["features"].as_array().unwrap();
     let n = features.len();
     assert_eq!(
@@ -6455,7 +6503,7 @@ fn a_grid_surface_is_written_like_this_and_round_trips() {
 #[test]
 fn a_tip_is_written_like_this_and_round_trips() {
     use craft3d_doc::{NameRole, PersistentName, Tip, TipAt};
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let e = |s: &str| Expr::new(s);
     let end: PersistentName = "F1:face(1)".parse().unwrap();
     let mut doc = small();
@@ -6485,7 +6533,7 @@ fn a_tip_is_written_like_this_and_round_trips() {
     .unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let features = value["document"]["features"].as_array().unwrap();
     let n = features.len();
     assert_eq!(
@@ -6518,7 +6566,7 @@ fn a_tip_is_written_like_this_and_round_trips() {
 #[test]
 fn a_tip_at_a_point_in_the_model_is_written_like_this_and_round_trips() {
     use craft3d_doc::{PersistentName, Tip, TipAt};
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let e = |s: &str| Expr::new(s);
     let end: PersistentName = "F1:face(1)".parse().unwrap();
     let mut doc = small();
@@ -6534,7 +6582,7 @@ fn a_tip_at_a_point_in_the_model_is_written_like_this_and_round_trips() {
     .unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let features = value["document"]["features"].as_array().unwrap();
     assert_eq!(
         features[features.len() - 1]["kind"],
@@ -6583,7 +6631,7 @@ fn a_tip_at_a_point_in_the_model_is_written_like_this_and_round_trips() {
 fn notes_are_written_like_this_and_round_trip() {
     use craft3d_doc::{NoteAuthor, NoteKind, NoteOn, PersistentName};
     let agent = || NoteAuthor::Agent("Claude Code".to_string());
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     assert!(!to_manifest_json(&small()).unwrap().contains("\"notes\""));
     let mut doc = small();
     let block = doc.features[0].id;
@@ -6641,7 +6689,7 @@ fn notes_are_written_like_this_and_round_trip() {
     doc.validate().unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let notes = &value["document"]["notes"];
     assert_eq!(notes["next"], 5);
     assert_eq!(
@@ -6690,7 +6738,7 @@ fn notes_are_written_like_this_and_round_trip() {
     // A version-74 file has no notes; it reads as it is.
     let older = edited(&version_field(), "\"format_version\": 74");
     let read = from_manifest_json(older.as_bytes()).unwrap();
-    assert_eq!(read, small());
+    assert_eq!(read, as_before_79(small()));
     assert!(read.notes.is_empty());
 }
 
@@ -6749,8 +6797,9 @@ fn a_reply_after_the_closing_and_an_unnamed_agent_round_trip() {
 /// needs no new format: format 77 keeps a note's replies on the note,
 /// whatever its state, so the file is a version-77 file as main's build of
 /// fd13129d writes and reads it (this crate's reader of notes is that
-/// build's, not changed since; the version written is today's, 78 since
-/// the plane cut, which changes nothing of a note): written as `later`
+/// build's, not changed since; the version written is today's, 79 since
+/// the default cap of 2026-12-01, which changes nothing of a note):
+/// written as `later`
 /// beside no `done`, read back as it was, through the manifest and through
 /// the whole file.
 #[test]
@@ -6771,7 +6820,7 @@ fn a_reply_on_a_note_never_closed_is_a_format_77_file() {
     assert_eq!(doc.note(id).unwrap().waiting(), Some(Turn::Person));
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78, "no new format for it");
+    assert_eq!(value["format_version"], 79, "no new format for it");
     let note = &value["document"]["notes"]["items"][0];
     assert!(note.get("done").is_none(), "{note}");
     assert_eq!(
@@ -6870,7 +6919,7 @@ fn replies_after_the_closing_keep_format_75_readable_both_ways() {
     assert!(from_manifest_json(under.as_bytes()).is_err());
     for version in ["75", "76"] {
         let old = under.replacen(
-            "\"format_version\": 78",
+            "\"format_version\": 79",
             &format!("\"format_version\": {version}"),
             1,
         );
@@ -6947,7 +6996,7 @@ fn a_plane_cut_is_written_like_this_and_round_trips() {
     use craft3d_doc::{
         CutPlane, CutPlaneBy, CutSide, NameRole, PersistentName, PlaneCut, PlaneRef, WorldPlane,
     };
-    assert_eq!(FORMAT_VERSION, 78);
+    assert_eq!(FORMAT_VERSION, 79);
     let e = |s: &str| Expr::new(s);
     let top: PersistentName = "F1:face(1)".parse().unwrap();
     let mut doc = small();
@@ -7024,7 +7073,7 @@ fn a_plane_cut_is_written_like_this_and_round_trips() {
     doc.validate().unwrap();
     let json = to_manifest_json(&doc).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 78);
+    assert_eq!(value["format_version"], 79);
     let features = value["document"]["features"].as_array().unwrap();
     let n = features.len();
     assert_eq!(
@@ -7075,8 +7124,11 @@ fn a_plane_cut_is_written_like_this_and_round_trips() {
     let text = serde_json::to_string(&empty).unwrap();
     assert!(from_manifest_json(text.as_bytes()).is_err());
     // An older file has no such feature and reads as it was: the step
-    // from 77 changes nothing.
-    let older = json.replacen("\"format_version\": 78", "\"format_version\": 77", 1);
+    // from 77 changes nothing, the one from 78 writes in the cap it had.
+    let older = json.replacen("\"format_version\": 79", "\"format_version\": 77", 1);
     assert_ne!(older, json);
-    assert_eq!(from_manifest_json(older.as_bytes()).unwrap(), doc);
+    assert_eq!(
+        from_manifest_json(older.as_bytes()).unwrap(),
+        as_before_79(doc)
+    );
 }

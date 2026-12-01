@@ -179,21 +179,20 @@ impl Finisher<'_> {
                     || "could not be proven within".to_string(),
                     |m| format!("lies {m:e} off what it joins, more than"),
                 );
-                // The cap is also the distance sewing joins within: a
-                // larger one may sew other pairs, so what it names is a
-                // least.
+                // The gap measured: sewing refuses one above the cap. The
+                // cap is also the distance sewing joins within, so a larger
+                // one may sew other pairs as well.
                 let needed = cap_needed(
-                    if vertex.is_some() && edge.is_none() {
+                    Reach::Reads(if vertex.is_some() && edge.is_none() {
                         "vertex"
                     } else {
                         "edge"
-                    },
-                    measured
-                        .map(|m| m * craft3d_topo::RECORD_MARGIN)
-                        .ok_or("the gap could not be proven within the cap"),
+                    }),
+                    measured.ok_or("the gap could not be proven within the cap"),
                     tolerance.linear,
                     cap,
                     self.report,
+                    size_of(&self.body),
                 );
                 return err(format!(
                     "`{name}`: {what} {how} the cap {cap:e} on an entity's own tolerance (the document's `loosest`); the body is refused rather than moved{needed}"
@@ -259,18 +258,16 @@ impl Finisher<'_> {
             && let Some((edge, nearest)) = open
         {
             let id = step_id(&self.edge_ids, edge.0);
-            // Sewing joins within the cap: the nearest free edge is within
-            // reach of a cap at least that far (with the record's margin
-            // for the gap it then records), though whether the two are
-            // sewn depends on more than the distance.
+            // Sewing joins within the cap: a cap that far reaches the ends
+            // of the nearest free edge, though whether the two are sewn
+            // depends on more than their ends.
             let needed = cap_needed(
-                "edge",
-                nearest
-                    .map(|d| d * craft3d_topo::RECORD_MARGIN)
-                    .ok_or("no other free edge"),
+                Reach::NearestFreeEdge,
+                nearest.ok_or("no other free edge"),
                 tolerance.linear,
                 cap,
                 self.report,
+                size_of(&self.body),
             );
             let nearest = nearest.map_or_else(
                 || "no other free edge".to_string(),
@@ -388,6 +385,14 @@ fn over_budget(name: &str, stage: &str, at: Option<String>) -> Option<ImportErro
     })
 }
 
+/// The diagonal of `body`'s box, `None` where it has none.
+pub(crate) fn size_of(body: &Body) -> Option<f64> {
+    body.bbox()
+        .ok()
+        .map(|b| b.diagonal())
+        .filter(|d| d.is_finite() && *d > 0.0)
+}
+
 /// `x` rounded up to two significant digits (2.345e-3 to 2.4e-3), so that
 /// a cap set to the number a refusal shows holds what was measured;
 /// `x` itself where it is not a positive finite number.
@@ -398,6 +403,7 @@ pub(crate) fn rounded_up(x: f64) -> f64 {
     let shown = format!("{x:.1e}");
     if let Ok(near) = shown.parse::<f64>()
         && near >= x
+        && near.is_finite()
     {
         return near;
     }
@@ -410,61 +416,113 @@ pub(crate) fn rounded_up(x: f64) -> f64 {
     format!("{:.1}e{e}", m + 0.1)
         .parse::<f64>()
         .ok()
-        .filter(|up| *up >= x)
+        .filter(|up| *up >= x && up.is_finite())
         .unwrap_or(x)
 }
 
+/// A cap above this share of the body's size (the diagonal of its box)
+/// is not a tolerance but a broken file: 1e-3, the share of the largest
+/// size the kernel is built and tested for that its greatest linear
+/// tolerance is (`doc::Tolerance::GREATEST_LINEAR`).
+pub(crate) const BROKEN_SHARE: f64 = 1e-3;
+
+/// No cap above this, in the document's length unit, whatever the body:
+/// `doc::Tolerance::GREATEST_LINEAR`, the greatest tolerance a document
+/// may have, which `document.setTolerance` and `file.new` hold `loosest`
+/// to as well.
+pub(crate) const GREATEST_CAP: f64 = 1e3;
+
+/// What a cap named by a refusal reaches: an entity read with it, or the
+/// ends of the free edge nearest to an edge left open (sewing joins
+/// within the cap, and whether it joins those two depends on more).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Reads(&'static str),
+    NearestFreeEdge,
+}
+
+impl Reach {
+    fn noun(self) -> &'static str {
+        match self {
+            Reach::Reads(noun) => noun,
+            Reach::NearestFreeEdge => "edge",
+        }
+    }
+}
+
 /// What a refusal over the cap on an entity's own tolerance ends with
-/// (the developer's decision of 2026-12-01): the cap the file needs for
-/// `what` (`"edge"`, `"vertex"`), in the document's length unit, in
-/// tolerances and, where the file's length unit is another, in the
-/// file's; and the command that raises it. `needed` is what the entity
-/// was measured or proven to need, with the record's margin
-/// (`topo::RECORD_MARGIN`) where a recorded tolerance must hold it;
-/// `Err` says why it is not known. Only the entity refused was measured,
-/// so the cap named is a least one: another entity of the file may need
-/// more.
+/// (the developer's decisions of 2026-12-01): the cap that reads the
+/// entity refused, in the document's length unit, in tolerances and,
+/// where the file's length unit is another, in the file's (each rounded
+/// up to two digits), and the command that raises it. `needed` is the gap
+/// measured, or the bound proven, no margin added: the cap is on the gap
+/// (`topo::record` records at most the cap); `Err` says why it is not
+/// known. Only the entity refused was measured, so another of the file
+/// may need more. A cap above [`BROKEN_SHARE`] of `size` (the body's
+/// box's diagonal, when known) or above [`GREATEST_CAP`] is not offered:
+/// the file looks broken there rather than loose.
 pub(crate) fn cap_needed(
-    what: &str,
+    reach: Reach,
     needed: Result<f64, &str>,
     tolerance: f64,
     cap: f64,
     report: &Report,
+    size: Option<f64>,
 ) -> String {
+    let noun = reach.noun();
     let needed = match needed {
         Ok(n) if n.is_finite() && n > cap => n,
         Ok(_) => {
             return format!(
-                "; the cap the file needs for this {what} is not known: nothing above the cap was measured; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
+                "; the cap that reads this {noun} is not known: nothing above the cap was measured; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
             );
         }
         Err(why) => {
             return format!(
-                "; the cap the file needs for this {what} is not known ({why}); `document.setTolerance` with `loosest` raises the cap from {cap:e}"
+                "; the cap that reads this {noun} is not known ({why}); `document.setTolerance` with `loosest` raises the cap from {cap:e}"
             );
         }
     };
     let needed = rounded_up(needed);
+    let times = if tolerance > 0.0 {
+        format!("{:.0} times the tolerance", needed / tolerance)
+    } else {
+        "in the document's length unit".to_string()
+    };
+    let sane = size
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| BROKEN_SHARE * d);
+    if needed > GREATEST_CAP || sane.is_some_and(|most| needed > most) {
+        let above = match sane {
+            Some(most) if needed > most => format!(
+                "more than a thousandth of the body's size, {:e}",
+                rounded_up(most)
+            ),
+            _ => format!("more than {GREATEST_CAP:e}, the greatest tolerance a document has"),
+        };
+        return format!(
+            "; it would take a cap of {needed:e} in the document's unit ({times}), {above}: the file looks broken here rather than loose, and is not read"
+        );
+    }
     let in_file = if report.scale.is_finite()
         && report.scale > 0.0
         && (report.scale - 1.0).abs() > 1e-9
         && !report.length_unit.is_empty()
     {
         format!(
-            ", {:.2e} in the file's unit ({})",
-            needed / report.scale,
+            "; {:e} in the file's unit ({})",
+            rounded_up(needed / report.scale),
             report.length_unit
         )
     } else {
         String::new()
     };
-    let times = if tolerance > 0.0 {
-        format!("{:.0} times the tolerance", needed / tolerance)
-    } else {
-        "in the document's length unit".to_string()
+    let what = match reach {
+        Reach::Reads(noun) => format!("reads this {noun}"),
+        Reach::NearestFreeEdge => "reaches the ends of the free edge nearest this one".to_string(),
     };
     format!(
-        "; the file needs a cap of at least {needed:e} for this {what} ({times}{in_file}): `document.setTolerance` with {{\"loosest\": {needed:e}}} raises the cap from {cap:e}"
+        "; a cap of {needed:e} in the document's unit {what} ({times}{in_file}): `document.setTolerance` with {{\"loosest\": {needed:e}}} raises the cap from {cap:e}; another edge or corner of the file may need more"
     )
 }
 
@@ -629,12 +687,14 @@ pub(crate) fn finish_described(
                 finisher.report.unproven_edges += 1;
             }
             Err(e) => {
-                // What the file needs: the gap proven (with the record's
-                // margin, as `ToleranceError::AboveCap` gives it), or for
-                // an edge not proven within the cap the bound the
+                // The cap that reads it: the bound proven (without the
+                // record's margin, which `ToleranceError::AboveCap` adds),
+                // or for an edge not proven within the cap the bound the
                 // diagnosis proves past it.
                 let proven = match e {
-                    craft3d_topo::ToleranceError::AboveCap { measured, .. } => Some(measured),
+                    craft3d_topo::ToleranceError::AboveCap { measured, .. } => {
+                        Some(measured / craft3d_topo::RECORD_MARGIN)
+                    }
                     _ => None,
                 };
                 let what = match e {
@@ -652,7 +712,7 @@ pub(crate) fn finish_described(
                         let gap = dense_gap(&finisher.body, edge);
                         if gap.is_finite() && gap <= cap {
                             format!(
-                                "could not be proven within the cap of its faces' surfaces, though at 1025 places it lies at most {gap:.3e} off them (the document's own linear tolerance, now {tolerance:e}, set to at least that, {:.1} times as large, with `document.setTolerance`, accepts it on those places, counted as unproven)",
+                                "could not be proven within the cap of its faces' surfaces, though at 1025 places it lies at most {gap:.3e} off them (the document's own linear tolerance, now {tolerance:e}, set to at least that, {:.1} times as large, with `document.setTolerance`, accepts it on those places, counted as unproven; a cap that reads it, below where one is known, is the lighter change: it makes only bodies with loose entities coarser, where the linear tolerance makes everything so)",
                                 gap / tolerance
                             )
                         } else {
@@ -673,12 +733,17 @@ pub(crate) fn finish_described(
                     describe,
                 );
                 let needed = match proven {
-                    Some(measured) => Ok(measured),
-                    None => past
-                        .map(|b| b * craft3d_topo::RECORD_MARGIN)
-                        .ok_or("no proof on every face within 64 times the cap either"),
+                    Some(bound) => Ok(bound),
+                    None => past.ok_or("no proof on every face within 64 times the cap either"),
                 };
-                let needed = cap_needed("edge", needed, tolerance, cap, finisher.report);
+                let needed = cap_needed(
+                    Reach::Reads("edge"),
+                    needed,
+                    tolerance,
+                    cap,
+                    finisher.report,
+                    size_of(&finisher.body),
+                );
                 return err(format!(
                     "`{name}`: edge #{step} {what}, more than the cap {cap:e} on an entity's own tolerance (the document's `loosest`); the body is refused rather than moved ({why}){needed}"
                 ));
@@ -707,10 +772,12 @@ pub(crate) fn finish_described(
             }
         }
         Err((vertex, e)) => {
-            // What the file needs: the gap measured, with the record's
-            // margin (as `ToleranceError::AboveCap` gives it).
+            // The cap that reads it: the gap measured (without the
+            // record's margin, which `ToleranceError::AboveCap` adds).
             let needed = match e {
-                craft3d_topo::ToleranceError::AboveCap { measured, .. } => Ok(measured),
+                craft3d_topo::ToleranceError::AboveCap { measured, .. } => {
+                    Ok(measured / craft3d_topo::RECORD_MARGIN)
+                }
                 _ => Err("it was not measured"),
             };
             let what = match e {
@@ -722,7 +789,14 @@ pub(crate) fn finish_described(
                 }
                 other => other.to_string(),
             };
-            let needed = cap_needed("vertex", needed, tolerance, cap, finisher.report);
+            let needed = cap_needed(
+                Reach::Reads("vertex"),
+                needed,
+                tolerance,
+                cap,
+                finisher.report,
+                size_of(&finisher.body),
+            );
             return err(format!(
                 "`{name}`: vertex #{} {what}, more than the cap {cap:e} on an entity's own tolerance (the document's `loosest`); the body is refused rather than moved{needed}",
                 step_id(&finisher.vertex_ids, vertex.0)
@@ -804,10 +878,10 @@ pub(crate) fn finish_described(
 
 #[cfg(test)]
 mod cap_tests {
-    use super::{Report, cap_needed, rounded_up};
+    use super::{Reach, Report, cap_needed, rounded_up};
 
     /// What a refusal names is rounded up to two digits, never below what
-    /// was measured and less than a tenth above it.
+    /// was measured and less than a tenth above it, and never infinite.
     #[test]
     fn the_cap_named_is_rounded_up_to_two_digits() {
         for (x, up) in [
@@ -830,6 +904,11 @@ mod cap_tests {
         assert_eq!(rounded_up(0.0), 0.0);
         assert!(rounded_up(f64::NAN).is_nan());
         assert_eq!(rounded_up(f64::INFINITY), f64::INFINITY);
+        // Near the largest number: never rounded up past it.
+        for x in [1.79e308, f64::MAX] {
+            assert!(rounded_up(x).is_finite(), "{x:e}");
+            assert!(rounded_up(x) >= x, "{x:e}");
+        }
     }
 
     /// The words of the cap a refusal names (a regression test of them;
@@ -838,34 +917,82 @@ mod cap_tests {
     #[test]
     fn the_cap_named_says_how_much_and_how_to_raise_it() {
         let same = Report::default();
+        let body = Some(100.0);
         assert_eq!(
-            cap_needed("vertex", Ok(0.05625), 1e-6, 1e-2, &same),
-            "; the file needs a cap of at least 5.7e-2 for this vertex (57000 times the tolerance): `document.setTolerance` with {\"loosest\": 5.7e-2} raises the cap from 1e-2"
+            cap_needed(Reach::Reads("vertex"), Ok(0.05), 1e-6, 1e-2, &same, body),
+            "; a cap of 5e-2 in the document's unit reads this vertex (50000 times the tolerance): `document.setTolerance` with {\"loosest\": 5e-2} raises the cap from 1e-2; another edge or corner of the file may need more"
         );
+        // Rounded up, never down: 5.01e-2 is named 5.1e-2.
+        let said = cap_needed(Reach::Reads("edge"), Ok(0.0501), 1e-6, 1e-2, &same, body);
+        assert!(
+            said.contains("a cap of 5.1e-2 in the document's unit reads this edge"),
+            "{said}"
+        );
+        // In the file's unit too, rounded up, where it is another.
         let inches = Report {
             scale: 25.4,
             length_unit: "INCH".to_string(),
             ..Report::default()
         };
-        let said = cap_needed("edge", Ok(0.05625), 1e-6, 1e-2, &inches);
+        let said = cap_needed(Reach::Reads("edge"), Ok(0.05), 1e-6, 1e-2, &inches, body);
         assert!(
-            said.contains("(57000 times the tolerance, 2.24e-3 in the file's unit (INCH)): "),
+            said.contains("(50000 times the tolerance; 2e-3 in the file's unit (INCH)): "),
+            "{said}"
+        );
+        // An edge left open: the cap reaches the nearest free edge's ends.
+        let said = cap_needed(Reach::NearestFreeEdge, Ok(0.05), 1e-6, 1e-2, &same, body);
+        assert!(
+            said.contains("a cap of 5e-2 in the document's unit reaches the ends of the free edge nearest this one"),
             "{said}"
         );
         // Nothing above the cap, or nothing proven: not known, and how to
         // raise it all the same.
-        let below = cap_needed("edge", Ok(5e-3), 1e-6, 1e-2, &same);
+        let below = cap_needed(Reach::Reads("edge"), Ok(5e-3), 1e-6, 1e-2, &same, body);
         assert!(
             below.contains("is not known: nothing above the cap"),
             "{below}"
         );
-        let unknown = cap_needed("edge", Err("no proof"), 1e-6, 1e-2, &same);
+        let unknown = cap_needed(
+            Reach::Reads("edge"),
+            Err("no proof"),
+            1e-6,
+            1e-2,
+            &same,
+            body,
+        );
         assert!(unknown.contains("is not known (no proof)"), "{unknown}");
         for said in [below, unknown] {
             assert!(
                 said.contains("`document.setTolerance` with `loosest` raises the cap from 1e-2"),
                 "{said}"
             );
+        }
+        // Above a thousandth of the body's size, or above the greatest
+        // tolerance a document has: a broken file, and no command.
+        for (needed, size, says) in [
+            (
+                0.2,
+                Some(100.0),
+                "more than a thousandth of the body's size, 1e-1",
+            ),
+            (
+                2e3,
+                None,
+                "more than 1e3, the greatest tolerance a document has",
+            ),
+            (
+                2e3,
+                Some(1e9),
+                "more than 1e3, the greatest tolerance a document has",
+            ),
+        ] {
+            let said = cap_needed(Reach::Reads("vertex"), Ok(needed), 1e-6, 1e-2, &same, size);
+            assert!(said.contains(says), "{said}");
+            assert!(
+                said.contains("the file looks broken here rather than loose"),
+                "{said}"
+            );
+            assert!(!said.contains("document.setTolerance"), "{said}");
         }
     }
 }

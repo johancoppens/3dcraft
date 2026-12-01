@@ -28,7 +28,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[spec!(
     "document.setTolerance",
     "Set Tolerances",
     r#"{"linear": number = kept, "angular": number = kept, "loosest": number or null = kept}"#,
-    "Changes the modelling tolerances of the active document (one undo step), as file.new sets them: linear in the document's length unit (1e-12 to 1e3), angular in radians (1e-12 to 1e-3; the default 1e-9), loosest the cap on an entity's own tolerance (at least linear; null takes it away, so it is 10000 times linear): an import refused over the cap says the cap its file needs. What is not given is kept. The document is regenerated with them: what counts as the same place and direction, and the thresholds the proven measures hold to (measure.continuity: the tolerance, the angular tolerance, and for curvature min(angular / L, 2 linear / L^2) over an edge of length L), so a long seam's G2 is proven against a curvature threshold that a design of that size can state. Returns {linear, angular, loosest, was: the tolerances before}.",
+    "Changes the modelling tolerances of the active document (one undo step), as file.new sets them: linear in the document's length unit (1e-12 to 1e3), angular in radians (1e-12 to 1e-3; the default 1e-9), loosest the cap on an entity's own tolerance (from linear to 1e3; null takes it away, so it is 10000 times linear: 10 µm in a document in mm, 1 cm in metres): an import refused over the cap says the cap that reads it. What is not given is kept. The document is regenerated with them: what counts as the same place and direction, and the thresholds the proven measures hold to (measure.continuity: the tolerance, the angular tolerance, and for curvature min(angular / L, 2 linear / L^2) over an edge of length L), so a long seam's G2 is proven against a curvature threshold that a design of that size can state. Returns {linear, angular, loosest, was: the tolerances before}.",
     doc: true,
     set_tolerance
 )];
@@ -62,10 +62,16 @@ fn set_tolerance(session: &mut Session, params: &Value) -> Run {
         Some(Value::Null) => next.loosest = None,
         Some(_) => {
             let loosest = p.number("loosest")?.unwrap_or(f64::NAN);
-            if !(loosest.is_finite() && loosest >= next.linear) {
+            // At most the greatest tolerance a document may have: a cap
+            // above it reads a broken file as a loose one (2026-12-01).
+            if !(loosest.is_finite()
+                && loosest >= next.linear
+                && loosest <= Tolerance::GREATEST_LINEAR)
+            {
                 return fail(format!(
-                    "{ID}: `loosest` must be a finite length at least the linear tolerance {:e}; got {loosest:e}",
-                    next.linear
+                    "{ID}: `loosest` must be a finite length from the linear tolerance {:e} to {:e}; got {loosest:e}",
+                    next.linear,
+                    Tolerance::GREATEST_LINEAR
                 ));
             }
             next.loosest = Some(loosest);
@@ -153,6 +159,7 @@ mod tests {
             json!({"linear": 1e-3, "loosest": 1e-4}),
             json!({"loosest": "far"}),
             json!({"loosest": -1}),
+            json!({"loosest": 1e4}),
             json!({"color": 1}),
         ] {
             assert!(s.execute("document.setTolerance", &bad).is_err(), "{bad}");

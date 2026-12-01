@@ -7,7 +7,9 @@
 /// decision of 2026-12-01, which raised it from 1000 times, 1 µm, set on
 /// 2026-10-18: 12 % of the Onshape models of the ABC dataset's first
 /// chunk were refused at 1 µm, about three quarters of them with gaps
-/// within 10 µm). The one source for `craft3d_topo` and `craft3d_doc`.
+/// within 10 µm; a document saved before keeps the 1000 times it had, which
+/// `craft3d_format`'s migration to format 79 writes into it). The one
+/// source for `craft3d_topo` and `craft3d_doc`.
 pub const DEFAULT_LOOSEST: f64 = 10_000.0;
 
 /// How close counts as the same place or the same direction.

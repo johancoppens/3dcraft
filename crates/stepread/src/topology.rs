@@ -249,14 +249,16 @@ impl Builder<'_, '_> {
                     }
                     Conic::Parabola { .. } => "",
                 };
-                // The vertex is later measured against the arc's end and
-                // recorded with the record's margin.
+                // The vertex is later measured against the arc's end: a
+                // cap of its distance reads it here. The body's size is
+                // what is read of it so far.
                 let needed = crate::finish::cap_needed(
-                    "vertex",
-                    Ok(off * craft3d_topo::RECORD_MARGIN),
+                    crate::finish::Reach::Reads("vertex"),
+                    Ok(off),
                     self.tolerance,
                     self.cap,
                     self.report,
+                    crate::finish::size_of(&self.body),
                 );
                 return self.bad(
                     id,
