@@ -2618,15 +2618,41 @@ fn stays_on(
     face: FaceId,
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
+    if keeps_clear(body, border, face, tolerance)? {
+        Ok(())
+    } else {
+        Err(refuse(edge, Some(face), Reason::FreeRunsOver))
+    }
+}
+
+/// Whether `edge`, laid on `face` by a blend (a border, the cut at an end
+/// of the blended edge, an edge that goes on to a corner past a vertex),
+/// keeps ten tolerances clear of every other edge of the face that shares
+/// no vertex with it, proven (`geom::certify::curves_apart`): an edge
+/// that comes nearer runs over it, or would with a little more, and the
+/// face would not be bounded by its loops. One pair is let through: where
+/// a stretch of the face is used up exactly ([`stretch`]) and one of the
+/// two is the longer edge of that stretch, the other ending in the vertex
+/// where the shorter one ends on it. The two meet in that vertex once the
+/// stretch is out of the loop, as edges of a loop do; whether the loop is
+/// then a simple closed curve is the check's, at the end.
+fn keeps_clear(
+    body: &Body,
+    edge: EdgeId,
+    face: FaceId,
+    tolerance: &Tolerance,
+) -> Result<bool, BlendError> {
     let tol = tolerance.linear;
-    let data = body.edge(border).ok_or_else(lost)?;
+    let data = body.edge(edge).ok_or_else(lost)?;
     let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
     let mine = CurveBound::new(&data.curve);
     let ends = [data.start, data.end];
     let loops = &body.face(face).ok_or_else(lost)?.loops;
+    // Looked for only once an edge comes near.
+    let mut joints: Option<Vec<(EdgeId, VertexId)>> = None;
     for l in loops {
         for coedge in &body.loop_(*l).ok_or_else(lost)?.coedges {
-            if coedge.edge == border {
+            if coedge.edge == edge {
                 continue;
             }
             let other = body.edge(coedge.edge).ok_or_else(lost)?;
@@ -2642,12 +2668,22 @@ fn stays_on(
                 10.0 * tol,
                 PROOF_PIECES,
             );
-            if apart != Apart::Yes {
-                return Err(refuse(edge, Some(face), Reason::FreeRunsOver));
+            if apart == Apart::Yes {
+                continue;
+            }
+            let joined = joints
+                .get_or_insert_with(|| stretch::joints(body, face, tolerance))
+                .iter()
+                .any(|(long, at)| {
+                    (*long == edge && (other.start == *at || other.end == *at))
+                        || (*long == coedge.edge && ends.contains(at))
+                });
+            if !joined {
+                return Ok(false);
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The borders `borders` of a blend face, each with the face it lies on:

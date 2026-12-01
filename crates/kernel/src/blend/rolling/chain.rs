@@ -1478,6 +1478,7 @@ fn splice_chain(
     let n = pieces.len();
     let first = *pieces.first().ok_or_else(lost)?;
     let too_large = |face: FaceId| refuse(first.edge, Some(face), Reason::FreeTooLarge);
+    let edges_before = body.edges.len();
     let Computed {
         pieces: made,
         joints,
@@ -1692,6 +1693,40 @@ fn splice_chain(
         let [(u0, u1), _] = spans;
         let id = add_face(body, surface, vec![coedges], 0.5 * (u0 + u1), outward, own)?;
         faces.push((id, second_border));
+    }
+    // Every other edge laid on a face the body had keeps clear of that
+    // face's other edges, as a border has to (the callers hold the
+    // borders, `stays_on`): the cut at an open end on its third face, and
+    // an edge that goes on from a vertex to a corner past it (`cut_back`)
+    // on the two faces it lies between. One that does not runs over an
+    // edge of that face: the blend reaches past it. (Until 2026-12-01
+    // these were held by the check of the whole body alone, whose answer
+    // was handed on as an invalid body, and which follows a curved cut in
+    // a few chords.)
+    let mut cut: Vec<FaceId> = pieces.iter().flat_map(|p| p.faces).collect();
+    for kind in ends.iter().flatten() {
+        if let EndKind::Third(em) = kind {
+            cut.push(em.end.third);
+        }
+    }
+    cut.sort();
+    cut.dedup();
+    for index in edges_before..body.edges.len() {
+        let id = EdgeId(u32::try_from(index).map_err(|_| lost())?);
+        if second_borders.contains(&id) {
+            continue;
+        }
+        for face in &cut {
+            let uses = body.face(*face).is_some_and(|f| {
+                f.loops
+                    .iter()
+                    .filter_map(|l| body.loop_(*l))
+                    .any(|l| l.coedges.iter().any(|c| c.edge == id))
+            });
+            if uses && !super::keeps_clear(body, id, *face, tolerance)? {
+                return Err(too_large(*face));
+            }
+        }
     }
     Ok(faces)
 }

@@ -257,10 +257,13 @@ fn a_chamfer_as_wide_as_the_arm_of_an_l_takes_the_arm_s_top_and_leaves_the_rest(
                 sound(&made.body, k, &what);
                 assert_mass(&made.body, volume, area, k, &what);
                 assert_eq!(made.body.faces.len(), 9, "{what}");
-                // The top is a rectangle now, and the chamfer meets the
-                // front wall where the top's stretch was.
+                // The top is a rectangle now (its side along the other
+                // arm's wall in two edges: the wall's own, and the one
+                // that goes on from it to the chamfer's corner), and the
+                // chamfer meets the front wall where the top's stretch
+                // was.
                 let top_now = kept_chamfer(&made.faces, top);
-                assert_eq!(sides(&made.body, top_now), 4, "{what}");
+                assert_eq!(sides(&made.body, top_now), 5, "{what}");
                 let flat = made
                     .faces
                     .iter()
@@ -309,7 +312,7 @@ fn a_round_as_wide_as_the_arm_of_an_l_takes_the_arm_s_top_and_leaves_the_rest() 
             assert_mass(&made.body, volume, area, k, &what);
             assert_eq!(made.body.faces.len(), 9, "{what}");
             let top_now = kept_fillet(&made.faces, top);
-            assert_eq!(sides(&made.body, top_now), 4, "{what}");
+            assert_eq!(sides(&made.body, top_now), 5, "{what}");
             let round = made
                 .faces
                 .iter()
@@ -365,13 +368,113 @@ fn two_rounds_of_half_its_width_meet_along_the_arm_of_an_l() {
                 assert_mass(&made.body, volume, area, k, &what);
                 assert_eq!(made.body.faces.len(), 10, "{what}");
                 let top_now = kept_fillet(&made.faces, top);
-                assert_eq!(sides(&made.body, top_now), 4, "{what}");
+                assert_eq!(sides(&made.body, top_now), 5, "{what}");
                 let rounds: Vec<FaceId> = (0..made.faces.len())
                     .filter(|i| matches!(made.faces[*i], FilletFace::Fillet(_)))
                     .map(|i| FaceId(i as u32))
                     .collect();
                 assert_eq!(rounds.len(), 2, "{what}");
                 assert!(neighbours(&made.body, rounds[0], rounds[1]), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blend_as_wide_as_the_arm_and_as_deep_as_its_wall_takes_both() {
+    // The L only as tall as the blend is deep: the chamfer 4 along the
+    // top and 3 down the wall on an L 3 tall, the round of 4 on an L 4
+    // tall. The wall is used up whole and goes; the top loses its arm.
+    // The blend meets the front wall along the top's front edge and the
+    // bottom along the wall's foot. Chamfer: V = 64 × 3 − 36; the area
+    // 2 × 64 + 40 × 3, less 24 of the top and the wall's 18, with the
+    // chamfer's 30. Round: V = 64 × 4 − 6 (16 − 4 π); the area 2 × 64 +
+    // 40 × 4, less 24 of the top and the wall's 24, with the round's 12 π.
+    for k in SCALES {
+        for (index, frame) in frames(k).iter().enumerate() {
+            let what = format!("scale {k}, frame {index}");
+            let body = prism(frame, k, &ELL, 3.0);
+            let edge = edge_at(&body, frame, k, [7.0, 4.0, 3.0]);
+            let front = edge_at(&body, frame, k, [5.0, 0.0, 3.0]);
+            let foot = edge_at(&body, frame, k, [7.0, 4.0, 0.0]);
+            let top = shared(&body, edge, front);
+            let wall = across(&body, edge, top);
+            let (front_wall, bottom) = (across(&body, front, top), across(&body, foot, wall));
+            let made = chamfer(
+                &body,
+                &[ChamferEdge {
+                    edge,
+                    first: top,
+                    size: ChamferSize::Distances {
+                        first: 4.0 * k,
+                        second: 3.0 * k,
+                    },
+                }],
+                &tolerance(k),
+            )
+            .unwrap_or_else(|e| panic!("{what}: chamfer: {e}"));
+            sound(&made.body, k, &what);
+            assert_mass(
+                &made.body,
+                192.0 - 36.0,
+                248.0 - 24.0 - 18.0 + 30.0,
+                k,
+                &what,
+            );
+            assert_eq!(made.body.faces.len(), 8, "{what}");
+            let flat = made
+                .faces
+                .iter()
+                .position(|f| matches!(f, ChamferFace::Chamfer(_)))
+                .unwrap();
+            for face in &made.faces {
+                if let ChamferFace::Kept(from) = face {
+                    assert!(!from.contains(&wall), "{what}: the wall is left");
+                }
+            }
+            for beyond in [front_wall, bottom] {
+                let now = kept_chamfer(&made.faces, beyond);
+                assert!(neighbours(&made.body, FaceId(flat as u32), now), "{what}");
+            }
+
+            let body = prism(frame, k, &ELL, 4.0);
+            let edge = edge_at(&body, frame, k, [7.0, 4.0, 4.0]);
+            let front = edge_at(&body, frame, k, [5.0, 0.0, 4.0]);
+            let foot = edge_at(&body, frame, k, [7.0, 4.0, 0.0]);
+            let top = shared(&body, edge, front);
+            let wall = across(&body, edge, top);
+            let (front_wall, bottom) = (across(&body, front, top), across(&body, foot, wall));
+            let made = fillet(
+                &body,
+                &[FilletEdge {
+                    edge,
+                    radius: 4.0 * k,
+                }],
+                &tolerance(k),
+            )
+            .unwrap_or_else(|e| panic!("{what}: round: {e}"));
+            sound(&made.body, k, &what);
+            assert_mass(
+                &made.body,
+                256.0 - 6.0 * (16.0 - 4.0 * PI),
+                288.0 - 48.0 + 12.0 * PI,
+                k,
+                &what,
+            );
+            assert_eq!(made.body.faces.len(), 8, "{what}");
+            let round = made
+                .faces
+                .iter()
+                .position(|f| matches!(f, FilletFace::Fillet(_)))
+                .unwrap();
+            for face in &made.faces {
+                if let FilletFace::Kept(from) = face {
+                    assert!(!from.contains(&wall), "{what}: the wall is left");
+                }
+            }
+            for beyond in [front_wall, bottom] {
+                let now = kept_fillet(&made.faces, beyond);
+                assert!(neighbours(&made.body, FaceId(round as u32), now), "{what}");
             }
         }
     }

@@ -49,10 +49,10 @@ use std::collections::BTreeSet;
 /// (the two leave it along one curve) and few corners of a face.
 const LEAVE_ALIKE: f64 = 0.5;
 
-/// A stretch of one loop that cancels: `short`, from `hinge` to its far
-/// vertex `far`, lies on `long` from `hinge` on.
-struct Stretch {
-    ring: LoopId,
+/// Two edges of one loop that run out and back along one curve: `short`,
+/// from `hinge` to its far vertex `far`, lies on `long` from `hinge` on.
+#[derive(Clone, Copy)]
+struct Lying {
     short: EdgeId,
     long: EdgeId,
     hinge: VertexId,
@@ -63,6 +63,17 @@ struct Stretch {
     at: Option<f64>,
     /// The far vertex of `long` when it lies at `far` and is another
     /// vertex: the two become one, `far`.
+    gone: Option<VertexId>,
+}
+
+/// A stretch of one loop that cancels, with what taking it out needs.
+struct Stretch {
+    ring: LoopId,
+    short: EdgeId,
+    long: EdgeId,
+    hinge: VertexId,
+    far: VertexId,
+    at: Option<f64>,
     gone: Option<VertexId>,
     /// The edge kept along the stretch: `short`, or else the stretch of
     /// `long`.
@@ -144,18 +155,47 @@ fn find(body: &Body, face: FaceId, tolerance: &Tolerance) -> Option<Stretch> {
     None
 }
 
-/// Whether the coedges `a` and `b` of the loop `ring` of `face`, `b`
-/// following `a`, run out and back along one curve from the vertex
-/// between them (see the module), with all that taking the stretch out
-/// needs.
-fn hinge(
-    body: &Body,
-    face: FaceId,
-    ring: LoopId,
-    a: Coedge,
-    b: Coedge,
-    tolerance: &Tolerance,
-) -> Option<Stretch> {
+/// Per stretch of a loop of `face` whose shorter edge ends strictly inside
+/// the longer one: the longer edge, and the vertex in which the shorter
+/// ends on it. Once the stretch is taken out, what is left of the longer
+/// edge ends in that vertex, so an edge of the face that ends there too
+/// meets it in a vertex, as any two edges of a loop may: it does not run
+/// over it ([`super::keeps_clear`]).
+pub(super) fn joints(body: &Body, face: FaceId, tolerance: &Tolerance) -> Vec<(EdgeId, VertexId)> {
+    let mut found = Vec::new();
+    let Some(data) = body.face(face) else {
+        return found;
+    };
+    for id in &data.loops {
+        let Some(ring) = body.loop_(*id) else {
+            continue;
+        };
+        let n = ring.coedges.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let (Some(a), Some(b)) = (ring.coedges.get(i), ring.coedges.get((i + 1) % n)) else {
+                continue;
+            };
+            if let Some(Lying {
+                long,
+                far,
+                at: Some(_),
+                ..
+            }) = lies_along(body, *a, *b, tolerance)
+            {
+                found.push((long, far));
+            }
+        }
+    }
+    found
+}
+
+/// Whether the coedges `a` and `b` of one loop, `b` following `a`, run
+/// out and back along one curve from the vertex between them, proven
+/// (see the module).
+fn lies_along(body: &Body, a: Coedge, b: Coedge, tolerance: &Tolerance) -> Option<Lying> {
     let tol = tolerance.linear;
     if a.edge == b.edge {
         return None;
@@ -235,6 +275,42 @@ fn hinge(
         within,
     )
     .ok()?;
+    Some(Lying {
+        short,
+        long,
+        hinge,
+        far,
+        at,
+        gone,
+    })
+}
+
+/// Whether the coedges `a` and `b` of the loop `ring` of `face`, `b`
+/// following `a`, run out and back along one curve from the vertex
+/// between them ([`lies_along`]), with all that taking the stretch out
+/// needs.
+fn hinge(
+    body: &Body,
+    face: FaceId,
+    ring: LoopId,
+    a: Coedge,
+    b: Coedge,
+    tolerance: &Tolerance,
+) -> Option<Stretch> {
+    let Lying {
+        short,
+        long,
+        hinge,
+        far,
+        at,
+        gone,
+    } = lies_along(body, a, b, tolerance)?;
+    let (es, el) = (body.edge(short)?, body.edge(long)?);
+    let stretch = stretch_of(el, hinge, at);
+    let within = Within {
+        target: tolerance.linear,
+        most: super::PROOF_PIECES,
+    };
     // Each used by this face once and by one other face, not the same.
     let across = |edge: EdgeId| -> Option<FaceId> {
         match users(body, edge).as_slice() {
