@@ -724,9 +724,9 @@ fn run(
             met.entry(arc).or_default().push(index);
         }
         let mut inside = [stretch.inside_a, stretch.inside_b];
-        for ((solid, face, rims, interior), inside) in [
-            (&a, stretch.fa, &rims_a, &mut interior_a),
-            (&b, stretch.fb, &rims_b, &mut interior_b),
+        for ((face, rims, interior), inside) in [
+            (stretch.fa, &rims_a, &mut interior_a),
+            (stretch.fb, &rims_b, &mut interior_b),
         ]
         .into_iter()
         .zip(inside.iter_mut())
@@ -743,12 +743,18 @@ fn run(
             // tangent to a face was found to meet it, to no more than
             // `sqrt(2 r tol)` along) cuts off a piece that is the arc of
             // the boundary between the same two vertices: read by
-            // itself, as `clip` reads a stretch (within the tolerance of
-            // the boundary at its middle and quarter points), it is
+            // itself (within the tolerance of that arc at the seven
+            // eighths of its parameters, `section::along_arc`), it is
             // along the boundary, and is taken so. Only a piece that is
             // one of the face's own arcs: until 2026-12-01 every such
             // piece was refused below.
-            if on_rim && *inside && section::along_boundary(solid, face, stretch, tol) {
+            if on_rim
+                && *inside
+                && arcs
+                    .arcs
+                    .get(arc)
+                    .is_some_and(|rim| section::along_arc(&rim.curve, rim.range, stretch, tol))
+            {
                 *inside = false;
             }
             if on_rim == *inside {

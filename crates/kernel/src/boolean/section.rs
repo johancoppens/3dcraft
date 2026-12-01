@@ -2124,17 +2124,18 @@ pub(super) fn along_rims(
 }
 
 /// Whether the piece of `stretch`'s curve it runs over is within the
-/// tolerance of the boundary of `face` of `solid` at its middle and its
-/// quarter points: along the boundary, as `clip` reads a stretch. `false`
-/// where the face has no outline.
-pub(super) fn along_boundary(solid: &Solid, face: usize, stretch: &Stretch, tol: f64) -> bool {
-    let Ok(outline) = solid.outline(face) else {
-        return false;
-    };
+/// tolerance of the piece of `curve` over `range`, an arc of a face's
+/// boundary between the stretch's two vertices, at seven places (the
+/// eighths of its parameters, where `clip` holds a stretch along a
+/// boundary): the stretch is that arc. Held to the arc itself, not to
+/// whatever piece of the face's boundary is nearest (the review of
+/// 2026-12-01).
+pub(super) fn along_arc(curve: &Curve3, range: (f64, f64), stretch: &Stretch, tol: f64) -> bool {
     let (t0, t1) = stretch.range;
-    [0.25, 0.5, 0.75]
-        .into_iter()
-        .all(|k| outline.within(stretch.curve.eval(t0 + (t1 - t0) * k), tol))
+    (1..8).all(|k| {
+        let p = stretch.curve.eval(t0 + (t1 - t0) * f64::from(k) / 8.0);
+        locate(curve, range, p, tol).is_some()
+    })
 }
 
 /// The parameters along a curve that the end of a stretch at a cut may be
