@@ -1522,15 +1522,38 @@ pub(crate) struct BodyMesh {
     /// The body's own (for an export's object; a picture colours faces).
     pub(crate) appearance: Option<craft3d_doc::Appearance>,
     pub(crate) faces: Vec<Option<craft3d_doc::Appearance>>,
+    /// Why the body is meshed without the angle criterion it was asked
+    /// with (the tessellator's refusal with it), when it is
+    /// ([`AngleRule::Wish`]).
+    pub(crate) without_angle: Option<String>,
+}
+
+/// What [`meshes`] does with a body the tessellator refuses with the
+/// angle criterion of its parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AngleRule {
+    /// The refusal stands: the export is refused.
+    Held,
+    /// The angle is a wish, as for the window's view (`scene.rs` ›
+    /// `build`): the body is meshed again without it, at the same
+    /// tolerance, and says why ([`BodyMesh::without_angle`]). Not for a
+    /// mesh over the triangle budget, which the angle does not make so
+    /// (the refusal says what to do), and a body refused without the
+    /// angle too is refused as it was with it.
+    Wish,
 }
 
 /// Of the bodies of `only` when given (in history order), else of every
-/// body.
+/// body; a body the tessellator refuses with the angle criterion as
+/// `angle` says. A mesh made with the angle is the same either way: with
+/// [`AngleRule::Wish`] only a body refused with [`AngleRule::Held`] is
+/// meshed otherwise.
 pub(crate) fn meshes(
     open: &mut OpenDocument,
     command: &str,
     tess: &TessParams,
     only: Option<&[FeatureId]>,
+    angle: AngleRule,
 ) -> Result<Vec<BodyMesh>, CommandError> {
     let regen = open.regen();
     let doc = &open.bodies_doc();
@@ -1547,7 +1570,28 @@ pub(crate) fn meshes(
         let used: usize = out.iter().map(|m: &BodyMesh| m.mesh.triangles.len()).sum();
         let mut params = *tess;
         params.max_triangles = tess.max_triangles.map(|cap| cap.saturating_sub(used));
-        let mesh = tessellate_body(body, &params).map_err(|e| match e {
+        let mut without_angle = None;
+        let mesh = match tessellate_body(body, &params) {
+            Err(refused)
+                if angle == AngleRule::Wish
+                    && params.max_angle.is_some()
+                    && !matches!(refused, craft3d_tess::TessError::OverBudget { .. }) =>
+            {
+                let plain = TessParams {
+                    max_angle: None,
+                    ..params
+                };
+                match tessellate_body(body, &plain) {
+                    Ok(mesh) => {
+                        without_angle = Some(refused.to_string());
+                        Ok(mesh)
+                    }
+                    Err(_) => Err(refused),
+                }
+            }
+            other => other,
+        }
+        .map_err(|e| match e {
             craft3d_tess::TessError::OverBudget { .. } => CommandError::new(format!(
                 "{command}: the mesh would have more than {} triangles; choose a coarser quality, a larger tolerance or a larger angle",
                 tess.max_triangles.unwrap_or(0)
@@ -1560,6 +1604,7 @@ pub(crate) fn meshes(
             mesh,
             appearance: crate::appearance::body_appearance_in(&values, &regen, id),
             faces: crate::appearance::face_appearances_in(&values, &regen, id, body.faces.len()),
+            without_angle,
         });
     }
     if out.is_empty() {
@@ -1568,6 +1613,23 @@ pub(crate) fn meshes(
         ));
     }
     Ok(out)
+}
+
+/// What a mesh export's `warnings` say of the bodies meshed without the
+/// angle criterion of `degrees` ([`AngleRule::Wish`]): each by the name and
+/// the id of the feature that made it, in the bodies' order.
+pub(crate) fn angle_warnings(bodies: &[BodyMesh], degrees: Option<f64>) -> Vec<String> {
+    let angle = degrees.map_or_else(String::new, |d| format!(" of {d}°"));
+    bodies
+        .iter()
+        .filter_map(|body| {
+            let why = body.without_angle.as_ref()?;
+            Some(format!(
+                "{} ({}): meshed without the angle criterion{angle}, which could not be held on it at this tolerance ({why}); its curves follow the chordal tolerance alone, as the window draws such a body",
+                body.name, body.id
+            ))
+        })
+        .collect()
 }
 
 fn file_export(session: &mut Session, params: &Value) -> Run {
@@ -1720,17 +1782,24 @@ fn file_export(session: &mut Session, params: &Value) -> Run {
     )
     .then(|| PRINT_CHORD_MM * crate::appearance::units_per_mm(open.history.current()));
     let (mut tess, quality, degrees) = export_tess(&p, &regen, print_cap)?;
-    let meshes = match meshes(open, "file.export", &tess, only.as_deref()) {
-        Ok(made) => made,
+    // The tolerance without what a print asks for (the automatic one is
+    // measured once and remembered).
+    let plain = match print_cap {
+        Some(_) => export_tess(&p, &regen, None)?.0,
+        None => tess,
+    };
+    let meshes = if plain.chordal_tolerance == tess.chordal_tolerance {
+        meshes(open, "file.export", &tess, only.as_deref(), AngleRule::Wish)?
+    } else {
         // What is finer for a print is never a reason to refuse: the mesh
-        // this format has without it.
-        Err(refused) => {
-            let (plain, ..) = export_tess(&p, &regen, None)?;
-            if plain.chordal_tolerance == tess.chordal_tolerance {
-                return Err(refused);
+        // this format has without it, and the angle a wish there, as the
+        // last tolerance tried.
+        match meshes(open, "file.export", &tess, only.as_deref(), AngleRule::Held) {
+            Ok(made) => made,
+            Err(_) => {
+                tess = plain;
+                meshes(open, "file.export", &tess, only.as_deref(), AngleRule::Wish)?
             }
-            tess = plain;
-            meshes(open, "file.export", &tess, only.as_deref())?
         }
     };
     let unit = mesh_unit(open.history.current().units.length);
@@ -1854,12 +1923,18 @@ fn file_export(session: &mut Session, params: &Value) -> Run {
         "quality": quality,
         "unit": length_unit(open.history.current()),
     });
-    if !single_warnings.is_empty()
-        && let Some(map) = out.as_object_mut()
-    {
-        map.insert("mergedPoints".into(), merged_points.into());
-        map.insert("foldedTriangles".into(), folded_triangles.into());
-        map.insert("warnings".into(), single_warnings.into());
+    // The bodies meshed without the angle first, then the points that fall
+    // together.
+    let mut warnings = angle_warnings(&meshes, degrees);
+    if let Some(map) = out.as_object_mut() {
+        if !single_warnings.is_empty() {
+            map.insert("mergedPoints".into(), merged_points.into());
+            map.insert("foldedTriangles".into(), folded_triangles.into());
+        }
+        warnings.extend(single_warnings);
+        if !warnings.is_empty() {
+            map.insert("warnings".into(), warnings.into());
+        }
     }
     written_bodies.report(&mut out);
     Ok(out)
@@ -5619,7 +5694,7 @@ mod loose_mesh_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod export_budget_tests {
-    use super::{TessParams, meshes};
+    use super::{AngleRule, TessParams, meshes};
     use crate::{Session, Workspace};
     use serde_json::json;
 
@@ -5644,12 +5719,12 @@ mod export_budget_tests {
             ..TessParams::default()
         };
         // Three cubes of 12 triangles: 36 fit, 35 do not.
-        let made = meshes(open, "file.export", &tess(36), None).unwrap();
+        let made = meshes(open, "file.export", &tess(36), None, AngleRule::Wish).unwrap();
         assert_eq!(
             made.iter().map(|m| m.mesh.triangles.len()).sum::<usize>(),
             36
         );
-        let Err(error) = meshes(open, "file.export", &tess(35), None) else {
+        let Err(error) = meshes(open, "file.export", &tess(35), None, AngleRule::Wish) else {
             panic!("over the budget");
         };
         assert!(

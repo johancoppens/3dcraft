@@ -93,6 +93,11 @@ yourself; a `tolerance` alone, with no `quality` or `angle`, has no angle criter
 `tolerance`, `angle`, `quality` and how many meshes are `closed` (watertight). A mesh of more than 20
 million triangles, all bodies together, is refused: choose a coarser quality.
 
+Where a body cannot be meshed with the angle at that accuracy (a thin, strongly curved face such as a
+propeller blade can do that), it is written without the angle, as the window draws it, and the result's
+`warnings` name it (the status line says *1 warning*); its curves then follow the tolerance alone, and
+the other bodies keep the angle. A finer quality or `tolerance` may hold the angle there.
+
 ## Showing a model: glTF
 
 **glTF** (`.glb`, one binary file) is the format web pages, game engines and renderers load. It carries
