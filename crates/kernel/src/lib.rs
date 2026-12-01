@@ -53,6 +53,19 @@ pub mod unfold;
 pub mod work;
 pub mod wrap;
 
+/// The test a caller gives an operation for the body of its second try
+/// ([`fillet::fillet_snapping`], [`chamfer::chamfer_snapping`],
+/// [`shell::shell_with_snapping`], [`thicken::thicken_with_snapping`]):
+/// whether the body is free of self-intersection, as the deep check tells
+/// it on a mesh (`craft3d_tess::body_self_intersections`: no certain
+/// crossing, no touch, and a mesh to look at). The kernel shares a layer
+/// with the tessellator and cannot ask it; regeneration, which can, gives
+/// the test, and gives the whole of what it holds such a result to: that,
+/// no two shells that touch, and a loose body's mesh within its entities'
+/// tolerances. A second try's body that fails it is not returned: the
+/// first refusal is.
+pub type Sound<'a> = &'a dyn Fn(&craft3d_topo::Body) -> bool;
+
 use craft3d_geom::GeomError;
 use craft3d_topo::Defect;
 use std::fmt;

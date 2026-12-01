@@ -94,6 +94,7 @@ use crate::boolean::{
 };
 use crate::chamfer::ChamferSize;
 use crate::extrude::{Role, extrude};
+use crate::loose_op::Snap;
 use crate::primitives;
 use crate::profile::{Curve2, SketchCurve, detect_profiles};
 use crate::revolve::revolve;
@@ -1763,6 +1764,10 @@ struct State {
     faces: Vec<Made>,
     edges: Vec<Option<EdgeId>>,
     vertices: Vec<Option<VertexId>>,
+    /// The snap of the booleans that cut the tools in, when this build is
+    /// the second try of a blend on a body without loose entities
+    /// (`loose_op::run_snapping`); `None` in every other build.
+    snap: Option<Snap>,
 }
 
 impl State {
@@ -1846,31 +1851,40 @@ fn combine(
         loosest: None,
     };
     // A tool made from a loose body meets it as far off as two of its
-    // gaps (`loose_op::for_tool`).
-    let result =
-        crate::loose_op::boolean_for_tool(&state.body, tool, op, &state.body, tolerance, &options)
-            .map_err(|error| match error {
-                // The body given fails the check (only the first boolean
-                // checks it): no size mends that.
-                KernelError::InvalidBody { operation, .. }
-                    if first && operation == crate::boolean::FIRST_OPERAND =>
-                {
-                    BlendError::Kernel(error)
-                }
-                // What the first boolean built (or the tool it was given)
-                // fails the check: the boolean's fault at this size, which
-                // the search for what fits takes up (`fit`); a later
-                // boolean's is a refusal of the boolean, as it was.
-                KernelError::InvalidBody { .. } if first => BlendError::Invalid {
-                    edge,
-                    error: Box::new(error),
-                },
-                other => BlendError::Boolean {
-                    edge,
-                    error: Box::new(other),
-                    smaller_fails: false,
-                },
-            })?;
+    // gaps (`loose_op::for_tool`); one made from a body without loose
+    // entities snaps only in the second try of a blend whose tool was
+    // refused at the edge of tolerance (`loose_op::Snap`).
+    let result = crate::loose_op::boolean_for_tool(
+        &state.body,
+        tool,
+        op,
+        &state.body,
+        tolerance,
+        &options,
+        state.snap,
+    )
+    .map_err(|error| match error {
+        // The body given fails the check (only the first boolean
+        // checks it): no size mends that.
+        KernelError::InvalidBody { operation, .. }
+            if first && operation == crate::boolean::FIRST_OPERAND =>
+        {
+            BlendError::Kernel(error)
+        }
+        // What the first boolean built (or the tool it was given)
+        // fails the check: the boolean's fault at this size, which
+        // the search for what fits takes up (`fit`); a later
+        // boolean's is a refusal of the boolean, as it was.
+        KernelError::InvalidBody { .. } if first => BlendError::Invalid {
+            edge,
+            error: Box::new(error),
+        },
+        other => BlendError::Boolean {
+            edge,
+            error: Box::new(other),
+            smaller_fails: false,
+        },
+    })?;
     state.take(result, marks, plan);
     Ok(())
 }
@@ -2564,12 +2578,21 @@ fn reframe(body: &mut Body, of_plan: &[Vec<usize>], index: usize, plan: &Plan, t
 /// Blends `edges` of the solid `body`: see the module documentation for
 /// the method, for what the corner is where blends meet, and for what is
 /// refused. The result has passed `craft3d_topo::check` with `tolerance`.
+///
+/// With `snap` (the second try of a blend on a body without loose
+/// entities whose first try was refused because a boolean that cuts a
+/// tool in was refused at the edge of tolerance,
+/// `loose_op::run_snapping`), those booleans snap ([`Snap`]): the result
+/// has then passed the check with the tolerances its entities carry. A
+/// refusal of that try is the build's own, without the search for what
+/// fits ([`fit`]): the first try's refusal is the one that is said.
 pub(crate) fn blend(
     body: &Body,
     edges: &[Request],
     tolerance: &Tolerance,
+    snap: Option<Snap>,
 ) -> Result<Blended, BlendError> {
-    blend_inner(body, edges, tolerance, false, true)
+    blend_inner(body, edges, tolerance, false, true, snap)
 }
 
 /// Blends the edges no closed form covers (`free`, with every edge that
@@ -2584,6 +2607,7 @@ fn mixed(
     edges: &[Request],
     mut free: Vec<usize>,
     tolerance: &Tolerance,
+    snap: Option<Snap>,
 ) -> Result<Blended, BlendError> {
     let mut closed: Vec<usize> = (0..edges.len()).filter(|i| !free.contains(i)).collect();
     // Edges that touch a freeform one go with it.
@@ -2621,6 +2645,7 @@ fn mixed(
         tolerance,
         true,
         true,
+        snap,
     )
     .map_err(|error| named_before(&rolled, body, &picked, error))?;
     Ok(carry_back(rolled, second, &free, &closed))
@@ -2901,7 +2926,9 @@ fn in_place(
 
 /// Builds `plans` (one per request): those `routed` in place
 /// ([`in_place`]) first, the others by the tools on the body that leaves;
-/// the sources carried back.
+/// the sources carried back. With `snap`, the booleans that cut the tools
+/// in snap ([`blend`]).
+#[allow(clippy::too_many_arguments)]
 fn construct(
     body: &Body,
     uses: &[Vec<Use>],
@@ -2910,6 +2937,7 @@ fn construct(
     plans: Vec<Plan>,
     routed: &[usize],
     tolerance: &Tolerance,
+    snap: Option<Snap>,
 ) -> Result<Blended, Failure> {
     // Nothing is built of a size whose line across the edge is known to
     // run through a face: the search for what fits looks smaller. The
@@ -2977,7 +3005,7 @@ fn construct(
         });
     }
     if routed.is_empty() {
-        return build(body, uses, at, plans, tolerance);
+        return build(body, uses, at, plans, tolerance, snap);
     }
     // A chamfer by the straight distances in the plane across the edge
     // from the edge to its feet, which is what the construction in place
@@ -3039,8 +3067,15 @@ fn construct(
                 .map_err(|error| named_before(&rolled, body, &picked, error))?,
         );
     }
-    let second = build(&rolled.body, &now_uses, &now_at, second_plans, tolerance)
-        .map_err(|failure| failed_before(&rolled, body, &picked, failure))?;
+    let second = build(
+        &rolled.body,
+        &now_uses,
+        &now_at,
+        second_plans,
+        tolerance,
+        snap,
+    )
+    .map_err(|failure| failed_before(&rolled, body, &picked, failure))?;
     Ok(carry_back(rolled, second, routed, &rest))
 }
 
@@ -3050,7 +3085,12 @@ fn blend_inner(
     tolerance: &Tolerance,
     nested: bool,
     retry: bool,
+    snap: Option<Snap>,
 ) -> Result<Blended, BlendError> {
+    // The second try of a blend, with its booleans snapping ([`blend`]):
+    // what the first try's refusal says was worked out there, on the axis
+    // and by the search for what fits, and is not worked out again.
+    let retry = retry && snap.is_none();
     let tol = tolerance.linear;
     if !(tol.is_finite() && tol > 0.0) {
         return Err(KernelError::InvalidSize {
@@ -3097,7 +3137,7 @@ fn blend_inner(
             let edge = edges.get(*first).map_or(EdgeId(u32::MAX), |r| r.edge);
             return Err(refused(edge, Reason::FreeMixed));
         }
-        return mixed(body, edges, free, tolerance);
+        return mixed(body, edges, free, tolerance, snap);
     }
     // A ball past the axis of a rim: when the radius that puts its centre
     // on the axis builds (along an earlier round of that radius), that
@@ -3107,8 +3147,18 @@ fn blend_inner(
         return Err(error);
     }
     let routed = in_place(body, &uses, &at, edges, &plans);
-    match construct(body, &uses, &at, edges, plans.clone(), &routed, tolerance) {
+    match construct(
+        body,
+        &uses,
+        &at,
+        edges,
+        plans.clone(),
+        &routed,
+        tolerance,
+        snap,
+    ) {
         Ok(made) => Ok(made),
+        Err(failure) if snap.is_some() => Err(failure.error),
         Err(failure) => {
             // Within the tolerance of the axis: what is said follows from
             // the radius on the axis when that builds, not from a search
@@ -3165,7 +3215,7 @@ fn on_axis(
         .collect();
     // No further retry at the radius on the axis: its centre is on the
     // axis to the last digits, and a retry of a retry would creep.
-    if blend_inner(body, &at_own, tolerance, nested, false).is_err() {
+    if blend_inner(body, &at_own, tolerance, nested, false, None).is_err() {
         return None;
     }
     Some(if past.own < asked {
@@ -3248,12 +3298,14 @@ fn at_edge(edge: EdgeId) -> impl Fn(BlendError) -> Failure {
 
 /// Builds the blends the plans describe, exactly, and holds the result
 /// against what a blend is ([`finish`]): everything after the plans.
+/// With `snap`, the booleans that cut the tools in snap ([`blend`]).
 fn build(
     body: &Body,
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
     mut plans: Vec<Plan>,
     tolerance: &Tolerance,
+    snap: Option<Snap>,
 ) -> Result<Blended, Failure> {
     let tol = tolerance.linear;
     lengthen(body, uses, at, &mut plans)?;
@@ -3277,6 +3329,7 @@ fn build(
         vertices: (0..body.vertices.len())
             .map(|i| Some(VertexId(index_u32(i))))
             .collect(),
+        snap,
     };
     // One tool per edge, combined one by one: where two blends continue
     // each other (a cylinder that goes on in a torus along the rim of a

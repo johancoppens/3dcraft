@@ -2266,25 +2266,99 @@ fn boolean_with_held(
         // entities carrying what they were built at (`loose`).
         let cap = loose::cap(tolerance, options);
         let working = loose::working_tolerance(a, b, tolerance.linear, cap)?;
-        // Each operand held to the document's tolerance and its own
-        // table first: a gap no entity records is a defect, not something
-        // the working tolerance may hide.
-        if !options.trust_operands {
-            loose::operands_valid(a, b, tolerance, cap)?;
-        }
-        let at = Tolerance {
-            linear: working,
-            ..*tolerance
-        };
-        let inner = BooleanOptions {
-            trust_operands: true,
-            ..*options
-        };
-        let mut result = exact(a, b, op, &at, &inner)?;
-        loose::carry(&mut result, a, b, tolerance, cap, working)?;
-        return Ok(result);
+        return at_working(a, b, op, tolerance, options, cap, working);
     }
     exact(a, b, op, tolerance, options)
+}
+
+/// The boolean worked at `working` (the operands' largest tolerance, or
+/// wider: [`boolean_widened`]) under `cap`, the result's entities
+/// carrying what they were built at ([`loose`]).
+fn at_working(
+    a: &Body,
+    b: &Body,
+    op: BooleanOp,
+    tolerance: &Tolerance,
+    options: &BooleanOptions,
+    cap: f64,
+    working: f64,
+) -> Result<BooleanResult, KernelError> {
+    // Each operand held to the document's tolerance and its own
+    // table first: a gap no entity records is a defect, not something
+    // the working tolerance may hide.
+    if !options.trust_operands {
+        loose::operands_valid(a, b, tolerance, cap)?;
+    }
+    let at = Tolerance {
+        linear: working,
+        ..*tolerance
+    };
+    let inner = BooleanOptions {
+        trust_operands: true,
+        ..*options
+    };
+    let mut result = exact(a, b, op, &at, &inner)?;
+    loose::carry(&mut result, a, b, tolerance, cap, working)?;
+    Ok(result)
+}
+
+/// [`boolean_with`] worked at `working`, wider than the document's
+/// tolerance, whatever the operands carry: the snap of an operation's own
+/// tool boolean that was refused at the edge of tolerance
+/// (`crate::loose_op::Snap`; tolerant modelling's stage 3, decided
+/// 2026-12-01). Every rule runs with `working` in place of the
+/// document's tolerance, as for operands with loose entities, and the
+/// result's entities carry what they were built at ([`loose`]): one
+/// within the document's tolerance stays exact, one that is not is
+/// measured and given what it needs, at most `working`, and reported in
+/// [`BooleanResult::raised`]; what still fails is refused. Operands
+/// looser than `working` are worked at their largest, as [`boolean_with`]
+/// works them; a `working` above the cap ([`BooleanOptions::loosest`]) is
+/// refused.
+pub(crate) fn boolean_widened(
+    a: &Body,
+    b: &Body,
+    op: BooleanOp,
+    tolerance: &Tolerance,
+    working: f64,
+    options: &BooleanOptions,
+) -> Result<BooleanResult, KernelError> {
+    #[cfg(test)]
+    WIDENED.with(|asked| asked.set(asked.get() + 1));
+    freeform::holding(|| {
+        crate::work::boolean();
+        let cap = loose::cap(tolerance, options);
+        if working.is_nan() || working > cap {
+            return Err(KernelError::ToleranceAboveCap {
+                operation: OPERATION,
+                tolerance: working,
+                cap,
+            });
+        }
+        let working = loose::working_tolerance(a, b, tolerance.linear, cap)?.max(working);
+        at_working(a, b, op, tolerance, options, cap, working)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked for [`boolean_widened`]: how a test
+    /// tells whether a second boolean ran.
+    pub(crate) static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How the reason of every refusal at the edge of tolerance ends (the
+/// band: what is neither one place nor safely two at the tolerance the
+/// boolean works at).
+pub(crate) const EDGE_OF_TOLERANCE: &str = "(at the edge of tolerance)";
+
+/// Whether `error` is a boolean's refusal at the edge of tolerance.
+pub(crate) fn refused_at_edge(error: &KernelError) -> bool {
+    matches!(
+        error,
+        KernelError::Unsupported { operation, reason, .. }
+            if *operation == OPERATION && reason.ends_with(EDGE_OF_TOLERANCE)
+    )
 }
 
 /// [`boolean_with`] of bodies held to one tolerance.
