@@ -566,9 +566,11 @@ fn bump_between_the_places(scale: f64, bump: f64) -> (Curve3, Vec<f64>) {
     let curve = Curve3::Nurbs(NurbsCurve::polynomial(1, knots, points).unwrap());
     let t = tolerance(scale);
     let cap = craft3d_topo::default_loosest(t.linear);
-    let mut ladder = vec![t.linear];
-    while 2.0 * ladder[ladder.len() - 1] <= 2.0 * cap {
-        ladder.push(2.0 * ladder[ladder.len() - 1]);
+    let mut ladder = Vec::new();
+    let mut target = t.linear;
+    while target <= 2.0 * cap {
+        ladder.push(target);
+        target *= 2.0;
     }
     (curve, ladder)
 }

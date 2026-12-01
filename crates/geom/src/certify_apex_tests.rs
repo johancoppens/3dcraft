@@ -242,7 +242,7 @@ fn cone_curves(apex: &Frame, alpha: f64, d: f64, size: f64) -> Vec<(String, Curv
 /// is of the second).
 #[test]
 fn sections_of_a_cone_that_pass_by_its_apex_are_proven() {
-    let (mut cases, mut first_failed, mut cut) = (0, 0, 0);
+    let (mut cases, mut first_failed, mut cut_short) = (0, 0, 0);
     for k in [1e-3, 1.0, 1e6] {
         let target = 1e-6 * k;
         for turned in [false, true] {
@@ -272,14 +272,14 @@ fn sections_of_a_cone_that_pass_by_its_apex_are_proven() {
                         );
                         cases += 1;
                         first_failed += usize::from(!first);
-                        cut += usize::from(fewer);
+                        cut_short += usize::from(fewer);
                     }
                 }
             }
         }
     }
     assert!(first_failed * 4 > cases, "{first_failed} of {cases}");
-    assert!(cut > 0, "{cut} of {first_failed}");
+    assert!(cut_short > 0, "{cut_short} of {first_failed}");
 }
 
 /// The same hyperbola and parabola lifted off the cone along its normal
@@ -429,7 +429,7 @@ fn dome(frame: &Frame, r: f64) -> Surface {
 /// (counted).
 #[test]
 fn arcs_that_pass_by_a_pole_are_proven() {
-    let (mut cases, mut first_failed, mut cut) = (0, 0, 0);
+    let (mut cases, mut first_failed, mut cut_short) = (0, 0, 0);
     for k in [1e-3, 1.0, 1e6] {
         let target = 1e-6 * k;
         let r = 2.0 * k;
@@ -491,14 +491,14 @@ fn arcs_that_pass_by_a_pole_are_proven() {
                         );
                         cases += 1;
                         first_failed += usize::from(!first);
-                        cut += usize::from(fewer);
+                        cut_short += usize::from(fewer);
                     }
                 }
             }
         }
     }
     assert!(first_failed * 2 > cases, "{first_failed} of {cases}");
-    assert!(cut > 0, "{cut} of {first_failed}");
+    assert!(cut_short > 0, "{cut_short} of {first_failed}");
 }
 
 /// What the first proof proves is the answer, bit for bit: the fitted
