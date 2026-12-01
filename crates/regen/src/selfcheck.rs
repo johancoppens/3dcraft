@@ -169,6 +169,19 @@ fn verdict(
     )
 }
 
+/// Whether `body` passes the deep check's test for self-intersection
+/// (`document.check` with `deep`): it can be meshed to look, and its mesh
+/// neither passes through nor touches itself, at the linear tolerance
+/// `linear`. The test regeneration gives the kernel for the body of an
+/// operation's second try (`craft3d_kernel::Sound`: a fillet, chamfer,
+/// shell or layer refused because its own tool boolean was refused at the
+/// edge of tolerance, tried once more with that boolean at four times the
+/// tolerance; docs/design/booleans.md › *Tolerant modelling, stage 3*): a
+/// body that fails it is not built, and the first refusal is said.
+pub(crate) fn sound(body: &Body, linear: f64) -> bool {
+    body_self_intersections(body, &SelfCheckParams::new(linear)).is_ok_and(|found| found.is_clean())
+}
+
 /// Looks for places where `body` passes through itself, at the linear
 /// tolerance `linear`. `faces[i]` is the name of face `i`.
 pub(crate) fn crossing(body: &Body, faces: &[PersistentName], linear: f64) -> Crossing {

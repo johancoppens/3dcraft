@@ -2304,6 +2304,8 @@ pub(crate) fn boolean_widened(
     working: f64,
     options: &BooleanOptions,
 ) -> Result<BooleanResult, KernelError> {
+    #[cfg(test)]
+    WIDENED.with(|asked| asked.set(asked.get() + 1));
     freeform::holding(|| {
         crate::work::boolean();
         let cap = loose::cap(tolerance, options);
@@ -2317,6 +2319,13 @@ pub(crate) fn boolean_widened(
         let working = loose::working_tolerance(a, b, tolerance.linear, cap)?.max(working);
         at_working(a, b, op, tolerance, options, cap, working)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked for [`boolean_widened`]: how a test
+    /// tells whether a second boolean ran.
+    pub(crate) static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How the reason of every refusal at the edge of tolerance ends (the

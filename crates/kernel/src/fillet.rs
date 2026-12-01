@@ -152,42 +152,56 @@ pub fn fillet(
 /// (`loosest`; `None` for the default, `topo::DEFAULT_LOOSEST` times the
 /// linear tolerance): a body with loose entities above it is refused.
 ///
-/// A body without loose entities whose fillet is refused only because
-/// the boolean that cuts a tool in was refused at the edge of
-/// tolerance is tried once more with that boolean at four times the
-/// tolerance (at most the cap; `loose_op::run_snapping`, since
-/// 2026-12-01): what that builds may have loose entities
-/// (`Body::tolerances`), each measured, at most at four times the
-/// tolerance and never above the cap, and where it does not build the
-/// first refusal is returned. Whatever is built without that second try
-/// is bit for bit what it was before it existed.
+/// No second try is made here: a refusal is the first try's (the second
+/// try needs the caller's test of its body, [`fillet_snapping`]).
 pub fn fillet_capped(
     body: &Body,
     edges: &[FilletEdge],
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<FilletResult, KernelError> {
+    fillet_held(body, edges, tolerance, loosest, None)
+}
+
+/// [`fillet_capped`] with the second try (tolerant modelling's stage 3, the
+/// developer's decision of 2026-12-01). A body without loose entities
+/// whose fillet is refused only because the boolean that cuts a tool in
+/// was refused at the edge of tolerance is tried once more with that
+/// boolean at four times the tolerance (at most the cap;
+/// `loose_op::run_snapping`). What that builds may have loose entities
+/// (`Body::tolerances`), each measured, at most at four times the
+/// tolerance and never above the cap; it is returned only when it passes
+/// the check at the document's tolerance with what it carries and
+/// `sound` ([`crate::Sound`]: free of self-intersection, as the deep check
+/// tells it), and otherwise the first refusal is returned, word for word.
+/// Whatever is built without the second try is bit for bit what
+/// [`fillet_capped`] builds.
+pub fn fillet_snapping(
+    body: &Body,
+    edges: &[FilletEdge],
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: crate::Sound<'_>,
+) -> Result<FilletResult, KernelError> {
+    fillet_held(body, edges, tolerance, loosest, Some(sound))
+}
+
+/// [`fillet_capped`], or with `sound` [`fillet_snapping`].
+fn fillet_held(
+    body: &Body,
+    edges: &[FilletEdge],
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: Option<crate::Sound<'_>>,
+) -> Result<FilletResult, KernelError> {
     crate::loose_op::run_snapping(
         "fillet",
         body,
         tolerance,
         loosest,
+        sound,
         |at, snap| fillet_at(body, edges, at, snap),
-        |r| {
-            let sources = crate::loose_op::Sources {
-                faces: r
-                    .faces
-                    .iter()
-                    .map(|f| match f {
-                        FilletFace::Kept(kept) if kept.len() == 1 => kept.first().copied(),
-                        _ => None,
-                    })
-                    .collect(),
-                edges: r.edges.clone(),
-                vertices: r.vertices.clone(),
-            };
-            (&mut r.body, sources)
-        },
+        loose_sources,
     )
 }
 
@@ -237,6 +251,29 @@ pub fn fillet_by_law_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<FilletResult, KernelError> {
+    fillet_by_law_held(body, edges, tolerance, loosest, None)
+}
+
+/// [`fillet_by_law_capped`] with the second try, as [`fillet_snapping`]
+/// has it.
+pub fn fillet_by_law_snapping(
+    body: &Body,
+    edges: &[FilletLawEdge],
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: crate::Sound<'_>,
+) -> Result<FilletResult, KernelError> {
+    fillet_by_law_held(body, edges, tolerance, loosest, Some(sound))
+}
+
+/// [`fillet_by_law_capped`], or with `sound` [`fillet_by_law_snapping`].
+fn fillet_by_law_held(
+    body: &Body,
+    edges: &[FilletLawEdge],
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: Option<crate::Sound<'_>>,
+) -> Result<FilletResult, KernelError> {
     let mut requests = Vec::with_capacity(edges.len());
     for e in edges {
         let law = e.law.checked()?;
@@ -265,6 +302,7 @@ pub fn fillet_by_law_capped(
         body,
         tolerance,
         loosest,
+        sound,
         |at, snap| fillet_requests(body, &requests, at, snap),
         loose_sources,
     )

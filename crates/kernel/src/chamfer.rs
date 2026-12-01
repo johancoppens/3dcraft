@@ -150,26 +150,54 @@ pub fn chamfer(
 /// (`loosest`; `None` for the default, `topo::DEFAULT_LOOSEST` times the
 /// linear tolerance): a body with loose entities above it is refused.
 ///
-/// A body without loose entities whose chamfer is refused only because
-/// the boolean that cuts a tool in was refused at the edge of
-/// tolerance is tried once more with that boolean at four times the
-/// tolerance (at most the cap; `loose_op::run_snapping`, since
-/// 2026-12-01): what that builds may have loose entities
-/// (`Body::tolerances`), each measured, at most at four times the
-/// tolerance and never above the cap, and where it does not build the
-/// first refusal is returned. Whatever is built without that second try
-/// is bit for bit what it was before it existed.
+/// No second try is made here: a refusal is the first try's (the second
+/// try needs the caller's test of its body, [`chamfer_snapping`]).
 pub fn chamfer_capped(
     body: &Body,
     edges: &[ChamferEdge],
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<ChamferResult, KernelError> {
+    chamfer_held(body, edges, tolerance, loosest, None)
+}
+
+/// [`chamfer_capped`] with the second try (tolerant modelling's stage 3, the
+/// developer's decision of 2026-12-01). A body without loose entities
+/// whose chamfer is refused only because the boolean that cuts a tool in
+/// was refused at the edge of tolerance is tried once more with that
+/// boolean at four times the tolerance (at most the cap;
+/// `loose_op::run_snapping`). What that builds may have loose entities
+/// (`Body::tolerances`), each measured, at most at four times the
+/// tolerance and never above the cap; it is returned only when it passes
+/// the check at the document's tolerance with what it carries and
+/// `sound` ([`crate::Sound`]: free of self-intersection, as the deep check
+/// tells it), and otherwise the first refusal is returned, word for word.
+/// Whatever is built without the second try is bit for bit what
+/// [`chamfer_capped`] builds.
+pub fn chamfer_snapping(
+    body: &Body,
+    edges: &[ChamferEdge],
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: crate::Sound<'_>,
+) -> Result<ChamferResult, KernelError> {
+    chamfer_held(body, edges, tolerance, loosest, Some(sound))
+}
+
+/// [`chamfer_capped`], or with `sound` [`chamfer_snapping`].
+fn chamfer_held(
+    body: &Body,
+    edges: &[ChamferEdge],
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: Option<crate::Sound<'_>>,
+) -> Result<ChamferResult, KernelError> {
     crate::loose_op::run_snapping(
         "chamfer",
         body,
         tolerance,
         loosest,
+        sound,
         |at, snap| chamfer_at(body, edges, at, snap),
         |r| {
             let sources = crate::loose_op::Sources {

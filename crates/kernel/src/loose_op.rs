@@ -36,7 +36,10 @@
 //! ([`run_snapping`], [`Snap`]; tolerant modelling's stage 3, decided by
 //! the developer on 2026-12-01): the numbers that put the tool half to
 //! twice the tolerance from a face are the kernel's own, so the refusal's
-//! advice, to place by exact values, cannot be followed there.
+//! advice, to place by exact values, cannot be followed there. The second
+//! try is made only for a caller that gives the test its body must pass
+//! besides the checks ([`crate::Sound`]: free of self-intersection, which
+//! the kernel cannot look for on a mesh itself).
 
 use crate::{KernelError, MAX_REPORTED};
 use craft3d_math::Tolerance;
@@ -178,17 +181,25 @@ fn tool_refused_at_edge(error: &KernelError) -> bool {
 /// tolerance is the operation run once more with its tool booleans
 /// snapping ([`Snap`]). What that builds is checked at the document's
 /// tolerance with the tolerances it carries, held to the document's cap,
-/// and returned; where it does not build, or fails the check, the first
-/// refusal stands, in its own words.
+/// and then to `sound`, the caller's test that the body is free of
+/// self-intersection ([`crate::Sound`]: what a second try may build is
+/// held by the boolean's check at the wider tolerance, by the measured
+/// check and by the operation's own, none of which looks for a body that
+/// passes through itself), and returned; where it does not build, or
+/// fails either, the first refusal stands, in its own words.
+///
+/// Without `sound` no second try is made: the operation is [`run`], and a
+/// refusal is the first try's.
 pub(crate) fn run_snapping<R>(
     operation: &'static str,
     body: &Body,
     tolerance: &Tolerance,
     loosest: Option<f64>,
+    sound: Option<crate::Sound<'_>>,
     op: impl Fn(&Tolerance, Option<Snap>) -> Result<R, KernelError>,
     parts: impl FnOnce(&mut R) -> (&mut Body, Sources),
 ) -> Result<R, KernelError> {
-    if body.is_tolerant() {
+    let Some(sound) = sound.filter(|_| !body.is_tolerant()) else {
         return run(
             operation,
             body,
@@ -197,7 +208,7 @@ pub(crate) fn run_snapping<R>(
             |at| op(at, None),
             parts,
         );
-    }
+    };
     let error = match op(tolerance, None) {
         Ok(result) => return Ok(result),
         Err(error) => error,
@@ -211,7 +222,7 @@ pub(crate) fn run_snapping<R>(
     };
     let valid = {
         let (out, _) = parts(&mut result);
-        craft3d_topo::check_remembered_capped(out, tolerance, snap.cap).is_empty()
+        craft3d_topo::check_remembered_capped(out, tolerance, snap.cap).is_empty() && sound(&*out)
     };
     if valid { Ok(result) } else { Err(error) }
 }
@@ -774,19 +785,35 @@ mod tests {
 
     #[test]
     fn a_refusal_that_is_not_at_the_edge_of_tolerance_is_not_tried_again() {
-        // Nothing left: the boolean's own answer, with and without.
+        use crate::boolean::WIDENED;
+        // Nothing left: the boolean's own answer, with and without, and
+        // no boolean at the wider tolerance was asked for.
         let (k, map) = (1.0, Transform::IDENTITY);
         let tol = tolerance(k);
         let snap = Snap::within(&tol, None).unwrap();
         let small = boxed(k, [1.0, 1.0, 1.0], [2.0, 2.0, 2.0], &map);
         let large = boxed(k, [0.0, 0.0, 0.0], [3.0, 3.0, 3.0], &map);
         let plain = boolean_with(&small, &large, BooleanOp::Subtract, &tol, &trusted());
+        let before = WIDENED.get();
         let snapped = snap.boolean(&small, &large, BooleanOp::Subtract, &tol, &trusted());
         assert!(
             matches!(plain, Err(KernelError::EmptyResult { .. })),
             "{plain:?}"
         );
         assert_eq!(plain, snapped);
+        assert_eq!(WIDENED.get(), before, "a second boolean ran");
+        // The count tells: a refusal at the edge of tolerance is tried
+        // again, once (the boss 1.5 tolerances from the cube's face), and
+        // a boolean that builds is not (the boss 2.5 tolerances off).
+        let cube = boxed(k, [0.0, 0.0, 0.0], [10.0, 10.0, 10.0], &map);
+        for (gap, again) in [(1.5, 1), (2.5, 0)] {
+            let x = 10.0 + gap * 1e-6;
+            let boss = boxed(k, [x, 3.0, 3.0], [x + 2.0, 7.0, 7.0], &map);
+            let before = WIDENED.get();
+            let joined = snap.boolean(&cube, &boss, BooleanOp::Union, &tol, &trusted());
+            assert!(joined.is_ok(), "{gap}: {joined:?}");
+            assert_eq!(WIDENED.get() - before, again, "{gap} tolerances off");
+        }
     }
 
     #[test]

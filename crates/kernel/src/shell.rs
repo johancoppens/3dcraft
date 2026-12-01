@@ -459,16 +459,8 @@ pub fn shell_with(
 /// (`loosest`; `None` for the default, `topo::DEFAULT_LOOSEST` times the
 /// linear tolerance): a body with loose entities above it is refused.
 ///
-/// A body without loose entities whose shell is refused only because
-/// one of its own booleans (the hollow opened through a face, the solid
-/// less the hollow) was refused at the edge of tolerance is tried once
-/// more with that boolean at four times the tolerance (at most the cap;
-/// `loose_op::run_snapping`, since 2026-12-01): what that builds may have
-/// loose entities
-/// (`Body::tolerances`), each measured, at most at four times the
-/// tolerance and never above the cap, and where it does not build the
-/// first refusal is returned. Whatever is built without that second try
-/// is bit for bit what it was before it existed.
+/// No second try is made here: a refusal is the first try's (the second
+/// try needs the caller's test of its body, [`shell_with_snapping`]).
 pub fn shell_with_capped(
     body: &Body,
     thickness: f64,
@@ -477,11 +469,59 @@ pub fn shell_with_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<Shelled, KernelError> {
+    shell_held(body, thickness, open, blends, tolerance, loosest, None)
+}
+
+/// [`shell_with_capped`] with the second try (tolerant modelling's stage 3, the
+/// developer's decision of 2026-12-01). A body without loose entities
+/// whose shell is refused only because one of its own booleans
+/// (the hollow opened through a face, the solid less the hollow)
+/// was refused at the edge of tolerance is tried once more with that
+/// boolean at four times the tolerance (at most the cap;
+/// `loose_op::run_snapping`). What that builds may have loose entities
+/// (`Body::tolerances`), each measured, at most at four times the
+/// tolerance and never above the cap; it is returned only when it passes
+/// the check at the document's tolerance with what it carries and
+/// `sound` ([`crate::Sound`]: free of self-intersection, as the deep check
+/// tells it), and otherwise the first refusal is returned, word for word.
+/// Whatever is built without the second try is bit for bit what
+/// [`shell_with_capped`] builds.
+pub fn shell_with_snapping(
+    body: &Body,
+    thickness: f64,
+    open: &[FaceId],
+    blends: &Blends,
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: crate::Sound<'_>,
+) -> Result<Shelled, KernelError> {
+    shell_held(
+        body,
+        thickness,
+        open,
+        blends,
+        tolerance,
+        loosest,
+        Some(sound),
+    )
+}
+
+/// [`shell_with_capped`], or with `sound` [`shell_with_snapping`].
+fn shell_held(
+    body: &Body,
+    thickness: f64,
+    open: &[FaceId],
+    blends: &Blends,
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: Option<crate::Sound<'_>>,
+) -> Result<Shelled, KernelError> {
     crate::loose_op::run_snapping(
         OPERATION,
         body,
         tolerance,
         loosest,
+        sound,
         |at, snap| shell_at(body, thickness, open, blends, at, snap),
         |r| {
             let outer = |skin: Skin| skin == Skin::Outer;
