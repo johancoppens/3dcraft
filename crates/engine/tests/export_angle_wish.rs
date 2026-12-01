@@ -89,6 +89,9 @@ fn says_the_propeller_lost_its_angle(out: &Value, degrees: &str) {
     assert!(out.get("mergedPoints").is_none(), "{out}");
 }
 
+/// An export's answer and its file.
+type Written = (Value, Vec<u8>);
+
 /// Exports `params` to `name`, then the same without the angle (`plain`)
 /// to the same name (an OBJ names its material library after itself):
 /// both answers and both files.
@@ -98,7 +101,7 @@ fn wish_and_plain(
     name: &str,
     mut params: Value,
     mut plain: Value,
-) -> ((Value, Vec<u8>), (Value, Vec<u8>)) {
+) -> (Written, Written) {
     params["path"] = json!(name);
     let wish = run(s, "file.export", params);
     let wish_bytes = read(dir, name);
@@ -176,8 +179,11 @@ fn the_propeller_is_written_without_the_angle_where_it_cannot_be_held_and_said_s
     }
 }
 
+/// A primitive's positions and triangles.
+type Primitive = (Vec<[f64; 3]>, Vec<[usize; 3]>);
+
 /// The triangles of each primitive of a node: positions and indices.
-fn triangles(node: &GltfNode) -> Vec<(Vec<[f64; 3]>, Vec<[usize; 3]>)> {
+fn triangles(node: &GltfNode) -> Vec<Primitive> {
     node.primitives
         .iter()
         .map(|p| (p.positions.clone(), p.triangles.clone()))
