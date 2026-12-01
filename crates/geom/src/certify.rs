@@ -511,12 +511,19 @@ const ROUNDING_ULPS: f64 = 64.0;
 /// How many times the pad of [`CurveBound::span`]'s cut hull (`4 p + 8`
 /// units in the last place, its two cuts) a spline's uncut control points
 /// are padded by in the first test of two curves
-/// ([`CurveBound::hull_span`]): once for the cuts, and for the knot
-/// insertions that make the Bézier pieces (up to `2 p` convex steps more
-/// for a piece's points) and the rounding of the distances of both, so
-/// that the first test never passes over a pair the span would not. A
-/// margin of rounding (some 1e-14 of the curve's size at degree 3), not a
-/// tolerance.
+/// ([`CurveBound::hull_span`]): once for the cuts, and seven times more
+/// for the knot insertions that make the Bézier pieces and the rounding
+/// of the distances of both, so that the first test never passes over a
+/// pair the span would not. A margin measured, not derived (Boehm's
+/// insertions at the knots about a piece chain through its points, more
+/// of them at a high degree): the review of 2026-12-01 (Check 46730727147,
+/// 114 090 ranges at degrees 1 to 12, 20 and 32, half of them on nets
+/// whose cut points reach the farthest uncut one, where only rounding
+/// parts the two) found the first's reach above the root's by at least
+/// 6.9 of these units, and
+/// `the_first_piece_is_never_below_the_root_on_wide_knot_vectors` holds it
+/// so. A margin of rounding (about 3.6e-14 of the curve's size at degree
+/// 3), not a tolerance.
 const FIRST_PAD: f64 = 8.0;
 
 /// The size of what enters the evaluation of a spline: the largest
@@ -578,12 +585,12 @@ impl<'a> CurveBound<'a> {
 
     /// A spline's Bézier pieces ([`NurbsCurve::bezier_pieces`]), made
     /// the first time they are asked for and kept; none for an analytic
-    /// curve.
+    /// curve, whose lock is never touched.
     fn pieces(&self) -> &[CurvePiece] {
-        self.pieces.get_or_init(|| match self.spline() {
-            Some(c) => c.bezier_pieces(),
-            None => Vec::new(),
-        })
+        let Some(c) = self.spline() else {
+            return &[];
+        };
+        self.pieces.get_or_init(|| c.bezier_pieces())
     }
 
     fn derivatives(&self, t: f64) -> (Vec3, Vec3) {
@@ -1933,12 +1940,15 @@ impl CurveBound<'_> {
     /// curve jumps, the piece that ends there gives the point the curve
     /// comes from, which `points_over` takes in for that: the distance to
     /// a segment is convex, so none is farther than the farthest of these)
-    /// but for their rounding, which
-    /// the rest of the pad covers: the insertions, up to `2 p` convex steps
-    /// for a piece's points, the cuts, and the rounding of both distances.
-    /// `None` for an analytic curve, a range past the domain, a weight
-    /// among the points not positive and finite, or a number that is not
-    /// one.
+    /// but for their rounding, which the rest of the pad covers (the
+    /// insertions, the cuts and both distances; measured, [`FIRST_PAD`]).
+    /// And where this has a bound the span has one: `points_over` passed,
+    /// so every weight of the pieces is positive and every weighted point
+    /// finite, the cut pieces' hull exists and with it the span's own
+    /// reach (the review of 2026-12-01 counted no range of 114 090 with a
+    /// first and no root). `None` for an analytic curve, a range past the
+    /// domain, a weight among the points not positive and finite, or a
+    /// number that is not one.
     fn hull_span(&self, a: f64, b: f64, ends: [Vec3; 2]) -> Option<Span> {
         let spline = self.spline()?;
         let points = spline.points_over((a, b))?;
@@ -2320,9 +2330,10 @@ pub fn trees_apart(
     };
     // The firsts, then the roots: two curves whose pieces over their whole
     // ranges are apart are apart, and nothing more is made for them. A
-    // first's chord is its root's and its reach no less
-    // ([`CurveBound::hull_span`]), so firsts apart are roots apart: the
-    // firsts change no answer, only what is made (since 2026-12-01).
+    // first's chord is its root's and its reach no less, and where a first
+    // has a bound its root has one ([`CurveBound::hull_span`]), so firsts
+    // apart are roots apart: the firsts change no answer, only what is
+    // made (since 2026-12-01).
     if let (Some(pa), Some(pb)) = (&ta.first, &tb.first)
         && whole_apart(pa, pb)
     {

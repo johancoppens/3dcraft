@@ -930,7 +930,11 @@ impl NurbsCurve {
         let (degree, count) = (self.degree, self.homogeneous.len());
         let domain = self.domain();
         let mut first = span_of(&self.knots, degree, count, domain, r0).checked_sub(degree)?;
-        let repeated = self.knots.iter().filter(|&&k| k == r0).count();
+        // How often `r0` is a knot, by bisection (the knots rise).
+        let repeated = self
+            .knots
+            .partition_point(|&k| k <= r0)
+            .saturating_sub(self.knots.partition_point(|&k| k < r0));
         if r0 > domain.0 && r0 < domain.1 && repeated > degree {
             // The span that ends at `r0` starts at the last knot below it,
             // `knots[l]`; its last control point `P[l]` is where the curve

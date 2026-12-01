@@ -467,6 +467,171 @@ fn a_splines_first_piece_holds_it_no_more_closely_than_its_root() {
     assert!(firsts > 1000, "{firsts}");
 }
 
+/// The first piece is never held more closely than the root, nor made
+/// where the root is not, on knot vectors and nets the test above does not
+/// reach (the review of 2026-12-01, its probe's test trimmed to 4 200 of its
+/// 6 000 cases, Check 46730727147): degrees 1 to 12, 20 and 32; ends
+/// clamped or not; inner knots repeated once to the degree plus two times
+/// (jumps, and control points of no influence); weights 0.05 to 20; and
+/// nets whose inner points lie on one line beside the chord, so that the
+/// cut pieces' points reach the farthest of the uncut ones and only
+/// rounding parts them; at three scales, by the origin and far from it.
+/// Ranges: the domain, a random one, and from, to and between each inner
+/// knot. Every sample lies within the first's reach, and the first's reach
+/// is above the root's by at least 4 of the root's pad units (the review
+/// measured 6.9 at least: [`FIRST_PAD`] is 8).
+#[test]
+fn the_first_piece_is_never_below_the_root_on_wide_knot_vectors() {
+    let mut rng = Rng(0x2026_1201_7e71_e3a5);
+    let (mut tried, mut flat_tried, mut skipped) = (0_usize, 0_usize, 0_usize);
+    let (mut least, mut least_flat) = (f64::INFINITY, f64::INFINITY);
+    for case in 0..4200_usize {
+        let degree = match case % 14 {
+            12 => 20,
+            13 => 32,
+            d => d + 1,
+        };
+        let k = [1e-3, 1.0, 1e6][case % 3];
+        let centre = if (case / 3) % 2 == 0 {
+            Vec3::ZERO
+        } else {
+            Vec3::new(1e3, -2e3, 5e2) * k
+        };
+        let flat = (case / 6) % 2 == 1;
+        let rational = (case / 12) % 2 == 1;
+        let mut knots = Vec::new();
+        let mut at = 0.0_f64;
+        let first_times = if rng.next() < 0.5 {
+            degree + 1
+        } else {
+            1 + rng.below(degree + 1)
+        };
+        knots.extend(std::iter::repeat_n(at, first_times));
+        let inner = 1 + rng.below(8);
+        for _ in 0..inner {
+            at += if rng.next() < 0.3 {
+                1.0
+            } else {
+                0.01 + rng.next()
+            };
+            let times = 1 + rng.below(degree + 2);
+            knots.extend(std::iter::repeat_n(at, times));
+        }
+        at += 0.5 + rng.next();
+        let last_times = if rng.next() < 0.5 {
+            degree + 1
+        } else {
+            1 + rng.below(degree + 1)
+        };
+        knots.extend(std::iter::repeat_n(at, last_times));
+        while knots.len() < 2 * degree + 2 {
+            at += 1.0;
+            knots.push(at);
+        }
+        let count = knots.len() - degree - 1;
+        let points: Vec<Vec3> = if flat {
+            let a = rng.point(centre, k);
+            let dir = rng.point(Vec3::ZERO, 1.0).normalized().unwrap_or(Vec3::X);
+            let b = a + dir * (2.0 * k);
+            let r = rng.point(Vec3::ZERO, 1.0);
+            let h = (r - dir * r.dot(dir)).normalized().unwrap_or(Vec3::Y) * (0.3 * k);
+            (0..count)
+                .map(|i| {
+                    if i == 0 {
+                        a
+                    } else if i + 1 == count {
+                        b
+                    } else {
+                        a + (b - a) * (0.05 + 0.9 * rng.next()) + h
+                    }
+                })
+                .collect()
+        } else {
+            (0..count).map(|_| rng.point(centre, k)).collect()
+        };
+        let weights: Vec<f64> = (0..count)
+            .map(|_| {
+                if rational {
+                    0.05 + 19.95 * rng.next()
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let Ok(spline) = NurbsCurve::new(degree, knots, points, weights) else {
+            skipped += 1;
+            continue;
+        };
+        let (d0, d1) = spline.domain();
+        let mut inner_knots: Vec<f64> = spline
+            .knots()
+            .iter()
+            .copied()
+            .filter(|u| *u > d0 && *u < d1)
+            .collect();
+        inner_knots.dedup();
+        let mut ranges = vec![(d0, d1)];
+        let s = d0 + (d1 - d0) * 0.6 * rng.next();
+        ranges.push((s, s + (d1 - s) * (0.05 + 0.95 * rng.next())));
+        for (i, &u) in inner_knots.iter().enumerate() {
+            let after = inner_knots.get(i + 1).copied().unwrap_or(d1);
+            let before = i
+                .checked_sub(1)
+                .and_then(|j| inner_knots.get(j))
+                .copied()
+                .unwrap_or(d0);
+            ranges.push((d0, u));
+            ranges.push((u, d1));
+            ranges.push((u, after));
+            ranges.push((u, 0.5 * (u + after)));
+            ranges.push((0.5 * (before + u), u));
+        }
+        let curve = Curve3::Nurbs(spline);
+        let bound = CurveBound::new(&curve);
+        let unit = (4 * degree + 8) as f64 * f64::EPSILON * bound.size;
+        for (lo, hi) in ranges {
+            if !(hi > lo) {
+                continue;
+            }
+            let ends = [bound.eval(lo), bound.eval(hi)];
+            let root = bound.span_from(lo, hi, ends);
+            let Some(first) = bound.hull_span(lo, hi, ends) else {
+                continue;
+            };
+            let Some(root) = root else {
+                panic!("case {case} degree {degree} {lo}..{hi}: a first and no root");
+            };
+            assert_eq!(first.ends, root.ends);
+            let slack = (first.reach - root.reach) / unit;
+            assert!(
+                slack >= 4.0,
+                "case {case} degree {degree} k {k} flat {flat} rational {rational} {lo}..{hi}: first {:e} root {:e}, {slack} pad units above",
+                first.reach,
+                root.reach
+            );
+            least = least.min(slack);
+            tried += 1;
+            if flat {
+                flat_tried += 1;
+                least_flat = least_flat.min(slack);
+            }
+            for i in 0..=32 {
+                let t = lo + (hi - lo) * f64::from(i) / 32.0;
+                let d = point_segment(curve.eval(t), ends[0], ends[1]);
+                assert!(
+                    d <= first.reach,
+                    "case {case} degree {degree} {lo}..{hi} at {t}: {d:e} beyond {:e}",
+                    first.reach
+                );
+            }
+        }
+    }
+    println!(
+        "{tried} ranges ({flat_tried} flat), {skipped} curves skipped; least slack {least:.3} pad units (flat nets {least_flat:.3})"
+    );
+    assert!(tried > 7000 && flat_tried > 3000, "{tried} {flat_tried}");
+}
+
 /// [`piece_at`] finds the piece the scan it stands for found
 /// (`position(|((_, hi), _)| middle <= *hi)`, until 2026-12-01): over the
 /// pieces of random splines of every kind of [`random_curve`], at middles
