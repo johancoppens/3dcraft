@@ -522,3 +522,56 @@ fn a_curve_the_first_proof_proves_is_proven_as_it_was() {
         }
     }
 }
+
+/// The first proof's verdict is monotone in the target: proven at one
+/// target, it is proven at every larger one, in no more pieces. A piece is
+/// halved only where its bound is above the target, at the same place and
+/// with the same feet whatever the target, so the pieces at a larger target
+/// are a part of those at a smaller one, and so are the pieces counted
+/// against the most allowed at each halving. What the measure of a
+/// tolerance rests on when it tries its last step early
+/// (`craft3d_topo::measure_curve`, the review of 2026-12-01). The fitted
+/// curves of the other tests on every kind of surface, on it and lifted by
+/// a ten-thousandth of the size, at targets in steps of two over 24
+/// octaves from a hundred-millionth of the size, at three scales; counted
+/// where the verdict turns.
+#[test]
+fn the_first_proofs_verdict_is_monotone_in_the_target() {
+    let mut turned = 0;
+    for k in [1e-3, 1.0, 1e6] {
+        for (surface, path) in super::tests::surfaces(k) {
+            let sb = SurfaceBound::new(&surface).unwrap();
+            for bump in [0.0, 1e-4] {
+                let (curve, _) = super::tests::curve_on(&surface, &path, 12, bump, k);
+                let cb = CurveBound::nurbs(&curve);
+                let range = curve.domain();
+                let start = surface.project(curve.eval(range.0)).unwrap();
+                let what = format!("{} at {k}, lifted {bump}", surface.kind());
+                let mut held: Option<(f64, usize)> = None;
+                let mut failed = false;
+                let mut target = 1e-8 * k;
+                for _ in 0..24 {
+                    let proof = sb.prove(&cb, range, start, &[], target, 1 << 10, Feet::Followed);
+                    match (held, &proof) {
+                        (Some((at, pieces)), Ok(p)) => assert!(
+                            p.pieces <= pieces,
+                            "{what}: {} pieces at {target:e}, {pieces} at {at:e}",
+                            p.pieces
+                        ),
+                        (Some((at, _)), Err(stop)) => panic!(
+                            "{what}: proven at {at:e}, not at {target:e} (stopped at {})",
+                            stop.at
+                        ),
+                        (None, Ok(_)) => turned += usize::from(failed),
+                        (None, Err(_)) => failed = true,
+                    }
+                    if let Ok(p) = proof {
+                        held = Some((target, p.pieces));
+                    }
+                    target *= 2.0;
+                }
+            }
+        }
+    }
+    assert!(turned > 0, "{turned}");
+}

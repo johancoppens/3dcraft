@@ -509,17 +509,20 @@ pub(crate) fn cap_needed(
         // proves within the cap, five copies of one part within 1.1e-8,
         // where the import's own proof gave out), and no cap is offered: a
         // larger one would at best let that proof hold the edge at a bound
-        // far above its gap (the proof's targets go up to twice the cap).
+        // above the cap: its last target, above the cap, failed, and a
+        // proof that holds at a larger target with a bound of at most that
+        // one would have held there (the pieces at a larger target are a
+        // part of those at a smaller).
         Ok(n) if n.is_finite() => {
             return match reach {
                 Reach::Reads(noun) => format!(
-                    "; the cap is not what refuses this {noun}: it lies within {n:.2e} of its faces as proven above, within the cap of {cap:e}, but the import's own proof could not hold it within the cap; a larger cap would at best let that proof hold it at a bound far above {n:.2e}, so none is offered: the proof is owed by 3DCraft, not by the file"
+                    "; the cap is not what refuses this {noun}: it lies within {n:.2e} of its faces as proven above, within the cap of {cap:e}, but the import's own proof could not hold it within the cap; a larger cap would at best let that proof hold it at a bound above the cap, so none is offered: the proof is owed by 3DCraft, not by the file"
                 ),
                 // The ends lie within the cap, yet sewing did not join the
-                // two: what keeps them apart lies between the ends, and was
-                // not measured.
+                // two: what lies between the ends, or another free edge as
+                // near, can keep it from doing so; only that is known.
                 Reach::NearestFreeEdge => format!(
-                    "; the cap that sews this edge is not known: the ends of the nearest free edge lie within the cap of {cap:e}, {n:.2e} away, but the two were not sewn, so what keeps them apart lies between their ends and was not measured; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
+                    "; the cap that sews this edge is not known: the ends of the nearest free edge lie within the cap of {cap:e}, {n:.2e} away, but the two were not sewn; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
                 ),
             };
         }
@@ -1025,17 +1028,16 @@ mod cap_tests {
         let below = cap_needed(Reach::Reads("edge"), Ok(5e-3), 1e-6, 1e-2, &same, body);
         for words in [
             "; the cap is not what refuses this edge: it lies within 5.00e-3 of its faces as proven above, within the cap of 1e-2,",
-            "the import's own proof could not hold it within the cap; a larger cap would at best let that proof hold it at a bound far above 5.00e-3, so none is offered: the proof is owed by 3DCraft, not by the file",
+            "the import's own proof could not hold it within the cap; a larger cap would at best let that proof hold it at a bound above the cap, so none is offered: the proof is owed by 3DCraft, not by the file",
         ] {
             assert!(below.contains(words), "`{words}` in {below}");
         }
         assert!(!below.contains("document.setTolerance"), "{below}");
         // An edge left open whose nearest free edge's ends lie within the
-        // cap: what keeps the two apart was not measured, and a larger cap
-        // may sew them.
+        // cap: only that is known, and a larger cap may sew them.
         let open = cap_needed(Reach::NearestFreeEdge, Ok(5e-3), 1e-6, 1e-2, &same, body);
         for words in [
-            "; the cap that sews this edge is not known: the ends of the nearest free edge lie within the cap of 1e-2, 5.00e-3 away, but the two were not sewn",
+            "; the cap that sews this edge is not known: the ends of the nearest free edge lie within the cap of 1e-2, 5.00e-3 away, but the two were not sewn;",
             "`document.setTolerance` with `loosest` raises the cap from 1e-2",
         ] {
             assert!(open.contains(words), "`{words}` in {open}");

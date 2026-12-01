@@ -60,8 +60,18 @@ pub const PROOF_PIECES: usize = 1 << 16;
 /// pieces on the mean and 1752 at most by the apexes of cones, 202 on the
 /// mean by the poles of spheres and revolved splines, at a millionth of
 /// the size: `geometry.md`, 2026-11-15). At or below twice the tolerance,
-/// where an exact edge is proven, it keeps every piece, as before.
+/// where an exact edge is proven, it keeps every piece, as before; and
+/// only under a cap above [`LOOSEST_BEFORE_79`] times the tolerance.
 pub const CAREFUL_PIECES: usize = PROOF_PIECES / 16;
+
+/// The default cap on an entity's own tolerance until 2026-12-01, as a
+/// multiple of the linear tolerance, which a document saved before keeps
+/// (format version 79, `format::migrate::v78_to_v79`). Under a cap of at
+/// most this many tolerances [`measure_curve`] steps as it did then: the
+/// careful proof with every piece, every step tried in turn, so that such
+/// a document reads its imports as it did (the review of 2026-12-01,
+/// S1-r4); above it, [`CAREFUL_PIECES`] and the last step tried early.
+pub const LOOSEST_BEFORE_79: f64 = 1000.0;
 
 /// A measured distance is recorded this much larger. Not for the rounding
 /// of an isometry (about 1e-15 of the size), but because what is checked
@@ -363,10 +373,12 @@ pub fn tighten_edge(
 /// anywhere up to the proof's target; [`measure_curve_tight`] brings it
 /// near the gap, at a cost, for the entities whose tolerance matters.
 ///
-/// Above twice the document's tolerance a step's careful proof takes at
-/// most [`CAREFUL_PIECES`]; and once every step left is above it, after a
-/// step that failed, the last step (the largest target, at most twice the
-/// cap) is tried next. A proof that fails there fails at every target
+/// Under a cap above [`LOOSEST_BEFORE_79`] times the tolerance (a document
+/// made since 2026-12-01; at or below it, every step as before): above
+/// twice the document's tolerance a step's careful proof takes at most
+/// [`CAREFUL_PIECES`]; and once every step left is above it, after a step
+/// that failed, the last step (the largest target, at most twice the cap)
+/// is tried next. A proof that fails there fails at every target
 /// below it: a larger target only ends the halving sooner, so each
 /// proof's pieces at it are a part of those at a smaller one (save where
 /// the first proof at the larger target stops at another place than at
@@ -426,9 +438,12 @@ fn measure_curve_with(
     while (2.0 * last).is_finite() && 2.0 * last <= 2.0 * cap {
         last *= 2.0;
     }
+    // A cap a document saved before 2026-12-01 has, or less: every step
+    // as it was measured then.
+    let as_before = cap <= LOOSEST_BEFORE_79 * tolerance.linear;
     let careful_above = 2.0 * tolerance.linear;
     let step = |target: f64| {
-        let careful = if target <= careful_above {
+        let careful = if as_before || target <= careful_above {
             PROOF_PIECES
         } else {
             CAREFUL_PIECES
@@ -455,7 +470,7 @@ fn measure_curve_with(
         let next = 2.0 * target;
         // Every step from here on is above twice the tolerance: the last
         // first, and none of them where it fails too.
-        if !last_tried && next > careful_above && next < last {
+        if !as_before && !last_tried && next > careful_above && next < last {
             last_tried = true;
             if let Err(not) = step(last) {
                 return Err(not.at);
