@@ -7,12 +7,13 @@
 //! Oracles, none of them the code that decides:
 //! - such a file is, byte for byte, the file of the same export asked without the angle
 //!   (`"angle": 0`, or a `tolerance` alone), which `file.export` wrote before as it writes it now;
+//!   also for an STL or 3MF file at normal, which keeps the print's finer chord;
 //! - in a file of several bodies only the body that cannot hold the angle loses it: another body's
 //!   triangles are those of its export alone with the angle, and not those without it;
 //! - a design whose every body holds the angle is written as before: its files hold the
 //!   tessellator's triangles with the angle at the answer's tolerance, and nothing is said;
-//! - a body the tessellator refuses without the angle too is refused as before, with the refusal
-//!   of the same export without the angle, and nothing is written.
+//! - a body the tessellator refuses without the angle too is refused as before, with its refusal
+//!   with the angle (for the rod here the same words as without it), and nothing is written.
 //!
 //! The design whose bodies refuse the angle is the published ship propeller,
 //! `docs/examples/published/ship-propeller.3dcraft` (from johancoppens/3dcraft-examples at
@@ -407,5 +408,63 @@ fn a_body_refused_without_the_angle_too_is_refused_as_before() {
             "{with}"
         );
         assert!(!dir.join(name).exists(), "{name}");
+    }
+}
+
+/// STL and 3MF at normal hold a print's finer chord (the automatic tolerance
+/// over 16 here, above 0.1 mm): the propeller, which refuses the angle
+/// there and at the automatic tolerance, keeps that chord without the angle,
+/// the file of the same export with `"angle": 0`, and not the automatic
+/// tolerance's. A plate 1 mm thick far below the propeller makes the
+/// automatic tolerance twelve times the propeller's own (0.82 mm), so the
+/// print's chord is 0.62 mm and the automatic tolerance 9.9 mm; only the
+/// propeller is written (`bodies`).
+#[test]
+fn a_print_keeps_its_finer_chord_for_a_body_meshed_without_the_angle() {
+    let dir = workdir("export-angle-wish", "print");
+    let mut s = propeller(&dir);
+    let alone = run(
+        &mut s,
+        "file.export",
+        json!({"path": "alone.glb", "angle": 0, "bodies": ["Propeller"]}),
+    )["tolerance"]
+        .as_f64()
+        .unwrap();
+    // The area is the square of a thousand tolerances; the plate's (two
+    // faces of side l and four of 1 by l) makes it 144 times as large.
+    let more = 143.0 * (alone * 1e3) * (alone * 1e3);
+    let side = ((16.0 + 8.0 * more).sqrt() - 4.0) / 4.0;
+    run(
+        &mut s,
+        "feature.block",
+        json!({"name": "Plate", "size": [side, side, 1],
+               "position": [-side / 2.0, -side / 2.0, -20000]}),
+    );
+    let automatic = run(
+        &mut s,
+        "file.export",
+        json!({"path": "automatic.glb", "angle": 0, "bodies": ["Propeller"]}),
+    )["tolerance"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (automatic / alone - 12.0).abs() < 1e-6,
+        "{automatic} {alone}"
+    );
+    let chord = automatic / 16.0;
+    for name in ["propeller.stl", "propeller.3mf"] {
+        let ((wish, wish_file), (plain, plain_file)) = wish_and_plain(
+            &mut s,
+            &dir,
+            name,
+            json!({"bodies": ["Propeller"]}),
+            json!({"bodies": ["Propeller"], "angle": 0}),
+        );
+        says_the_propeller_lost_its_angle(&wish, "10");
+        let tolerance = wish["tolerance"].as_f64().unwrap();
+        assert!((tolerance - chord).abs() <= 1e-12 * chord, "{name}: {wish}");
+        assert_eq!(wish["tolerance"], plain["tolerance"], "{name}");
+        assert_eq!(wish["triangles"], plain["triangles"], "{name}");
+        assert!(wish_file == plain_file, "{name}: the files differ");
     }
 }
