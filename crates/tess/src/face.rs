@@ -560,37 +560,67 @@ impl CornerPole {
 /// [`follow_along_the_loop`]).
 const FOUND_ON: f64 = 1e-9;
 
-/// The points of a loop on a spline surface that the search over the
-/// whole surface (`Surface::project`) did not find on the surface, found
-/// again by walking from the point before along the loop.
-///
-/// A point of a face's boundary lies on the face's surface, and the search
-/// finds its foot from the samples of a grid nearer to it than their
-/// neighbours. On a surface that folds more finely than that grid (a band
-/// between two spirals of many turns, extruded: its sides wind round five
-/// times and more within the sixteen samples across them) a point may lie
-/// between samples of the turns beside its own, and the search then ends
-/// on one of those, a turn away. Neighbours along the loop are near each
-/// other on the surface, so a walk downhill from where the point before
-/// landed (`Surface::project_from`) ends on the point's own turn. Its
-/// foot is taken when it is less than half as far as the search's and
-/// within `tolerance` of the point (the chordal tolerance: a foot further
-/// off is another dip of the distance, not the point's place, and the
-/// search's stays, so the face fails as before rather than give a wrong
-/// mesh). The walk starts after the point found nearest, and each point
-/// walks from the one before it as found at last.
-///
-/// Only a loop that jumps across its surface as the search placed it
-/// ([`ring_jumps`]) is walked, which a face that was meshed never has:
-/// every other loop is placed as before, bit for bit.
-fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv], tolerance: f64) {
-    let n = raw.len().min(points.len());
+/// How far apart the points of a loop are at most from its first: the
+/// size [`FOUND_ON`] is a part of.
+fn loop_size(points: &[(Vec3, Chord)]) -> f64 {
     let mut size = 0.0_f64;
     if let Some(&(first, _)) = points.first() {
         for &(p, _) in points {
             size = size.max(p.distance(first));
         }
     }
+    size
+}
+
+/// Whether the search found every point of a loop on the surface: each
+/// within [`FOUND_ON`] of the loop's size of the surface's point `at` its
+/// foot. (A distance that is not a number is not within.)
+fn all_found_on(points: &[(Vec3, Chord)], at: &[(Vec3, [Vec3; 2])]) -> bool {
+    let size = loop_size(points);
+    points
+        .iter()
+        .zip(at)
+        .all(|(&(point, _), &(foot, _))| foot.distance(point) <= FOUND_ON * size)
+}
+
+/// The points of a loop on a spline surface that the search over the
+/// whole surface (`Surface::project`) did not find on the surface, found
+/// again by walking from the point before along the loop.
+///
+/// A point of a face's boundary lies on the face's surface, and the search
+/// finds its foot from the samples of a grid nearer to it than their
+/// neighbours. Where the surface folds more finely than that grid, a
+/// point may lie nearer to samples of another sheet of the surface than
+/// to any of its own, and the search then settles there: on a band
+/// between two spirals of many turns, extruded, whose sides wind round
+/// five times and more within the sixteen samples across them, a turn
+/// away; on the blade of a ship's propeller, whose nose turns some 100°
+/// within 1.5 mm near the tip, across the nose, a millimetre from a point
+/// of the edge along it (2026-12-01). Neighbours along the loop are near
+/// each other on the surface, so a walk downhill from where the point
+/// before landed (`Surface::project_from`) ends on the point's own sheet.
+/// Its foot is taken when it is less than half as far as the search's
+/// and within `tolerance` of the point (the chordal tolerance: a foot
+/// further off is another dip of the distance, not the point's place, and
+/// the search's stays, so the face fails as before rather than give a
+/// wrong mesh). The walk starts after the point found nearest, and each
+/// point walks from the one before it as found at last.
+///
+/// So a foot is replaced only where the search's was not the point's
+/// nearest place on the surface by a factor of two: a point the search
+/// found on the surface (within [`FOUND_ON`] of the loop's size), or one
+/// of an edge that lies off the surface (a loose edge) whose foot the
+/// search found, keeps it, bit for bit. Gives how the points that the
+/// search did not find on the surface were placed ([`Placing`]).
+fn follow_along_the_loop(
+    param: &Param,
+    points: &[(Vec3, Chord)],
+    raw: &mut [Uv],
+    tolerance: f64,
+) -> Placing {
+    let mut placing = Placing::default();
+    let n = raw.len().min(points.len());
+    let size = loop_size(points);
     let off = |uv: Uv, point: Vec3| param.eval(uv).distance(point);
     let mut away: Vec<f64> = raw
         .iter()
@@ -599,7 +629,7 @@ fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv]
         .collect();
     let on = |d: f64| d <= FOUND_ON * size;
     if away.iter().all(|&d| on(d)) || !(size > 0.0 && size.is_finite()) {
-        return;
+        return placing;
     }
     let Some(nearest) = (0..n).min_by(|&i, &j| {
         let (di, dj) = (away.get(i), away.get(j));
@@ -607,8 +637,12 @@ fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv]
             .map_or(std::cmp::Ordering::Equal, |(x, y)| x.total_cmp(y))
             .then(i.cmp(&j))
     }) else {
-        return;
+        return placing;
     };
+    // (The point found nearest is not walked: it starts the walk.)
+    if away.get(nearest).is_some_and(|&d| !on(d)) {
+        placing.searched += 1;
+    }
     for step in 1..n {
         let i = (nearest + step) % n;
         let from = (i + n - 1) % n;
@@ -620,19 +654,89 @@ fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv]
         if on(found) {
             continue;
         }
-        let Ok((u, v)) = param.surface.project_from(point, param.raw(start)) else {
-            continue;
-        };
-        let uv = param.order(u, v);
-        let walked = off(uv, point);
-        if uv.iter().all(|x| x.is_finite())
-            && walked < 0.5 * found
-            && walked <= tolerance
-            && let (Some(slot), Some(d)) = (raw.get_mut(i), away.get_mut(i))
-        {
-            *slot = uv;
-            *d = walked;
+        let walked = param
+            .surface
+            .project_from(point, param.raw(start))
+            .map(|(u, v)| param.order(u, v))
+            .ok()
+            .filter(|uv| uv.iter().all(|x| x.is_finite()))
+            .map(|uv| (uv, off(uv, point)));
+        match walked {
+            Some((uv, walked)) if walked < 0.5 * found && walked <= tolerance => {
+                if let (Some(slot), Some(d)) = (raw.get_mut(i), away.get_mut(i)) {
+                    *slot = uv;
+                    *d = walked;
+                    placing.carried += 1;
+                }
+            }
+            // The search's foot stays, and why.
+            Some((_, walked)) if walked < 0.5 * found => {
+                placing.searched += 1;
+                placing.beyond += 1;
+            }
+            Some(_) => placing.searched += 1,
+            None => {
+                placing.searched += 1;
+                placing.unsettled += 1;
+            }
         }
+    }
+    placing
+}
+
+/// How the points of a loop that the search over the whole surface did
+/// not find on its surface were placed ([`follow_along_the_loop`]): the
+/// reason a point keeps the search's foot, recorded per loop and counted
+/// for the whole process ([`loop_placing`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placing {
+    /// Carried from the point before along the loop: the walk from there
+    /// found a foot less than half as far as the search's, within the
+    /// tolerance.
+    pub carried: u64,
+    /// Left at the search's foot: no foot nearer by half was found from
+    /// the point before (the search's is the nearest the walk knows; the
+    /// point lies that far off the surface, as a loose edge's do), or
+    /// the ones below.
+    pub searched: u64,
+    /// Of those, the walk found a foot nearer by half but further than
+    /// the tolerance from the point: another dip of the distance, not
+    /// the point's place.
+    pub beyond: u64,
+    /// Of those, the walk did not settle.
+    pub unsettled: u64,
+}
+
+/// [`Placing`] over every loop the process placed since it started (each
+/// loop each time its face was placed): carried, searched, beyond,
+/// unsettled.
+static PLACING: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+impl Placing {
+    /// Adds this loop's to the process's ([`loop_placing`]).
+    fn count(&self) {
+        let ours = [self.carried, self.searched, self.beyond, self.unsettled];
+        for (total, ours) in PLACING.iter().zip(ours) {
+            if ours > 0 {
+                total.fetch_add(ours, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// What [`follow_along_the_loop`] did over every loop placed in this
+/// process so far: points carried from the point before, and points left
+/// at the search's foot, with why. For the tests' and the probes' looks
+/// at it; a count of the whole process, whatever ran beside.
+pub fn loop_placing() -> Placing {
+    let [carried, searched, beyond, unsettled] =
+        PLACING.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    Placing {
+        carried,
+        searched,
+        beyond,
+        unsettled,
     }
 }
 
@@ -753,7 +857,9 @@ pub(crate) fn borders_would_move(
 /// tolerance. The test `mesh_face_in` refuses a face's region by, on the
 /// segments of the loop alone (the region's segments are those, moved by
 /// whole periods, and the seams), so a loop that jumps here would have
-/// had its face refused there.
+/// had its face refused there. (Before 2026-12-01 only such a loop was
+/// walked along, [`follow_along_the_loop`]; the tests still tell them.)
+#[cfg(test)]
 fn ring_jumps(param: &Param, ring: &Ring, tolerance: f64) -> bool {
     if param.is_plane() {
         return false;
@@ -777,10 +883,9 @@ fn ring_jumps(param: &Param, ring: &Ring, tolerance: f64) -> bool {
 ///
 /// `sense` is +1 when the loops of this face run counter-clockwise in
 /// `(a, b)` and −1 when clockwise. `walk`: the points the search did not
-/// find on the surface are found again by walking along the loop
-/// ([`follow_along_the_loop`]) within that tolerance; asked for only of
-/// a loop that jumps across its surface as the search placed it
-/// ([`ring_jumps`]).
+/// find on a spline surface are found again by walking along the loop
+/// ([`follow_along_the_loop`]) within that tolerance (every face's are;
+/// `None` is the search's placing alone, for the tests).
 #[allow(clippy::too_many_arguments)]
 fn build_ring(
     param: &Param,
@@ -818,11 +923,23 @@ fn build_ring(
     } else {
         Vec::new()
     };
-    if let Some(tolerance) = walk.filter(|_| param.is_freeform()) {
-        follow_along_the_loop(param, points, &mut raw, tolerance);
+    // The surface at each point as placed, and its derivatives there.
+    let mut at: Vec<(Vec3, [Vec3; 2])> = raw.iter().map(|&uv| param.derivatives(uv)).collect();
+    // Only where the search did not find some point on the surface does
+    // the walk along the loop look at it again: a loop whose every point
+    // it found is placed with no more work than before, bit for bit.
+    if let Some(tolerance) = walk.filter(|_| param.is_freeform())
+        && !all_found_on(points, &at)
+    {
+        let searched = raw.clone();
+        follow_along_the_loop(param, points, &mut raw, tolerance).count();
+        for ((slot, &uv), &was) in at.iter_mut().zip(&raw).zip(&searched) {
+            if uv != was {
+                *slot = param.derivatives(uv);
+            }
+        }
     }
-    for &uv in &raw {
-        let (_, [da, db]) = param.derivatives(uv);
+    for &(_, [da, db]) in &at {
         let [la, lb] = &mut largest;
         *la = la.max(da.length());
         *lb = lb.max(db.length());
@@ -5255,23 +5372,13 @@ fn placed<'a>(
         let sense = if swapped != face.reversed { -1.0 } else { 1.0 };
         let mut rings = Vec::with_capacity(loops.len());
         for (number, points) in loops.iter().enumerate() {
-            let mut ring = build_ring(&param, points, sense, index, number, None, borders, paced)?;
-            // A loop on a spline surface that the search placed a turn
-            // away in places (a surface that folds more finely than the
-            // search's grid): found again along the loop. Any other loop
-            // is as the search placed it.
-            if param.is_freeform() && ring_jumps(&param, &ring, tolerance) {
-                ring = build_ring(
-                    &param,
-                    points,
-                    sense,
-                    index,
-                    number,
-                    Some(tolerance),
-                    borders,
-                    paced,
-                )?;
-            }
+            // The points the search placed on another sheet of a spline
+            // surface than their own (one that folds more finely than the
+            // search's grid: a turn away on a band between spirals, across
+            // the nose of a blade): found again along the loop. Every
+            // point the search found on the surface is as it placed it.
+            let walk = Some(tolerance);
+            let ring = build_ring(&param, points, sense, index, number, walk, borders, paced)?;
             rings.push(ring);
         }
         let around = |k: usize| rings.iter().any(|r| get2(r.winding, k) != 0);
