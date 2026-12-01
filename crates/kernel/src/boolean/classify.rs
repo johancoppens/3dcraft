@@ -14,7 +14,7 @@ use super::{
 use super::{face_id, geometry};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::{Curve3, GeomError, Line, Surface};
-use craft3d_math::{Tolerance, Vec3};
+use craft3d_math::{Band, Tolerance, Vec3};
 use craft3d_topo::Coedge;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,12 +59,12 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
     // A point within reach of a face of the solid is neither inside nor
     // outside it by any margin that means something.
     let mut tested = crate::work::Tally::faces();
-    for face in solid.candidates(|b| b.contains(p, 2.0 * tol)) {
+    for face in solid.candidates(|b| b.contains(p, Band::of(tol).apart())) {
         tested.one();
         let Some(box_) = solid.boxes.get(face) else {
             return Err(Stop::of(LOST));
         };
-        if !box_.contains(p, 2.0 * tol) {
+        if !box_.contains(p, Band::of(tol).apart()) {
             continue;
         }
         let outline = solid.outline(face)?;
@@ -73,8 +73,9 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
         let sheet = outline.sheet();
         let far = sheet
             .tree
-            .is_some_and(|tree| tree.lower_bound(p, tol, 2.001 * tol) >= 2.0 * tol);
-        let near = !far && signed_distance(sheet, p).is_some_and(|d| d.abs() < 2.0 * tol);
+            .is_some_and(|tree| tree.lower_bound(p, tol, 2.001 * tol) >= Band::of(tol).apart());
+        let near =
+            !far && signed_distance(sheet, p).is_some_and(|d| d.abs() < Band::of(tol).apart());
         if near && let Ok((u, v)) = outline.surface.project(p) {
             let named = [solid.name(face)];
             let foot = outline.surface.eval(u, v);
@@ -97,13 +98,13 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
         // looked at starts at the point and ends well beyond the
         // face, so that neither end of it is a place where the ray
         // is found near the surface without having crossed it.
-        let from = -2.0 * tol;
+        let from = -Band::of(tol).apart();
         // The faces whose boxes the ray may meet ahead of the point, in
         // the order of the faces (a node passes unless the ray misses it
         // or leaves it behind the point).
         let (origin, direction) = (line.origin(), line.direction());
         let reach = solid.candidates(|b| {
-            line_in_box(origin, direction, b, 2.0 * tol)
+            line_in_box(origin, direction, b, Band::of(tol).apart())
                 .is_some_and(|(_, leave)| leave.is_nan() || leave > from)
         });
         for face in reach {
@@ -112,7 +113,7 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
                 return Err(Stop::of(LOST));
             };
             let Some((enter, leave)) =
-                line_in_box(line.origin(), line.direction(), box_, 2.0 * tol)
+                line_in_box(line.origin(), line.direction(), box_, Band::of(tol).apart())
             else {
                 continue;
             };
@@ -142,7 +143,7 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
                 }
                 // (Further from the face than its cover is outside it.)
                 if hit.t < 0.0
-                    || !box_.contains(hit.point, 2.0 * tol)
+                    || !box_.contains(hit.point, Band::of(tol).apart())
                     || !solid.may_hold(face, hit.point, tol)
                 {
                     continue;
@@ -406,11 +407,11 @@ fn beside(
     // A face on the region's surface that lies on the other side of its
     // edge along the arc: the second face of an edge that one wall is on.
     let mut far_side = false;
-    for face in other.candidates(|b| b.contains(p, 2.0 * tol)) {
+    for face in other.candidates(|b| b.contains(p, Band::of(tol).apart())) {
         let Some(box_) = other.boxes.get(face) else {
             return Err(Stop::of(LOST));
         };
-        if !box_.contains(p, 2.0 * tol) {
+        if !box_.contains(p, Band::of(tol).apart()) {
             continue;
         }
         let outline = other.outline(face)?;
@@ -699,7 +700,7 @@ pub(super) fn face_regions<'o>(
         && own
             .boxes
             .get(face)
-            .is_some_and(|own_box| !own_box.meets(other_box, 4.0 * tol));
+            .is_some_and(|own_box| !own_box.meets(other_box, Band::of(tol).joined()));
     let outline = if apart {
         None
     } else {

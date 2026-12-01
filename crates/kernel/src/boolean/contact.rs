@@ -9,7 +9,7 @@ use super::{
     on_the_other, outline,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_math::{Tolerance, Vec3};
+use craft3d_math::{Band, Tolerance, Vec3};
 use craft3d_topo::{Body, FaceId};
 use std::collections::BTreeSet;
 
@@ -124,7 +124,7 @@ fn common_volume_held(
             faces: Vec::new(),
         });
     }
-    if !boxes_meet(a, b, 2.0 * tol) {
+    if !boxes_meet(a, b, Band::of(tol).apart()) {
         return Ok(None);
     }
     match boolean_with(a, b, BooleanOp::Intersect, tolerance, &touching()) {
@@ -182,7 +182,7 @@ fn interference_held(
         return Ok(Interference::Overlap(Box::new(common)));
     }
     let tol = tolerance.linear;
-    if !boxes_meet(a, b, 2.0 * tol) {
+    if !boxes_meet(a, b, Band::of(tol).apart()) {
         return Ok(Interference::Clear);
     }
     let options = touching();
@@ -279,7 +279,7 @@ impl Evidence {
 /// The boolean's section of `a` and `b`, read for contact.
 fn evidence(a: &Body, b: &Body, tolerance: &Tolerance) -> Result<Evidence, Stop> {
     let tol = tolerance.linear;
-    let mut vertices = Vertices::new(0.5 * tol, 2.0 * tol);
+    let mut vertices = Vertices::new(tolerance.band().same(), tolerance.band().apart());
     // Both passed the check in the intersection just made.
     let sa = section::prepare(a, Operand::A, &mut vertices, tolerance, true)?;
     let sb = section::prepare(b, Operand::B, &mut vertices, tolerance, true)?;
@@ -297,7 +297,8 @@ fn evidence(a: &Body, b: &Body, tolerance: &Tolerance) -> Result<Evidence, Stop>
             stretch.curve.eval(0.5 * (t0 + t1)),
             stretch.curve.eval(t1),
         ];
-        let long = ends[0].distance(ends[1]) > 2.0 * tol || ends[1].distance(ends[2]) > 2.0 * tol;
+        let long = ends[0].distance(ends[1]) > Band::of(tol).apart()
+            || ends[1].distance(ends[2]) > Band::of(tol).apart();
         found.raise(if long {
             ContactKind::Edge
         } else {
@@ -392,7 +393,7 @@ fn evidence(a: &Body, b: &Body, tolerance: &Tolerance) -> Result<Evidence, Stop>
 /// The faces of `solid` that `p` lies on: within twice the tolerance of
 /// the surface and not outside the boundary.
 fn faces_at(solid: &Solid, p: Vec3, tol: f64) -> Vec<FaceId> {
-    let near = 2.0 * tol;
+    let near = Band::of(tol).apart();
     (0..solid.faces())
         .filter(|&f| solid.boxes.get(f).is_some_and(|b| b.contains(p, near)))
         .filter(|&f| {

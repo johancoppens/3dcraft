@@ -12,7 +12,7 @@ use super::{NOT_SOLID, Operand, Stop, Vertices, classify, geometry};
 use crate::{KernelError, MAX_REPORTED};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::{Curve3, Line};
-use craft3d_math::{Tolerance, Vec3};
+use craft3d_math::{Band, Tolerance, Vec3};
 use craft3d_topo::{Body, BodyKind};
 
 pub use super::Place;
@@ -165,7 +165,7 @@ impl<'a> Probe<'a> {
         let ray = Curve3::Line(line);
         let solid = &self.solid;
         let reach = solid.candidates(|b| {
-            line_in_box(origin, direction, b, 2.0 * tol)
+            line_in_box(origin, direction, b, Band::of(tol).apart())
                 .is_some_and(|(enter, leave)| !(leave < from || enter > to))
         });
         let mut found = Vec::new();
@@ -173,7 +173,8 @@ impl<'a> Probe<'a> {
             let Some(box_) = solid.boxes.get(face) else {
                 continue;
             };
-            let Some((enter, leave)) = line_in_box(origin, direction, box_, 2.0 * tol) else {
+            let Some((enter, leave)) = line_in_box(origin, direction, box_, Band::of(tol).apart())
+            else {
                 continue;
             };
             let lo = enter.max(from);
@@ -217,7 +218,10 @@ impl<'a> Probe<'a> {
                     CurveIntersection::Hits(hits) => hits,
                 };
             for hit in hits {
-                if hit.t < from - tol || hit.t > to + tol || !box_.contains(hit.point, 2.0 * tol) {
+                if hit.t < from - tol
+                    || hit.t > to + tol
+                    || !box_.contains(hit.point, Band::of(tol).apart())
+                {
                     continue;
                 }
                 let side = outline

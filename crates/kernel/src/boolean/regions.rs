@@ -29,7 +29,7 @@ use super::outline::{Seg, Sheet, boxes, left_of, outward_normal};
 use super::{Arc, Reason};
 use craft3d_geom::Surface;
 use craft3d_math::Portable;
-use craft3d_math::{Frame, Vec3};
+use craft3d_math::{Band, Frame, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -571,7 +571,7 @@ fn group(
             &all,
             &all_boxes,
             own,
-            4.0 * tol,
+            Band::of(tol).joined(),
             Some(&chart),
         )?;
         measured.push(Measured {
