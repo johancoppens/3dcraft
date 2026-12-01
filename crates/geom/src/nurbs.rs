@@ -98,6 +98,25 @@ fn domain_of(knots: &[f64], degree: usize) -> (f64, f64) {
     }
 }
 
+/// The knot span `[knots[k], knots[k + 1])` whose `degree + 1` control
+/// points, from `k − degree` on, de Boor's algorithm blends at `t`, for a
+/// checked knot vector of `count` control points and its domain
+/// `(start, end)`: the span that holds `t`, the last of the domain closed;
+/// before the domain the first and past it the last (the end spans carried
+/// on); for a `t` that is not a number the first (NaN compares false both
+/// ways and falls through to `start`). [`NurbsCurve::eval`]'s (`Along::new`),
+/// and so [`NurbsCurve::points_over`]'s (2026-12-01: one function for both,
+/// moved out of `Along::new` as it was).
+#[inline]
+fn span_of(knots: &[f64], degree: usize, count: usize, (start, end): (f64, f64), t: f64) -> usize {
+    let inside = if t > start { t.min(end) } else { start };
+    knots
+        .partition_point(|&k| k <= inside)
+        .saturating_sub(1)
+        .min(count.saturating_sub(1))
+        .max(degree)
+}
+
 const ZERO: H = H {
     p: Vec3::ZERO,
     w: 0.0,
@@ -132,18 +151,11 @@ impl<const N: usize> Along<N> {
     /// the hodograph's numbers are left at zero.
     fn new(knots: &[f64], degree: usize, count: usize, t: f64, derivative: bool) -> Self {
         let (start, end) = domain_of(knots, degree);
-        // NaN compares false both ways and falls through to `start`.
-        let inside = if t > start { t.min(end) } else { start };
         // Beyond the domain the end span continues as the polynomial it
         // is, as a Bézier patch continues: the span is the end one, the
         // blend factors are taken at the parameter itself (NaN: the start).
+        let span = span_of(knots, degree, count, (start, end), t);
         let t = if t.is_nan() { start } else { t };
-        // The knot span [span, span + 1) holding t; the last one is closed.
-        let span = knots
-            .partition_point(|&k| k <= inside)
-            .saturating_sub(1)
-            .min(count.saturating_sub(1))
-            .max(degree);
         let first = span - degree;
         let mut along = Self {
             degree,
@@ -884,6 +896,43 @@ impl NurbsCurve {
         };
         points.extend(self.continued_hull((r0, r1))?);
         (!points.is_empty()).then_some(points)
+    }
+
+    /// The control points whose convex hull holds the curve as
+    /// [`NurbsCurve::eval`] gives it over `range` (its two parameters in
+    /// either order) inside the domain, uncut: those `eval` blends there,
+    /// `P[k − p] ..= P[k']`, `k` the knot span it takes at the range's
+    /// start and `k'` the one at its end (`span_of`, `eval`'s own; the span
+    /// it takes only grows with the parameter, and at a knot where the
+    /// curve may jump it takes the span after it, whose points are among
+    /// these). Every point `eval` gives there is de Boor's blend of one
+    /// span's `p + 1` points, with factors between 0 and 1 inside the
+    /// domain: a convex combination where every weight is positive, the
+    /// weights `wᵢ Nᵢ / W`. Taken as they are, with no Bézier piece made
+    /// and no cut (2026-12-01: the cheap first test of two curves,
+    /// `certify::CurveBound::tree`; [`NurbsCurve::hull_points`] cuts the
+    /// pieces to the range, which holds the curve more closely). `None`
+    /// where the range is not finite or runs past the domain (`eval`
+    /// carries an end span on there, and the curve leaves this hull), or a
+    /// weight among them is not positive and finite, or a weighted point
+    /// is not finite.
+    pub fn points_over(&self, range: (f64, f64)) -> Option<&[Vec3]> {
+        if !(range.0.is_finite() && range.1.is_finite()) || self.runs_past_domain(range) {
+            return None;
+        }
+        let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
+        let (degree, count) = (self.degree, self.homogeneous.len());
+        let domain = self.domain();
+        let first = span_of(&self.knots, degree, count, domain, r0).checked_sub(degree)?;
+        let last = span_of(&self.knots, degree, count, domain, r1);
+        let weighted = self.homogeneous.get(first..=last)?;
+        if !weighted
+            .iter()
+            .all(|h| h.w.is_finite() && h.w > 0.0 && h.p.is_finite())
+        {
+            return None;
+        }
+        self.ctrl.get(first..=last)
     }
 
     /// The knot span of the domain that holds `t`, as the `k` of

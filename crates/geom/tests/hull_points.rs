@@ -409,3 +409,107 @@ fn a_spline_carried_on_past_its_domain_lies_in_the_hull_of_its_pieces_and_moves_
     assert!(held > 4000, "{held} held");
     assert!(bounded > 3000, "{bounded} bounded");
 }
+
+/// The control points `eval` blends over a range inside the domain, uncut
+/// (`NurbsCurve::points_over`, 2026-12-01: the first test of two curves in
+/// `certify`, before any Bézier piece is made): on 1500 splines of degrees
+/// 1 to 5, rational and not, clamped and not, with inner knots of every
+/// multiplicity up to the degree plus one (where the curve jumps), at
+/// three scales, over ranges inside the domain, the whole domain, and
+/// ranges that end on a knot from either side, every point `eval` gives
+/// (at 129 places and at each knot inside) lies in their box. Past the
+/// domain, or for a range that is not a number, none.
+#[test]
+fn the_control_points_eval_blends_over_a_range_hold_it() {
+    let mut seed = 0x0b1e_2026_1201_u64;
+    let mut ranges = 0_usize;
+    for case in 0..1500 {
+        let degree = 1 + case % 5;
+        let k = [1e-3, 1.0, 1e6][case % 3];
+        let curve = match std::panic::catch_unwind(move || {
+            let mut s = seed;
+            (random_spline(degree, &mut s, k), s)
+        }) {
+            Ok((curve, moved)) => {
+                seed = moved;
+                curve
+            }
+            // Knots that leave no domain: another.
+            Err(_) => {
+                seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                continue;
+            }
+        };
+        let (d0, d1) = curve.domain();
+        let inner: Vec<f64> = curve
+            .knots()
+            .iter()
+            .copied()
+            .filter(|u| *u > d0 && *u < d1)
+            .collect();
+        let mut tried = vec![
+            (d0, d1),
+            (d0 + 0.3 * (d1 - d0), d0 + 0.6 * (d1 - d0)),
+            (d0 + 0.01 * (d1 - d0), d0 + 0.02 * (d1 - d0)),
+        ];
+        for &u in &inner {
+            tried.push((d0, u));
+            tried.push((u, d1));
+            tried.push((0.5 * (d0 + u), u));
+        }
+        for (lo, hi) in tried {
+            let points = curve.points_over((lo, hi)).unwrap();
+            let held = Bbox3::from_points(points.iter().copied());
+            let knots_inside = inner.iter().copied().filter(|u| *u >= lo && *u <= hi);
+            let places = (0..=128)
+                .map(|i| lo + (hi - lo) * f64::from(i) / 128.0)
+                .chain(knots_inside);
+            for t in places {
+                let p = curve.eval(t);
+                assert!(
+                    held.contains(p, 1e-12 * k),
+                    "case {case} degree {degree} {lo}..{hi} at {t}: {p:?} outside {held:?}"
+                );
+            }
+            ranges += 1;
+        }
+        assert!(curve.points_over((d0 - 0.1, d1)).is_none(), "case {case}");
+        assert!(curve.points_over((d0, d1 + 0.1)).is_none(), "case {case}");
+        assert!(curve.points_over((d0, f64::NAN)).is_none(), "case {case}");
+        assert!(
+            curve.points_over((f64::NEG_INFINITY, d1)).is_none(),
+            "case {case}"
+        );
+    }
+    println!("{ranges} ranges");
+    assert!(ranges > 3000, "{ranges} ranges");
+    // A spline of degree 1 that jumps at 1, from (1, 0, 0) to (1, 1, 0):
+    // `eval(1)` is the point after the jump, of the span after the knot,
+    // whose points a range that ends there takes in (the near look's own
+    // hull of the spans a stretch crossed, until 2026-11-29, left them
+    // out). Short of the knot, the first span's alone.
+    let jumps = NurbsCurve::polynomial(
+        1,
+        vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
+        vec![
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+        ],
+    )
+    .unwrap();
+    assert_eq!(jumps.eval(1.0), Vec3::new(1.0, 1.0, 0.0));
+    assert_eq!(
+        jumps.points_over((0.0, 1.0)).unwrap(),
+        jumps.control_points()
+    );
+    assert_eq!(
+        jumps.points_over((0.0, 0.5)).unwrap(),
+        &jumps.control_points()[..2]
+    );
+    assert_eq!(
+        jumps.points_over((1.0, 2.0)).unwrap(),
+        &jumps.control_points()[2..]
+    );
+}

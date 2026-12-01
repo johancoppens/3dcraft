@@ -10,7 +10,7 @@
 use super::*;
 use crate::{Circle, Ellipse, Line};
 use craft3d_math::Frame;
-use craft3d_math::segment::segment_gap;
+use craft3d_math::segment::{point_segment, segment_gap};
 use std::f64::consts::{PI, TAU};
 
 /// Numbers by splitmix64.
@@ -351,7 +351,8 @@ fn an_arc_of_half_a_turn_is_held_by_its_sagitta() {
 /// compared pair by pair down the tree (the near look's own proof took
 /// their chords at once, by their hulls). The nodes hold their pieces
 /// over their whole ranges now: proven apart at the first pair, the
-/// roots. Two lines likewise, each one piece now.
+/// roots, and since 2026-12-01 by their control points before that, with
+/// no Bézier piece made. Two lines likewise, each one piece now.
 #[test]
 fn two_long_curves_side_by_side_are_proven_apart_at_their_roots() {
     for k in [1e-3, 1.0, 1e6] {
@@ -376,6 +377,9 @@ fn two_long_curves_side_by_side_are_proven_apart_at_their_roots() {
             Apart::Yes,
             "{k}"
         );
+        // By their control points, before any Bézier piece is made
+        // (2026-12-01).
+        assert!(b1.pieces.get().is_none() && b2.pieces.get().is_none());
         assert_ne!(
             curves_apart(&b1, range, &b2, range, 1.001 * k, 1 << 12),
             Apart::Yes,
@@ -389,6 +393,78 @@ fn two_long_curves_side_by_side_are_proven_apart_at_their_roots() {
             Apart::Yes
         );
     }
+}
+
+/// A spline's first piece over a range (2026-12-01, the first test of two
+/// curves, [`CurveBound::tree`]): held by its own control points, uncut
+/// ([`CurveBound::hull_span`]), on the chord of its root
+/// ([`CurveBound::span`] over the same range from the same points) and
+/// never more closely than the root holds it, so that two firsts pass
+/// over no pair two roots do not. On cubics with corners, polylines,
+/// rational cubics and quadratics that jump ([`random_curve`]'s kinds 3 to
+/// 6), at three scales, by the origin and a thousand sizes from it, over
+/// their random ranges, their whole domains and ranges that end on each
+/// knot inside, from either side: the first and the root each have a
+/// bound, their chords are one, and the first's reach is at least the
+/// root's; every point sampled lies within the first's reach of the
+/// chord. Over a range past the domain (kind 7), no first.
+#[test]
+fn a_splines_first_piece_holds_it_no_more_closely_than_its_root() {
+    let mut rng = Rng(0x5eed_2026_1201);
+    let mut firsts = 0_usize;
+    for k in [1e-3, 1.0, 1e6] {
+        for centre in [Vec3::ZERO, Vec3::new(1e3, -2e3, 5e2) * k] {
+            for kind in 3..8 {
+                for _ in 0..32 {
+                    let (curve, range) = random_curve(&mut rng, kind, k, centre);
+                    let Curve3::Nurbs(spline) = &curve else {
+                        panic!("kind {kind} is a spline");
+                    };
+                    let bound = CurveBound::new(&curve);
+                    let first_of = |(lo, hi): (f64, f64)| {
+                        bound.hull_span(lo, hi, [bound.eval(lo), bound.eval(hi)])
+                    };
+                    if kind == 7 {
+                        assert!(first_of(range).is_none(), "past the domain: {range:?}");
+                        continue;
+                    }
+                    let (d0, d1) = spline.domain();
+                    let mut ranges = vec![range, (d0, d1)];
+                    for &u in spline.knots().iter().filter(|u| **u > d0 && **u < d1) {
+                        ranges.push((d0, u));
+                        ranges.push((u, d1));
+                    }
+                    for (lo, hi) in ranges {
+                        let ends = [bound.eval(lo), bound.eval(hi)];
+                        let root = bound.span_from(lo, hi, ends);
+                        let first = bound.hull_span(lo, hi, ends);
+                        let (Some(first), Some(root)) = (first, root) else {
+                            panic!("kind {kind} at {k} over {lo}..{hi}: {:?}", root.is_some());
+                        };
+                        assert_eq!(first.ends, root.ends);
+                        assert_eq!(first.range, root.range);
+                        assert!(
+                            first.reach >= root.reach,
+                            "kind {kind} at {k} over {lo}..{hi}: the first {:e} below the root {:e}: {spline:?}",
+                            first.reach,
+                            root.reach
+                        );
+                        for i in 0..=64 {
+                            let t = lo + (hi - lo) * f64::from(i) / 64.0;
+                            let d = point_segment(curve.eval(t), ends[0], ends[1]);
+                            assert!(
+                                d <= first.reach,
+                                "kind {kind} at {k} over {lo}..{hi}, at {t}: {d:e} beyond {:e}",
+                                first.reach
+                            );
+                        }
+                        firsts += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(firsts > 1000, "{firsts}");
 }
 
 /// Bad ranges and thresholds are never apart, and never panic.
