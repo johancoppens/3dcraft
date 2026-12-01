@@ -409,29 +409,135 @@ fn a_turned_dome_s_stl_with_the_angle_is_known_to_hold_triangles_of_no_area() {
     assert!(result.get("warnings").is_none(), "{result}");
 }
 
+/// A triangle turned so that its least corner is first (its orientation
+/// kept), each coordinate's zero of either sign taken as +0.
+fn turned_first(t: Corners) -> Corners {
+    let t = t.map(|c| c.map(|bits| if bits == 0x8000_0000 { 0 } else { bits }));
+    let least = (0..3).min_by_key(|&k| t[k]).unwrap();
+    [t[least], t[(least + 1) % 3], t[(least + 2) % 3]]
+}
+
 #[test]
-fn a_dome_s_export_with_the_angle_in_a_turned_frame_is_known_to_be_refused() {
-    // KNOWN, owed (docs/design/tessellator.md › *Sideways at a seam*):
-    // the same dome with its seam on +x, at the `normal` quality, is
-    // refused with the reason, where 0.1.x wrote a file that folds in
-    // single precision (its mesh had points within the rounding of their
-    // coordinates as well: those are meshed again, and that mesh cannot
-    // be made). When this fails because the export is made, a closed
-    // surface in its file, the pin goes.
-    let dir = workdir("pole-fan", "refused");
+fn a_dome_s_export_with_the_angle_in_a_turned_frame_is_written_without_it() {
+    // The same dome with its seam on +x, at the `normal` quality: 0.1.x
+    // wrote a file that folds in single precision; from 2026-11-15 it was
+    // refused ("face 0 … turns away from the chords …": its mesh with the
+    // angle had points within the rounding of their coordinates, and the
+    // strict mesh could not be made; docs/design/tessellator.md ›
+    // *Sideways at a seam*). Since 2026-12-01 the angle is a wish
+    // (docs/file-formats.md › *Meshes*): the dome is written without it, at
+    // the same tolerance, a closed surface in its file, and the one warning
+    // names its body and why. Oracles: the file is the same export with
+    // `"angle": 0`; its triangles are the tessellator's mesh of the dome
+    // without the angle at the answer's tolerance (each held to the
+    // tolerance and facing the surface by the tessellator's own measure);
+    // the surface they make is closed as a reader welds it, and encloses
+    // the closed form's volume to within the tolerance times the area.
+    let dir = workdir("pole-fan", "wished");
     let what = "the dome 1 x 0.01 with its tip over 0.9, its seam on +x, turned";
-    let mut s = imported(&dir, 0, (&turned(), (1.0, 0.01), false, 0.9), what);
-    let error = match exported(&mut s, &dir, "dome.stl", json!({"quality": "normal"})) {
-        Err(error) => error,
-        Ok((triangles, closed)) => panic!(
-            "{what}: made now ({} triangles, closed {closed}, {:?}): take the pin off",
-            triangles.len(),
-            not_closed(&triangles, false)
-        ),
-    };
-    println!("{what}: {error}");
+    let (a, b) = (1.0, 0.01);
+    let mut s = imported(&dir, 0, (&turned(), (a, b), false, 0.9), what);
+    let inspected = s.execute("document.inspect", &json!({})).unwrap();
+    let feature = &inspected["features"][0];
+    let (name, id) = (
+        feature["name"].as_str().unwrap(),
+        feature["id"].as_str().unwrap(),
+    );
+    let result = s
+        .execute(
+            "file.export",
+            &json!({"quality": "normal", "path": "dome.stl"}),
+        )
+        .unwrap_or_else(|e| panic!("{what}: refused: {}", e.message()));
+    println!("{what}: {result}");
+    // The one warning: the dome's body, meshed without the angle, and why.
+    let said: Vec<&str> = result["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{what}: no warning: {result}"))
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    assert_eq!(said.len(), 1, "{result}");
     assert!(
-        error.contains("face 0") && error.contains("turns away from the chords"),
-        "{error}"
+        said[0].starts_with(&format!(
+            "{name} ({id}): meshed without the angle criterion of 10°, which could not be held on it at this tolerance (face 0"
+        )) && said[0].contains("turns away from the chords"),
+        "{result}"
+    );
+    assert!(result.get("mergedPoints").is_none(), "{result}");
+    assert_eq!(result["angle"], 10.0, "{result}");
+    assert_eq!(result["closed"], 1, "{result}");
+    let bytes = std::fs::read(dir.join("dome.stl")).unwrap();
+    let triangles = stl_triangles(&bytes);
+    assert_eq!(not_closed(&triangles, false), None, "{what}: {result}");
+    // The same export without the angle.
+    let plain = s
+        .execute(
+            "file.export",
+            &json!({"quality": "normal", "angle": 0, "path": "plain.stl"}),
+        )
+        .unwrap();
+    assert_eq!(plain["tolerance"], result["tolerance"], "{plain}");
+    assert!(plain.get("warnings").is_none(), "{plain}");
+    assert!(
+        bytes == std::fs::read(dir.join("plain.stl")).unwrap(),
+        "{what}: not the file of the same export without the angle"
+    );
+    // The tessellator's mesh of the dome without the angle, as the
+    // document holds the dome, and with the angle its refusal.
+    let tolerance = result["tolerance"].as_f64().unwrap();
+    let doc = craft3d_format::from_bytes(&s.document_bytes().unwrap()).unwrap();
+    let regen = craft3d_regen::regenerate(&doc);
+    let (_, body) = regen.bodies().next().unwrap();
+    let params = craft3d_tess::TessParams {
+        chordal_tolerance: tolerance,
+        ..craft3d_tess::TessParams::default()
+    };
+    let with_angle = craft3d_tess::TessParams {
+        max_angle: Some(10f64.to_radians()),
+        ..params
+    };
+    assert!(
+        craft3d_tess::tessellate_body(body, &with_angle).is_err(),
+        "{what}: meshed with the angle now"
+    );
+    let mesh = craft3d_tess::tessellate_body(body, &params).unwrap();
+    let mut expected: Vec<Corners> = Vec::new();
+    for t in 0..mesh.triangles.len() {
+        let corners = mesh.corners(t).unwrap();
+        let bits = corners.map(|p| [p.x + 0.0, p.y + 0.0, p.z + 0.0].map(f64::to_bits));
+        if bits[0] == bits[1] || bits[1] == bits[2] || bits[2] == bits[0] {
+            continue;
+        }
+        expected.push(turned_first(
+            corners.map(|p| [p.x as f32, p.y as f32, p.z as f32].map(f32::to_bits)),
+        ));
+    }
+    expected.sort_unstable();
+    let mut written: Vec<Corners> = triangles.iter().map(|&t| turned_first(t)).collect();
+    written.sort_unstable();
+    assert!(
+        written == expected,
+        "{what}: not the tessellator's mesh without the angle"
+    );
+    // Closed, facing out, and within the tolerance of the dome: its
+    // volume, positive, within the tolerance times the area of the closed
+    // form's.
+    let point = |c: [u32; 3]| c.map(|bits| f64::from(f32::from_bits(bits)));
+    let volume: f64 = triangles
+        .iter()
+        .map(|t| {
+            let [p, q, r] = t.map(point);
+            (p[0] * (q[1] * r[2] - q[2] * r[1]) - p[1] * (q[0] * r[2] - q[2] * r[0])
+                + p[2] * (q[0] * r[1] - q[1] * r[0]))
+                / 6.0
+        })
+        .sum();
+    let measured = s.execute("document.measure", &json!({})).unwrap();
+    let area = measured["area"].as_f64().unwrap();
+    let exact = 11.0 / 15.0 * PI * a * b * 0.5;
+    assert!(
+        volume > 0.0 && (volume - exact).abs() <= tolerance * area,
+        "{what}: volume {volume} against {exact}, tolerance {tolerance}, area {area}"
     );
 }
