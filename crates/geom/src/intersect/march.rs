@@ -94,12 +94,10 @@
 //! face), they part as the square of the way across, and over a strip
 //! hundreds of tolerances wide `f` is rounding: its zeros there are where
 //! rounding puts them, no curve a fit can hold to a point of the
-//! intersection. The border is reported as a curve of its own; in a march
-//! that takes branches up, a seed in that strip (the field within the
-//! tolerance all the way across to the border) is that border and starts
-//! nothing ([`Marcher::beside_tangent`]); the march as first made traces
-//! it as it always did (docs/design/booleans.md › *A seed beside a border
-//! of tangency*).
+//! intersection. The border is reported as a curve of its own, and a seed
+//! in that strip (the field within the tolerance all the way across to the
+//! border) is that border and starts nothing ([`Marcher::beside_tangent`];
+//! docs/design/booleans.md › *A seed beside a border of tangency*).
 //!
 //! **A step through a crossing point.** Where two curves of the crossing
 //! cross each other the sense of travel flips, so a step through such a
@@ -5175,12 +5173,8 @@ impl Marcher {
                 continue;
             }
             // Beside a border along which the surfaces are tangent, the
-            // same: `f = 0` there is rounding (`beside_tangent`). Only in a
-            // march that takes branches up, which is asked where the march
-            // as first made refused: that march traces such a seed as it
-            // always did, so every pair it answers is answered the same,
-            // bit for bit.
-            if self.takes_up && self.beside_tangent(u, v) {
+            // same: `f = 0` there is rounding (`beside_tangent`).
+            if self.beside_tangent(u, v) {
                 continue;
             }
             // (What the answer is checked against: every place of `f = 0`
