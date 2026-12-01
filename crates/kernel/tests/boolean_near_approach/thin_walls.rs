@@ -10,16 +10,29 @@
 //! within one shell (the developer's rule of 2026-10-18), the body is
 //! kept; where each wall is on the outer side of the other, so that the
 //! space between them closes up, the shell meets itself (2026-10-15),
-//! refused as zero thickness. Four forms, the two readings at the tip of a
+//! refused as zero thickness. Six forms, the two readings at the tip of a
 //! cone and at a point between two round walls, each with the walls 0,
 //! 0.25 and 0.4 tolerances apart (one place), 1 and 1.5 (the band: refused,
-//! 2026-10-22, in the band's words or, where the section takes the walls
-//! for touching, as zero thickness) and 2.5 (two places: built):
+//! 2026-10-22, in the band's words, or for a form the rules refuse also as
+//! zero thickness where the section takes the walls for touching) and 2.5
+//! (two places: built):
 //!
+//! - A cone whose tip rests on a rod of its own shell (a rod, a post and a
+//!   slab one body, the cone's base in the slab): the section makes no
+//!   place at a cone's apex on a cylinder (as for the corpus's
+//!   `contact/cylinder-cone/014`), so only the near look finds the tip.
+//!   One shell whose walls meet at the tip with nothing between them:
+//!   refused, where 0.3.x built it (one shell, passing the checker; the
+//!   test holds that body, made without the refusal, as meeting itself at
+//!   the tip). This form fails without the look's reading.
+//! - A block with a bore less a cone pocket whose tip touches the bore's
+//!   top, out through the block's top: the material between the pocket and
+//!   the bore thins to a point there, only the near look finds it. Kept.
 //! - A block less a cone standing on its floor with its tip on the ceiling
-//!   (the corpus's `flush/block-cone/028` and `/030`): the roof over the
-//!   cone, ρ / tan α thick at ρ from the axis, thins to nothing at the tip,
-//!   the material between the two walls. Kept, as FreeCAD keeps it.
+//!   (the corpus's `flush/block-cone/028` and `/030`, in a block of its own
+//!   size): the roof over the cone, ρ / tan α thick at ρ from the axis,
+//!   thins to nothing at the tip, the material between the two walls.
+//!   Kept, as FreeCAD keeps it.
 //! - A cone whose tip rests on the floor of the body it is united with,
 //!   its base inside a round post of that body: one shell whose walls meet
 //!   at the tip with nothing between them. Refused.
@@ -28,16 +41,17 @@
 //! - A block less two holes, one across the other, their walls touching in
 //!   a point: the material between them thins to nothing there. Kept.
 //!
-//! Each answers as before the near look read such places (measured
-//! 2026-12-01: the plane through a cone's apex within the tolerance meets
-//! it there, and two cylinders across each other meet in a point the
-//! section finds, so `zero_thickness` reads the place already); the forms
-//! hold the two readings whichever look gives the place. Held to closed
-//! forms written here without the kernel (the volumes, and which points
-//! about the place lie in the body), at 1e-3, 1 and 1e6, as built and
-//! turned out of the axes; a refused result also as made without the
-//! refusal, one shell meeting itself at the place. Every case is reported,
-//! and the test fails at the end with every case that does not hold.
+//! The last four answer as before the near look read such places
+//! (measured 2026-12-01: the plane through a cone's apex within the
+//! tolerance meets it there, and two cylinders across each other meet in
+//! a point the section finds, so `zero_thickness` reads the place
+//! already); they hold the two readings whichever look gives the place.
+//! Held to closed forms written here without the kernel (the volumes, and
+//! which points about the place lie in the body), at 1e-3, 1 and 1e6, as
+//! built and turned out of the axes; a refused result also as made without
+//! the refusal, one shell meeting itself at the place. Every case is
+//! reported, and the test fails at the end with every case that does not
+//! hold.
 
 use super::SCALES;
 use craft3d_kernel::KernelError;
@@ -197,13 +211,14 @@ fn said(result: &Result<BooleanResult, KernelError>) -> String {
     }
 }
 
-/// A refusal of the band: in its words, *"… (at the edge of tolerance)"*,
-/// or as zero thickness (the section takes a plane within the tolerance of
-/// a cone's apex for a touch there, and the walls' reading answers).
-fn in_the_band(result: &Result<BooleanResult, KernelError>) -> bool {
+/// A refusal of the band: in its words, *"… (at the edge of tolerance)"*;
+/// for walls the rules refuse where they touch (`want`), also as zero
+/// thickness (the section takes a plane within the tolerance of a cone's
+/// apex for a touch there, and the walls' reading refuses it).
+fn in_the_band(result: &Result<BooleanResult, KernelError>, want: Want) -> bool {
     match result {
         Err(KernelError::Unsupported { reason, .. }) => reason.contains("at the edge of tolerance"),
-        Err(KernelError::ZeroThickness { .. }) => true,
+        Err(KernelError::ZeroThickness { .. }) => want == Want::Refused,
         _ => false,
     }
 }
@@ -267,7 +282,7 @@ fn judge(form: &Form, faults: &mut Vec<String>) {
             let result = boolean(&a, &b, form.op, &tol);
             println!("{label}: {}", said(&result));
             match (zone(gap), form.want, result) {
-                (Zone::Band, _, result) if in_the_band(&result) => {}
+                (Zone::Band, want, result) if in_the_band(&result, want) => {}
                 (Zone::Touch, Want::Refused, Err(KernelError::ZeroThickness { at, .. })) => {
                     let off = s.local(at).distance(place);
                     if off > 2.0 * TOL {
@@ -308,8 +323,8 @@ fn judge(form: &Form, faults: &mut Vec<String>) {
 }
 
 // ---------------------------------------------------------------------
-// A block less a cone standing on its floor, its tip on the ceiling (the
-// corpus's flush/block-cone/030 in the test's units).
+// A block less a cone standing on its floor, its tip on the ceiling (after
+// the corpus's flush/block-cone/030: its cone, in a block 3 × 2.5 × 1.125).
 
 const ROOM: (Vec3, [f64; 3]) = (Vec3::new(0.0, 0.0, 0.0), [3.0, 2.5, 1.125]);
 const UNDER: Vec3 = Vec3::new(1.5, 1.25, 1.125);
@@ -539,6 +554,111 @@ fn two_holes_whose_walls_touch_in_a_point_are_a_wall_that_thins_to_a_point() {
             volume: less_both_holes,
             place: |gap| Vec3::new(-4.0, 0.0, 1.0 + 0.5 * gap * TOL),
             about: |gap| about_the_rods(gap, true),
+        },
+        &mut faults,
+    );
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+// ---------------------------------------------------------------------
+// A cone's tip on a round face (the review's forms, 2026-12-01): the
+// section makes no place at a cone's apex on a cylinder, so only the near
+// look finds the tip there. Both cones stand on their tips, their axes
+// along +z, the tip `gap` tolerances over (0, 0, 1), the top of a rod or a
+// bore of radius 1 along x.
+
+/// Where the tip touches at no gap.
+const ON_THE_ROUND: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+fn tip_over_the_round(gap: f64) -> Vec3 {
+    ON_THE_ROUND + Vec3::Z * (gap * TOL)
+}
+
+/// The rod (x from −5 to 5), a post standing on it and a slab over it
+/// (z from 5 to 7), one body; and a cone 5.5 tall standing on its tip on
+/// the rod's top, its base in the slab.
+fn on_a_rod(s: Setting, gap: f64) -> (Body, Body) {
+    let rod = s.cylinder(Vec3::new(-5.0, 0.0, 0.0), Vec3::X, 1.0, 10.0);
+    let post = s.block(Vec3::new(2.0, -0.5, 0.0), [2.0, 1.0, 5.5]);
+    let slab = s.block(Vec3::new(-6.0, -4.0, 5.0), [12.0, 8.0, 2.0]);
+    let first = s.solve(&s.solve(&rod, &post, Union), &slab, Union);
+    (first, s.cone(tip_over_the_round(gap), Vec3::Z, TAN, 5.5))
+}
+
+/// The rod, the post and the slab with the cone: the cone adds itself from
+/// its tip up to the slab's underside (z = 5).
+fn with_the_cone_on_the_rod(first: f64, gap: f64) -> f64 {
+    let h = 4.0 - gap * TOL;
+    first + PI / 3.0 * (TAN * h) * (TAN * h) * h
+}
+
+/// A block 12 × 8 × 8 less a bore of radius 1 along x through it; and a
+/// cone 4.5 tall standing on its tip on the bore's top, out through the
+/// block's top (z = 4).
+fn over_a_bore(s: Setting, gap: f64) -> (Body, Body) {
+    let block = s.block(Vec3::new(-6.0, -4.0, -4.0), [12.0, 8.0, 8.0]);
+    let bore = s.cylinder(Vec3::new(-7.0, 0.0, 0.0), Vec3::X, 1.0, 14.0);
+    let first = s.solve(&block, &bore, Subtract);
+    (first, s.cone(tip_over_the_round(gap), Vec3::Z, TAN, 4.5))
+}
+
+/// The block less the bore (12 long in it) less the pocket from the tip up
+/// to the block's top.
+fn less_the_pocket(_first: f64, gap: f64) -> f64 {
+    let h = 3.0 - gap * TOL;
+    12.0 * 8.0 * 8.0 - PI * 12.0 - PI / 3.0 * (TAN * h) * (TAN * h) * h
+}
+
+/// About the tip: under it, in the cone over it, and beside it at its
+/// height and just over it; `solid` where the cone and what is under the
+/// tip are material (the rod), not where they are empty (the bore).
+fn about_the_round(gap: f64, solid: bool) -> Vec<(Vec3, bool)> {
+    let tip = tip_over_the_round(gap);
+    let mut out = Vec::new();
+    for d in ABOUT {
+        out.extend([
+            (tip + Vec3::new(0.0, 0.0, -d), solid),
+            (tip + Vec3::new(0.0, 0.0, d), solid),
+            (tip + Vec3::new(0.5 * TAN * d, 0.0, d), solid),
+            (tip + Vec3::new(d, 0.0, 0.1 * d), !solid),
+            (tip + Vec3::new(0.0, d, 0.0), !solid),
+        ]);
+    }
+    out
+}
+
+/// The body 0.3.x built, one shell meeting itself at the cone's tip, which
+/// only the look's reading of its place refuses: this fails without it.
+#[test]
+fn a_cone_whose_tip_rests_on_a_rod_of_its_own_shell_is_refused() {
+    let mut faults = Vec::new();
+    judge(
+        &Form {
+            name: "a cone's tip on a rod of its own shell",
+            op: Union,
+            want: Want::Refused,
+            pair: on_a_rod,
+            volume: with_the_cone_on_the_rod,
+            place: |gap| ON_THE_ROUND + Vec3::Z * (0.5 * gap * TOL),
+            about: |gap| about_the_round(gap, true),
+        },
+        &mut faults,
+    );
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[test]
+fn a_cone_pocket_whose_tip_touches_a_bore_is_a_wall_that_thins_to_a_point() {
+    let mut faults = Vec::new();
+    judge(
+        &Form {
+            name: "a cone pocket's tip on a bore",
+            op: Subtract,
+            want: Want::Kept,
+            pair: over_a_bore,
+            volume: less_the_pocket,
+            place: |gap| ON_THE_ROUND + Vec3::Z * (0.5 * gap * TOL),
+            about: |gap| about_the_round(gap, false),
         },
         &mut faults,
     );

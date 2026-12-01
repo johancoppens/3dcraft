@@ -37,10 +37,11 @@
 //!   whose curve passes a vertex 1.1329 tolerances off (seed 20823920).
 //! - Two walls of one shell within half the tolerance (`thin_walls.rs`,
 //!   2026-12-01): read at the look's place as at a place of the section,
-//!   kept where the material between them thins to nothing (a cone's tip
-//!   under a ceiling, two holes across each other) and refused where the
-//!   shell meets itself (a cone's tip on a floor of its own body, a rod
-//!   across a rod).
+//!   refused where the shell meets itself (a cone's tip on a rod of its own
+//!   body, which only the look finds and 0.3.x built; a cone's tip on a
+//!   floor of its own body, a rod across a rod) and kept where the material
+//!   between them thins to nothing (a cone pocket's tip on a bore, a cone's
+//!   tip under a ceiling, two holes across each other).
 
 #![allow(
     clippy::unwrap_used,

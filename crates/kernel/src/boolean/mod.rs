@@ -942,14 +942,14 @@ fn run(
 /// read as a place of the section is, by [`zero_thickness`] (for one
 /// shell [`within_a_shell`]), so that the material between them thinning
 /// to nothing there is kept, a wall that thins to nothing within one shell
-/// (2026-10-18: a cone's tip under a ceiling, two holes across each other
-/// whose walls touch), and two walls each on the outer side of the other
-/// are the shell meeting itself, refused as zero thickness (2026-10-15: a
-/// cone's tip resting on a floor of its own body, a rod across a rod).
-/// Where a place of the section is there too it has read them already;
-/// where none is, only this reads them (docs/design/booleans.md › *Two
-/// walls of one shell within half the tolerance, read where the near look
-/// finds them*).
+/// (2026-10-18: a cone pocket whose tip touches a bore), and two walls
+/// each on the outer side of the other are the shell meeting itself,
+/// refused as zero thickness (2026-10-15: a cone whose tip rests on a rod
+/// of its own body, built before). The section makes no place at a cone's
+/// apex on a cylinder, so there only this reads the walls; where a place
+/// of the section is there too, it has read them already
+/// (docs/design/booleans.md › *Two walls of one shell within half the
+/// tolerance, read where the near look finds them*).
 fn near_approaches(
     result: &BooleanResult,
     tolerance: &Tolerance,
