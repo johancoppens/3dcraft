@@ -135,11 +135,17 @@
 //! sharper than the tolerance resolves), they are left as they are
 //! ([`Approach::joined`]); otherwise, between half and twice the tolerance
 //! apart, they are refused as too near to tell apart (2026-10-22): a web
-//! that thin, a strip of a face that narrow. `walls_apart` and the reading
-//! through a third face of `within_a_shell` are not asked. Measured on the
-//! benchmark's models on 2026-11-24: about a hundredth of the booleans' own
-//! time (docs/design/booleans.md › *Near approaches inside an edge or a
-//! face*).
+//! that thin, a strip of a face that narrow; `walls_apart` and the reading
+//! through a third face of `within_a_shell` are not asked for that. Within
+//! half the tolerance, not joined so, the two walls touch at one place,
+//! which is read as a place of the section is (since 2026-12-01): by
+//! `within_a_shell` whole, so that the material between them thinning to
+//! nothing there is kept (2026-10-18) and two walls each on the outer side
+//! of the other, the shell meeting itself, are refused as zero thickness
+//! (2026-10-15). Measured on the benchmark's models on 2026-11-24: about a
+//! hundredth of the booleans' own time (docs/design/booleans.md › *Near
+//! approaches inside an edge or a face*; *Two walls of one shell within
+//! half the tolerance, read where the near look finds them*).
 
 use super::cover::Cover;
 use super::facetree::FaceTree;
@@ -235,7 +241,9 @@ pub(super) struct Approach {
     /// In one shell, joined at the place between the two points by a face
     /// around each: a vertex or an edge in common there, or an edge in
     /// common whose wedge reaches it (`super::walls`, 2026-10-18; see the
-    /// module). Left as it is.
+    /// module). Left as it is; walls of one shell not joined so are refused
+    /// in the band and read at the place by `within_a_shell` within half
+    /// the tolerance.
     pub joined: bool,
     /// A face of the operands at each, for naming the pair: one of A and
     /// one of B where there are.

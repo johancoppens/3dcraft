@@ -985,9 +985,19 @@ fn run(
 /// walls of one shell between half and twice the tolerance apart (as near
 /// as the look found them) are refused as two points closer together than
 /// the tolerance can tell apart, naming a face of each (2026-10-22). Two
-/// walls of one shell within half the tolerance are left as they were
-/// (whether the shell touches itself there is owed:
-/// docs/design/booleans.md).
+/// walls of one shell within half the tolerance, not joined there, touch
+/// at one place (since 2026-12-01): the place between the two points is
+/// read as a place of the section is, by [`zero_thickness`] (for one
+/// shell [`within_a_shell`]), so that the material between them thinning
+/// to nothing there is kept, a wall that thins to nothing within one shell
+/// (2026-10-18: a cone pocket whose tip touches a bore), and two walls
+/// each on the outer side of the other are the shell meeting itself,
+/// refused as zero thickness (2026-10-15: a cone whose tip rests on a rod
+/// of its own body, built before). The section makes no place at a cone's
+/// apex on a cylinder, so there only this reads the walls; where a place
+/// of the section is there too, it has read them already
+/// (docs/design/booleans.md › *Two walls of one shell within half the
+/// tolerance, read where the near look finds them*).
 fn near_approaches(
     result: &BooleanResult,
     tolerance: &Tolerance,
@@ -1009,10 +1019,16 @@ fn near_approaches(
     let walls = approaches
         .iter()
         .find(|a| !a.parts && !a.joined && a.distance > Band::of(tol).same());
-    match walls {
-        Some(found) => Err(Stop::of(NEAR).at(&found.faces)),
-        None => Ok(()),
+    if let Some(found) = walls {
+        return Err(Stop::of(NEAR).at(&found.faces));
     }
+    // What is left of one shell, not joined, is within half the tolerance.
+    let touching: Vec<Vec3> = approaches
+        .iter()
+        .filter(|a| !a.parts && !a.joined)
+        .map(|a| a.p.lerp(a.q, 0.5))
+        .collect();
+    zero_thickness(result, tolerance, &distinct(touching))
 }
 
 /// `stop`, except a lost imprint at a face of a pair whose curve has no cut

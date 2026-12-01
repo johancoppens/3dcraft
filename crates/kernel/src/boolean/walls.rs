@@ -37,7 +37,10 @@
 //! - the near look (`near.rs` › `Topo::joined_at`), for the walls around
 //!   each of two entities that come within twice the tolerance of each
 //!   other, at the place between their two points, the gap their distance:
-//!   joined or wedged, without `walls_apart` or a third face.
+//!   joined or wedged, without `walls_apart` or a third face; where it
+//!   finds them within half the tolerance and not joined so, the place goes
+//!   to `zero_thickness` and so to `within_a_shell` (`mod.rs` ›
+//!   `near_approaches`, since 2026-12-01).
 
 use super::face_id;
 use super::outline;
