@@ -96,6 +96,7 @@ pub(crate) mod rebuild;
 mod shown;
 pub(super) use shown::extrusion;
 mod slope;
+mod stretch;
 mod used_up;
 
 /// How many times a step between two sections may be halved to follow
@@ -4022,6 +4023,85 @@ pub(super) fn blend(
     }
 }
 
+/// What the construction in place answers when the body it built fails
+/// the check with `defects` (`face_was`: per face of that body, the index
+/// it had before the faces were renumbered).
+///
+/// - The body given fails the check itself: the kernel's error, of the
+///   body given (until 2026-12-01 said of the blend).
+/// - Every defect is a face the body had whose loops no longer bound a
+///   region or are no simple closed curves: the blend cut that face (the
+///   borders, the cuts at the ends of the edge and the edges that go on
+///   to them are the only edges it lays on a face the body had), the face
+///   bounded a region before, and does not with the blend's edges in its
+///   loops: they cross its other edges, lie outside them or run along
+///   them. The blend takes more of that face than there is: refused as
+///   its border running off a face beside the edge
+///   ([`Reason::FreeRunsOver`]) or as reaching past an edge of a face at
+///   an end of the edge ([`Reason::FreeTooLarge`]), with the face; `fit`
+///   reads both as no room. Until 2026-12-01 handed on as the kernel's
+///   error, *"a blend along a freeform edge produced an invalid body"*.
+/// - Anything else is the construction's own fault, and stays the
+///   kernel's error.
+fn unsound(
+    body: &Body,
+    items: &[Item],
+    face_was: &[usize],
+    mut defects: Vec<craft3d_topo::Defect>,
+    tolerance: &Tolerance,
+) -> BlendError {
+    let mut given = craft3d_topo::check_remembered(body, tolerance);
+    if !given.is_empty() {
+        given.truncate(crate::MAX_REPORTED);
+        return BlendError::Kernel(KernelError::InvalidBody {
+            operation: "the body given to a blend",
+            defects: given,
+        });
+    }
+    // The face of the body given whose loops a defect is of.
+    let cut = |defect: &craft3d_topo::Defect| -> Option<FaceId> {
+        let face = match defect {
+            craft3d_topo::Defect::LoopNotSimple { face, .. }
+            | craft3d_topo::Defect::LoopsBoundNoRegion { face, .. } => *face,
+            _ => return None,
+        };
+        let was = face_was.get(face.0 as usize).copied()?;
+        (was < body.faces.len()).then_some(FaceId(u32::try_from(was).ok()?))
+    };
+    let faces: Option<Vec<FaceId>> = defects.iter().map(cut).collect();
+    if let Some(face) = faces.as_ref().and_then(|faces| faces.first().copied()) {
+        // Beside a requested edge: its border. Else at an end of one: the
+        // edge that ends in a vertex of the face.
+        if let Some(item) = items.iter().find(|item| item.faces.contains(&face)) {
+            return refuse(item.request.edge, Some(face), Reason::FreeRunsOver);
+        }
+        let ends_on = |item: &&Item| {
+            body.edge(item.request.edge).is_some_and(|data| {
+                body.face(face).is_some_and(|f| {
+                    f.loops
+                        .iter()
+                        .filter_map(|l| body.loop_(*l))
+                        .flat_map(|l| &l.coedges)
+                        .filter_map(|c| body.edge(c.edge))
+                        .any(|e| {
+                            [e.start, e.end]
+                                .iter()
+                                .any(|v| *v == data.start || *v == data.end)
+                        })
+                })
+            })
+        };
+        if let Some(item) = items.iter().find(ends_on).or(items.first()) {
+            return refuse(item.request.edge, Some(face), Reason::FreeTooLarge);
+        }
+    }
+    defects.truncate(crate::MAX_REPORTED);
+    BlendError::Kernel(KernelError::InvalidBody {
+        operation: "a blend along a freeform edge",
+        defects,
+    })
+}
+
 /// Refused where a piece of `chain` is a fillet whose radius varies along
 /// its edge: such a fillet is built along an edge on its own.
 fn alone(chain: &chain::Chain, items: &[Item]) -> Result<(), BlendError> {
@@ -4123,18 +4203,17 @@ fn blend_items(
             }
         }
     }
-    // A face the blends used up exactly goes; the edges on its two sides
-    // become one.
-    let merged = used_up::drop_used_up(&mut out, body, tolerance);
+    // A stretch of a face the blends used up exactly (a border come to
+    // lie on another edge of its face from a vertex they share) goes out
+    // of the face's loop, and the faces across it share one edge there; a
+    // face used up whole goes, and the edges on its two sides become one.
+    let mut merged = stretch::cancel_stretches(&mut out, body, tolerance);
+    merged.extend(used_up::drop_used_up(&mut out, body, tolerance));
     let (edge_was, vertex_was) = compact(&mut out);
     let face_was = compact_faces(&mut out);
-    let mut defects = craft3d_topo::check_remembered(&out, tolerance);
+    let defects = craft3d_topo::check_remembered(&out, tolerance);
     if !defects.is_empty() {
-        defects.truncate(crate::MAX_REPORTED);
-        return Err(BlendError::Kernel(KernelError::InvalidBody {
-            operation: "a blend along a freeform edge",
-            defects,
-        }));
+        return Err(unsound(body, items, &face_was, defects, tolerance));
     }
     // Where everything came from.
     let mut faces: Vec<Face> = (0..body.faces.len())
