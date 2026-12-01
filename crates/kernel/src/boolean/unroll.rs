@@ -113,6 +113,10 @@ struct Walk {
     /// The least and the greatest height of its stations.
     low: f64,
     high: f64,
+    /// The least and the greatest angle around the cylinder of its
+    /// stations, unrolled along the loop.
+    first: f64,
+    last: f64,
 }
 
 /// The stations of a loop and its class: by how many whole turns it
@@ -296,6 +300,12 @@ impl Unrolled {
         STEP * (f64::from(self.along.0).abs() + f64::from(self.along.1).abs()) + 1e-9
     }
 
+    /// How far the angle of a loop around the cylinder can stray from
+    /// its stations' angles, likewise.
+    fn margin_around(&self) -> f64 {
+        STEP * (f64::from(self.across.0).abs() + f64::from(self.across.1).abs()) + 1e-9
+    }
+
     /// A followed loop as the chart keeps it: how it goes around the
     /// cylinder and the heights it reaches.
     fn walk(
@@ -312,12 +322,16 @@ impl Unrolled {
             return Err(TWO_WAYS);
         }
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut first, mut last) = (f64::INFINITY, f64::NEG_INFINITY);
         for station in pieces.iter().flatten() {
             let height = self.height(*station);
             low = low.min(height);
             high = high.max(height);
+            let around = self.around(*station);
+            first = first.min(around);
+            last = last.max(around);
         }
-        if !(low.is_finite() && high.is_finite()) {
+        if ![low, high, first, last].iter().all(|x| x.is_finite()) {
             return Err(UNFOLLOWED);
         }
         Ok(Walk {
@@ -329,6 +343,8 @@ impl Unrolled {
             turns,
             low,
             high,
+            first,
+            last,
         })
     }
 
@@ -492,6 +508,18 @@ impl Unrolled {
                 }
             };
             turns += i64::from(walk.turns);
+            // A loop that does not go around the cylinder lies, with all
+            // its copies, between two angles around it; where those leave
+            // part of the turn free and the point is in that part, none
+            // of its copies goes around the point.
+            let around = self.margin_around();
+            let width = walk.last - walk.first + 2.0 * around;
+            if walk.turns == 0
+                && width < TAU
+                && (target.0 - (walk.first - around)).rem_euclid(TAU) > width
+            {
+                continue;
+            }
             // The copy `k` of the loop is `k` turns of the height up. The
             // first copy wholly above the point, and the lowest that is
             // not wholly below it.
