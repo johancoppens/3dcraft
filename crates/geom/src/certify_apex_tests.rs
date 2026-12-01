@@ -146,28 +146,49 @@ fn gap(curve: &Curve3, range: (f64, f64), distance: &dyn Fn(Vec3) -> f64) -> f64
         .fold(0.0, f64::max)
 }
 
-/// The proof as [`curve_on_surface`] makes it, and whether the first
-/// proof (feet followed by Gauss-Newton steps alone) proved it too.
+/// The proof as [`curve_on_surface`] makes it, whether the first proof
+/// (feet followed by Gauss-Newton steps alone) proved it too, and whether
+/// the careful proof, given one piece fewer than it takes, was refused.
+///
+/// The careful proof held to the pieces it is given
+/// ([`SurfaceBound::curve_within_careful`], for the measure of a
+/// tolerance, `craft3d_topo::CAREFUL_PIECES`, 2026-12-01): given as many
+/// as it takes, the same proof, bit for bit; given fewer, refused at the
+/// place the first proof stopped, or (where it halved no piece) the same
+/// proof.
 fn proved(
     curve: &Curve3,
     range: (f64, f64),
     surface: &Surface,
     target: f64,
-) -> (Result<Proven, NotProven>, bool) {
+) -> (Result<Proven, NotProven>, bool, bool) {
     let cb = CurveBound::new(curve);
     let sb = SurfaceBound::new(surface).unwrap();
     let start = surface.project(curve.eval(range.0)).unwrap();
     let start = sb.off_singular(&cb, range, start, Borders::Any);
-    let first = sb
-        .prove(&cb, range, start, &[], target, 1 << 16, Feet::Followed)
-        .is_ok();
+    let first = sb.prove(&cb, range, start, &[], target, 1 << 16, Feet::Followed);
+    let mut cut = false;
+    if let Err(stop) = &first
+        && let Ok(whole) = sb.curve_within(&cb, range, start, &[], target, 1 << 16)
+    {
+        let given = |n: usize| sb.curve_within_careful(&cb, range, start, &[], target, 1 << 16, n);
+        assert_eq!(given(whole.pieces), Ok(whole), "{curve:?} at {target:e}");
+        match given(whole.pieces.saturating_sub(1)) {
+            Ok(fewer) => assert_eq!(fewer, whole, "{curve:?} at {target:e}"),
+            Err(n) => {
+                assert_eq!(n.at, stop.at, "{curve:?} at {target:e}");
+                cut = true;
+            }
+        }
+    }
     let within = Within {
         target,
         most: 1 << 16,
     };
     (
         curve_on_surface(&cb, range, surface, None, &[], within),
-        first,
+        first.is_ok(),
+        cut,
     )
 }
 
@@ -221,7 +242,7 @@ fn cone_curves(apex: &Frame, alpha: f64, d: f64, size: f64) -> Vec<(String, Curv
 /// is of the second).
 #[test]
 fn sections_of_a_cone_that_pass_by_its_apex_are_proven() {
-    let (mut cases, mut first_failed) = (0, 0);
+    let (mut cases, mut first_failed, mut cut) = (0, 0, 0);
     for k in [1e-3, 1.0, 1e6] {
         let target = 1e-6 * k;
         for turned in [false, true] {
@@ -242,7 +263,7 @@ fn sections_of_a_cone_that_pass_by_its_apex_are_proven() {
                             assert!(turned && name == "hyperbola in 1", "{what}");
                             continue;
                         }
-                        let (proof, first) = proved(&curve, range, &surface, target);
+                        let (proof, first, fewer) = proved(&curve, range, &surface, target);
                         let proof = proof.unwrap_or_else(|n| panic!("{what}: not proven at {n:?}"));
                         let seen = gap(&curve, range, &|p| cone_distance(&apex, alpha, p));
                         assert!(
@@ -251,12 +272,14 @@ fn sections_of_a_cone_that_pass_by_its_apex_are_proven() {
                         );
                         cases += 1;
                         first_failed += usize::from(!first);
+                        cut += usize::from(fewer);
                     }
                 }
             }
         }
     }
     assert!(first_failed * 4 > cases, "{first_failed} of {cases}");
+    assert!(cut > 0, "{cut} of {first_failed}");
 }
 
 /// The same hyperbola and parabola lifted off the cone along its normal
@@ -406,7 +429,7 @@ fn dome(frame: &Frame, r: f64) -> Surface {
 /// (counted).
 #[test]
 fn arcs_that_pass_by_a_pole_are_proven() {
-    let (mut cases, mut first_failed) = (0, 0);
+    let (mut cases, mut first_failed, mut cut) = (0, 0, 0);
     for k in [1e-3, 1.0, 1e6] {
         let target = 1e-6 * k;
         let r = 2.0 * k;
@@ -459,7 +482,7 @@ fn arcs_that_pass_by_a_pole_are_proven() {
                         let what = format!(
                             "{name} on the {surface_name}, k {k}, turned {turned}, {share}"
                         );
-                        let (proof, first) = proved(curve, *range, surface, target);
+                        let (proof, first, fewer) = proved(curve, *range, surface, target);
                         let proof = proof.unwrap_or_else(|n| panic!("{what}: not proven at {n:?}"));
                         let seen = gap(curve, *range, &distance);
                         assert!(
@@ -468,12 +491,14 @@ fn arcs_that_pass_by_a_pole_are_proven() {
                         );
                         cases += 1;
                         first_failed += usize::from(!first);
+                        cut += usize::from(fewer);
                     }
                 }
             }
         }
     }
     assert!(first_failed * 2 > cases, "{first_failed} of {cases}");
+    assert!(cut > 0, "{cut} of {first_failed}");
 }
 
 /// What the first proof proves is the answer, bit for bit: the fitted

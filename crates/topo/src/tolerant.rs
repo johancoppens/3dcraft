@@ -32,7 +32,7 @@
 //! table, so that sewing and import can set it.
 
 use crate::{Body, EdgeId, VertexId};
-use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
+use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, curve_on_surface_careful};
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::{Bits, Tolerance, Vec3};
 use std::collections::BTreeMap;
@@ -45,6 +45,23 @@ pub use craft3d_math::DEFAULT_LOOSEST;
 /// benchmark's models but circles on tori and some splines within this at
 /// the document's tolerance; a loose edge is proven at its own, looser).
 pub const PROOF_PIECES: usize = 1 << 16;
+
+/// The most pieces the careful proof (`craft3d_geom::certify`'s second
+/// proof, its feet found by the surface's projection) of one step of
+/// [`measure_curve`]'s ladder may take above twice the document's
+/// tolerance: a sixteenth of [`PROOF_PIECES`], what a refusal's diagnosis
+/// gives each of its proofs (`stepread::diagnose`). Measured on the
+/// slowest of ABC chunk 0 under the cap of 10 µm (2026-12-01, Check
+/// 46742092855): a careful proof that is not going to hold runs out of
+/// all of its pieces, each asking the surface's projection, a search on
+/// a spline of many spans (up to 1.1 ms on the build server): up to 79 s
+/// a step, again at every target; none of the 47 held, 42 ran out of
+/// their 65 536 pieces. The careful proofs that hold take far fewer (98
+/// pieces on the mean and 1752 at most by the apexes of cones, 202 on the
+/// mean by the poles of spheres and revolved splines, at a millionth of
+/// the size: `geometry.md`, 2026-11-15). At or below twice the tolerance,
+/// where an exact edge is proven, it keeps every piece, as before.
+pub const CAREFUL_PIECES: usize = PROOF_PIECES / 16;
 
 /// A measured distance is recorded this much larger. Not for the rounding
 /// of an isometry (about 1e-15 of the size), but because what is checked
@@ -345,6 +362,23 @@ pub fn tighten_edge(
 /// more, so no entity is made loose that is not. The bound may lie
 /// anywhere up to the proof's target; [`measure_curve_tight`] brings it
 /// near the gap, at a cost, for the entities whose tolerance matters.
+///
+/// Above twice the document's tolerance a step's careful proof takes at
+/// most [`CAREFUL_PIECES`]; and once every step left is above it, after a
+/// step that failed, the last step (the largest target, at most twice the
+/// cap) is tried next. A proof that fails there fails at every target
+/// below it: a larger target only ends the halving sooner, so each
+/// proof's pieces at it are a part of those at a smaller one (save where
+/// the first proof at the larger target stops at another place than at
+/// the smaller, having run out of pieces past it or seen the curve off
+/// there through a projection that missed its foot, and the careful
+/// proof is not tried). So an edge the measure cannot hold is refused
+/// after two steps, not one at every doubling, with the place the last
+/// step stops at, as before; one that it can hold is measured step by
+/// step as before, to the same bound where no careful proof above twice
+/// the tolerance needs more pieces (2026-12-01: ABC files refused in under
+/// 2 s under the cap of 1 µm took minutes under that of 10 µm, a step of
+/// up to 79 s at each target, up to twice the cap).
 pub fn measure_curve(
     curve: &Curve3,
     range: (f64, f64),
@@ -379,75 +413,104 @@ fn measure_curve_with(
 ) -> Result<f64, f64> {
     let bounded = CurveBound::new(curve);
     let (sampled, start) = walk(curve, range, surface, cap);
-    let mut target = (2.0 * sampled).max(tolerance.linear);
+    let first = (2.0 * sampled).max(tolerance.linear);
     let mut stopped = 0.5 * (range.0 + range.1);
+    // Doubling nothing ends nowhere.
+    if !first.is_finite() || first <= 0.0 {
+        return Err(stopped);
+    }
+    // The ladder's last step: the largest target in steps of two from
+    // the first, at most twice the cap (doubling is exact, so the step
+    // the ladder reaches, bit for bit).
+    let mut last = first;
+    while (2.0 * last).is_finite() && 2.0 * last <= 2.0 * cap {
+        last *= 2.0;
+    }
+    let careful_above = 2.0 * tolerance.linear;
+    let step = |target: f64| {
+        let careful = if target <= careful_above {
+            PROOF_PIECES
+        } else {
+            CAREFUL_PIECES
+        };
+        let within = Within {
+            target,
+            most: PROOF_PIECES,
+        };
+        let proof = curve_on_surface_careful(&bounded, range, surface, start, &[], within, careful);
+        charge_pieces(proof.as_ref().map_or(PROOF_PIECES, |p| p.pieces));
+        proof
+    };
+    let mut target = first;
+    let mut last_tried = false;
+    let mut found = None;
     while target.is_finite() && target <= 2.0 * cap {
+        match step(target) {
+            Ok(proven) => {
+                found = Some((target, proven));
+                break;
+            }
+            Err(not) => stopped = not.at,
+        }
+        let next = 2.0 * target;
+        // Every step from here on is above twice the tolerance: the last
+        // first, and none of them where it fails too.
+        if !last_tried && next > careful_above && next < last {
+            last_tried = true;
+            if let Err(not) = step(last) {
+                return Err(not.at);
+            }
+        }
+        target = next;
+    }
+    let Some((target, proven)) = found else {
+        return Err(stopped);
+    };
+    let mut bound = proven.bound.max(sampled);
+    let mut pieces = proven.pieces;
+    // A proof at a target above the cap may bound a gap within it by more
+    // than the cap (the bound lies anywhere up to the target): once more
+    // at the cap, which a gap within it can meet (2026-11-01, ABC).
+    if bound > cap && target > cap && sampled < cap {
+        let tighter = Within {
+            target: cap,
+            most: PROOF_PIECES,
+        };
+        if let Ok(p) = curve_on_surface(&bounded, range, surface, start, &[], tighter) {
+            bound = p.bound.max(sampled);
+            pieces = p.pieces;
+        }
+    }
+    let prove = |t: f64, most: usize| {
         let proof = curve_on_surface(
             &bounded,
             range,
             surface,
             start,
             &[],
-            Within {
-                target,
-                most: PROOF_PIECES,
-            },
+            Within { target: t, most },
         );
-        charge_pieces(proof.as_ref().map_or(PROOF_PIECES, |p| p.pieces));
-        match proof {
-            Ok(proven) => {
-                let mut bound = proven.bound.max(sampled);
-                let mut pieces = proven.pieces;
-                // A proof at a target above the cap may bound a gap
-                // within it by more than the cap (the bound lies
-                // anywhere up to the target): once more at the cap,
-                // which a gap within it can meet (2026-11-01, ABC).
-                if bound > cap && target > cap && sampled < cap {
-                    let tighter = Within {
-                        target: cap,
-                        most: PROOF_PIECES,
-                    };
-                    if let Ok(p) = curve_on_surface(&bounded, range, surface, start, &[], tighter) {
-                        bound = p.bound.max(sampled);
-                        pieces = p.pieces;
-                    }
-                }
-                let prove = |t: f64, most: usize| {
-                    let proof = curve_on_surface(
-                        &bounded,
-                        range,
-                        surface,
-                        start,
-                        &[],
-                        Within { target: t, most },
-                    );
-                    charge_pieces(proof.as_ref().map_or(most, |p| p.pieces));
-                    proof.ok().map(|p| (p.bound.max(sampled), p.pieces))
-                };
-                if !tight {
-                    // No entity made loose that is not.
-                    if bound > tolerance.linear
-                        && 1.1 * sampled <= tolerance.linear
-                        && let Some((b, _)) = prove(tolerance.linear, PROOF_PIECES)
-                    {
-                        return Ok(b.min(bound));
-                    }
-                    return Ok(bound);
-                }
-                // The gap seen along the whole edge, densely: the floor a
-                // tighter proof aims at (five places may see much less).
-                let seen = if bound > tolerance.linear {
-                    sampled.max(dense_gap(curve, range, surface, start))
-                } else {
-                    sampled
-                };
-                return Ok(tighten(bound, pieces, seen, tolerance.linear, prove));
-            }
-            Err(not) => stopped = not.at,
+        charge_pieces(proof.as_ref().map_or(most, |p| p.pieces));
+        proof.ok().map(|p| (p.bound.max(sampled), p.pieces))
+    };
+    if !tight {
+        // No entity made loose that is not.
+        if bound > tolerance.linear
+            && 1.1 * sampled <= tolerance.linear
+            && let Some((b, _)) = prove(tolerance.linear, PROOF_PIECES)
+        {
+            return Ok(b.min(bound));
         }
-        target *= 2.0;
+        return Ok(bound);
     }
-    Err(stopped)
+    // The gap seen along the whole edge, densely: the floor a tighter
+    // proof aims at (five places may see much less).
+    let seen = if bound > tolerance.linear {
+        sampled.max(dense_gap(curve, range, surface, start))
+    } else {
+        sampled
+    };
+    Ok(tighten(bound, pieces, seen, tolerance.linear, prove))
 }
 
 /// Work charged per piece of a proof (`craft3d_geom::allowance`): a

@@ -549,3 +549,111 @@ fn a_gap_is_recorded_near_its_size() {
         }
     }
 }
+
+/// A line along a plane with a bump of `bump` at an eighth of it, between
+/// the five places the measure samples (each on the plane), and the
+/// ladder of targets the measure steps through for it: from the
+/// document's tolerance, in steps of two, up to twice the cap.
+fn bump_between_the_places(scale: f64, bump: f64) -> (Curve3, Vec<f64>) {
+    let length = 4.0 * scale;
+    let points = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.125 * length, 0.0, bump),
+        Vec3::new(0.25 * length, 0.0, 0.0),
+        Vec3::new(length, 0.0, 0.0),
+    ];
+    let knots = vec![0.0, 0.0, 0.125, 0.25, 1.0, 1.0];
+    let curve = Curve3::Nurbs(NurbsCurve::polynomial(1, knots, points).unwrap());
+    let t = tolerance(scale);
+    let cap = craft3d_topo::default_loosest(t.linear);
+    let mut ladder = vec![t.linear];
+    while 2.0 * ladder[ladder.len() - 1] <= 2.0 * cap {
+        ladder.push(2.0 * ladder[ladder.len() - 1]);
+    }
+    (curve, ladder)
+}
+
+/// An edge whose proof fails at every target up to twice the cap (a bump
+/// a hundred caps high): refused at the place the proof at the last
+/// target stops, as when every step was tried, after the steps up to
+/// twice the tolerance and the last (2026-12-01: ABC files that took
+/// minutes, a step at every doubling, each a careful proof that ran out
+/// of its pieces).
+#[test]
+fn an_edge_no_step_can_hold_is_refused_after_the_last_step() {
+    use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
+    use craft3d_geom::{Plane, Surface};
+    use craft3d_topo::PROOF_PIECES;
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    for scale in [1e-3, 1.0, 1e6] {
+        let t = tolerance(scale);
+        let cap = craft3d_topo::default_loosest(t.linear);
+        let (curve, ladder) = bump_between_the_places(scale, 100.0 * cap);
+        assert_eq!(ladder.len(), 15, "scale {scale}");
+        let bounded = CurveBound::new(&curve);
+        let at = |target: f64| {
+            let within = Within {
+                target,
+                most: PROOF_PIECES,
+            };
+            curve_on_surface(&bounded, (0.0, 1.0), &plane, None, &[], within)
+        };
+        // Every step fails; the last stops here.
+        for target in &ladder {
+            assert!(at(*target).is_err(), "scale {scale}: {target:e}");
+        }
+        let last = at(ladder[14]).unwrap_err().at;
+        let (measured, work) = craft3d_geom::allowance::measured(|| {
+            craft3d_topo::measure_curve(&curve, (0.0, 1.0), &plane, &t, cap)
+        });
+        assert_eq!(measured, Err(last), "scale {scale}");
+        // Three steps (the tolerance, twice it, the last), each failed
+        // one charged as every piece (`UNITS_PER_PIECE` 4), where the
+        // ladder took fifteen.
+        let step = 4 * PROOF_PIECES as u64;
+        assert!(
+            (3 * step..4 * step).contains(&work),
+            "scale {scale}: {work} units, a step {step}"
+        );
+    }
+}
+
+/// An edge whose proof fails at the first steps and holds at a later one
+/// (a bump of three tenths of the cap): the bound of the first step that
+/// holds, bit for bit, as when the steps were tried one by one (the last
+/// step, tried after the first failed above twice the tolerance, holds
+/// and changes nothing).
+#[test]
+fn an_edge_held_after_steps_that_fail_gets_the_bound_of_the_first_that_holds() {
+    use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
+    use craft3d_geom::{Plane, Surface};
+    use craft3d_topo::PROOF_PIECES;
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    for scale in [1e-3, 1.0, 1e6] {
+        let t = tolerance(scale);
+        let cap = craft3d_topo::default_loosest(t.linear);
+        let (curve, ladder) = bump_between_the_places(scale, 0.3 * cap);
+        let bounded = CurveBound::new(&curve);
+        let held = ladder.iter().enumerate().find_map(|(k, target)| {
+            let within = Within {
+                target: *target,
+                most: PROOF_PIECES,
+            };
+            curve_on_surface(&bounded, (0.0, 1.0), &plane, None, &[], within)
+                .ok()
+                .map(|p| (k, p.bound))
+        });
+        let (k, bound) = held.unwrap_or_else(|| panic!("scale {scale}: no step holds"));
+        assert!(k > 2, "scale {scale}: held at step {k}");
+        let measured = craft3d_topo::measure_curve(&curve, (0.0, 1.0), &plane, &t, cap).unwrap();
+        assert_eq!(
+            measured.to_bits(),
+            bound.to_bits(),
+            "scale {scale}: {measured:e} {bound:e}"
+        );
+        assert!(
+            measured >= 0.3 * cap * (1.0 - 1e-9),
+            "scale {scale}: {measured:e}"
+        );
+    }
+}
