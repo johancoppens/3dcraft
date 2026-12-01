@@ -411,18 +411,11 @@ fn a_body_refused_without_the_angle_too_is_refused_as_before() {
     }
 }
 
-/// STL and 3MF at normal hold a print's finer chord (the automatic tolerance
-/// over 16 here, above 0.1 mm): the propeller, which refuses the angle
-/// there and at the automatic tolerance, keeps that chord without the angle,
-/// the file of the same export with `"angle": 0`, and not the automatic
-/// tolerance's. A plate 1 mm thick far below the propeller makes the
-/// automatic tolerance twelve times the propeller's own (0.82 mm), so the
-/// print's chord is 0.62 mm and the automatic tolerance 9.9 mm; only the
-/// propeller is written (`bodies`).
-#[test]
-fn a_print_keeps_its_finer_chord_for_a_body_meshed_without_the_angle() {
-    let dir = workdir("export-angle-wish", "print");
-    let mut s = propeller(&dir);
+/// The propeller, written alone (`bodies`), with a plate 1 mm thick far
+/// below it that makes the automatic tolerance `k` times the propeller's own
+/// (0.82 mm): a session, and that automatic tolerance.
+fn propeller_over_a_plate(dir: &Path, k: f64) -> (Session, f64) {
+    let mut s = propeller(dir);
     let alone = run(
         &mut s,
         "file.export",
@@ -431,8 +424,8 @@ fn a_print_keeps_its_finer_chord_for_a_body_meshed_without_the_angle() {
         .as_f64()
         .unwrap();
     // The area is the square of a thousand tolerances; the plate's (two
-    // faces of side l and four of 1 by l) makes it 144 times as large.
-    let more = 143.0 * (alone * 1e3) * (alone * 1e3);
+    // faces of side l and four of 1 by l) makes it k² times as large.
+    let more = (k * k - 1.0) * (alone * 1e3) * (alone * 1e3);
     let side = ((16.0 + 8.0 * more).sqrt() - 4.0) / 4.0;
     run(
         &mut s,
@@ -447,10 +440,30 @@ fn a_print_keeps_its_finer_chord_for_a_body_meshed_without_the_angle() {
     )["tolerance"]
         .as_f64()
         .unwrap();
-    assert!(
-        (automatic / alone - 12.0).abs() < 1e-6,
-        "{automatic} {alone}"
-    );
+    assert!((automatic / alone - k).abs() < 1e-6, "{automatic} {alone}");
+    (s, automatic)
+}
+
+/// STL and 3MF at normal hold a print's finer chord (the automatic tolerance
+/// over 16 here, above 0.1 mm), and try in turn that chord with the angle
+/// held, the automatic tolerance with it held, that chord with the angle a
+/// wish and the automatic tolerance with it a wish.
+///
+/// With the automatic tolerance twelve times the propeller's own the print's
+/// chord is 0.62 mm and the automatic tolerance 9.9 mm, and the propeller
+/// refuses the angle at both: it keeps the print's chord without the angle,
+/// the file of the same export with `"angle": 0`, and not the automatic
+/// tolerance's (the third try).
+///
+/// With it sixteen times as large the propeller refuses the angle at the
+/// print's chord (0.82 mm) and holds it at the automatic tolerance (13.2
+/// mm): it is written there with the angle, without a word, byte for byte
+/// the file of that tolerance with the angle, as before 2026-12-01 (the
+/// second try comes before the third).
+#[test]
+fn a_print_keeps_its_finer_chord_for_a_body_meshed_without_the_angle() {
+    let dir = workdir("export-angle-wish", "print-12");
+    let (mut s, automatic) = propeller_over_a_plate(&dir, 12.0);
     let chord = automatic / 16.0;
     for name in ["propeller.stl", "propeller.3mf"] {
         let ((wish, wish_file), (plain, plain_file)) = wish_and_plain(
@@ -466,5 +479,23 @@ fn a_print_keeps_its_finer_chord_for_a_body_meshed_without_the_angle() {
         assert_eq!(wish["tolerance"], plain["tolerance"], "{name}");
         assert_eq!(wish["triangles"], plain["triangles"], "{name}");
         assert!(wish_file == plain_file, "{name}: the files differ");
+    }
+
+    let dir = workdir("export-angle-wish", "print-16");
+    let (mut s, automatic) = propeller_over_a_plate(&dir, 16.0);
+    for name in ["propeller.stl", "propeller.3mf"] {
+        let ((print, print_file), (held, held_file)) = wish_and_plain(
+            &mut s,
+            &dir,
+            name,
+            json!({"bodies": ["Propeller"]}),
+            json!({"bodies": ["Propeller"], "tolerance": automatic, "angle": 10}),
+        );
+        assert!(warnings(&print).is_empty(), "{name}: {print}");
+        assert!(warnings(&held).is_empty(), "{name}: {held}");
+        assert_eq!(print["tolerance"], automatic, "{name}: {print}");
+        assert_eq!(print["angle"], 10.0, "{name}: {print}");
+        assert_eq!(print["triangles"], held["triangles"], "{name}");
+        assert!(print_file == held_file, "{name}: the files differ");
     }
 }
