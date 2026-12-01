@@ -92,9 +92,10 @@
 //! lies on the field and the surfaces are tangent along it (a fillet's
 //! border on the face it rounds, with the other body's face lying on that
 //! face), they part as the square of the way across, and over a strip
-//! tens of tolerances wide `f` is rounding (or rounding and an offset well
-//! below the tolerance): its zeros there are where those put them, no
-//! curve a fit can hold to a point of the intersection. The border is
+//! up to a hundred tolerances wide or more `f` is rounding (or rounding
+//! and an offset well below the tolerance): its zeros there are where
+//! those put them, no curve a fit can hold to a point of the
+//! intersection. The border is
 //! reported as a curve of its own, and a seed from which a Taylor bound
 //! holds `f` within the tolerance all the way straight across to the
 //! border, at a sine that times that way is within the tolerance too,
@@ -1660,11 +1661,13 @@ impl Marcher {
     /// - by Taylor's theorem from the place, `|f| + |∇f · d| + ½ M(d)` is
     ///   within the tolerance, `M(d)` the bound on `f`'s second derivative
     ///   along `d` over the rectangle the way spans (the chart's bounds there
-    ///   and the field's bend, as the cells are held: a proof for analytic
-    ///   surfaces and Bézier patches, an estimate from samples for a NURBS
-    ///   chart or a freeform field). So `f` is within the tolerance all the
-    ///   way, and the way is no longer than the strip the bend allows
-    ///   (`½ M(d) ≤ tol`);
+    ///   and the field's bend, as [`Marcher::clear_by_bound`] holds a cell,
+    ///   with its two checks: `f` the signed distance at the place, and for
+    ///   a freeform field neither the place's foot nor the border's on that
+    ///   field's border; a proof for a Bézier chart against an analytic
+    ///   field, an estimate from samples for a NURBS chart or a freeform
+    ///   field). So `f` is within the tolerance all the way, and the way is
+    ///   no longer than the strip the bend allows (`½ M(d) ≤ tol`);
     /// - the sine between the surfaces at the place times the length of the
     ///   way is within the tolerance: a crossing steeper than that is a
     ///   curve of its own, whatever `f` does on the way (the review's guard,
@@ -1678,10 +1681,11 @@ impl Marcher {
     /// seed outside the strip follows it in).
     ///
     /// Beside such a border the surfaces part as the square of the way
-    /// across, so over a strip tens of tolerances wide `f` is rounding, or
-    /// rounding and an offset of the other face well below the tolerance,
-    /// and its zeros are where those put them (sines of 2e-6 to 6e-5 at 1.5
-    /// to 73 tolerances across in random design 20812206): a run from one
+    /// across, so over a strip up to a hundred tolerances wide or more `f`
+    /// is rounding, or rounding and an offset of the other face well below
+    /// the tolerance, and its zeros are where those put them (sines of 2e-6
+    /// to 6e-5 at 1.5 to 73 tolerances across in random design 20812206,
+    /// ways of up to 134 tolerances in the 105 designs measured): a run from one
     /// of them follows nothing a fit can hold to a point of the intersection
     /// (docs/design/booleans.md › *A seed beside a border of tangency*).
     /// Not beside a border that is one point, and not where the chart's
@@ -1701,6 +1705,16 @@ impl Marcher {
         let Some(e) = self.eval(u, v) else {
             return false;
         };
+        // `f` the signed distance here, and for a freeform field the foot
+        // not on its border (`clear_by_bound`'s checks).
+        if !((e.f.abs() - e.dist).abs() <= self.on) {
+            return false;
+        }
+        if let Field::Free(projector) = &self.field
+            && projector.on_border(e.p)
+        {
+            return false;
+        }
         let (lu, lv) = (e.su.length(), e.sv.length());
         let sine =
             e.su.cross(e.sv)
@@ -1720,7 +1734,14 @@ impl Marcher {
                 2 => (u, v0),
                 _ => (u, v1),
             };
-            let across = e.p.distance(self.chart.at(bu, bv).0);
+            self.evals += 1;
+            let (there, ..) = self.chart.at(bu, bv);
+            if let Field::Free(projector) = &self.field
+                && (!there.is_finite() || projector.on_border(there))
+            {
+                continue;
+            }
+            let across = e.p.distance(there);
             if !(sine * across <= tol) {
                 continue;
             }

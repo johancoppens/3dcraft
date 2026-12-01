@@ -181,6 +181,21 @@ fn wrong(
             lines.len()
         ));
     }
+    // A curve on none of the lines (a second trace beside the border, as
+    // `main` gave turned): where it lies and how far from the border.
+    for (n, &(x, spread, width)) in along.iter().enumerate() {
+        let on_a_line = lines
+            .iter()
+            .any(|&c| (x - c).abs() <= t && spread <= t && width >= 0.99 * w);
+        if !on_a_line {
+            found.push(format!(
+                "{label}: curve {n} lies on none of the lines: at x = {:.4} tolerances from the border (spread {:.4}), over {:.3} of the width",
+                x / t,
+                spread / t,
+                width / w
+            ));
+        }
+    }
     for &c in lines {
         let on_line = along
             .iter()
