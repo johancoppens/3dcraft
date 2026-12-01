@@ -573,9 +573,11 @@ const OTHER_WAY: [(f64, f64); 5] = [
 /// try, at the document's tolerance, so no second try is made, in a
 /// capped document as in any other, and no entity is loose (held below:
 /// the largest tolerance of an entity's own is none, and the capped
-/// document builds the same). The loose body that test followed through a
-/// boolean and a saved file is another now
-/// (`tool_snap.rs` › `a_chamfer_built_by_the_second_try_with_loose_edges_goes_on`).
+/// document builds the same). The test that followed that loose body
+/// through a boolean and a saved file is gone with its subject: no blend
+/// through the commands is known that the second try builds with loose
+/// entities (docs/design/booleans.md › *Tolerant modelling, stage 3* ›
+/// *Owed*, with what was tried).
 ///
 /// An expectation changed on 2026-11-25 (docs/design/booleans.md › *Two
 /// operands' edges placed apart on one tangency line*): 2.39437 was held
