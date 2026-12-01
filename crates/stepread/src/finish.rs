@@ -504,9 +504,31 @@ pub(crate) fn cap_needed(
     let needed = needed.map(|n| n * (1.0 + ROUNDING_STEPS));
     let needed = match needed {
         Ok(n) if n.is_finite() && n > cap => n,
+        // Within the cap: the cap is not what refuses an entity proven
+        // within it (ABC chunk 0, 2026-12-01: eight edges the diagnosis
+        // proves within the cap, five copies of one part within 1.1e-8,
+        // where the import's own proof gave out), and no cap is offered: a
+        // larger one would at best let that proof hold the edge at a bound
+        // above the cap: its last target, above the cap, failed, and a
+        // proof that holds at a larger target with a bound of at most that
+        // one would have held there (the pieces at a larger target are a
+        // part of those at a smaller).
+        Ok(n) if n.is_finite() => {
+            return match reach {
+                Reach::Reads(noun) => format!(
+                    "; the cap is not what refuses this {noun}: it lies within {n:.2e} of its faces as proven above, within the cap of {cap:e}, but the import's own proof could not hold it within the cap; a larger cap would at best let that proof hold it at a bound above the cap, so none is offered: the proof is owed by 3DCraft, not by the file"
+                ),
+                // The ends lie within the cap, yet sewing did not join the
+                // two: what lies between the ends, or another free edge as
+                // near, can keep it from doing so; only that is known.
+                Reach::NearestFreeEdge => format!(
+                    "; the cap that sews this edge is not known: the ends of the nearest free edge lie within the cap of {cap:e}, {n:.2e} away, but the two were not sewn; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
+                ),
+            };
+        }
         Ok(_) => {
             return format!(
-                "; the cap that reads this {noun} is not known: nothing above the cap was measured; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
+                "; the cap that reads this {noun} is not known: what was measured is not a number; `document.setTolerance` with `loosest` raises the cap from {cap:e}"
             );
         }
         Err(why) => {
@@ -733,6 +755,21 @@ pub(crate) fn finish_described(
                     }
                     _ => None,
                 };
+                let step = step_id(&finisher.edge_ids, edge.0);
+                let (why, past) = crate::diagnose::edge(
+                    &finisher.body,
+                    edge,
+                    step,
+                    &finisher.face_ids,
+                    &options.tolerance,
+                    cap,
+                    finisher.report.uncertainty,
+                    describe,
+                );
+                // Proven within the cap on every face by the diagnosis: the
+                // cap is not what refuses it, and is not advised.
+                let within =
+                    proven.is_none() && past.is_some_and(|p| p * (1.0 + ROUNDING_STEPS) <= cap);
                 let what = match e {
                     craft3d_topo::ToleranceError::AboveCap { measured, .. } => {
                         format!(
@@ -747,8 +784,13 @@ pub(crate) fn finish_described(
                         // accepts it on them, counted as unproven.
                         let gap = dense_gap(&finisher.body, edge);
                         if gap.is_finite() && gap <= cap {
+                            let lighter = if within {
+                                ""
+                            } else {
+                                "; a cap that reads it, below where one is known, is the lighter change: it makes only bodies with loose entities coarser, where the linear tolerance makes everything so"
+                            };
                             format!(
-                                "could not be proven within the cap of its faces' surfaces, though at 1025 places it lies at most {gap:.3e} off them (the document's own linear tolerance, now {tolerance:e}, set to at least that, {:.1} times as large, with `document.setTolerance`, accepts it on those places, counted as unproven; a cap that reads it, below where one is known, is the lighter change: it makes only bodies with loose entities coarser, where the linear tolerance makes everything so)",
+                                "could not be proven within the cap of its faces' surfaces, though at 1025 places it lies at most {gap:.3e} off them (the document's own linear tolerance, now {tolerance:e}, set to at least that, {:.1} times as large, with `document.setTolerance`, accepts it on those places, counted as unproven{lighter})",
                                 gap / tolerance
                             )
                         } else {
@@ -757,17 +799,6 @@ pub(crate) fn finish_described(
                     }
                     other => other.to_string(),
                 };
-                let step = step_id(&finisher.edge_ids, edge.0);
-                let (why, past) = crate::diagnose::edge(
-                    &finisher.body,
-                    edge,
-                    step,
-                    &finisher.face_ids,
-                    &options.tolerance,
-                    cap,
-                    finisher.report.uncertainty,
-                    describe,
-                );
                 let needed = match proven {
                     Some(bound) => Ok(bound),
                     None => past.ok_or("no proof on every face within 64 times the cap either"),
@@ -992,13 +1023,26 @@ mod cap_tests {
             said.contains("a cap of 5e-2 in the document's unit reaches the ends of the free edge nearest this one"),
             "{said}"
         );
-        // Nothing above the cap, or nothing proven: not known, and how to
-        // raise it all the same.
+        // Within the cap: the cap is not what refuses it, and no cap is
+        // offered (the eight edges of ABC chunk 0, 2026-12-01).
         let below = cap_needed(Reach::Reads("edge"), Ok(5e-3), 1e-6, 1e-2, &same, body);
-        assert!(
-            below.contains("is not known: nothing above the cap"),
-            "{below}"
-        );
+        for words in [
+            "; the cap is not what refuses this edge: it lies within 5.00e-3 of its faces as proven above, within the cap of 1e-2,",
+            "the import's own proof could not hold it within the cap; a larger cap would at best let that proof hold it at a bound above the cap, so none is offered: the proof is owed by 3DCraft, not by the file",
+        ] {
+            assert!(below.contains(words), "`{words}` in {below}");
+        }
+        assert!(!below.contains("document.setTolerance"), "{below}");
+        // An edge left open whose nearest free edge's ends lie within the
+        // cap: only that is known, and a larger cap may sew them.
+        let open = cap_needed(Reach::NearestFreeEdge, Ok(5e-3), 1e-6, 1e-2, &same, body);
+        for words in [
+            "; the cap that sews this edge is not known: the ends of the nearest free edge lie within the cap of 1e-2, 5.00e-3 away, but the two were not sewn;",
+            "`document.setTolerance` with `loosest` raises the cap from 1e-2",
+        ] {
+            assert!(open.contains(words), "`{words}` in {open}");
+        }
+        // Nothing proven: not known, and how to raise it all the same.
         let unknown = cap_needed(
             Reach::Reads("edge"),
             Err("no proof"),
@@ -1008,12 +1052,10 @@ mod cap_tests {
             body,
         );
         assert!(unknown.contains("is not known (no proof)"), "{unknown}");
-        for said in [below, unknown] {
-            assert!(
-                said.contains("`document.setTolerance` with `loosest` raises the cap from 1e-2"),
-                "{said}"
-            );
-        }
+        assert!(
+            unknown.contains("`document.setTolerance` with `loosest` raises the cap from 1e-2"),
+            "{unknown}"
+        );
         // Above a thousandth of the body's size (never below the default
         // cap), or above the greatest cap a document takes: a broken file,
         // and no command.

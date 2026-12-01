@@ -1348,6 +1348,32 @@ impl<'a> SurfaceBound<'a> {
         target: f64,
         most: usize,
     ) -> Result<Proven, NotProven> {
+        self.curve_within_careful(curve, range, start, breaks, target, most, most)
+    }
+
+    /// [`SurfaceBound::curve_within`], the careful proof allowed at most
+    /// `careful` pieces where the first may take `most`: a careful proof
+    /// that is not going to hold asks the surface's projection for every
+    /// piece until its pieces run out, and on a spline of many spans each
+    /// projection is a search (ABC chunk 0 on 2026-12-01: 65 536 pieces,
+    /// up to 79 s, for one target of an edge's measure, and the measure
+    /// asks again at every target up to twice the cap;
+    /// `craft3d_topo::measure_curve`). What the first proof proves, and
+    /// what the careful one proves within `careful` pieces, is the answer
+    /// [`SurfaceBound::curve_within`] gives, bit for bit; what the careful
+    /// one would need more pieces for is refused at the place the first
+    /// proof stopped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curve_within_careful(
+        &self,
+        curve: &CurveBound<'_>,
+        range: (f64, f64),
+        start: (f64, f64),
+        breaks: &[f64],
+        target: f64,
+        most: usize,
+        careful: usize,
+    ) -> Result<Proven, NotProven> {
         let (lo, hi) = range;
         if !(lo.is_finite() && hi.is_finite() && hi > lo && target.is_finite()) {
             return Err(NotProven { at: lo });
@@ -1365,7 +1391,7 @@ impl<'a> SurfaceBound<'a> {
         {
             return Err(refused);
         }
-        self.prove(curve, range, start, breaks, target, most, Feet::Careful)
+        self.prove(curve, range, start, breaks, target, careful, Feet::Careful)
             .map_err(|_| refused)
     }
 
@@ -1697,11 +1723,37 @@ pub fn curve_on_surface(
     breaks: &[f64],
     within: Within,
 ) -> Result<Proven, NotProven> {
+    curve_on_surface_careful(curve, range, surface, start, breaks, within, within.most)
+}
+
+/// [`curve_on_surface`], the careful proof allowed at most `careful`
+/// pieces where the first may take `within.most`
+/// ([`SurfaceBound::curve_within_careful`]): for a caller that asks again
+/// at targets in steps (`craft3d_topo::measure_curve`).
+pub fn curve_on_surface_careful(
+    curve: &CurveBound<'_>,
+    range: (f64, f64),
+    surface: &Surface,
+    start: Option<(f64, f64)>,
+    breaks: &[f64],
+    within: Within,
+    careful: usize,
+) -> Result<Proven, NotProven> {
     let middle = NotProven {
         at: 0.5 * (range.0 + range.1),
     };
     let bound = SurfaceBound::new(surface).ok_or(middle)?;
-    let prove = |start| bound.curve_within(curve, range, start, breaks, within.target, within.most);
+    let prove = |start| {
+        bound.curve_within_careful(
+            curve,
+            range,
+            start,
+            breaks,
+            within.target,
+            within.most,
+            careful,
+        )
+    };
     match start {
         Some(start) => prove(start),
         // A projection alone may name either end of a closed spline's
