@@ -50,7 +50,10 @@
 //! A loop is followed once when the chart is made (its *walk*: stations
 //! near enough together that neither angle moves by as much as half a
 //! radian between two, which is what unrolls them) and looked up by its
-//! pieces when a winding is asked.
+//! pieces when a winding is asked. A loop that does not go around the
+//! cylinder lies, with all its copies, between two angles around it;
+//! where the point asked about is not between them, none of its copies
+//! winds about the point and the loop is not summed.
 
 use super::Reason;
 use super::chart::{SPENT, TOO_CLOSE, angle, torus_angles};
