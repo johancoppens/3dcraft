@@ -730,8 +730,9 @@ impl Placing {
 /// at the search's foot, with why. For the tests' and the probes' looks
 /// at it; a count of the whole process, whatever ran beside.
 pub fn loop_placing() -> Placing {
-    let [carried, searched, beyond, unsettled] =
-        PLACING.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    let [carried, searched, beyond, unsettled] = PLACING
+        .each_ref()
+        .map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     Placing {
         carried,
         searched,
@@ -7882,6 +7883,257 @@ mod tests {
                 assert!(
                     narrow > 0.0 && narrow <= 2.0 * wide,
                     "{narrow} against {wide}"
+                );
+            }
+        }
+    }
+
+    /// The section of [`nosed_sheet`] in (x, z), cubic, clamped: from its
+    /// edge at the origin it rises round a nose (2.03 from the edge at
+    /// most, at u ≈ 0.03), swoops down behind it to a dip 1.17 from the
+    /// edge (u ≈ 0.08), and runs on for a chord of 20. The knots put the
+    /// nose and the dip within the first eighth of the parameter.
+    const NOSE_SECTION: [(f64, f64); 9] = [
+        (0.0, 0.0),
+        (0.0, 1.2),
+        (0.6, 2.6),
+        (1.0, 0.2),
+        (1.6, 0.6),
+        (4.0, 1.6),
+        (10.0, 2.0),
+        (16.0, 1.2),
+        (20.0, 0.0),
+    ];
+    const NOSE_KNOTS: [f64; 13] = [
+        0.0, 0.0, 0.0, 0.0, 0.03, 0.06, 0.12, 0.3, 0.6, 1.0, 1.0, 1.0, 1.0,
+    ];
+
+    /// A sheet with a sharp nose along its edge u = 0, `k` times the size
+    /// of the numbers here: the section [`NOSE_SECTION`] swept along y
+    /// over a span of 320, each section 20 further back in y per unit of
+    /// u (`y = 320 v − 20 u`, exactly: the control points stand at their
+    /// Greville abscissae), linear in v. For a point of the edge u = 0
+    /// some way below a row of the search's samples (v from a fortieth
+    /// to a hundredth below a multiple of a sixteenth), the samples of the
+    /// edge are no nearer than their neighbours behind the nose, the
+    /// nearest sample lies an eighth or more of the domain along u, and
+    /// the walk from it ends in the dip behind the nose, 1.17 (times `k`)
+    /// from the point: the search places it across the nose, as it
+    /// placed two points of the published ship propeller's blade edge
+    /// (2026-12-01).
+    fn nosed_sheet(k: f64) -> Surface {
+        let count = NOSE_SECTION.len();
+        let mut ctrl = Vec::new();
+        for (i, &(x, z)) in NOSE_SECTION.iter().enumerate() {
+            let greville = (NOSE_KNOTS[i + 1] + NOSE_KNOTS[i + 2] + NOSE_KNOTS[i + 3]) / 3.0;
+            for v in [0.0, 1.0] {
+                ctrl.push(Vec3::new(x, 320.0 * v - 20.0 * greville, z) * k);
+            }
+        }
+        let weights = vec![1.0; ctrl.len()];
+        Surface::Nurbs(
+            NurbsSurface::new(
+                3,
+                1,
+                NOSE_KNOTS.to_vec(),
+                vec![0.0, 0.0, 1.0, 1.0],
+                count,
+                2,
+                ctrl,
+                weights,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A sheet body of the whole of `surface`, its four borders its
+    /// edges, and the points of each edge from its start to its end:
+    /// `along` points on each section (v = 0 and 1, edges 0 and 2), the
+    /// two ends of the trailing line (u = 1, edge 1), and `nose` chords
+    /// along the nose's edge (u = 0, edge 3).
+    fn sheet_of(surface: &Surface, along: usize, nose: usize) -> (Body, Vec<Vec<Vec3>>) {
+        let at = |u: f64, v: f64| surface.eval(u, v);
+        let mut body = Body::new(craft3d_topo::BodyKind::Sheet);
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .map(|(u, v)| body.add_vertex(at(u, v)));
+        let line = |a: Vec3, b: Vec3| {
+            Curve3::Nurbs(
+                craft3d_geom::NurbsCurve::polynomial(1, vec![0.0, 0.0, 1.0, 1.0], vec![a, b])
+                    .unwrap(),
+            )
+        };
+        let section = |v: f64| -> Vec<Vec3> {
+            (0..=along)
+                .map(|i| at(i as f64 / along as f64, v))
+                .collect()
+        };
+        // (The edges' own curves are not looked at here: the points are.)
+        let bottom = body.add_edge(
+            line(at(0.0, 0.0), at(1.0, 0.0)),
+            (0.0, 1.0),
+            corners[0],
+            corners[1],
+        );
+        let right = body.add_edge(
+            line(at(1.0, 0.0), at(1.0, 1.0)),
+            (0.0, 1.0),
+            corners[1],
+            corners[2],
+        );
+        let top = body.add_edge(
+            line(at(0.0, 1.0), at(1.0, 1.0)),
+            (0.0, 1.0),
+            corners[3],
+            corners[2],
+        );
+        let left = body.add_edge(
+            line(at(0.0, 0.0), at(0.0, 1.0)),
+            (0.0, 1.0),
+            corners[0],
+            corners[3],
+        );
+        let use_ = |edge, reversed| craft3d_topo::Coedge { edge, reversed };
+        let loop_ = body.add_loop(vec![
+            use_(bottom, false),
+            use_(right, false),
+            use_(top, true),
+            use_(left, true),
+        ]);
+        let face = body.add_face(surface.clone(), false, vec![loop_]);
+        body.add_shell(vec![face]);
+        let edges = vec![
+            section(0.0),
+            vec![at(1.0, 0.0), at(1.0, 1.0)],
+            section(1.0),
+            (0..=nose)
+                .map(|j| at(0.0, j as f64 / nose as f64))
+                .collect(),
+        ];
+        (body, edges)
+    }
+
+    #[test]
+    fn points_of_an_edge_along_a_sharp_nose_are_placed_on_it_and_the_face_meshes_with_the_angle() {
+        for k in [1e-3, 1.0, 1e6] {
+            let surface = nosed_sheet(k);
+            let (body, edges) = sheet_of(&surface, 400, 50);
+            let Some(face) = body.faces.first() else {
+                panic!("a face");
+            };
+            let tolerance = 0.3 * k;
+            let params = TessParams {
+                chordal_tolerance: tolerance,
+                max_angle: Some(10f64.to_radians()),
+                ..TessParams::default()
+            };
+            let size = 330.0 * k;
+            let param = param_of(&surface);
+            let loops = loop_points(&body, &edges, face, 0).unwrap();
+            let points = &loops[0];
+            let off = |ring: &Ring| {
+                ring.verts
+                    .iter()
+                    .map(|v| param.eval(v.uv).distance(v.pos))
+                    .fold(0.0_f64, f64::max)
+            };
+            // The search alone puts points of the nose's edge across the
+            // nose, in the dip behind it: 1.17 (times k) off, about four
+            // tolerances. The loop does not jump across the surface by
+            // `ring_jumps`' measure (its chords along the nose are 6.4
+            // long), so before 2026-12-01 it was not walked along.
+            let searched = build_ring(&param, points, 1.0, 0, 0, None, false, false).unwrap();
+            let misplaced = searched
+                .verts
+                .iter()
+                .filter(|v| param.eval(v.uv).distance(v.pos) > 1.0 * k)
+                .count();
+            assert!(misplaced >= 5, "at {k}: {misplaced} points across the nose");
+            assert!(off(&searched) < 1.3 * k, "at {k}: {}", off(&searched));
+            assert!(!ring_jumps(&param, &searched, tolerance), "at {k}");
+            // The face's boundary as the tessellator places it: every
+            // point on its own sheet of the surface.
+            let mut starved = false;
+            let (_, region, ..) =
+                placed(&body, &edges, face, 0, &params, &mut starved, false, false).unwrap();
+            let most = region
+                .verts
+                .iter()
+                .map(|v| param.eval(v.uv).distance(v.pos))
+                .fold(0.0_f64, f64::max);
+            assert!(most <= 1e-9 * size, "at {k}: a point {most:e} off");
+            // And the face meshes with the angle: every triangle within
+            // the tolerance of the surface and facing the way it does, by
+            // a search of the test's own (a corner of the mesh lies on the
+            // surface, and its foot is the walk from the nearest of 201 by
+            // 81 samples that ends on it; the middles are walked to from
+            // the corners' feet).
+            let boundary = face_boundary(&body, &edges, face, 0, &params, &mut starved, false)
+                .unwrap_or_else(|e| panic!("at {k}: {e}"));
+            let mut ask = Vec::new();
+            let mesh = mesh_face(&boundary, face, 0, &params, &[], &mut ask, false)
+                .unwrap_or_else(|e| panic!("at {k}: {e}"));
+            assert!(!mesh.triangles.is_empty());
+            let samples: Vec<((f64, f64), Vec3)> = (0..=200)
+                .flat_map(|i| (0..=80).map(move |j| (i as f64 / 200.0, j as f64 / 80.0)))
+                .map(|(u, v)| ((u, v), surface.eval(u, v)))
+                .collect();
+            let walk = |p: Vec3, start: (f64, f64)| {
+                surface
+                    .project_from(p, start)
+                    .ok()
+                    .map(|(u, v)| ((u, v), surface.eval(u, v).distance(p)))
+            };
+            let nearer = |x: ((f64, f64), f64), y: ((f64, f64), f64)| if y.1 < x.1 { y } else { x };
+            // A corner lies on the surface: its foot is the walk from the
+            // nearest sample that ends on it.
+            let corner = |p: Vec3| -> (f64, f64) {
+                let mut near: Vec<(f64, (f64, f64))> =
+                    samples.iter().map(|&(uv, s)| (s.distance(p), uv)).collect();
+                near.select_nth_unstable_by(63, |a, b| a.0.total_cmp(&b.0));
+                near.truncate(64);
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut best = ((0.0, 0.0), f64::INFINITY);
+                for &(_, start) in &near {
+                    if let Some(found) = walk(p, start) {
+                        best = nearer(best, found);
+                    }
+                    if best.1 <= 1e-9 * size {
+                        break;
+                    }
+                }
+                assert!(best.1 <= 1e-9 * size, "at {k}: a corner {:e} off", best.1);
+                best.0
+            };
+            let feet: Vec<(f64, f64)> = mesh.positions.iter().map(|&p| corner(p)).collect();
+            for (t, tri) in mesh.triangles.iter().enumerate() {
+                let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+                let starts = tri.map(|i| feet[i as usize]);
+                // Between the corners: the nearest of the walks from them.
+                let between = |p: Vec3| {
+                    starts
+                        .iter()
+                        .filter_map(|&start| walk(p, start))
+                        .fold(((0.0, 0.0), f64::INFINITY), nearer)
+                };
+                for p in [a.lerp(b, 0.5), b.lerp(c, 0.5), c.lerp(a, 0.5)] {
+                    let d = between(p).1;
+                    assert!(
+                        d <= tolerance * (1.0 + 1e-9),
+                        "at {k}: triangle {t} {d:e} off"
+                    );
+                }
+                let ((u, v), d) = between((a + b + c) * (1.0 / 3.0));
+                assert!(
+                    d <= tolerance * (1.0 + 1e-9),
+                    "at {k}: triangle {t} {d:e} off"
+                );
+                let facing = (b - a).cross(c - a);
+                let mean = [0, 1].map(|n| starts.iter().map(|s| [s.0, s.1][n]).sum::<f64>() / 3.0);
+                let agrees =
+                    |(u, v): (f64, f64)| surface.normal(u, v).is_some_and(|n| facing.dot(n) > 0.0);
+                assert!(
+                    agrees((u, v)) || agrees((mean[0], mean[1])),
+                    "at {k}: triangle {t} faces away from the surface"
                 );
             }
         }

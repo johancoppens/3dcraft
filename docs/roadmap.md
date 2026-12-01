@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last updated:** 2026-11-30 · **Stage:** R1: 0.1.0 released from the code frozen since 2026-11-05 (tagged on 2026-11-11, published on 2026-11-12), 0.1.1 (2026-11-12), 0.1.2 and 0.1.3 (2026-11-16), its fixes; the freeze ended on 2026-11-13; **0.2.0**, the first version after R1, tagged and published on 2026-11-19 from the workshop's `main`, and 0.2.1, its first fixes, on 2026-11-20 from `release/0.2`; **0.3.0** tagged and published on 2026-11-27 from the workshop's `main`; 0.3.x comes from `release/0.3`, the 0.1 and 0.2 lines have ended, the public `main` is the latest release (what each release holds: [`CHANGELOG.md`](../CHANGELOG.md)); M7 (booleans), M8.5 and M9 in progress, M4 nearly done, M10 and V1 started; M0–M3, M5, M6 and M8 done · **Change:** minor (the boolean checklist: issue 3's three roofs refused at 1 cm are no model for the snap at a working tolerance, measured; a blend's face fit that misses the tolerance owed to the blends, the fuzz's 3 intersection curves that could not be fitted to the marcher)
+> **Last updated:** 2026-12-01 · **Stage:** R1: 0.1.0 released from the code frozen since 2026-11-05 (tagged on 2026-11-11, published on 2026-11-12), 0.1.1 (2026-11-12), 0.1.2 and 0.1.3 (2026-11-16), its fixes; the freeze ended on 2026-11-13; **0.2.0**, the first version after R1, tagged and published on 2026-11-19 from the workshop's `main`, and 0.2.1, its first fixes, on 2026-11-20 from `release/0.2`; **0.3.0** tagged and published on 2026-11-27 from the workshop's `main`; 0.3.x comes from `release/0.3`, the 0.1 and 0.2 lines have ended, the public `main` is the latest release (what each release holds: [`CHANGELOG.md`](../CHANGELOG.md)); M7 (booleans), M8.5 and M9 in progress, M4 nearly done, M10 and V1 started; M0–M3, M5, M6 and M8 done · **Change:** minor (the boolean checklist: issue 3's three roofs refused at 1 cm are no model for the snap at a working tolerance, measured; a blend's face fit that misses the tolerance owed to the blends, the fuzz's 3 intersection curves that could not be fitted to the marcher)
 
 This is the plan 3DCraft was built by, kept as it was used while it was built: the agents picked their work from *Current focus*, and each milestone's **Done** lines are dated history (what landed on that day, with the workshop's run and commit ids as evidence), its **Open** lists what is still owed. "The developer" is the project's maintainer.
 
@@ -235,6 +235,7 @@ Load/save round trip of every doc type; a document built by commands over MCP sa
 #### Done
 - The parts above (2026-10-12); deviation: regeneration was a full rebuild per revision until the per-feature cache of M6
 - `Surface::project` is right near a collapsed patch edge, across a seam and at a border (2026-10-13)
+- A point of a spline face's loop that the search placed on another sheet of its surface (across a blade's nose, a turn away on a band between spirals) is walked to from its neighbour along the loop: the published ship propeller meshes with the angle at normal and coarse, every other mesh of the examples, showcase and benchmark as before ([`design/tessellator.md`](design/tessellator.md) › *A loop's points on their own sheet*) (2026-12-01)
 
 #### Open
 - [ ] `mass_properties` for a torus face bounded by loops around the tube and for a boundary through a pole or apex of an analytic surface (refused today, with ignored tests that hold the expected values)
@@ -930,6 +931,7 @@ Applications built on 3DCraft, not part of it (the rule in `docs/decisions.md`, 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-01 | minor | M3: a point of a spline face's loop that the search placed on another sheet of its surface is walked to from its neighbour along the loop; the ship propeller meshes with the angle |
 | 2026-11-30 | minor | The boolean checklist: issue 3's three roofs refused at 1 cm are no model for the snap at a working tolerance (refused at 1, 2, 4, 10 and 20 cm, built at 1e-6 m, measured); owed, a blend's face that could not be approximated within the tolerance (6 or 7 of 70 build at 4 to 1000 tolerances) under the blends, and the fuzz's 3 intersection curves that could not be fitted under the marcher |
 | 2026-11-29 | minor | M9: owed, a blend's trace and a plate's run that `Curve3::project` misses on a whole spline (found by the probe of the consolidation's item 6) |
 | 2026-11-29 | minor | The boolean checklist: the nearest point of an ellipse that gave up (owed since 2026-11-21) settled as *not found*, with every edge's nearest point asked of one search in `geom` (the consolidation round's item 6) |
