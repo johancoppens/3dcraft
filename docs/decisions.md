@@ -1,12 +1,18 @@
 # Decisions
 
-> **Last updated:** 2026-11-28
+> **Last updated:** 2026-12-01
 
 This is the record of the decisions taken while 3DCraft was built, written at the time and kept as it was. "The developer" is the project's maintainer; "an agent" and "the coordinator" are the AI agents that built it (the coordinator plans the others' work and merges it). A decision made by an agent "for the developer to overturn" (some of them overnight, while nobody could be asked) stood unless it was overturned, and a later entry says so where it was; dates are when a decision was taken, ids of runs and commits are the workshop's evidence of the day. From outside the project, an open decision is raised in an issue.
 
 Decisions that shape the project, newest first, each with its reason. An agent that needs something listed under *Open decisions* asks the developer; it does not pick silently. When one is settled, move it up with the date.
 
 ## Taken
+
+### 2026-12-01: Tolerant modelling, the next stages: the band in one place first, no answer moved (decided by the developer)
+
+The developer answered the questions of the plan for tolerant modelling's next stage (written 2026-11-30 from measurements on the boolean corpus, the fuzz and the ABC models) on 2026-12-01: the cap on an entity's tolerance goes from 1 µm to 10 µm by default; the snap at a working tolerance comes first in the operations' own tool booleans and then, after a measurement on the fuzz, by default in a user's booleans; a body of exact operands may carry loose entities only where it would otherwise be refused; and 3DCraft keeps the geometry it is given ([issue 3](https://github.com/johancoppens/3dcraft/issues/3)). Each of those is recorded with the stage that carries it out. This entry is the part that changes no answer and comes before the rules change: every rule that reads the band (half and twice the tolerance, 2026-10-22) reads its distance through one type on the tolerance, `craft3d_math::Band` ([`design/booleans.md`](design/booleans.md) › Method, *The band in one place*), and a multiple of the tolerance that is not the band's is a named constant with its reason. It is held to no answer moving, bit for bit: the corpus digest and the benchmark's counts unchanged, the fuzz's verdict and refusal words per seed those of `main`.
+
+It overturns nothing. The decision of 2026-10-18 stands as written (the kernel works at the body's largest tolerance "until a measurement shows which distance rule should go per entity, one rule at a time"): the band in one place is where one rule at a time is given its entities' tolerance. Whether the ABC measurement (band refusals 17 times as frequent on loose bodies as on exact ones) starts those per-entity rules is not settled by this entry.
 
 ### 2026-11-28: A minor version every two to three weeks, the week before it without kernel changes (decided by the developer)
 

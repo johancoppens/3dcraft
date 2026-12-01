@@ -21,7 +21,7 @@ use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
 use craft3d_math::segment::segment_gap;
-use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_math::{Band, Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -214,7 +214,7 @@ impl Solid<'_> {
     /// the face's outline need not be asked.
     pub fn may_hold(&self, face: usize, p: Vec3, tol: f64) -> bool {
         self.cover(face, tol)
-            .is_none_or(|(cover, of)| cover.holds(of, p, 4.0 * tol))
+            .is_none_or(|(cover, of)| cover.holds(of, p, Band::of(tol).joined()))
     }
 
     /// A box around an edge; empty for an edge the body does not have.
@@ -364,7 +364,13 @@ pub(super) fn face_outline(body: &Body, index: usize, tol: f64) -> Result<Outlin
         }
         loops.push(segs);
     }
-    Outline::new(face.surface.clone(), face.reversed, loops, 4.0 * tol).map_err(Stop::of)
+    Outline::new(
+        face.surface.clone(),
+        face.reversed,
+        loops,
+        Band::of(tol).joined(),
+    )
+    .map_err(Stop::of)
 }
 
 pub(super) fn prepare<'a>(
@@ -431,7 +437,7 @@ pub(super) fn prepare<'a>(
             surface: face.surface.clone(),
             reversed: face.reversed,
             loops,
-            margin: 4.0 * tol,
+            margin: Band::of(tol).joined(),
             made: OnceLock::new(),
         };
         // The hull asks the outline of a cone (whether the face reaches
@@ -500,6 +506,7 @@ pub(super) fn passage(
     tol: f64,
 ) -> Passage {
     const STEPS: usize = 160;
+    let band = Band::of(tol);
     // A freeform surface is taken as crossing: its index answers the walk
     // below at a price, and a lens between it and another surface is a
     // case the corpus has yet to show.
@@ -523,14 +530,14 @@ pub(super) fn passage(
     for ((exit, walk), sign) in exits.iter_mut().zip(walks.iter_mut()).zip([1.0, -1.0]) {
         let mut s = 0.0;
         for _ in 0..STEPS {
-            s += (2.0 * tol).max(0.25 * s);
+            s += band.apart().max(0.25 * s);
             if s > reach {
                 break;
             }
             let Some(d) = distance(sign * s) else {
                 break;
             };
-            if d.abs() >= 2.0 * tol {
+            if d.abs() >= band.apart() {
                 *exit = Some((s, d > 0.0));
                 break;
             }
@@ -656,6 +663,7 @@ fn edge_cuts(
 ) -> Result<(), Stop> {
     let surface = against.sheet();
     let tol = tolerance.linear;
+    let band = tolerance.band();
     let reach = EDGE_REACH * tol;
     let mut asked = crate::work::Tally::edges();
     for id in own.edges_near(face, |b| b.meets(near, reach)) {
@@ -787,7 +795,7 @@ fn edge_cuts(
                     // is kept with the cut: a curve the hit is on and the
                     // end is not cannot end at the end, `clip`.)
                     let end = [a.point, b.point].into_iter().find(|end| {
-                        hit.point.distance(*end) <= 2.0 * tol
+                        hit.point.distance(*end) <= band.apart()
                             && surface_distance(surface, *end) <= tol
                     });
                     // Halfway to the hits on either side, so that no two
@@ -836,7 +844,7 @@ fn edge_cuts(
                                     let apart = x.distance(hit.point);
                                     s > lo
                                         && s < hi
-                                        && (apart <= 2.0 * tol
+                                        && (apart <= band.apart()
                                             || (apart <= super::corner::CAP * tol
                                                 && (hit.tangent
                                                     || super::corner::touches_there(
@@ -853,7 +861,7 @@ fn edge_cuts(
                     }
                     let point = match (end, standing) {
                         (Some(end), _) => end,
-                        (None, Some((_, x))) if x.distance(hit.point) > 0.25 * tol => x,
+                        (None, Some((_, x))) if x.distance(hit.point) > band.placed() => x,
                         (None, Some(_)) => hit.point,
                         (None, None) if approximated && hit.tangent => {
                             super::corner::touch(own, id, surface, (hit.point, at), between(), tol)
@@ -889,7 +897,7 @@ fn edge_cuts(
         // this edge is within the guard of it already.
         for (k, &(_, x)) in crossings.iter().enumerate() {
             let seen = represented.get(k).copied().unwrap_or(true);
-            if seen || placed.iter().any(|p| p.distance(x) <= 2.0 * tol) {
+            if seen || placed.iter().any(|p| p.distance(x) <= band.apart()) {
                 continue;
             }
             cut(x, true, None);
@@ -1102,6 +1110,7 @@ fn clip(
     sections: &mut Sections,
 ) -> Result<(), Stop> {
     let tol = tolerance.linear;
+    let band = tolerance.band();
     let named = [a.name(fa), b.name(fb)];
     let (oa, ob) = (a.outline(fa)?, b.outline(fb)?);
     let (Some(box_a), Some(box_b)) = (a.boxes.get(fa), b.boxes.get(fb)) else {
@@ -1345,7 +1354,7 @@ fn clip(
         // out of a face wherever any point of it is: its middle, or an
         // end beyond a face's box (where the box the surfaces were asked
         // in cut the curve, that end is clear of one of the two boxes).
-        let clear = |p: Vec3| !(box_a.contains(p, 2.0 * tol) && box_b.contains(p, 2.0 * tol));
+        let clear = |p: Vec3| !(box_a.contains(p, band.apart()) && box_b.contains(p, band.apart()));
         if clear(middle) || clear(from.point) || clear(to.point) {
             continue;
         }
@@ -1416,7 +1425,7 @@ fn clip(
                     match outline.side(p, tol) {
                         Ok(found) if found == towards => true,
                         Ok(Side::On) => {
-                            outline.within(p, 0.5 * tol)
+                            outline.within(p, band.same())
                                 || outline.inside_by_sign(p, tol) == Some(towards == Side::In)
                         }
                         _ => false,
@@ -1556,7 +1565,7 @@ fn clip(
                     Passage::Lens(depth) => most.max(*depth),
                     _ => most,
                 });
-                if thickest <= 0.5 * tol {
+                if thickest <= band.same() {
                     continue;
                 }
                 return Err(Stop::of(NEARLY_TOUCHING).at(&named));
@@ -1569,7 +1578,7 @@ fn clip(
             let reach = box_a.diagonal().max(box_b.diagonal());
             let (p, tangent) = curve.derivatives(t0 + (t1 - t0) * 0.5);
             if let Passage::Lens(depth) = passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol)
-                && depth > 0.5 * tol
+                && depth > band.same()
             {
                 return Err(Stop::of(NEARLY_TOUCHING).at(&named));
             }
@@ -1977,6 +1986,7 @@ fn nearest_to_vertex(
 /// either (or, without a boundary, on it) that is in or on the other face
 /// to the other's surface. `None` when no such place was found.
 fn gap(a: (&Outline, &Bbox3), b: (&Outline, &Bbox3), tol: f64) -> Result<Option<f64>, Stop> {
+    let band = Band::of(tol);
     let mut widest: Option<f64> = None;
     for ((own, _), (other, other_box)) in [(a, b), (b, a)] {
         let mut places: Vec<Vec3> = Vec::new();
@@ -1984,18 +1994,20 @@ fn gap(a: (&Outline, &Bbox3), b: (&Outline, &Bbox3), tol: f64) -> Result<Option<
             places.extend([seg.a, seg.at(0.25), seg.at(0.5), seg.at(0.75), seg.b]);
         }
         if own.loops.is_empty() {
-            places = own.interior_points(tol, 4.0 * tol, 4).map_err(Stop::of)?;
+            places = own
+                .interior_points(tol, band.joined(), 4)
+                .map_err(Stop::of)?;
         }
         for p in places {
             // Outside the other face's box it is not over that face.
-            if !other_box.contains(p, 2.0 * tol) {
+            if !other_box.contains(p, band.apart()) {
                 continue;
             }
             let Some(distance) = signed_distance(other.sheet(), p).map(f64::abs) else {
                 continue;
             };
             // Further than this they are plainly apart here.
-            if distance >= 2.0 * tol {
+            if distance >= band.apart() {
                 continue;
             }
             let foot = onto(other.sheet(), p).ok_or(Stop::of(LOST))?;
@@ -2040,11 +2052,24 @@ fn room_of_boxes(tol: f64, a: &Bbox3, b: &Bbox3) -> f64 {
     room_of(tol, a.diagonal().max(b.diagonal()))
 }
 
-/// The room of a face whose box's diagonal is `diagonal`: 16 tolerances
-/// and 1.3 % of the diagonal, so that where a curve the surfaces meet in
-/// is cut off is not where anything of either face is.
+/// How much room, in tolerances, two faces' surfaces are met in around
+/// the part of space their boxes share ([`room_of`]): as far as the
+/// section passes over two faces as not meeting ([`APART`]), beyond every
+/// distance one of its rules reads, so that a curve is not cut off where
+/// a rule still looks.
+const ROOM: f64 = 16.0;
+
+/// The part of that room that grows with the face, as a share of its
+/// box's diagonal (1.3 %): not derived, room for a large face beyond what
+/// the tolerance gives.
+const ROOM_SHARE: f64 = 0.013;
+
+/// The room of a face whose box's diagonal is `diagonal`: [`ROOM`]
+/// tolerances and [`ROOM_SHARE`] of the diagonal, so that where a curve
+/// the surfaces meet in is cut off is not where anything of either face
+/// is.
 fn room_of(tol: f64, diagonal: f64) -> f64 {
-    16.0 * tol + 0.013 * diagonal
+    ROOM * tol + ROOM_SHARE * diagonal
 }
 
 /// The part of space both boxes cover, grown by `margin`.
@@ -2112,7 +2137,7 @@ fn meet_in(
     let (Some(near_a), Some(near_b)) = near else {
         return Err(first);
     };
-    if !near_a.meets(near_b, 2.0 * tol) {
+    if !near_a.meets(near_b, Band::of(tol).apart()) {
         return Ok(SurfaceMeeting::None);
     }
     let near_room = room_of_boxes(tol, near_a, near_b);
@@ -2227,9 +2252,10 @@ fn section_with(
     ahead: Option<&Ahead>,
 ) -> Result<Sections, Stop> {
     let tol = tolerance.linear;
+    let band = tolerance.band();
     let mut sections = Sections::default();
     // Only where both bodies are can their faces meet.
-    if overlap(&a.bbox(), &b.bbox(), 2.0 * tol).is_none() {
+    if overlap(&a.bbox(), &b.bbox(), band.apart()).is_none() {
         return Ok(sections);
     }
     let mut tested = crate::work::Tally::faces();
@@ -2317,13 +2343,13 @@ fn section_with(
             let unsure = match &met {
                 SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)
                     .map_err(|s| s.at(&named))?
-                    .is_some_and(|g| g > 0.5 * tol),
+                    .is_some_and(|g| g > band.same()),
                 // (Within half the tolerance at such a place they touch
                 // there, as a vertex of one body on a face of the other
                 // does: a contact, which the classification handles.)
                 SurfaceMeeting::None if alike => gap((oa, box_a), (ob, box_b), tol)
                     .map_err(|s| s.at(&named))?
-                    .is_some_and(|g| g > 0.5 * tol),
+                    .is_some_and(|g| g > band.same()),
                 _ => false,
             };
             if unsure {
@@ -2360,7 +2386,7 @@ fn section_with(
                         };
                         let through = outward_normal(oa.sheet(), oa.reversed, qa)
                             .is_some_and(|outward| (qb - qa).dot(outward) < 0.0);
-                        if qa.distance(qb) > 0.5 * tol
+                        if qa.distance(qb) > band.same()
                             && through
                             && oa.side(qa, tol).map_err(|r| Stop::of(r).at(&named))? != Side::Out
                             && ob.side(qb, tol).map_err(|r| Stop::of(r).at(&named))? != Side::Out
@@ -2378,7 +2404,7 @@ fn section_with(
                     }
                     let mut found = Vec::new();
                     // (Some: the boxes meet within twice the tolerance.)
-                    let near = overlap(box_a, box_b, 2.0 * tol).unwrap_or(within);
+                    let near = overlap(box_a, box_b, band.apart()).unwrap_or(within);
                     let (ca, cb) = (a.cover(fa, tol), b.cover(fb, tol));
                     edge_cuts(a, fa, ob, &near, cb, &named, tolerance, kept, &mut found)?;
                     edge_cuts(b, fb, oa, &near, ca, &named, tolerance, kept, &mut found)?;
@@ -2639,7 +2665,7 @@ fn not_imprinted(
 /// The faces of `b` whose boxes may meet `box_a`, ascending: the pairs of
 /// the section, and their order, for one face of A.
 fn candidates(b: &Solid, box_a: &Bbox3, tol: f64) -> Vec<usize> {
-    b.candidates(|box_b| box_a.meets(box_b, 2.0 * tol))
+    b.candidates(|box_b| box_a.meets(box_b, Band::of(tol).apart()))
 }
 
 /// A pair of faces whose surfaces the section meets, and where.
@@ -2652,6 +2678,11 @@ struct Pair<'s> {
     ob: &'s Outline,
 }
 
+/// How far apart, in tolerances, the hulls of two faces [`beside`] each
+/// other are not proven: twice the tolerance (from where two faces are
+/// two) and the merging distance, half the tolerance, more.
+const BESIDE: f64 = 2.5;
+
 /// Whether face `fa` of A and face `fb` of B, which [`to_meet`] did not
 /// meet, were proven apart by their hulls at twice the tolerance but are
 /// not at that and the merging distance (half the tolerance) more, where
@@ -2659,6 +2690,7 @@ struct Pair<'s> {
 /// apart (by sixteen tolerances) and pairs whose boxes are further apart
 /// than twice the tolerance are not.
 fn beside((a, fa, box_a): (&Solid, usize, &Bbox3), (b, fb): (&Solid, usize), tol: f64) -> bool {
+    let band = Band::of(tol);
     let (Some(box_b), Some(hull_a), Some(hull_b)) =
         (b.boxes.get(fb), a.hulls.get(fa), b.hulls.get(fb))
     else {
@@ -2667,12 +2699,12 @@ fn beside((a, fa, box_a): (&Solid, usize, &Bbox3), (b, fb): (&Solid, usize), tol
     let (Some(oa), Some(ob)) = (a.outline_made(fa), b.outline_made(fb)) else {
         return false;
     };
-    if !box_a.meets(box_b, 2.0 * tol) {
+    if !box_a.meets(box_b, band.apart()) {
         return false;
     }
     let apart =
         |margin: f64| clear_of(oa.sheet(), hull_b, margin) || clear_of(ob.sheet(), hull_a, margin);
-    apart(2.0 * tol) && !apart(2.5 * tol)
+    apart(band.apart()) && !apart(BESIDE * tol)
 }
 
 /// The outlines [`to_meet`] takes: made when asked (the section), or only
@@ -2695,6 +2727,7 @@ fn to_meet<'s>(
     outlines: Outlines,
     tol: f64,
 ) -> Result<Option<Pair<'s>>, Stop> {
+    let band = Band::of(tol);
     let Some(box_b) = b.boxes.get(fb) else {
         return Err(Stop::of(LOST));
     };
@@ -2703,7 +2736,7 @@ fn to_meet<'s>(
     // from the faces (cross, touch, run tangent) does not depend on what
     // else either body holds. (With room to spare, so that where a curve
     // is cut off is not where anything of either face is.)
-    if !box_a.meets(box_b, 2.0 * tol) {
+    if !box_a.meets(box_b, band.apart()) {
         return Ok(None);
     }
     let room = room_of_boxes(tol, box_a, box_b);
@@ -2720,7 +2753,7 @@ fn to_meet<'s>(
             _ => return Ok(None),
         },
     };
-    if clear_of(oa.sheet(), hull_b, 2.0 * tol) || clear_of(ob.sheet(), hull_a, 2.0 * tol) {
+    if clear_of(oa.sheet(), hull_b, band.apart()) || clear_of(ob.sheet(), hull_a, band.apart()) {
         return Ok(None);
     }
     // Faces whose covers are further apart than this cannot meet
@@ -2897,7 +2930,7 @@ impl Ahead {
             // The section's own first tests (`to_meet`): past them it asks
             // both outlines.
             let room = room_of_boxes(tol, box_a, box_b);
-            if box_a.meets(box_b, 2.0 * tol)
+            if box_a.meets(box_b, Band::of(tol).apart())
                 && overlap(box_a, box_b, room).is_some()
                 && a.hulls.get(fa).is_some()
                 && b.hulls.get(fb).is_some()
@@ -3149,6 +3182,7 @@ fn edge_crossings(
     tol: f64,
     cuts: &mut Vec<Cut>,
 ) -> Result<(), Stop> {
+    let band = Band::of(tol);
     let edge = own.body.edge(id).ok_or(Stop::of(LOST))?;
     let (Some(start), Some(end)) = (own.body.vertex(edge.start), own.body.vertex(edge.end)) else {
         return Err(Stop::of(LOST));
@@ -3160,7 +3194,7 @@ fn edge_crossings(
     }
     let edge_box = own.edge_box(id);
     let edge_bound = CurveBound::new(&edge.curve);
-    for crossed in other.edges_near(face, |bx| bx.meets(&edge_box, 2.0 * tol)) {
+    for crossed in other.edges_near(face, |bx| bx.meets(&edge_box, band.apart())) {
         let piece = other.body.edge(crossed).ok_or(Stop::of(LOST))?;
         let (Some(p0), Some(p1)) = (other.body.vertex(piece.start), other.body.vertex(piece.end))
         else {
@@ -3239,7 +3273,7 @@ fn edge_crossings(
             if d.is_nan() || d > tol + reach {
                 continue;
             }
-            if reach <= 0.25 * tol || !(hi > middle && middle > lo) {
+            if reach <= band.placed() || !(hi > middle && middle > lo) {
                 kept.push((lo, hi, middle, distance(middle)?));
                 continue;
             }
@@ -3306,8 +3340,8 @@ fn edge_crossings(
             // of it as near the other edge as the place.
             let at = edge.curve.eval(t);
             let on_both = |v: Vec3| {
-                locate(&edge.curve, (lo, hi), v, 2.0 * tol).is_some()
-                    && locate(&piece.curve, piece.range, v, 2.0 * tol).is_some()
+                locate(&edge.curve, (lo, hi), v, band.apart()).is_some()
+                    && locate(&piece.curve, piece.range, v, band.apart()).is_some()
             };
             let point = [start.point, end.point, p0.point, p1.point]
                 .into_iter()
@@ -3379,7 +3413,7 @@ fn lying_edges(
     let (Some(box_a), Some(box_b)) = (a.boxes.get(fa), b.boxes.get(fb)) else {
         return Err(Stop::of(LOST));
     };
-    let Some(near) = overlap(box_a, box_b, 2.0 * tol) else {
+    let Some(near) = overlap(box_a, box_b, Band::of(tol).apart()) else {
         return Ok(());
     };
     let reach = EDGE_REACH * tol;
