@@ -1020,8 +1020,6 @@ mod cap_tests {
             said.contains("a cap of 5e-2 in the document's unit reaches the ends of the free edge nearest this one"),
             "{said}"
         );
-        // Nothing above the cap, or nothing proven: not known, and how to
-        // raise it all the same.
         // Within the cap: the cap is not what refuses it, and no cap is
         // offered (the eight edges of ABC chunk 0, 2026-12-01).
         let below = cap_needed(Reach::Reads("edge"), Ok(5e-3), 1e-6, 1e-2, &same, body);
@@ -1042,6 +1040,7 @@ mod cap_tests {
         ] {
             assert!(open.contains(words), "`{words}` in {open}");
         }
+        // Nothing proven: not known, and how to raise it all the same.
         let unknown = cap_needed(
             Reach::Reads("edge"),
             Err("no proof"),
