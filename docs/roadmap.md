@@ -128,7 +128,7 @@ The developer's first priority (2026-10-13): what makes 3DCraft pro. Each item i
 
 **Tangent contact at a border**
 
-- [ ] Group B's rest: a border within a few thousandths above the tangent circle, one touch for two crossings, refused at the edge of tolerance as before; random design 124545's fillet refused at the boolean from 2.3963 of the 2.39655 its cap leaves, built up to 2.396 since 2026-11-25 (found 2026-11-24; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
+- [ ] Group B's rest: a border within a few thousandths above the tangent circle, one touch for two crossings, refused at the edge of tolerance as before; random design 124545's fillet refused at the boolean from 2.3964 of the 2.39655 its cap leaves, built up to 2.396 since 2026-11-25 and at 2.3963 since 2026-12-01 (found 2026-11-24; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
 - [ ] The patterned torus's rest: a stretch of a curve of touch that ends outside a face where the result keeps both stands as before, one leaving a face and coming back between its ends is unseen, and a point telling where a face's piece lies can fall on a curve of touch not cut into the face (found 2026-11-25; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
 
 **The marcher**
@@ -457,7 +457,7 @@ Surface/surface intersection, imprint, classify and sew; union, subtract and int
 - The opened figures in boxes thousands of times their size: where the arms seeded a hundredth of the longest step out leave the march refusing or with nothing, it is asked again with the arms near the point, 26 of the 28 the crossing ([`design/booleans.md`](design/booleans.md) › *A crossing point's arms seeded beyond the figure*) (2026-11-26)
 - What such a march asked again gives is taken only where it is checked as a crossing: every answer taken for the crossing before keeps its bits, and 759 wrong and 364 refused are the crossing ([`design/booleans.md`](design/booleans.md) › *An answer asked again, checked as a crossing*) (2026-11-26)
 - One nearest point of an edge: the boolean's range-aware search moved to `geom` as `Curve3::nearest_in`, asked by the 8 other places that asked an edge's whole curve, and an ellipse's search that runs out says *not found* ([`design/geometry.md`](design/geometry.md) › *One nearest point of an edge*) (2026-11-29)
-- Tolerant modelling, stage 3: a fillet, chamfer, shell or thicken refused because its own tool boolean was refused at the edge of tolerance is tried once more with that boolean at four times the tolerance, its entities carrying what they need; built where the tool ends half to twice the tolerance from a face it does not cut, none of the fuzz's 44 such blends ([`design/booleans.md`](design/booleans.md) › *Tolerant modelling, stage 3*) (2026-12-01)
+- Tolerant modelling, stage 3: a fillet, chamfer, shell or thicken refused because its own tool boolean was refused at the edge of tolerance is tried once more with that boolean at four times the tolerance, its entities carrying what they need; built where the tool ends half to twice the tolerance from a face it does not cut, the short cone's rim at 0.999 of what fits (owed since 2026-11-23) and 124545's fillet at 2.3963, none of the fuzz's 44 such blends ([`design/booleans.md`](design/booleans.md) › *Tolerant modelling, stage 3*) (2026-12-01)
 
 #### Open
 The [boolean checklist](#the-boolean-checklist) › *Owed, by cause*.
