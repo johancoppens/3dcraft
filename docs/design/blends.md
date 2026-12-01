@@ -667,7 +667,7 @@ What the face operations ask of the rolling ball to rebuild a fillet between off
 
 **What moved.** Built now, refused before: the fillet and the chamfer above (and a shell whose hollow comes out beside such a lump), at 1e-3, 1 and 1e6 and turned, with no loose entity (the tool only touches the lump) and the closed form's volume to rounding. Nothing else. Of the 44 blends the random designs of the fuzz run 46334163526 had refused in these words, the second try builds none (measured twice, and at 16 and 64 tolerances: none and one): 39 are *"an imprinted curve that does not fit the edges it should coincide with"*, refused at every multiple alike.
 
-**Tests.** `crates/kernel/tests/tool_snap.rs` › `a_chamfer_whose_tool_ends_beside_a_lump`, `a_fillet_whose_tool_ends_beside_a_lump` (1.5 tolerances off: built, valid, no crossing in the deep check, the closed form's volume; under a cap at the tolerance the refusal it was; 2.5 tolerances off as before, without a loose entity).
+**Tests.** `crates/kernel/tests/tool_snap.rs` › `a_chamfer_whose_tool_ends_beside_a_lump`, `a_fillet_whose_tool_ends_beside_a_lump` (1.5 tolerances off: built, valid, no crossing in the deep check, the closed form's volume; under a cap at the tolerance the refusal it was; 2.5 tolerances off as before, without a loose entity). Through the commands: `crates/engine/tests/tool_snap.rs`.
 
 **Owed.**
 
