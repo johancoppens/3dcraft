@@ -157,12 +157,12 @@ pub fn fillet_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<FilletResult, KernelError> {
-    crate::loose_op::run(
+    crate::loose_op::run_snapping(
         "fillet",
         body,
         tolerance,
         loosest,
-        |at| fillet_at(body, edges, at),
+        |at, snap| fillet_at(body, edges, at, snap),
         |r| {
             let sources = crate::loose_op::Sources {
                 faces: r
@@ -250,12 +250,12 @@ pub fn fillet_by_law_capped(
             },
         });
     }
-    crate::loose_op::run(
+    crate::loose_op::run_snapping(
         "fillet",
         body,
         tolerance,
         loosest,
-        |at| fillet_requests(body, &requests, at),
+        |at, snap| fillet_requests(body, &requests, at, snap),
         loose_sources,
     )
 }
@@ -321,6 +321,7 @@ fn fillet_at(
     body: &Body,
     edges: &[FilletEdge],
     tolerance: &Tolerance,
+    snap: Option<crate::loose_op::Snap>,
 ) -> Result<FilletResult, KernelError> {
     let requests: Vec<Request> = edges
         .iter()
@@ -330,7 +331,7 @@ fn fillet_at(
             size: Size::Radius(e.radius),
         })
         .collect();
-    fillet_requests(body, &requests, tolerance)
+    fillet_requests(body, &requests, tolerance, snap)
 }
 
 /// The requests blended, in the words of a fillet.
@@ -338,13 +339,14 @@ fn fillet_requests(
     body: &Body,
     requests: &[Request],
     tolerance: &Tolerance,
+    snap: Option<crate::loose_op::Snap>,
 ) -> Result<FilletResult, KernelError> {
     let Blended {
         body,
         faces,
         edges,
         vertices,
-    } = blend::blend(body, requests, tolerance).map_err(said)?;
+    } = blend::blend(body, requests, tolerance, snap).map_err(said)?;
     let faces = faces
         .into_iter()
         .map(|face| match face {

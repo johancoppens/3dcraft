@@ -115,12 +115,12 @@ pub fn thicken_with_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<Shelled, KernelError> {
-    crate::loose_op::run(
+    crate::loose_op::run_snapping(
         OPERATION,
         body,
         tolerance,
         loosest,
-        |at| thicken_at(body, faces, thickness, side, blends, at),
+        |at, snap| thicken_at(body, faces, thickness, side, blends, at, snap),
         |r| {
             let outer = |skin: crate::shell::Skin| skin == crate::shell::Skin::Outer;
             let sources = crate::loose_op::Sources {
@@ -153,6 +153,7 @@ fn thicken_at(
     side: Side,
     blends: &Blends,
     tolerance: &Tolerance,
+    snap: Option<crate::loose_op::Snap>,
 ) -> Result<Shelled, KernelError> {
     if !(thickness.is_finite() && thickness > 0.0) {
         return Err(KernelError::InvalidSize {
@@ -204,7 +205,10 @@ fn thicken_at(
         ..BooleanOptions::default()
     };
     // The two bodies are made from a loose one: their entities may meet
-    // as far off as two of its gaps (`loose_op::for_tool`).
+    // as far off as two of its gaps (`loose_op::for_tool`); made from one
+    // without loose entities, they snap only in the second try of a
+    // layer whose boolean was refused at the edge of tolerance
+    // (`loose_op::Snap`).
     let cut = crate::loose_op::boolean_for_tool(
         &outer,
         &inner,
@@ -212,6 +216,7 @@ fn thicken_at(
         body,
         tolerance,
         &options,
+        snap,
     )
     .map_err(|error| KernelError::FaceOpBoolean {
         operation: OPERATION,

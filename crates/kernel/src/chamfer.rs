@@ -155,12 +155,12 @@ pub fn chamfer_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<ChamferResult, KernelError> {
-    crate::loose_op::run(
+    crate::loose_op::run_snapping(
         "chamfer",
         body,
         tolerance,
         loosest,
-        |at| chamfer_at(body, edges, at),
+        |at, snap| chamfer_at(body, edges, at, snap),
         |r| {
             let sources = crate::loose_op::Sources {
                 faces: r
@@ -184,6 +184,7 @@ fn chamfer_at(
     body: &Body,
     edges: &[ChamferEdge],
     tolerance: &Tolerance,
+    snap: Option<crate::loose_op::Snap>,
 ) -> Result<ChamferResult, KernelError> {
     let requests: Vec<Request> = edges
         .iter()
@@ -198,7 +199,7 @@ fn chamfer_at(
         faces,
         edges,
         vertices,
-    } = blend::blend(body, &requests, tolerance).map_err(said)?;
+    } = blend::blend(body, &requests, tolerance, snap).map_err(said)?;
     let faces = faces
         .into_iter()
         .map(|face| match face {

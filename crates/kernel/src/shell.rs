@@ -35,7 +35,10 @@
 //! square to the open face where the face's rim was.
 
 use crate::KernelError;
-use crate::boolean::{BooleanOp, BooleanOptions, EdgeSource, Operand, VertexSource, boolean_with};
+use crate::boolean::{
+    BooleanOp, BooleanOptions, BooleanResult, EdgeSource, Operand, VertexSource, boolean_with,
+};
+use crate::loose_op::Snap;
 use crate::offset_blend::Fillet;
 use crate::offset_face::{Blends, FaceOffset, offset_for_known, refuse};
 use crate::profile::{Curve2, SketchCurve, detect_profiles};
@@ -402,6 +405,25 @@ fn skin(operand: Operand) -> Skin {
     }
 }
 
+/// One of the shell's own booleans (the hollow opened through a face, the
+/// solid less the hollow): as it is without `snap`; with it (the second
+/// try of a shell of a body without loose entities whose boolean was
+/// refused at the edge of tolerance, `loose_op::run_snapping`) the
+/// boolean snaps ([`Snap::boolean`]).
+fn step(
+    a: &Body,
+    b: &Body,
+    op: BooleanOp,
+    tolerance: &Tolerance,
+    options: &BooleanOptions,
+    snap: Option<Snap>,
+) -> Result<BooleanResult, KernelError> {
+    match snap {
+        Some(snap) => snap.boolean(a, b, op, tolerance, options),
+        None => boolean_with(a, b, op, tolerance, options),
+    }
+}
+
 /// `body` made hollow with walls of `thickness`, open at the faces
 /// `open` (see the module documentation).
 ///
@@ -444,12 +466,12 @@ pub fn shell_with_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<Shelled, KernelError> {
-    crate::loose_op::run(
+    crate::loose_op::run_snapping(
         OPERATION,
         body,
         tolerance,
         loosest,
-        |at| shell_at(body, thickness, open, blends, at),
+        |at, snap| shell_at(body, thickness, open, blends, at, snap),
         |r| {
             let outer = |skin: Skin| skin == Skin::Outer;
             let sources = crate::loose_op::Sources {
@@ -481,6 +503,7 @@ fn shell_at(
     open: &[FaceId],
     blends: &Blends,
     tolerance: &Tolerance,
+    snap: Option<Snap>,
 ) -> Result<Shelled, KernelError> {
     if !(thickness.is_finite() && thickness > 0.0) {
         return Err(KernelError::InvalidSize {
@@ -683,11 +706,18 @@ fn shell_at(
     }
     for (open_face, opening) in &openings {
         let open_face = *open_face;
-        let opened = boolean_with(&hollow, opening, BooleanOp::Union, tolerance, &options)
-            .map_err(|error| KernelError::FaceOpBoolean {
-                operation: OPERATION,
-                error: Box::new(error),
-            })?;
+        let opened = step(
+            &hollow,
+            opening,
+            BooleanOp::Union,
+            tolerance,
+            &options,
+            snap,
+        )
+        .map_err(|error| KernelError::FaceOpBoolean {
+            operation: OPERATION,
+            error: Box::new(error),
+        })?;
         let mut faces = Vec::with_capacity(opened.faces.len());
         for source in &opened.faces {
             faces.push(match source.operand {
@@ -723,13 +753,18 @@ fn shell_at(
         inner_faces = faces;
         hollow = opened.body;
     }
-    let cut =
-        boolean_with(body, &hollow, BooleanOp::Subtract, tolerance, &options).map_err(|error| {
-            KernelError::FaceOpBoolean {
-                operation: OPERATION,
-                error: Box::new(error),
-            }
-        })?;
+    let cut = step(
+        body,
+        &hollow,
+        BooleanOp::Subtract,
+        tolerance,
+        &options,
+        snap,
+    )
+    .map_err(|error| KernelError::FaceOpBoolean {
+        operation: OPERATION,
+        error: Box::new(error),
+    })?;
     let inner = |face: FaceId| inner_faces.get(face.0 as usize).copied();
     let mut faces: Vec<(Skin, FaceId)> = Vec::with_capacity(cut.faces.len());
     for source in &cut.faces {
