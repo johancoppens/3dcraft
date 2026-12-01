@@ -675,6 +675,64 @@ fn the_v78_roof_cut_by_planes_is_its_closed_form() {
     assert_eq!(check["ok"], true, "{check}");
 }
 
+/// What pins v79 besides its fixture: a document without a cap on an
+/// entity's own tolerance means 10 000 times the linear tolerance since
+/// format 79 (the developer, 2026-12-01), under which its import of a
+/// block whose file puts a corner 0.005 mm off its edges reads, drilled by
+/// a pin of radius 3 mm through its 30 mm to its closed form,
+/// `6000 − 270π` mm³, the import loose; under the cap of 1e-3 mm a file
+/// of an earlier version keeps, the same import fails. And a file of an
+/// earlier version (v78's, which sets no cap) opens with that cap written
+/// in.
+#[test]
+fn the_v79_import_reads_under_the_new_default_cap_and_v78_keeps_the_old_one() {
+    let dir = workdir("format-versions", "v79-cap");
+    for name in ["v79.3dcraft", "v78.3dcraft"] {
+        std::fs::copy(fixtures().join(name), dir.join(name)).unwrap();
+    }
+    let mut s = session_in(&dir);
+    run(&mut s, "file.open", json!({"path": "v79.3dcraft"}));
+    let inspect = run(&mut s, "document.inspect", json!({}));
+    assert!(
+        inspect["tolerance"].get("loosest").is_none(),
+        "{}",
+        inspect["tolerance"]
+    );
+    let drilled = inspect["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "Drilled")
+        .unwrap_or_else(|| panic!("no Drilled in {inspect}"))
+        .clone();
+    let want = 6000.0 - 270.0 * std::f64::consts::PI;
+    let got = drilled["volume"].as_f64().unwrap();
+    assert!((got - want).abs() <= 1e-6 * want, "{got} against {want}");
+    let check = run(&mut s, "document.check", json!({}));
+    assert_eq!(check["ok"], true, "{check}");
+    assert!(!check["loose"].as_array().unwrap().is_empty(), "{check}");
+    // Under the cap a file of an earlier version keeps: refused.
+    run(&mut s, "document.setTolerance", json!({"loosest": 1e-3}));
+    let inspect = run(&mut s, "document.inspect", json!({}));
+    let import = inspect["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "F1")
+        .unwrap();
+    assert_eq!(import["status"], "failed", "{import}");
+    // v78 opens with the cap it was saved under written in.
+    let mut t = session_in(&dir);
+    run(&mut t, "file.open", json!({"path": "v78.3dcraft"}));
+    let inspect = run(&mut t, "document.inspect", json!({}));
+    assert_eq!(
+        inspect["tolerance"]["loosest"].as_f64(),
+        Some(1000.0 * 1e-6),
+        "{}",
+        inspect["tolerance"]
+    );
+}
+
 /// What pins v76's fades besides their fixture: two blocks 40 × 30 × 40
 /// mm whose upright edge is rounded 3 mm, the first fading to a point at
 /// its top over `over` = 15 mm, the second at both ends (over 10 mm to a

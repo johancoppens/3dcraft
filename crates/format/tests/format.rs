@@ -5805,7 +5805,7 @@ fn an_older_file_naming_a_sheet_metal_rim_or_edge_warns_by_name() {
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
     value["format_version"] = serde_json::json!(47);
     let (read, warnings) = from_manifest_json_noted(value.to_string().as_bytes()).unwrap();
-    assert_eq!(read, doc);
+    assert_eq!(read, as_before_79(doc.clone()));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     for w in &warnings {
         assert!(
