@@ -671,7 +671,10 @@ fn run(
     // (`corner::kept_both`) and at a stretch of touch with an end clear
     // outside a face (`section::clip`).
     let kept = (mode == Mode::Solids).then(|| section::Kept::of(op));
-    let sections = section::section(&a, &b, &mut vertices, tolerance, kept)?;
+    let mut sections = section::section(&a, &b, &mut vertices, tolerance, kept)?;
+    // A stretch along an edge is that edge's pieces, vertex by vertex
+    // (`section::along_rims`, since 2026-12-01).
+    section::along_rims(&a, &b, &vertices, tol, &mut sections)?;
 
     let mut arcs = Arcs::default();
     let pieces_a = split_edges(&a, &sections.splits_a, &vertices, &mut arcs, tol)?;
@@ -702,7 +705,7 @@ fn run(
     // Per arc, the stretches it was made from (where a sheet cuts a
     // sheet, the faces of the tool the arc lies on).
     let mut met: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (index, stretch) in sections.stretches.iter().enumerate() {
+    for (index, stretch) in sections.stretches.iter_mut().enumerate() {
         let named = [a.name(stretch.fa), b.name(stretch.fb)];
         let (arc, _) = arcs.find_or_add(
             Arc {
@@ -720,18 +723,50 @@ fn run(
         if mode == Mode::Sheets {
             met.entry(arc).or_default().push(index);
         }
-        for (face, inside, rims, interior) in [
-            (stretch.fa, stretch.inside_a, &rims_a, &mut interior_a),
-            (stretch.fb, stretch.inside_b, &rims_b, &mut interior_b),
-        ] {
+        let mut inside = [stretch.inside_a, stretch.inside_b];
+        for ((face, rims, interior), inside) in [
+            (stretch.fa, &rims_a, &mut interior_a),
+            (stretch.fb, &rims_b, &mut interior_b),
+        ]
+        .into_iter()
+        .zip(inside.iter_mut())
+        {
             let on_rim = rims.get(face).is_some_and(|rim| rim.contains(&arc));
-            if on_rim == inside {
+            // A piece of a stretch that was cut after it was read (where
+            // another stretch along it ends, `section::junctions`; at a
+            // vertex of an edge it runs along, `section::along_rims`)
+            // keeps the reading of the whole. A stretch inside a face
+            // that arrives at the face's boundary tangentially (a line
+            // through the point where a round rim touches it) is within
+            // the tolerance of that boundary for a while before the
+            // point, and a vertex found in that band (where an edge
+            // tangent to a face was found to meet it, to no more than
+            // `sqrt(2 r tol)` along) cuts off a piece that is the arc of
+            // the boundary between the same two vertices: read by
+            // itself (within the tolerance of that arc at the seven
+            // eighths of its parameters, `section::along_arc`), it is
+            // along the boundary, and is taken so. Only a piece that is
+            // one of the face's own arcs: until 2026-12-01 every such
+            // piece was refused below.
+            if on_rim
+                && *inside
+                && arcs
+                    .arcs
+                    .get(arc)
+                    .is_some_and(|rim| section::along_arc(&rim.curve, rim.range, stretch, tol))
+            {
+                *inside = false;
+            }
+            if on_rim == *inside {
                 return Err(Stop::of(INCONSISTENT).at(&named));
             }
-            if inside {
+            if *inside {
                 interior.entry(face).or_default().insert(arc);
             }
         }
+        let [inside_a, inside_b] = inside;
+        stretch.inside_a = inside_a;
+        stretch.inside_b = inside_b;
         if stretch.crossing && stretch.inside_a && stretch.inside_b {
             crossing_a.entry(stretch.fa).or_default().insert(arc);
             crossing_b.entry(stretch.fb).or_default().insert(arc);
