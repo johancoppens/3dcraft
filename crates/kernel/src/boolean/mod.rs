@@ -90,7 +90,7 @@ pub use verify::{Verification, VerifyOptions, Violation, VolumeRule, Volumes, ve
 
 use crate::{KernelError, MAX_REPORTED};
 use craft3d_geom::{Curve3, GeomError};
-use craft3d_math::{Tolerance, Vec3};
+use craft3d_math::{Band, Tolerance, Vec3};
 use craft3d_topo::{Body, BodyKind, EdgeId, FaceId, VertexId};
 use outline::locate;
 use regions::Half;
@@ -388,7 +388,19 @@ struct Meeting {
     b_face: Option<FaceId>,
 }
 
-/// Points, merged within half the tolerance.
+/// How wide a cell of the grid [`Vertices`] finds its points in is, in
+/// guards: much wider than the guard, so that coordinates stay well
+/// within an integer at any model size, and what is within the guard of
+/// a point is in its cell or one next to it.
+const CELL: f64 = 1024.0;
+
+/// The guard, in tolerances, of vertices that are merged with nothing
+/// ([`faces_meet`]): a thousandth, which only gives them a grid to be
+/// found in.
+const GRID_ONLY: f64 = 1e-3;
+
+/// Points, merged within half the tolerance and guarded to twice it (the
+/// band's [`Band::same`] and [`Band::apart`], where the boolean makes them).
 struct Vertices {
     points: Vec<Vec3>,
     meetings: Vec<Meeting>,
@@ -415,7 +427,7 @@ impl Vertices {
     fn cell(&self, p: Vec3) -> Option<(i64, i64, i64)> {
         // Much wider than the guard, so that coordinates stay well within
         // an integer at any model size.
-        let width = 1024.0 * self.guard;
+        let width = CELL * self.guard;
         let index = |x: f64| {
             let cell = (x / width).floor();
             (cell.abs() < 4e18).then_some(cell as i64)
@@ -615,6 +627,7 @@ fn run(
     options: &BooleanOptions,
 ) -> Result<BooleanResult, Stop> {
     let tol = tolerance.linear;
+    let band = tolerance.band();
     if !(tol.is_finite() && tol > 0.0) {
         return Err(Stop::Error(KernelError::InvalidSize {
             name: "tolerance",
@@ -637,7 +650,7 @@ fn run(
         (BodyKind::Sheet, BodyKind::Solid) => Mode::Trim,
         (BodyKind::Solid, BodyKind::Sheet) => Mode::Cut,
     };
-    let mut vertices = Vertices::new(0.5 * tol, 2.0 * tol);
+    let mut vertices = Vertices::new(band.same(), band.apart());
     let a = section::prepare(
         a,
         Operand::A,
@@ -891,7 +904,7 @@ fn run(
         // a cut makes may touch there although the operands never met.
         for operand in [a.body, b.body] {
             if let Ok(found) =
-                craft3d_topo::touches(operand, 2.0 * tol, 1024, craft3d_topo::TouchScope::All)
+                craft3d_topo::touches(operand, band.apart(), 1024, craft3d_topo::TouchScope::All)
             {
                 meetings.extend(found.iter().map(|t| t.at));
             }
@@ -960,7 +973,7 @@ fn near_approaches(
     }
     let walls = approaches
         .iter()
-        .find(|a| !a.parts && !a.joined && a.distance > 0.5 * tol);
+        .find(|a| !a.parts && !a.joined && a.distance > Band::of(tol).same());
     match walls {
         Some(found) => Err(Stop::of(NEAR).at(&found.faces)),
         None => Ok(()),
@@ -1040,7 +1053,7 @@ fn zero_thickness(
         return Ok(());
     }
     let tol = tolerance.linear;
-    let near = 2.0 * tol;
+    let near = Band::of(tol).apart();
     let data = FaceData::new(body, tol);
     let (held, grid, face_shell) = (&data.held, &data.grid, &data.shell);
     let mut outlines: BTreeMap<usize, Option<outline::Outline>> = BTreeMap::new();
@@ -1169,7 +1182,7 @@ struct FaceData {
 
 impl FaceData {
     fn new(body: &Body, tol: f64) -> FaceData {
-        let near = 2.0 * tol;
+        let near = Band::of(tol).apart();
         let mut shell = vec![usize::MAX; body.faces.len()];
         for (s, faces) in body.shells.iter().enumerate() {
             for face in &faces.faces {
@@ -1237,7 +1250,7 @@ impl FaceData {
         tol: f64,
         p: Vec3,
     ) -> Option<Vec<usize>> {
-        let near = 2.0 * tol;
+        let near = Band::of(tol).apart();
         let mut at = Vec::new();
         for f in self.grid.near(p) {
             let inside = self.held.get(f).copied().flatten().is_some_and(|(lo, hi)| {
@@ -1339,7 +1352,12 @@ impl<'b> Contacts<'b> {
 /// leaves of a ring it touches).
 fn touching_itself(result: &BooleanResult, tol: f64) -> Result<(), Stop> {
     let body = &result.body;
-    let Ok(found) = craft3d_topo::touches(body, 2.0 * tol, 1, craft3d_topo::TouchScope::All) else {
+    let Ok(found) = craft3d_topo::touches(
+        body,
+        Band::of(tol).apart(),
+        1,
+        craft3d_topo::TouchScope::All,
+    ) else {
         return Ok(());
     };
     let Some(touch) = found.into_iter().find(|t| !t.between_shells()) else {
@@ -1480,9 +1498,10 @@ fn within_a_shell(
         grid,
         shell: face_shell,
     } = *faces;
-    let near = 2.0 * tol;
+    let band = Band::of(tol);
+    let near = band.apart();
     let mut cleared = false;
-    let walls = walls::Walls::new(body, near, Some(boxes));
+    let walls = walls::Walls::new(body, band, Some(boxes));
     // Per face, its vertices and edges, each once, ascending.
     let mut parts: BTreeMap<usize, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
     let parts_of = |f: usize| -> (Vec<u32>, Vec<u32>) {
@@ -1676,7 +1695,7 @@ fn within_a_shell(
 /// no curve, leaves alone). Only vertices in `y`'s box are looked at,
 /// against the faces whose boxes hold them.
 fn on_the_other(x: &Solid, y: &Solid, tol: f64) -> Vec<Vec3> {
-    let near = 2.0 * tol;
+    let near = Band::of(tol).apart();
     let all = y.bbox();
     let boxes: Vec<Option<(Vec3, Vec3)>> = y
         .boxes
@@ -1769,7 +1788,7 @@ fn parts_touch_held(body: &Body, tolerance: &Tolerance) -> Result<Option<PartsTo
     if body.kind != BodyKind::Solid || body.shells.len() < 2 {
         return Ok(None);
     }
-    let near = 2.0 * tol;
+    let near = Band::of(tol).apart();
     let grow = Vec3::new(near, near, near);
     let mut face_shell = vec![usize::MAX; body.faces.len()];
     for (s, shell) in body.shells.iter().enumerate() {
@@ -2006,7 +2025,7 @@ fn faces_meet(
     // The vertices are merged with nothing here: a guard of a thousandth
     // of the tolerance only gives them a grid to be found in (without one
     // every vertex is held against every other).
-    let mut vertices = Vertices::new(0.0, 1e-3 * tolerance.linear);
+    let mut vertices = Vertices::new(0.0, GRID_ONLY * tolerance.linear);
     let Ok(solid) = section::prepare(body, Operand::A, &mut vertices, tolerance, true) else {
         // Not told, as a pair that cannot be asked is not.
         crate::work::self_meeting_looked(0, 1);
@@ -2247,25 +2266,99 @@ fn boolean_with_held(
         // entities carrying what they were built at (`loose`).
         let cap = loose::cap(tolerance, options);
         let working = loose::working_tolerance(a, b, tolerance.linear, cap)?;
-        // Each operand held to the document's tolerance and its own
-        // table first: a gap no entity records is a defect, not something
-        // the working tolerance may hide.
-        if !options.trust_operands {
-            loose::operands_valid(a, b, tolerance, cap)?;
-        }
-        let at = Tolerance {
-            linear: working,
-            ..*tolerance
-        };
-        let inner = BooleanOptions {
-            trust_operands: true,
-            ..*options
-        };
-        let mut result = exact(a, b, op, &at, &inner)?;
-        loose::carry(&mut result, a, b, tolerance, cap, working)?;
-        return Ok(result);
+        return at_working(a, b, op, tolerance, options, cap, working);
     }
     exact(a, b, op, tolerance, options)
+}
+
+/// The boolean worked at `working` (the operands' largest tolerance, or
+/// wider: [`boolean_widened`]) under `cap`, the result's entities
+/// carrying what they were built at ([`loose`]).
+fn at_working(
+    a: &Body,
+    b: &Body,
+    op: BooleanOp,
+    tolerance: &Tolerance,
+    options: &BooleanOptions,
+    cap: f64,
+    working: f64,
+) -> Result<BooleanResult, KernelError> {
+    // Each operand held to the document's tolerance and its own
+    // table first: a gap no entity records is a defect, not something
+    // the working tolerance may hide.
+    if !options.trust_operands {
+        loose::operands_valid(a, b, tolerance, cap)?;
+    }
+    let at = Tolerance {
+        linear: working,
+        ..*tolerance
+    };
+    let inner = BooleanOptions {
+        trust_operands: true,
+        ..*options
+    };
+    let mut result = exact(a, b, op, &at, &inner)?;
+    loose::carry(&mut result, a, b, tolerance, cap, working)?;
+    Ok(result)
+}
+
+/// [`boolean_with`] worked at `working`, wider than the document's
+/// tolerance, whatever the operands carry: the snap of an operation's own
+/// tool boolean that was refused at the edge of tolerance
+/// (`crate::loose_op::Snap`; tolerant modelling's stage 3, decided
+/// 2026-12-01). Every rule runs with `working` in place of the
+/// document's tolerance, as for operands with loose entities, and the
+/// result's entities carry what they were built at ([`loose`]): one
+/// within the document's tolerance stays exact, one that is not is
+/// measured and given what it needs, at most `working`, and reported in
+/// [`BooleanResult::raised`]; what still fails is refused. Operands
+/// looser than `working` are worked at their largest, as [`boolean_with`]
+/// works them; a `working` above the cap ([`BooleanOptions::loosest`]) is
+/// refused.
+pub(crate) fn boolean_widened(
+    a: &Body,
+    b: &Body,
+    op: BooleanOp,
+    tolerance: &Tolerance,
+    working: f64,
+    options: &BooleanOptions,
+) -> Result<BooleanResult, KernelError> {
+    #[cfg(test)]
+    WIDENED.with(|asked| asked.set(asked.get() + 1));
+    freeform::holding(|| {
+        crate::work::boolean();
+        let cap = loose::cap(tolerance, options);
+        if working.is_nan() || working > cap {
+            return Err(KernelError::ToleranceAboveCap {
+                operation: OPERATION,
+                tolerance: working,
+                cap,
+            });
+        }
+        let working = loose::working_tolerance(a, b, tolerance.linear, cap)?.max(working);
+        at_working(a, b, op, tolerance, options, cap, working)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked for [`boolean_widened`]: how a test
+    /// tells whether a second boolean ran.
+    pub(crate) static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How the reason of every refusal at the edge of tolerance ends (the
+/// band: what is neither one place nor safely two at the tolerance the
+/// boolean works at).
+pub(crate) const EDGE_OF_TOLERANCE: &str = "(at the edge of tolerance)";
+
+/// Whether `error` is a boolean's refusal at the edge of tolerance.
+pub(crate) fn refused_at_edge(error: &KernelError) -> bool {
+    matches!(
+        error,
+        KernelError::Unsupported { operation, reason, .. }
+            if *operation == OPERATION && reason.ends_with(EDGE_OF_TOLERANCE)
+    )
 }
 
 /// [`boolean_with`] of bodies held to one tolerance.

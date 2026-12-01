@@ -770,8 +770,10 @@ pub struct Tolerance {
     /// In radians.
     pub angular: f64,
     /// The cap on any entity's own tolerance, in the document's length
-    /// unit; absent for the default (1000 times `linear`). Absent in files
-    /// written before it existed, which then mean the default.
+    /// unit; absent for the default (10 000 times `linear` since format
+    /// version 79). A file of an older version that sets none (also one
+    /// written before the cap existed) is given 1000 times `linear`, the
+    /// default it was saved under, by `migrate::v78_to_v79`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loosest: Option<f64>,
 }

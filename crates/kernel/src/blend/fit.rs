@@ -296,6 +296,9 @@ impl Search<'_> {
                 plans,
                 self.routed,
                 self.tolerance,
+                // The sizes a search tries are built as the first try
+                // of a blend is, without the snap.
+                None,
             )
             .err()
             .map(|f| f.error),

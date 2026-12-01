@@ -56,7 +56,7 @@ use crate::shared::{curve_through, index_u32};
 mod passes;
 mod split;
 use craft3d_geom::{Circle, Curve3, Line, NurbsCurve, Plane, Surface};
-use craft3d_math::{Frame, Tolerance, Transform, Vec3};
+use craft3d_math::{Band, Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId, edge_faces};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
@@ -224,6 +224,10 @@ pub(crate) const TANGENT: f64 = 1e-4;
 /// other: a smaller share would take the other as a second direction, and
 /// its step, the residual over the sine, sends the point away.
 const HELD: f64 = 1.0;
+
+/// How short a step along a curve, in tolerances, ends Newton's search for
+/// where the curve meets a surface: a thousandth.
+const SETTLED: f64 = 1e-3;
 
 /// The sine below which a surface meeting those before it is taken last in
 /// [`meet`]: only once the point lies on them (two fillets of a ring
@@ -931,8 +935,10 @@ const EDGE_SAMPLES: usize = 4096;
 const EDGE_PASSES: usize = 24;
 
 /// How far an edge found again may be from where its surfaces meet, as a
-/// share of the tolerance (as the offset of a freeform face is held).
-pub(crate) const EDGE_SHARE: f64 = 0.25;
+/// share of the tolerance (as the offset of a freeform face is held): the
+/// band's [`Band::placed`], so that two edges found again at one place are
+/// within half the tolerance of each other.
+pub(crate) const EDGE_SHARE: f64 = Band::PLACED;
 
 /// A point of an edge found again: its parameter, where it is, and the
 /// feet on its surfaces it was found from.
@@ -1545,7 +1551,7 @@ fn onto_border(
         if !t.is_finite() {
             return None;
         }
-        if (step * tangent.length()).abs() <= 1e-3 * tol {
+        if (step * tangent.length()).abs() <= SETTLED * tol {
             break;
         }
     }
@@ -2413,14 +2419,17 @@ fn spent() -> TweakError {
 }
 
 /// How far inside a face from its edge, and how far off the face, the
-/// points lie that are asked about, in tolerances.
+/// points lie that are asked about, in tolerances. Numbers of their own,
+/// not the band's: four times and twice what the classification needs
+/// ([`CLEAR_OF_FACE`]), chosen with that room and not derived.
 const INSIDE_FACE: f64 = 8.0;
 const OFF_FACE: f64 = 4.0;
 /// How far from a face a point has to lie for the classification to place
 /// it, in tolerances (`crate::boolean::contains_points` says nothing of a
 /// point within twice the tolerance of the boundary), and the furthest
-/// from an edge a point is asked about.
-const CLEAR_OF_FACE: f64 = 2.0;
+/// from an edge a point is asked about. The first is the band's
+/// [`Band::apart`]; the second is a number of its own, not derived.
+const CLEAR_OF_FACE: f64 = Band::APART;
 const MOST_INSIDE_FACE: f64 = 1024.0;
 
 /// How far from an edge, along a face, the point just outside the face

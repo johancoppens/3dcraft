@@ -336,6 +336,17 @@ impl Profile {
         self.spans.last().map_or(0.0, |s| s.to)
     }
 
+    /// Whether the trace's curve closes on itself: its points at the two
+    /// ends of its domain within `tol` of each other (or not known to be
+    /// apart). The surface then closes round the edge's direction, and a
+    /// face on it can go on past the seam, onto the part of the curve
+    /// before the smooth edge: the stretch from the smooth edge to
+    /// [`Profile::end`] does not hold all such a face can reach.
+    pub(super) fn closed(&self, tol: f64) -> bool {
+        let (first, last) = self.curve.domain();
+        !(self.curve.eval(first).distance(self.curve.eval(last)) > tol)
+    }
+
     /// The piece that holds `t`, and where in it `t` lies.
     fn span_at(&self, t: f64) -> Option<(&Span, f64)> {
         let span = self
@@ -723,6 +734,40 @@ mod tests {
                 .collect(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_profile_that_closes_on_itself_bounds_no_face() {
+        use super::super::{Way, farthest};
+        use craft3d_topo::{Body, BodyKind, FaceId};
+        // A face on a surface that closes round the edge's direction can go
+        // on past the seam, so the profile's end is no bound of what it
+        // reaches: none is given for a whole circle (a spline cylinder's
+        // profile), nor for a cubic whose ends lie half a tolerance apart;
+        // an open cubic, and one whose ends lie two tolerances apart, give
+        // their end. At three scales.
+        let body = Body::new(BodyKind::Solid);
+        let (face, across) = (FaceId(0), plain());
+        for r in [1e-3, 1.0, 1e6] {
+            let tol = 1e-6 * r;
+            let round = profile(circle(r));
+            assert!(round.closed(tol), "{r}");
+            let way = Way::Curve(Box::new(round));
+            assert_eq!(farthest(&body, face, &across, &way, tol), None, "{r}");
+            for (gap, closed) in [(0.5 * tol, true), (2.0 * tol, false), (3.0 * r, false)] {
+                let bent = profile(cubic([[0.0, 0.0], [r, 0.0], [r, r], [0.0, gap]]));
+                assert_eq!(bent.closed(tol), closed, "{r} {gap}");
+                let end = bent.end();
+                assert!(end > 0.0, "{r} {gap}");
+                let way = Way::Curve(Box::new(bent));
+                let expected = (!closed).then_some(end);
+                assert_eq!(
+                    farthest(&body, face, &across, &way, tol),
+                    expected,
+                    "{r} {gap}"
+                );
+            }
+        }
     }
 
     #[test]

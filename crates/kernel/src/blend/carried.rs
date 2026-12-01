@@ -50,9 +50,42 @@
 //! beyond was built wrong where the line runs through the arc before it.
 //! A crease where the face ends, a foot past the face beyond, an edge
 //! between a face and itself are still left to the construction, which
-//! carries a cut line across none of them and refuses on its own; where
-//! the far edge of the face beyond is not found, that face beyond the foot
-//! is not followed, and the rest is held.
+//! carries a cut line across none of them and refuses on its own.
+//!
+//! **The face beyond the foot, whatever ends it** (2026-12-01). Where the
+//! trace comes to its foot from past the chamfer's line, the face beyond
+//! the foot is followed into the region between the feet up to where that
+//! face ends. Where it ends at a straight edge along the edge
+//! (`along_edges`, below) that is the end, as before. Where no such edge
+//! is found ahead of the foot (a face beyond cut off across the edge by a
+//! slanted plane, a hole or a round cut: its far edge a line across, an
+//! arc, a spline), the rule was passed over until 2026-12-01, and is now
+//! held from the face's own boundary ([`sought`]), in two steps, each a
+//! proof. (1) *All the face can reach.* The trace is followed from the foot
+//! as far as the face can reach on its surface anywhere along the edge: on
+//! a plane the farthest point of its edges along the trace (the proven
+//! extreme of a linear function over each edge's curve,
+//! `craft3d_geom::support`), on a cylinder the whole turn, on a spline the
+//! profile's end, and none where the profile closes on itself (a face can
+//! go on past the seam: not held) ([`farthest`]). Clear of the region
+//! there, it is clear in every plane across the edge, wherever the face
+//! ends. (2) *Where the face ends in the plane.* Otherwise the surface
+//! runs into the region, and the face does where it reaches as far: every
+//! point where an edge of
+//! the face comes within the tolerance of the plane across the edge is
+//! found ([`met`]: each edge's curve halved, a piece kept only while its
+//! proven extent along the edge holds the plane, down to pieces no wider
+//! than the tolerance across it), and the nearest of them ahead of the
+//! foot along the trace is where the face, which holds the foot, first
+//! ends ([`nearest`]); the trace from the foot to there is the face's, and
+//! is held as up to a straight far edge: shown in the region, the chamfer
+//! is refused as through that face. Where neither is shown (the face ends
+//! in the plane short of where its surface runs in, and may reach farther
+//! in another plane or beyond a hole; its boundary comes within three
+//! tolerances of the foot itself; an edge of the face lies in the plane; a
+//! spline edge past its curve's domain; more pieces than [`MOST_PIECES`]),
+//! the chamfer is refused as not held (`Reason::CarriedUnheld`): the rule
+//! is never passed over.
 //!
 //! **Edges along the edge** (`along_edges`). Where a face ends along its
 //! trace is found from its edges along the edge that are straight: a line
@@ -63,7 +96,8 @@
 //! the cut line is carried across, and the far edge of every face beyond,
 //! a plane's and a cylinder's as a spline's, past which the face beyond the
 //! foot is not followed: so a fitted or an imported face whose edges are
-//! straight splines is held as an extruded one is.
+//! straight splines is held as an extruded one is. A face beyond with no
+//! such edge ahead of its foot is held from its boundary (above).
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -73,6 +107,7 @@ mod curve;
 use super::section::{self, Section, Trace};
 use super::{Path, Plan, Reason, SMOOTH_SINE, Use, face_edges, faces_of, outward, rolling};
 use crate::boolean::probe::{OnFace, Probe};
+use craft3d_geom::support::{self, CurveNets};
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Tolerance, Vec3};
@@ -423,6 +458,44 @@ impl Stretch {
     }
 }
 
+/// The trace of a face beyond, from its smooth edge on: a line or a
+/// circle, or a spline's profile.
+#[derive(Clone, Debug)]
+enum Way {
+    Plain(Beyond),
+    Curve(Box<curve::Profile>),
+}
+
+impl Way {
+    /// The trace from `from` to `to` along it.
+    fn stretch(&self, from: f64, to: f64) -> Stretch {
+        match self {
+            Way::Plain(beyond) => Stretch::Plain(beyond.piece(from, to)),
+            Way::Curve(profile) => Stretch::Curve(profile.part(from, to)),
+        }
+    }
+
+    /// The parameter of `q`, a point within `near` of the trace.
+    fn parameter(&self, across: &Across, q: P, near: f64) -> Option<f64> {
+        match self {
+            Way::Plain(beyond) => beyond.parameter(q, near),
+            Way::Curve(profile) => profile.parameter(across, q, near),
+        }
+    }
+}
+
+/// The face beyond past its foot.
+#[derive(Clone, Debug)]
+enum Onward {
+    /// Its trace from the foot to where it ends: its nearest straight edge
+    /// along the edge ahead of the foot ([`along_edges`]).
+    To(Stretch),
+    /// No such edge found: its trace `way` from its smooth edge `smooth`
+    /// on, the foot `from` along it, to be held from the face's own
+    /// boundary ([`sought`]).
+    Sought { smooth: EdgeId, way: Way, from: f64 },
+}
+
 /// A side whose cut line is carried onto the face beyond: its pieces from
 /// the edge to the foot, each with its face, and what lies beyond the
 /// foot.
@@ -430,11 +503,10 @@ struct Carried {
     pieces: [(Stretch, FaceId); 2],
     foot: P,
     /// The face beyond, the direction its trace goes on in at the foot,
-    /// and its trace from the foot to where it ends (`None` where its far
-    /// edge is not found).
+    /// and that face past the foot.
     after: FaceId,
     arrives: P,
-    onward: Option<Stretch>,
+    onward: Onward,
 }
 
 /// What [`carried`] finds of a side.
@@ -442,7 +514,7 @@ enum Carry {
     /// Its face does not end short of the plan's foot: nothing is carried.
     Not,
     /// Carried onto the face beyond, its trace worked out.
-    Onto(Carried),
+    Onto(Box<Carried>),
     /// Carried onto this face beyond, which goes on smoothly from the face
     /// before, where its trace is not worked out here or what it shows is
     /// not decided: not held.
@@ -626,7 +698,7 @@ fn carried<'a>(
             ends = Some(t);
         }
     }
-    Some(Carry::Onto(Carried {
+    Some(Carry::Onto(Box::new(Carried {
         pieces: [
             (Stretch::Plain(opening(across, &trace, at, s)), face),
             (Stretch::Plain(beyond.piece(0.0, at_foot)), after),
@@ -634,8 +706,15 @@ fn carried<'a>(
         foot,
         after,
         arrives: beyond.direction(at_foot),
-        onward: ends.map(|ends| Stretch::Plain(beyond.piece(at_foot, ends))),
-    }))
+        onward: match ends {
+            Some(ends) => Onward::To(Stretch::Plain(beyond.piece(at_foot, ends))),
+            None => Onward::Sought {
+                smooth,
+                way: Way::Plain(beyond),
+                from: at_foot,
+            },
+        },
+    })))
 }
 
 /// [`carried`] where the face beyond (`faces`: the face before and it) is
@@ -704,7 +783,7 @@ fn onto_curve<'a>(
     if !(inside(face, across.offset(trace.at(0.5 * s))) && inside(after, foot)) {
         return None;
     }
-    Some(Carry::Onto(Carried {
+    Some(Carry::Onto(Box::new(Carried {
         pieces: [
             (Stretch::Plain(opening(across, trace, at, s)), face),
             (Stretch::Curve(profile.part(0.0, at_foot)), after),
@@ -712,8 +791,193 @@ fn onto_curve<'a>(
         foot,
         after,
         arrives,
-        onward: ends.map(|ends| Stretch::Curve(profile.part(at_foot, ends))),
-    }))
+        onward: match ends {
+            Some(ends) => Onward::To(Stretch::Curve(profile.part(at_foot, ends))),
+            None => Onward::Sought {
+                smooth,
+                way: Way::Curve(Box::new(profile)),
+                from: at_foot,
+            },
+        },
+    })))
+}
+
+/// Most pieces of the edges of one face looked at to find where its
+/// boundary meets the plane across the edge ([`met`]).
+const MOST_PIECES: usize = 1 << 12;
+
+/// Most halvings of one edge in [`met`]: past them a piece is a point to
+/// rounding.
+const MOST_HALVINGS: u32 = 60;
+
+/// The piece of an edge's `curve` over `range` (within the edge's own),
+/// whose extremes along a direction `craft3d_geom::support` proves: none
+/// for a spline over a range that runs past its domain, where `support`
+/// holds only the part within.
+fn edge_piece(curve: &Curve3, nets: &CurveNets, range: (f64, f64)) -> Option<support::Piece> {
+    if let Curve3::Nurbs(spline) = curve {
+        let (first, last) = spline.domain();
+        if !(range.0 >= first && range.1 <= last) {
+            return None;
+        }
+    }
+    support::curve_piece(curve, nets, range)
+}
+
+/// Where the boundary of `face` comes within `tol` of the plane across the
+/// edge at its middle: points of that plane (the boundary's, moved along
+/// the edge into it) such that every point of an edge of the face (other
+/// than `smooth`) within `tol` of the plane lies within `tol`, in each of
+/// the plane's two directions, of one of them. Each edge's curve is halved:
+/// a piece whose proven extent along the edge (`craft3d_geom::support`: in
+/// closed form for a line, a circle and an ellipse, from the control
+/// points of its Bézier pieces for a spline) keeps more than `tol` from the
+/// plane is dropped, one no wider than `tol` across the edge gives its
+/// middle point, any other is halved. So no meeting is missed; a point
+/// given may be one where the boundary only comes near the plane. `None`
+/// where that is not shown: a spline edge over a range past its domain,
+/// extents that are not finite, more than [`MOST_PIECES`] pieces (an edge
+/// that lies in the plane, across the edge, has one per tolerance of its
+/// length).
+fn met(body: &Body, face: FaceId, smooth: EdgeId, across: &Across, tol: f64) -> Option<Vec<P>> {
+    let level = across.middle.dot(across.along);
+    let mut found = Vec::new();
+    let mut pieces = 0_usize;
+    for edge in face_edges(body, face) {
+        if edge == smooth {
+            continue;
+        }
+        let data = body.edge(edge)?;
+        let nets = CurveNets::of(&data.curve);
+        let mut stack = vec![(data.range, 0_u32)];
+        while let Some(((from, to), depth)) = stack.pop() {
+            pieces += 1;
+            if pieces > MOST_PIECES {
+                return None;
+            }
+            let piece = edge_piece(&data.curve, &nets, (from, to))?;
+            let low = piece.least(across.along) - level;
+            let high = piece.most(across.along) - level;
+            let [wide1, wide2] = [across.e1, across.e2].map(|e| piece.most(e) - piece.least(e));
+            if !(low.is_finite() && high.is_finite() && wide1.is_finite() && wide2.is_finite()) {
+                return None;
+            }
+            if low > tol || high < -tol {
+                continue;
+            }
+            let half = 0.5 * (from + to);
+            if wide1 <= tol && wide2 <= tol {
+                found.push(across.flat(data.curve.eval(half)));
+                continue;
+            }
+            if !(depth < MOST_HALVINGS && half > from && half < to) {
+                return None;
+            }
+            stack.push(((half, to), depth + 1));
+            stack.push(((from, half), depth + 1));
+        }
+    }
+    Some(found)
+}
+
+/// No less than the farthest along its trace `way` (from its smooth edge
+/// on) that `face` reaches anywhere along the edge. On a plane the trace's
+/// parameter is a linear function of the point, largest over the face at
+/// its boundary: the proven most of it over each edge's curve. On a
+/// cylinder a face goes round less than a whole turn from its smooth edge;
+/// a spline face lies on its profile, which ends. `None` where an edge's
+/// extreme is not proven, and for a spline profile that closes on itself
+/// (its ends within `tol`): a face on such a surface can go on past the
+/// seam, onto the profile before the smooth edge, which no stretch from the
+/// smooth edge to the profile's end holds (the review of 2026-12-01).
+fn farthest(body: &Body, face: FaceId, across: &Across, way: &Way, tol: f64) -> Option<f64> {
+    match way {
+        Way::Plain(Beyond::Line { at, dir }) => {
+            let ahead = across.lift(*dir);
+            let base = across.middle.dot(ahead) + dot(*at, *dir);
+            let mut most = f64::NEG_INFINITY;
+            for edge in face_edges(body, face) {
+                let data = body.edge(edge)?;
+                let nets = CurveNets::of(&data.curve);
+                most = most.max(edge_piece(&data.curve, &nets, data.range)?.most(ahead));
+            }
+            let reach = most - base;
+            reach.is_finite().then_some(reach)
+        }
+        Way::Plain(Beyond::Circle { .. }) => Some(TAU),
+        Way::Curve(profile) => (!profile.closed(tol)).then(|| profile.end()),
+    }
+}
+
+/// Where `face` first ends along its trace `way` ahead of its foot (`from`
+/// along the trace, the point `foot`) in the plane across the edge: the
+/// nearest ahead of the foot of the points where its boundary comes to the
+/// plane ([`met`]). The foot lies on the face, and no point of the face's
+/// boundary lies on the trace between the foot and that point, so the
+/// trace between them is the face's. `None` where that is not shown: the
+/// boundary's meetings not all found, one of them at the foot itself
+/// (within three tolerances: the probe takes the foot for the face's up to
+/// a tolerance from its boundary, and a point given lies within a tolerance
+/// and a half of the boundary's point it stands for, so nothing of the face
+/// is known to lie beyond the foot), one not on the trace, or none ahead of
+/// the foot.
+fn nearest(
+    body: &Body,
+    across: &Across,
+    (face, smooth): (FaceId, EdgeId),
+    way: &Way,
+    (from, foot): (f64, P),
+    tol: f64,
+) -> Option<f64> {
+    let near = 2.0 * tol;
+    let mut ends: Option<f64> = None;
+    for q in met(body, face, smooth, across, tol)? {
+        if !(length(sub(q, foot)) > 3.0 * tol) {
+            return None;
+        }
+        let t = way.parameter(across, q, near)?;
+        if t > from && ends.is_none_or(|best| t < best) {
+            ends = Some(t);
+        }
+    }
+    ends
+}
+
+/// Whether `face`, the face beyond a foot with no straight edge along the
+/// edge found ahead of it, runs into the region between the feet past its
+/// foot (`from` along its trace `way`, the point `foot`), as `runs` tells
+/// of a stretch of the trace from the foot on ([`Stretch::runs_in`]): see
+/// the module documentation. Clear where all of the trace the face can
+/// reach is clear ([`farthest`]); shown where the trace up to where the
+/// face first ends in the plane across the edge ([`nearest`]) shows it;
+/// otherwise undecided, and the caller refuses.
+fn sought(
+    body: &Body,
+    across: &Across,
+    (face, smooth): (FaceId, EdgeId),
+    way: &Way,
+    (from, foot): (f64, P),
+    tol: f64,
+    runs: &dyn Fn(&Stretch) -> Held,
+) -> Held {
+    let Some(far) = farthest(body, face, across, way, tol) else {
+        return Held::Undecided;
+    };
+    // Nothing of the face lies beyond its foot.
+    if !(far > from) {
+        return Held::Clear;
+    }
+    match runs(&way.stretch(from, far)) {
+        Held::Shown => {}
+        held => return held,
+    }
+    let Some(ends) = nearest(body, across, (face, smooth), way, (from, foot), tol) else {
+        return Held::Undecided;
+    };
+    match runs(&way.stretch(from, ends)) {
+        Held::Shown => Held::Shown,
+        Held::Clear | Held::Undecided => Held::Undecided,
+    }
 }
 
 /// How deep into the region between the feet the piece runs from its
@@ -959,12 +1223,24 @@ pub(super) fn through<'a>(
                 // face beyond the foot in the region between the feet,
                 // followed up to where that face ends (its nearest straight
                 // edge along the edge ahead of the foot, a line or a spline
-                // that is one: `along_edges`); not looked at where no such
-                // edge is found (the other side is still held).
-                if dot(c.arrives, n) < SMOOTH_SINE
-                    && let Some(onward) = &c.onward
-                {
-                    match onward.runs_in(f0, n, w, len, tol) {
+                // that is one: `along_edges`); where no such edge is found,
+                // held from the face's own boundary (`sought`), or not
+                // held.
+                if dot(c.arrives, n) < SMOOTH_SINE {
+                    let runs = |stretch: &Stretch| stretch.runs_in(f0, n, w, len, tol);
+                    let held = match &c.onward {
+                        Onward::To(onward) => runs(onward),
+                        Onward::Sought { smooth, way, from } => sought(
+                            body,
+                            &across,
+                            (c.after, *smooth),
+                            way,
+                            (*from, c.foot),
+                            tol,
+                            &runs,
+                        ),
+                    };
+                    match held {
                         Held::Shown => return Some((c.after, Reason::Through)),
                         Held::Undecided => return Some((c.after, Reason::CarriedUnheld)),
                         Held::Clear => {}
@@ -1091,6 +1367,272 @@ mod tests {
             let circle = Curve3::Circle(Circle::new(frame, 5.0 * k).unwrap());
             let got = straight_along(&circle, (0.0, 1.0), [start, start], along, tol);
             assert!(got.is_none());
+        }
+    }
+
+    /// A frame away from the origin, tilted, at scale `k`.
+    fn tilted(k: f64) -> Frame {
+        Frame::new(
+            Vec3::new(400.0, -300.0, 250.0) * k,
+            Vec3::new(-2.0, 1.0, 2.0),
+            Vec3::new(0.0, 1.0, -0.5),
+        )
+        .unwrap()
+    }
+
+    /// The face of `body` that is a plane through `point` square to
+    /// `normal`.
+    fn plane_face(body: &Body, point: Vec3, normal: Vec3, tol: f64) -> FaceId {
+        let index = body
+            .faces
+            .iter()
+            .position(|f| match &f.surface {
+                Surface::Plane(p) => {
+                    p.frame().z().cross(normal).length() <= 1e-9
+                        && (p.frame().origin() - point).dot(normal).abs() <= tol
+                }
+                _ => false,
+            })
+            .unwrap();
+        FaceId(index as u32)
+    }
+
+    /// Where the straight edges of `face` cross the plane of `across`,
+    /// worked out from their ends, with each edge.
+    fn crossings(body: &Body, face: FaceId, across: &Across) -> Vec<(EdgeId, P)> {
+        let mut found = Vec::new();
+        for edge in face_edges(body, face) {
+            let data = body.edge(edge).unwrap();
+            let a = body.vertex(data.start).unwrap().point;
+            let b = body.vertex(data.end).unwrap().point;
+            let (xa, xb) = (
+                (a - across.middle).dot(across.along),
+                (b - across.middle).dot(across.along),
+            );
+            if xa * xb < 0.0 {
+                found.push((edge, across.flat(a + (b - a) * (xa / (xa - xb)))));
+            }
+        }
+        found
+    }
+
+    /// Every point of `expected` has one of `found` within `slack`, and
+    /// every one of `found` one of `expected`.
+    fn assert_same_points(found: &[P], expected: &[P], slack: f64, what: &str) {
+        for e in expected {
+            assert!(
+                found.iter().any(|q| length(sub(*q, *e)) <= slack),
+                "{what}: {e:?} is not among {found:?}"
+            );
+        }
+        for q in found {
+            assert!(
+                expected.iter().any(|e| length(sub(*q, *e)) <= slack),
+                "{what}: {q:?} is none of {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_boundary_of_a_face_is_found_where_it_meets_the_plane_across_the_edge() {
+        for k in [1e-3, 1.0, 1e6] {
+            let tol = 1e-6 * k;
+            let frame = tilted(k);
+            // The top of a block 40 by 30, 10 high, cut by the plane across
+            // a direction in the top that is slanted to its sides: it
+            // crosses the two long sides, at x = 27.5 and x = 12.5.
+            let mut block = crate::primitives::block(&frame, 40.0 * k, 30.0 * k, 10.0 * k).unwrap();
+            let middle = frame.point(20.0 * k, 15.0 * k, 10.0 * k);
+            let top = plane_face(&block, middle, frame.z(), tol);
+            let along = (frame.x() * 2.0 + frame.y()).normalized().unwrap();
+            let across = Across {
+                middle,
+                along,
+                e1: frame.z(),
+                e2: along.cross(frame.z()),
+            };
+            let expected = crossings(&block, top, &across);
+            assert_eq!(expected.len(), 2, "{k}");
+            for (x, y) in [(27.5, 0.0), (12.5, 30.0)] {
+                let p = across.flat(frame.point(x * k, y * k, 10.0 * k));
+                assert!(
+                    expected.iter().any(|(_, q)| length(sub(p, *q)) <= tol),
+                    "{k}: {p:?}"
+                );
+            }
+            let points: Vec<P> = expected.iter().map(|(_, q)| *q).collect();
+            let none = EdgeId(u32::MAX);
+            let found = met(&block, top, none, &across, tol).unwrap();
+            assert_same_points(&found, &points, 3.0 * tol, &format!("the top at {k}"));
+            // Without the edge left out (the smooth edge of a face beyond).
+            let (left_out, kept) = (expected[0].0, expected[1].1);
+            let found = met(&block, top, left_out, &across, tol).unwrap();
+            assert_same_points(&found, &[kept], 3.0 * tol, &format!("one left out at {k}"));
+            // The farthest the top reaches along a line in the plane across
+            // the edge, from a point of it: its farthest corner.
+            let dir = [0.0, 1.0];
+            let at = [0.0, -3.0 * k];
+            let way = Way::Plain(Beyond::Line { at, dir });
+            let far = farthest(&block, top, &across, &way, tol).unwrap();
+            let corners = [(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)];
+            let most = corners
+                .iter()
+                .map(|(x, y)| {
+                    dot(
+                        sub(across.flat(frame.point(x * k, y * k, 10.0 * k)), at),
+                        dir,
+                    )
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(far >= most && far <= most + 1e-9 * k, "{k}: {far} {most}");
+            // Where the top first ends ahead of a point of that line: the
+            // crossing ahead of it; at a crossing itself, or with none
+            // ahead, nothing is shown.
+            let ts: Vec<f64> = points.iter().map(|q| dot(sub(*q, at), dir)).collect();
+            let (low, high) = (ts[0].min(ts[1]), ts[0].max(ts[1]));
+            let between = 0.5 * (low + high);
+            let foot = |t: f64| [0.0, at[1] + t];
+            let ends = nearest(
+                &block,
+                &across,
+                (top, none),
+                &way,
+                (between, foot(between)),
+                tol,
+            );
+            assert!(
+                (ends.unwrap() - high).abs() <= 3.0 * tol,
+                "{k}: {ends:?} {high}"
+            );
+            let before = low - 5.0 * k;
+            let ends = nearest(
+                &block,
+                &across,
+                (top, none),
+                &way,
+                (before, foot(before)),
+                tol,
+            );
+            assert!(
+                (ends.unwrap() - low).abs() <= 3.0 * tol,
+                "{k}: {ends:?} {low}"
+            );
+            let at_one = nearest(&block, &across, (top, none), &way, (high, foot(high)), tol);
+            assert!(at_one.is_none(), "{k}: {at_one:?}");
+            let past = high + 5.0 * k;
+            let none_ahead = nearest(&block, &across, (top, none), &way, (past, foot(past)), tol);
+            assert!(none_ahead.is_none(), "{k}: {none_ahead:?}");
+            // The rule, told of a stretch by a stand-in. A trace that keeps
+            // clear all the way: clear. One that runs in at once: shown
+            // where the top goes on from the foot to its end in the plane,
+            // not held with that end at the foot itself, and clear from a
+            // foot past all the top reaches. One that runs in only past
+            // where the top ends in the plane (it reaches farther to one
+            // side, 5.59 along the line): not held.
+            let clear = |_: &Stretch| Held::Clear;
+            let shown = |_: &Stretch| Held::Shown;
+            let ends = (top, none);
+            let held = sought(
+                &block,
+                &across,
+                ends,
+                &way,
+                (between, foot(between)),
+                tol,
+                &clear,
+            );
+            assert_eq!(held, Held::Clear, "{k}");
+            let held = sought(
+                &block,
+                &across,
+                ends,
+                &way,
+                (between, foot(between)),
+                tol,
+                &shown,
+            );
+            assert_eq!(held, Held::Shown, "{k}");
+            let held = sought(&block, &across, ends, &way, (high, foot(high)), tol, &shown);
+            assert_eq!(held, Held::Undecided, "{k}");
+            let out = far + k;
+            let held = sought(&block, &across, ends, &way, (out, foot(out)), tol, &shown);
+            assert_eq!(held, Held::Clear, "{k}");
+            let longer = high - between + 0.5 * k;
+            let late = |stretch: &Stretch| match stretch {
+                Stretch::Plain(Piece::Segment { a, b }) if length(sub(*b, *a)) > longer => {
+                    Held::Shown
+                }
+                _ => Held::Clear,
+            };
+            let held = sought(
+                &block,
+                &across,
+                ends,
+                &way,
+                (between, foot(between)),
+                tol,
+                &late,
+            );
+            assert_eq!(held, Held::Undecided, "{k}");
+            // One of the crossing sides drawn as a cubic spline on its
+            // line: found at the same place; its range past its domain:
+            // nothing is shown.
+            let side = expected[1].0;
+            let data = &block.edges[side.0 as usize];
+            let a = block.vertices[data.start.0 as usize].point;
+            let b = block.vertices[data.end.0 as usize].point;
+            let on_line = vec![a, a + (b - a) * 0.2, a + (b - a) * 0.7, b];
+            block.edges[side.0 as usize].curve = spline(on_line);
+            block.edges[side.0 as usize].range = (0.0, 1.0);
+            let found = met(&block, top, none, &across, tol).unwrap();
+            assert_same_points(&found, &points, 3.0 * tol, &format!("a spline side at {k}"));
+            block.edges[side.0 as usize].range = (0.0, 1.5);
+            assert!(met(&block, top, none, &across, tol).is_none(), "{k}");
+        }
+    }
+
+    #[test]
+    fn a_round_boundary_is_found_where_it_crosses_the_plane_across_the_edge() {
+        for k in [1e-3, 1.0, 1e6] {
+            let tol = 1e-6 * k;
+            let frame = tilted(k);
+            // The lid of a cylinder of radius 5 about (20, 15), 10 high: one
+            // circle. The plane across x through its centre crosses it
+            // twice, 3 from the centre at 4 either side; 5 from it the
+            // plane touches the circle, which runs along it there for many
+            // tolerances: found near the touch, or not shown; past it,
+            // nothing meets.
+            let base = frame.at(frame.point(20.0 * k, 15.0 * k, 0.0)).unwrap();
+            let can = crate::primitives::cylinder(&base, 5.0 * k, 10.0 * k).unwrap();
+            let centre = frame.point(20.0 * k, 15.0 * k, 10.0 * k);
+            let lid = plane_face(&can, centre, frame.z(), tol);
+            let none = EdgeId(u32::MAX);
+            let across_at = |x: f64| Across {
+                middle: frame.point(x * k, 15.0 * k, 10.0 * k),
+                along: frame.x(),
+                e1: frame.z(),
+                e2: frame.x().cross(frame.z()),
+            };
+            for (x, half) in [(20.0, 5.0), (23.0, 4.0), (16.0, 3.0)] {
+                let across = across_at(x);
+                let expected: Vec<P> = [-half, half]
+                    .iter()
+                    .map(|y| across.flat(frame.point(x * k, (15.0 + y) * k, 10.0 * k)))
+                    .collect();
+                let found = met(&can, lid, none, &across, tol).unwrap();
+                assert_same_points(&found, &expected, 3.0 * tol, &format!("{x} at {k}"));
+            }
+            let across = across_at(25.0);
+            let touch = across.flat(frame.point(25.0 * k, 15.0 * k, 10.0 * k));
+            if let Some(found) = met(&can, lid, none, &across, tol) {
+                assert!(!found.is_empty(), "{k}");
+                let reach = (2.0 * 5.0 * k * tol).sqrt() + 3.0 * tol;
+                for q in found {
+                    assert!(length(sub(q, touch)) <= reach, "{k}: {q:?}");
+                }
+            }
+            let found = met(&can, lid, none, &across_at(25.0 + 1e-4), tol).unwrap();
+            assert!(found.is_empty(), "{k}: {found:?}");
         }
     }
 }

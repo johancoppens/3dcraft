@@ -152,7 +152,7 @@ use super::{BooleanResult, Operand, Reason};
 use craft3d_geom::certify::{Apart, CurveBound, CurveTree, trees_apart};
 use craft3d_geom::{Cone, Curve3, Cylinder, NurbsCurve, Plane, Sphere, Surface};
 use craft3d_math::segment::{nearest_params, point_segment};
-use craft3d_math::{Bbox3, Portable, Vec3};
+use craft3d_math::{Band, Bbox3, Portable, Vec3};
 use craft3d_topo::{Body, Edge, EdgeId, FaceId, common, share};
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
@@ -173,6 +173,10 @@ const ESCAPE: f64 = 0.125;
 /// A parameter this close to an end of its range (as a share of the
 /// range) is at that end: the vertex, looked at as one.
 const END: f64 = 1e-7;
+/// How small a step, in tolerances, the searches between two faces stop
+/// at ([`alternate`], [`descend`]) and what [`escape`] takes as no
+/// curvature: a millionth, far below every distance the band reads.
+const SETTLED: f64 = 1e-6;
 /// Vertices and edges away from the boundary of a piece of a ball or a
 /// ring measured against it before the box of what it holds is made and
 /// read ([`Look::away_from_piece`]).
@@ -558,7 +562,7 @@ impl<'r> Topo<'r> {
     /// holds both entities is the one the approach runs across (a strip of
     /// it that narrow), and is joined to the faces on either side of it by
     /// the entities' own edges whatever the walls beside the strip do.
-    fn joined_at(&mut self, x: Ent, y: Ent, place: Vec3, gap: f64, near: f64) -> bool {
+    fn joined_at(&mut self, x: Ent, y: Ent, place: Vec3, gap: f64, band: Band) -> bool {
         let (fx, fy) = (self.faces(x), self.faces(y));
         for &f in fx.iter().chain(&fy) {
             self.ensure_vertices(f);
@@ -574,7 +578,7 @@ impl<'r> Topo<'r> {
             walls(fx.as_slice(), fy.as_slice()),
             walls(fy.as_slice(), fx.as_slice()),
         );
-        let reading = Walls::new(self.body, near, None);
+        let reading = Walls::new(self.body, band, None);
         wx.iter().any(|&f| {
             wy.iter()
                 .any(|&g| f != g && self.faces_joined(&reading, f, g, place, gap))
@@ -734,7 +738,7 @@ fn look<'r, 'x>(
     sections: &Sections,
     tol: f64,
 ) -> Looked {
-    let near = 2.0 * tol;
+    let near = Band::of(tol).apart();
     if (sections.met.is_empty() && sections.beside.is_empty()) || !(near.is_finite() && near > 0.0)
     {
         return Looked::through(Vec::new());
@@ -882,7 +886,7 @@ impl<'r, 'x> Look<'r, 'x> {
     /// past its curve's domain ([`past_domain`]: kept from before its box
     /// held it).
     fn away_from_piece(&mut self, body: usize, f: u32, bx: &Bbox3) -> bool {
-        let reach = 2.0 * self.near;
+        let reach = Band::of(self.tol).joined();
         let Some(topo) = self.topos.get_mut(body) else {
             return false;
         };
@@ -1114,14 +1118,14 @@ impl<'r, 'x> Look<'r, 'x> {
             approach.parts = true;
             return approach;
         }
-        let near = self.near;
+        let band = Band::of(self.tol);
         let Some(topo) = self.topos.get_mut(x.0) else {
             return approach;
         };
         approach.parts = topo.shell(x.1) != topo.shell(y.1);
         if !approach.parts {
             let place = approach.p.lerp(approach.q, 0.5);
-            approach.joined = topo.joined_at(x.1, y.1, place, approach.distance, near);
+            approach.joined = topo.joined_at(x.1, y.1, place, approach.distance, band);
         }
         approach
     }
@@ -1635,7 +1639,12 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 /// passed over where its boxes are, or its chords less both reaches are
 /// (`segment_gap` less its rounding), further apart than `near`; the
 /// others are split, the piece whose reach is the larger, as the look's
-/// own proof halved its stretches. Not proven where [`APART`] pairs were
+/// own proof halved its stretches. The whole edges are tried first, a
+/// spline edge by its own control points, uncut, before its Bézier pieces
+/// are made (since 2026-12-01: those pieces, made for every spline edge
+/// the look paired, were most of the bound's cost; the first test passes
+/// over only pairs the pieces would, `CurveBound::hull_span`, so no answer
+/// moved). Not proven where [`APART`] pairs were
 /// looked at first, or two points of the edges are seen that near, and
 /// never for a spline edge whose range runs past its curve's domain
 /// ([`past_domain`]). Every point of each edge lies in a piece, so where
@@ -2167,7 +2176,7 @@ fn alternate(
         p = p2;
         q = q2;
         moved_any = true;
-        if moved <= 1e-6 * tol {
+        if moved <= SETTLED * tol {
             settled = true;
             break;
         }
@@ -2257,7 +2266,7 @@ fn descend(
         if fits(found.0, found.1) && kept.is_none_or(|k| found.2 < k.2) {
             kept = Some(found);
         }
-        if d - found.2 <= 1e-6 * tol {
+        if d - found.2 <= SETTLED * tol {
             break;
         }
     }
@@ -2314,7 +2323,7 @@ fn escape(
     let largest = [p, q].into_iter().fold(0.0_f64, |m, v| {
         m.max(v.x.abs()).max(v.y.abs()).max(v.z.abs())
     });
-    let floor = 1e-6 * tol + 64.0 * f64::EPSILON * (largest + d);
+    let floor = SETTLED * tol + 64.0 * f64::EPSILON * (largest + d);
     if least.is_nan() || least >= -floor {
         return None;
     }

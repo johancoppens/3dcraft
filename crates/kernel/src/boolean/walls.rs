@@ -42,7 +42,7 @@
 use super::face_id;
 use super::outline;
 use super::regions::ANGLE_GUARD;
-use craft3d_math::Vec3;
+use craft3d_math::{Band, Vec3};
 use craft3d_topo::{Body, EdgeId};
 
 /// Face `f`'s box grown by `near` on every side: the faces' boxes of
@@ -61,30 +61,31 @@ pub(super) fn grown_box(body: &Body, f: usize, near: f64) -> Option<(Vec3, Vec3)
 #[derive(Clone, Copy)]
 pub(super) struct Walls<'w> {
     body: &'w Body,
-    /// Twice the tolerance: the distance within which a place is at a
-    /// face, and two faces' feet are at each other.
-    near: f64,
+    /// The band on the tolerance: within [`Band::apart`], twice the
+    /// tolerance, a place is at a face, and two faces' feet are at each
+    /// other.
+    band: Band,
     /// Per face, [`grown_box`], where the asker has them made; made as
     /// they are asked for otherwise.
     boxes: Option<&'w [Option<(Vec3, Vec3)>]>,
 }
 
 impl<'w> Walls<'w> {
-    /// The reading of `body`'s faces, `near` twice the tolerance, with the
+    /// The reading of `body`'s faces by the band on the tolerance, with the
     /// faces' [`grown_box`]es where they are made.
     pub(super) fn new(
         body: &'w Body,
-        near: f64,
+        band: Band,
         boxes: Option<&'w [Option<(Vec3, Vec3)>]>,
     ) -> Walls<'w> {
-        Walls { body, near, boxes }
+        Walls { body, band, boxes }
     }
 
     /// How near a vertex or an edge of both joins two faces at a place:
     /// four times the tolerance, twice what "at" is, which covers faces
     /// that meet at an edge at 29° or more (sharper ones by the wedge).
     fn reach(&self) -> f64 {
-        2.0 * self.near
+        self.band.joined()
     }
 
     /// Face `f`'s size: the diagonal of its [`grown_box`], 0 where it has
@@ -92,7 +93,7 @@ impl<'w> Walls<'w> {
     fn size(&self, f: usize) -> f64 {
         let grown = match self.boxes {
             Some(boxes) => boxes.get(f).copied().flatten(),
-            None => grown_box(self.body, f, self.near),
+            None => grown_box(self.body, f, self.band.apart()),
         };
         grown.map_or(0.0, |(lo, hi)| lo.distance(hi))
     }
@@ -186,7 +187,7 @@ impl<'w> Walls<'w> {
         gap: f64,
         opening: bool,
     ) -> bool {
-        let (near, reach) = (self.near, self.reach());
+        let (near, reach) = (self.band.apart(), self.reach());
         let most = self.tenth(f, g).max(reach);
         let body = self.body;
         let faces = body.face(face_id(f)).zip(body.face(face_id(g)));
@@ -279,7 +280,7 @@ mod tests {
             let t = edge.curve.project(p).unwrap();
             assert!(t > edge.range.1 + 0.5, "{k}: the whole curve's foot {t}");
             assert!(edge.curve.eval(t).distance(p) < 1.5 * tol, "{k}");
-            let walls = Walls::new(&body, 2.0 * tol, None);
+            let walls = Walls::new(&body, Band::of(tol), None);
             let (q, d) = walls.nearest(e.0, p).unwrap();
             assert!((d - 3.0 * tol).abs() < 1e-9 * k, "{k}: {d}");
             assert!(
@@ -343,7 +344,7 @@ mod tests {
         let (f, g, h) = (0, 1, 2);
         for k in SCALES {
             let (body, boxes, e, tol) = wedges(k);
-            let walls = Walls::new(&body, 2.0 * tol, Some(&boxes));
+            let walls = Walls::new(&body, Band::of(tol), Some(&boxes));
             assert!((walls.tenth(f, g) - 0.1 * 204.0_f64.sqrt() * k).abs() < 1e-12 * k);
             let at = |d: f64| Vec3::new(5.0 * k, d, 0.0);
             // The knife edge.
@@ -378,13 +379,14 @@ mod tests {
     #[test]
     fn a_tenth_of_a_face_is_of_its_box_grown_by_twice_the_tolerance_for_every_asker() {
         for k in SCALES {
-            let near = 2e-3 * k;
+            let band = Band::of(1e-3 * k);
+            let near = band.apart();
             let body = crate::primitives::block(&Frame::WORLD, 2.0 * k, 3.0 * k, 0.05 * k).unwrap();
             let boxes: Vec<_> = (0..body.faces.len())
                 .map(|f| grown_box(&body, f, near))
                 .collect();
-            let made = Walls::new(&body, near, Some(&boxes));
-            let asked = Walls::new(&body, near, None);
+            let made = Walls::new(&body, band, Some(&boxes));
+            let asked = Walls::new(&body, band, None);
             let grown = |x: usize| {
                 let (lo, hi) = body.face_bbox(face_id(x)).unwrap().corners().unwrap();
                 let grow = Vec3::new(near, near, near);
@@ -481,7 +483,7 @@ mod tests {
                 for range in ranges {
                     let (body, e) = one_edge(curve.clone(), range, false);
                     let edge = body.edge(EdgeId(e)).unwrap();
-                    let walls = Walls::new(&body, 2e-3 * k, None);
+                    let walls = Walls::new(&body, Band::of(1e-3 * k), None);
                     let spacing = speed * (range.1 - range.0) / 20_000.0;
                     for i in 0..24 {
                         let angle = TAU * f64::from(i) / 24.0 + 0.013;
@@ -523,7 +525,7 @@ mod tests {
             let t = edge.curve.project(p).unwrap();
             assert!(t < edge.range.0, "{k}: the whole curve's foot {t}");
             assert!(edge.curve.eval(t).distance(p) < 2.5 * tol, "{k}");
-            let walls = Walls::new(&body, 2.0 * tol, None);
+            let walls = Walls::new(&body, Band::of(tol), None);
             let (_, d) = walls.nearest(e, p).unwrap();
             assert!((d - 3.0 * tol).abs() < 1e-4 * tol, "{k}: {d}");
             assert!(walls.joined(&[0, 1], &[e], p), "{k}");
@@ -558,7 +560,7 @@ mod tests {
             let (body, e) = one_edge(Curve3::Nurbs(curve), (0.0, 1.0), true);
             let boxed = Some((Vec3::new(0.0, 0.0, -k), Vec3::new(10.0 * k, 10.0 * k, k)));
             let boxes = vec![boxed; 2];
-            let walls = Walls::new(&body, 2.0 * tol, Some(&boxes));
+            let walls = Walls::new(&body, Band::of(tol), Some(&boxes));
             let p = Vec3::new(5.0 * k, 50.0 * tol, 0.0);
             let edge = body.edge(EdgeId(e)).unwrap();
             assert!(edge.curve.project(p).unwrap() > 1.5, "{k}: the far branch");
@@ -591,7 +593,7 @@ mod tests {
             let t = edge.curve.project(p).unwrap();
             assert!(t <= 1.0, "{k}: the domain's {t}");
             assert!(edge.curve.eval(t).distance(p) > 1.9 * k, "{k}");
-            let walls = Walls::new(&body, 2.0 * tol, None);
+            let walls = Walls::new(&body, Band::of(tol), None);
             let (_, d) = walls.nearest(e, p).unwrap();
             assert!((d - 3.0 * tol).abs() < 1e-6 * tol, "{k}: {d}");
             assert!(walls.joined(&[0, 1], &[e], p), "{k}");
@@ -614,7 +616,7 @@ mod tests {
             let tol = 1e-3 * k;
             let line = Line::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
             let (body, e) = one_edge(Curve3::Line(line), (0.0, 38.0 * tol), true);
-            let walls = Walls::new(&body, 2.0 * tol, None);
+            let walls = Walls::new(&body, Band::of(tol), None);
             let raw = 0.1 * body.face_bbox(face_id(0)).unwrap().diagonal();
             assert!(raw < 4.0 * tol, "{k}: {raw}");
             assert!((walls.tenth(0, 1) - 4.238 * tol).abs() < 1e-3 * tol, "{k}");
@@ -628,7 +630,7 @@ mod tests {
                 "{k}: beyond the band"
             );
             let (tiny, _) = one_edge(Curve3::Line(line), (0.0, 0.1 * tol), true);
-            let small = Walls::new(&tiny, 2.0 * tol, None);
+            let small = Walls::new(&tiny, Band::of(tol), None);
             assert!(small.tenth(0, 1) < 4.0 * tol, "{k}");
         }
     }

@@ -201,11 +201,12 @@ pub(crate) fn build(
         })
         .collect();
     let unit = doc.units.length.symbol();
-    let made = kernel::chamfer_capped(
+    let made = kernel::chamfer_snapping(
         body,
         &requests,
         &tolerance,
         Some(doc.tolerance.loosest_linear()),
+        &|second: &craft3d_topo::Body| crate::selfcheck::sound(second, tolerance.linear),
     ).map_err(|error| match error {
         KernelError::InvalidSize { value, .. } => format!(
             "size: a distance of {value} {unit} is too small to tell from the edge at this document's tolerance"
