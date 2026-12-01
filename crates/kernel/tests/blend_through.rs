@@ -3897,19 +3897,21 @@ fn lip_chamfer(
 
 /// A lip with a chamfer `b` along its wall, the distance along the top with
 /// which the lip runs into the region between the feet (`wrong`) and the
-/// one with which it keeps clear and the chamfer is built (`right`), and
-/// the ways it is cut off across the edge. The plane lip has no `right`:
-/// with 4 along the top its lip leaves the foot away from the region (0.90
-/// against the line's normal) and the wall keeps clear, but the
-/// construction does not build a cut line carried from its arc of 135° onto
-/// the tangent plane (too large for the wall, the arc's length 5.890486 as
-/// what fits), whole or cut off, before 2026-12-01 as after: found here,
-/// not looked into.
+/// one with which it keeps clear (`right`), whether that chamfer is built
+/// (`built`), and the ways it is cut off across the edge. The plane lip's
+/// is not built: with 4 along the top its lip leaves the foot away from the
+/// region (0.90 against the line's normal) and the wall keeps clear, so by
+/// its section the chamfer exists, but a cut line carried from its arc of
+/// 135° onto the tangent plane is refused as too large for the wall, the
+/// arc's length 5.890486 said as what fits, whole or cut off, before
+/// 2026-12-01 as after: found here, not looked into, and pinned as it is
+/// answered so that a change of it shows.
 struct HungCase {
     lip: Lip,
     b: f64,
     wrong: f64,
-    right: Option<f64>,
+    right: f64,
+    built: bool,
     trims: Vec<Trim>,
 }
 
@@ -3919,7 +3921,8 @@ fn hung_cases() -> Vec<HungCase> {
             lip: Lip::Spline,
             b: 4.0,
             wrong: 8.0,
-            right: Some(4.0),
+            right: 4.0,
+            built: true,
             trims: vec![
                 Trim::Slant {
                     at: 32.5,
@@ -3935,7 +3938,8 @@ fn hung_cases() -> Vec<HungCase> {
             lip: Lip::Plane,
             b: 6.35,
             wrong: 8.0,
-            right: None,
+            right: 4.0,
+            built: false,
             trims: vec![
                 Trim::Slant {
                     at: 33.1,
@@ -3951,7 +3955,8 @@ fn hung_cases() -> Vec<HungCase> {
             lip: Lip::Round,
             b: 5.1,
             wrong: 8.0,
-            right: Some(4.0),
+            right: 4.0,
+            built: true,
             trims: vec![Trim::Slant {
                 at: 32.65,
                 slope: 0.012,
@@ -3978,13 +3983,14 @@ fn a_chamfer_carried_onto_a_lip_cut_off_across_the_edge_is_held_from_the_lips_bo
     // it: refused, as through a face or too large. With the smaller
     // distance the lip leaves its foot away from the region: built, and the
     // body it was with the region added (the spline and the cylinder lip;
-    // the plane lip's is not built: `HungCase`). At three scales in three
-    // frames.
+    // the plane lip's is not built, and is pinned as refused with the arc's
+    // length said: `HungCase`). At three scales in three frames.
     for HungCase {
         lip,
         b,
         wrong,
         right,
+        built,
         trims,
     } in hung_cases()
     {
@@ -4000,15 +4006,13 @@ fn a_chamfer_carried_onto_a_lip_cut_off_across_the_edge_is_held_from_the_lips_bo
             let depth = through.depth(end);
             assert!(depth > 0.15, "{lip:?} to {end}: {depth}");
         }
-        let clear = right.map(|a| Hung::of(lip, b, a));
-        if let Some(clear) = &clear {
-            assert!(
-                clear.past <= 1e-9 && clear.arrives > 0.5,
-                "{lip:?}: {} {}",
-                clear.past,
-                clear.arrives
-            );
-        }
+        let clear = Hung::of(lip, b, right);
+        assert!(
+            clear.past <= 1e-9 && clear.arrives > 0.5,
+            "{lip:?}: {} {}",
+            clear.past,
+            clear.arrives
+        );
         for k in [1e-3, 1.0, 1e6] {
             let tol = tolerance(k);
             for frame in frames(k) {
@@ -4039,9 +4043,22 @@ fn a_chamfer_carried_onto_a_lip_cut_off_across_the_edge_is_held_from_the_lips_bo
                         _ => false,
                     };
                     assert!(decided, "{what}: {error}");
-                    let (Some(right), Some(clear)) = (right, &clear) else {
+                    if !built {
+                        // The plane lip, as it is answered today: too large
+                        // for the wall, the arc's length said.
+                        let error = lip_chamfer(body, &frame, k, b, right)
+                            .err()
+                            .unwrap_or_else(|| panic!("{what}: built"));
+                        let KernelError::ChamferTooLarge { largest, .. } = &error else {
+                            panic!("{what}: {error}");
+                        };
+                        let [Run::Arc { r, from, to, .. }, _] = lip.wall() else {
+                            panic!("{what}: the wall is no arc");
+                        };
+                        let arc = r * (from - to);
+                        assert!((largest / k - arc).abs() <= 1e-6, "{what}: {largest}");
                         continue;
-                    };
+                    }
                     let made = lip_chamfer(body, &frame, k, b, right)
                         .unwrap_or_else(|e| panic!("{what}: {e}"));
                     assert_eq!(check(&made.body, &tol), [], "{what}");

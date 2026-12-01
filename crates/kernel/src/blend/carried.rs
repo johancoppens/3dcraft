@@ -66,10 +66,12 @@
 //! a plane the farthest point of its edges along the trace (the proven
 //! extreme of a linear function over each edge's curve,
 //! `craft3d_geom::support`), on a cylinder the whole turn, on a spline the
-//! profile's end ([`farthest`]). Clear of the region there, it is clear in
-//! every plane across the edge, wherever the face ends. (2) *Where the
-//! face ends in the plane.* Otherwise the surface runs into the region,
-//! and the face does where it reaches as far: every point where an edge of
+//! profile's end, and none where the profile closes on itself (a face can
+//! go on past the seam: not held) ([`farthest`]). Clear of the region
+//! there, it is clear in every plane across the edge, wherever the face
+//! ends. (2) *Where the face ends in the plane.* Otherwise the surface
+//! runs into the region, and the face does where it reaches as far: every
+//! point where an edge of
 //! the face comes within the tolerance of the plane across the edge is
 //! found ([`met`]: each edge's curve halved, a piece kept only while its
 //! proven extent along the edge holds the plane, down to pieces no wider
@@ -884,8 +886,11 @@ fn met(body: &Body, face: FaceId, smooth: EdgeId, across: &Across, tol: f64) -> 
 /// its boundary: the proven most of it over each edge's curve. On a
 /// cylinder a face goes round less than a whole turn from its smooth edge;
 /// a spline face lies on its profile, which ends. `None` where an edge's
-/// extreme is not proven.
-fn farthest(body: &Body, face: FaceId, across: &Across, way: &Way) -> Option<f64> {
+/// extreme is not proven, and for a spline profile that closes on itself
+/// (its ends within `tol`): a face on such a surface can go on past the
+/// seam, onto the profile before the smooth edge, which no stretch from the
+/// smooth edge to the profile's end holds (the review of 2026-12-01).
+fn farthest(body: &Body, face: FaceId, across: &Across, way: &Way, tol: f64) -> Option<f64> {
     match way {
         Way::Plain(Beyond::Line { at, dir }) => {
             let ahead = across.lift(*dir);
@@ -900,7 +905,7 @@ fn farthest(body: &Body, face: FaceId, across: &Across, way: &Way) -> Option<f64
             reach.is_finite().then_some(reach)
         }
         Way::Plain(Beyond::Circle { .. }) => Some(TAU),
-        Way::Curve(profile) => Some(profile.end()),
+        Way::Curve(profile) => (!profile.closed(tol)).then(|| profile.end()),
     }
 }
 
@@ -955,7 +960,7 @@ fn sought(
     tol: f64,
     runs: &dyn Fn(&Stretch) -> Held,
 ) -> Held {
-    let Some(far) = farthest(body, face, across, way) else {
+    let Some(far) = farthest(body, face, across, way, tol) else {
         return Held::Undecided;
     };
     // Nothing of the face lies beyond its foot.
@@ -1468,7 +1473,7 @@ mod tests {
             let dir = [0.0, 1.0];
             let at = [0.0, -3.0 * k];
             let way = Way::Plain(Beyond::Line { at, dir });
-            let far = farthest(&block, top, &across, &way).unwrap();
+            let far = farthest(&block, top, &across, &way, tol).unwrap();
             let corners = [(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)];
             let most = corners
                 .iter()
