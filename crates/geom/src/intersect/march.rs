@@ -92,12 +92,14 @@
 //! lies on the field and the surfaces are tangent along it (a fillet's
 //! border on the face it rounds, with the other body's face lying on that
 //! face), they part as the square of the way across, and over a strip
-//! hundreds of tolerances wide `f` is rounding: its zeros there are where
-//! rounding puts them, no curve a fit can hold to a point of the
-//! intersection. The border is reported as a curve of its own, and a seed
-//! in that strip (the field within the tolerance all the way across to the
-//! border) is that border and starts nothing ([`Marcher::beside_tangent`];
-//! docs/design/booleans.md › *A seed beside a border of tangency*).
+//! tens of tolerances wide `f` is rounding (or rounding and an offset well
+//! below the tolerance): its zeros there are where those put them, no
+//! curve a fit can hold to a point of the intersection. The border is
+//! reported as a curve of its own, and a seed from which a Taylor bound
+//! holds `f` within the tolerance all the way straight across to the
+//! border, at a sine that times that way is within the tolerance too,
+//! starts nothing ([`Marcher::beside_tangent`]; docs/design/booleans.md ›
+//! *A seed beside a border of tangency*).
 //!
 //! **A step through a crossing point.** Where two curves of the crossing
 //! cross each other the sense of travel flips, so a step through such a
@@ -850,7 +852,11 @@ impl Marcher {
     /// The march as it was before branches were taken up again: where
     /// the fit gives up on a branch, the intersection is refused. What a
     /// pair is asked first, in every box it is asked in, so that whatever
-    /// was answered so is answered so still (`meet.rs` › `meet_surfaces`).
+    /// was answered so is answered so still (`meet.rs` › `meet_surfaces`),
+    /// but for the seeds beside a border of tangency, which it leaves out
+    /// too since 2026-12-01 ([`Marcher::beside_tangent`]): a pair it
+    /// answered with a curve traced from such a seed is answered without
+    /// it.
     pub(super) fn once(mut self) -> Self {
         self.takes_up = false;
         self
@@ -1646,22 +1652,41 @@ impl Marcher {
     }
 
     /// Whether the place `(u, v)` on `f = 0` is a border of the chart that
-    /// lies on the field with the surfaces tangent along it: a whole
-    /// border with no sine ([`Lying::sine`]; a fillet's border on the face
-    /// it rounds), with the field within the tolerance at a quarter, half
-    /// and three quarters of the way from the place straight across to
-    /// the border. `f = 0` there is that border, reported as a curve of its
-    /// own, to within the tolerance.
+    /// lies on the field with the surfaces tangent along it (a whole border
+    /// with no sine, [`Lying::sine`]: a fillet's border on the face it
+    /// rounds), held to two tests on the way from the place straight across
+    /// to the border, `d` in the chart's parameters:
+    ///
+    /// - by Taylor's theorem from the place, `|f| + |∇f · d| + ½ M(d)` is
+    ///   within the tolerance, `M(d)` the bound on `f`'s second derivative
+    ///   along `d` over the rectangle the way spans (the chart's bounds there
+    ///   and the field's bend, as the cells are held: a proof for analytic
+    ///   surfaces and Bézier patches, an estimate from samples for a NURBS
+    ///   chart or a freeform field). So `f` is within the tolerance all the
+    ///   way, and the way is no longer than the strip the bend allows
+    ///   (`½ M(d) ≤ tol`);
+    /// - the sine between the surfaces at the place times the length of the
+    ///   way is within the tolerance: a crossing steeper than that is a
+    ///   curve of its own, whatever `f` does on the way (the review's guard,
+    ///   kept beside the bound).
+    ///
+    /// What follows: the chart stays within the tolerance of the field from
+    /// the place to the border, which the march reports as a curve of its
+    /// own (to its sampled deviation). Not that `f = 0` at the place lies on
+    /// that border: a zero curve within the strip, beside the border and
+    /// not reaching it, is not traced from such a seed (only a run from a
+    /// seed outside the strip follows it in).
     ///
     /// Beside such a border the surfaces part as the square of the way
-    /// across, so over a strip hundreds of tolerances wide they are within
-    /// a hundredth of a tolerance of each other and `f` there is rounding:
-    /// its zeros are where rounding puts them, at sines of 1e-8 to 1e-7,
-    /// and a run from one of them follows nothing that a fit can hold to a
-    /// point of the intersection (docs/design/booleans.md › *A seed beside
-    /// a border of tangency*). Not beside a border that is one point, and
-    /// not where the chart's speed across from the border has fallen below
-    /// a thousandth of its bound (near a pole, as [`Marcher::in_band`]).
+    /// across, so over a strip tens of tolerances wide `f` is rounding, or
+    /// rounding and an offset of the other face well below the tolerance,
+    /// and its zeros are where those put them (sines of 2e-6 to 6e-5 at 1.5
+    /// to 73 tolerances across in random design 20812206): a run from one
+    /// of them follows nothing a fit can hold to a point of the intersection
+    /// (docs/design/booleans.md › *A seed beside a border of tangency*).
+    /// Not beside a border that is one point, and not where the chart's
+    /// speed across from the border has fallen below a thousandth of its
+    /// bound (near a pole, as [`Marcher::in_band`]).
     fn beside_tangent(&mut self, u: f64, v: f64) -> bool {
         let tangent = |l: &Lying| l.whole && l.sine.is_none() && l.curve.is_some();
         let sides: Vec<usize> = self
@@ -1673,8 +1698,14 @@ impl Marcher {
         if sides.is_empty() {
             return false;
         }
-        let (_, su, sv) = self.chart.at(u, v);
-        let (lu, lv) = (su.length(), sv.length());
+        let Some(e) = self.eval(u, v) else {
+            return false;
+        };
+        let (lu, lv) = (e.su.length(), e.sv.length());
+        let sine =
+            e.su.cross(e.sv)
+                .normalized()
+                .map_or(f64::INFINITY, |n| n.cross(e.n).length());
         let b = self.chart.bounds;
         let ((u0, u1), (v0, v1)) = (self.chart.u, self.chart.v);
         let tol = self.tol.linear;
@@ -1689,11 +1720,26 @@ impl Marcher {
                 2 => (u, v0),
                 _ => (u, v1),
             };
-            let within = [0.25, 0.5, 0.75].into_iter().all(|s| {
-                self.eval(u + (bu - u) * s, v + (bv - v) * s)
-                    .is_some_and(|e| e.dist <= tol)
-            });
-            if within {
+            let across = e.p.distance(self.chart.at(bu, bv).0);
+            if !(sine * across <= tol) {
+                continue;
+            }
+            let (du, dv) = (bu - u, bv - v);
+            let near = self
+                .chart
+                .bounds_in((u.min(bu), u.max(bu)), (v.min(bv), v.max(bv)));
+            let reach = near.lu * du.abs() + near.lv * dv.abs();
+            let Some(k) = self.field.bend_at(e.p, reach, e.dist) else {
+                continue;
+            };
+            let (muu, muv, mvv) = (
+                k * near.lu * near.lu + near.muu,
+                k * near.lu * near.lv + near.muv,
+                k * near.lv * near.lv + near.mvv,
+            );
+            let bend = muu * du * du + 2.0 * muv * (du * dv).abs() + mvv * dv * dv;
+            let most = e.f.abs() + (e.gu * du + e.gv * dv).abs() + 0.5 * bend;
+            if most <= tol {
                 return true;
             }
         }
