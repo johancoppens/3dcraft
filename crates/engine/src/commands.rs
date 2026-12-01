@@ -15,7 +15,7 @@ use craft3d_doc::{
 };
 use craft3d_io::MeshFormat;
 use craft3d_math::Vec3;
-use craft3d_regen::{Regen, Status};
+use craft3d_regen::{Regen, Status, loose_mesh_problem};
 use craft3d_render::{Camera, RenderParams};
 use craft3d_tess::{Mesh, TessParams, tessellate_body};
 use craft3d_topo::BodyKind;
@@ -4891,44 +4891,6 @@ fn in_command_words(value: &Value, doc: &Document, depth: usize) -> Value {
         ),
         other => other.clone(),
     }
-}
-
-/// The mesh check of a body with loose entities (`document.check` deep):
-/// the body meshed at a thousandth of its size, every point of a face's
-/// mesh within rounding of the face's surface, or, on the face's
-/// boundary, within the tolerance of the edge or vertex it lies on
-/// (`craft3d_tess::off_surfaces`). Rounding is a billionth of the body's
-/// size, at least a hundredth of the document's tolerance. `Ok(None)`
-/// when every point is where it may be, the problem when not; `Err` when
-/// the body cannot be meshed or has no size.
-pub(crate) fn loose_mesh_problem(
-    body: &craft3d_topo::Body,
-    linear: f64,
-) -> Result<Option<String>, String> {
-    let size = body.bbox().map_err(|e| e.to_string())?.diagonal();
-    if !(size.is_finite() && size > 0.0) {
-        return Err("the body has no size".into());
-    }
-    let params = TessParams {
-        chordal_tolerance: (1e-3 * size).max(linear),
-        ..TessParams::default()
-    };
-    let mesh = tessellate_body(body, &params).map_err(|e| e.to_string())?;
-    let rounding = (1e-9 * size).max(0.01 * linear);
-    let off = craft3d_tess::off_surfaces(body, &mesh, linear, rounding);
-    let Some(worst) = off
-        .iter()
-        .max_by(|a, b| (a.distance - a.allowed).total_cmp(&(b.distance - b.allowed)))
-    else {
-        return Ok(None);
-    };
-    Ok(Some(format!(
-        "its mesh has {} points off their faces' surfaces by more than the tolerance of the edge or vertex they lie on (the worst {:e} off face {}, {:e} allowed)",
-        off.len(),
-        worst.distance,
-        worst.face.0,
-        worst.allowed
-    )))
 }
 
 /// `document.check` deep for a boolean feature: its body held to what

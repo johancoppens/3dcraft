@@ -20,8 +20,8 @@ use crate::Contributors;
 use craft3d_doc::PersistentName;
 use craft3d_math::Vec3;
 use craft3d_tess::{
-    FaceRole, SelfCheck, SelfCheckParams, Touched, body_self_intersections,
-    body_self_intersections_near,
+    FaceRole, SelfCheck, SelfCheckParams, TessParams, Touched, body_self_intersections,
+    body_self_intersections_near, tessellate_body,
 };
 use craft3d_topo::Body;
 
@@ -169,17 +169,63 @@ fn verdict(
     )
 }
 
-/// Whether `body` passes the deep check's test for self-intersection
-/// (`document.check` with `deep`): it can be meshed to look, and its mesh
-/// neither passes through nor touches itself, at the linear tolerance
-/// `linear`. The test regeneration gives the kernel for the body of an
-/// operation's second try (`craft3d_kernel::Sound`: a fillet, chamfer,
-/// shell or layer refused because its own tool boolean was refused at the
-/// edge of tolerance, tried once more with that boolean at four times the
-/// tolerance; docs/design/booleans.md › *Tolerant modelling, stage 3*): a
-/// body that fails it is not built, and the first refusal is said.
+/// Whether `body` is one regeneration hands on, as far as passing through
+/// or touching itself goes: the test regeneration gives the kernel for
+/// the body of an operation's second try (`craft3d_kernel::Sound`: a
+/// fillet, chamfer, shell or layer refused because its own tool boolean
+/// was refused at the edge of tolerance, tried once more with that
+/// boolean at four times the tolerance; docs/design/booleans.md ›
+/// *Tolerant modelling, stage 3*). A body that fails it is not built, and
+/// the first refusal is said.
+///
+/// It is the whole of [`crossing`], which regeneration holds every shell
+/// and layer to and, near its new faces, every blend: the body can be
+/// meshed to look within the work a check is allowed, its mesh neither
+/// passes through nor touches itself, and no two of its shells touch
+/// (zero thickness, which the mesh does not see). So a second try's body
+/// is never refused afterwards in those words in place of the first
+/// refusal. For a body with loose entities, which a second try may leave,
+/// also the deep check's test of its mesh against their tolerances
+/// ([`loose_mesh_problem`]); a body it cannot be asked of is not sound.
 pub(crate) fn sound(body: &Body, linear: f64) -> bool {
-    body_self_intersections(body, &SelfCheckParams::new(linear)).is_ok_and(|found| found.is_clean())
+    matches!(crossing(body, &[], linear), Crossing::None)
+        && (!body.is_tolerant() || matches!(loose_mesh_problem(body, linear), Ok(None)))
+}
+
+/// The mesh check of a body with loose entities (`document.check` deep):
+/// the body meshed at a thousandth of its size, every point of a face's
+/// mesh within rounding of the face's surface, or, on the face's
+/// boundary, within the tolerance of the edge or vertex it lies on
+/// (`craft3d_tess::off_surfaces`). Rounding is a billionth of the body's
+/// size, at least a hundredth of the document's tolerance. `Ok(None)`
+/// when every point is where it may be, the problem when not; `Err` when
+/// the body cannot be meshed or has no size. Shared with the test of a
+/// second try's body (`sound`).
+pub fn loose_mesh_problem(body: &Body, linear: f64) -> Result<Option<String>, String> {
+    let size = body.bbox().map_err(|e| e.to_string())?.diagonal();
+    if !(size.is_finite() && size > 0.0) {
+        return Err("the body has no size".into());
+    }
+    let params = TessParams {
+        chordal_tolerance: (1e-3 * size).max(linear),
+        ..TessParams::default()
+    };
+    let mesh = tessellate_body(body, &params).map_err(|e| e.to_string())?;
+    let rounding = (1e-9 * size).max(0.01 * linear);
+    let off = craft3d_tess::off_surfaces(body, &mesh, linear, rounding);
+    let Some(worst) = off
+        .iter()
+        .max_by(|a, b| (a.distance - a.allowed).total_cmp(&(b.distance - b.allowed)))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "its mesh has {} points off their faces' surfaces by more than the tolerance of the edge or vertex they lie on (the worst {:e} off face {}, {:e} allowed)",
+        off.len(),
+        worst.distance,
+        worst.face.0,
+        worst.allowed
+    )))
 }
 
 /// Looks for places where `body` passes through itself, at the linear
@@ -261,5 +307,45 @@ pub(crate) fn with_neighbours(body: &Body, roles: &mut [FaceRole]) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::sound;
+    use craft3d_kernel::primitives;
+    use craft3d_math::{Frame, Vec3};
+    use craft3d_topo::{Body, merge};
+
+    fn block(corner: [f64; 3], size: [f64; 3]) -> Body {
+        let frame = Frame::WORLD
+            .at(Vec3::new(corner[0], corner[1], corner[2]))
+            .unwrap();
+        primitives::block(&frame, size[0], size[1], size[2]).unwrap()
+    }
+
+    /// A block standing on the middle of a larger one's top, as two shells
+    /// of one body: the corners of its foot lie inside the larger block's
+    /// top face, so the parts touch though no vertex of one lies on a
+    /// vertex or an edge of the other. Regeneration refuses such a body as
+    /// zero thickness; a second try that left one must not pass.
+    #[test]
+    fn a_body_whose_shells_touch_is_not_sound() {
+        let linear = 1e-6;
+        let large = block([0.0, 0.0, 0.0], [10.0, 10.0, 2.0]);
+        let on_it = block([4.0, 4.0, 2.0], [2.0, 2.0, 2.0]);
+        let above = block([4.0, 4.0, 3.0], [2.0, 2.0, 2.0]);
+        assert!(sound(&large, linear), "one block");
+        let apart = merge(&[&large, &above]).unwrap().0;
+        assert!(
+            sound(&apart, linear),
+            "two blocks, one a unit above the other"
+        );
+        let touching = merge(&[&large, &on_it]).unwrap().0;
+        assert!(
+            !sound(&touching, linear),
+            "a block standing on the other's top"
+        );
     }
 }
