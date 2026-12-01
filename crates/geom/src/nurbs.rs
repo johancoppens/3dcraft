@@ -908,11 +908,17 @@ impl NurbsCurve {
     /// these). Every point `eval` gives there is de Boor's blend of one
     /// span's `p + 1` points, with factors between 0 and 1 inside the
     /// domain: a convex combination where every weight is positive, the
-    /// weights `wᵢ Nᵢ / W`. Taken as they are, with no Bézier piece made
-    /// and no cut (2026-12-01: the cheap first test of two curves,
-    /// `certify::CurveBound::tree`; [`NurbsCurve::hull_points`] cuts the
-    /// pieces to the range, which holds the curve more closely). `None`
-    /// where the range is not finite or runs past the domain (`eval`
+    /// weights `wᵢ Nᵢ / W`. Where the range starts on a knot inside the
+    /// domain at which the curve may jump (repeated more often than the
+    /// degree), from the point the curve comes from on its left too, the
+    /// last of the span that ends there: no point `eval` gives over the
+    /// range, but one the Bézier pieces of the range hold
+    /// ([`hull_points_in`] takes in the piece that ends at the range's
+    /// start), so that these hold all they hold. Taken as they are, with no
+    /// Bézier piece made and no cut (2026-12-01: the cheap first test of
+    /// two curves, `certify::CurveBound::tree`; [`NurbsCurve::hull_points`]
+    /// cuts the pieces to the range, which holds the curve more closely).
+    /// `None` where the range is not finite or runs past the domain (`eval`
     /// carries an end span on there, and the curve leaves this hull), or a
     /// weight among them is not positive and finite, or a weighted point
     /// is not finite.
@@ -923,7 +929,15 @@ impl NurbsCurve {
         let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
         let (degree, count) = (self.degree, self.homogeneous.len());
         let domain = self.domain();
-        let first = span_of(&self.knots, degree, count, domain, r0).checked_sub(degree)?;
+        let mut first = span_of(&self.knots, degree, count, domain, r0).checked_sub(degree)?;
+        let repeated = self.knots.iter().filter(|&&k| k == r0).count();
+        if r0 > domain.0 && r0 < domain.1 && repeated > degree {
+            // The span that ends at `r0` starts at the last knot below it,
+            // `knots[l]`; its last control point `P[l]` is where the curve
+            // comes from (`r0` is repeated at least as often as the degree).
+            let before = self.knots.partition_point(|&k| k < r0).checked_sub(1)?;
+            first = first.min(before);
+        }
         let last = span_of(&self.knots, degree, count, domain, r1);
         let weighted = self.homogeneous.get(first..=last)?;
         if !weighted

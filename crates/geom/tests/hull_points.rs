@@ -417,8 +417,11 @@ fn a_spline_carried_on_past_its_domain_lies_in_the_hull_of_its_pieces_and_moves_
 /// multiplicity up to the degree plus one (where the curve jumps), at
 /// three scales, over ranges inside the domain, the whole domain, and
 /// ranges that end on a knot from either side, every point `eval` gives
-/// (at 129 places and at each knot inside) lies in their box. Past the
-/// domain, or for a range that is not a number, none.
+/// (at 129 places and at each knot inside) lies in their box, and where a
+/// range starts on a knot at which the curve jumps, the point it comes
+/// from too (the last of the span that ends there, which the hull of the
+/// range's Bézier pieces takes in). Past the domain, or for a range that
+/// is not a number, none.
 #[test]
 fn the_control_points_eval_blends_over_a_range_hold_it() {
     let mut seed = 0x0b1e_2026_1201_u64;
@@ -471,6 +474,15 @@ fn the_control_points_eval_blends_over_a_range_hold_it() {
                     "case {case} degree {degree} {lo}..{hi} at {t}: {p:?} outside {held:?}"
                 );
             }
+            // Where the range starts on a knot inside, the point the curve
+            // comes from (just before it: within rounding of it).
+            if inner.contains(&lo) {
+                let from = curve.eval(lo.next_down());
+                assert!(
+                    held.contains(from, 1e-9 * k),
+                    "case {case} degree {degree} {lo}..{hi}: from {from:?} outside {held:?}"
+                );
+            }
             ranges += 1;
         }
         assert!(curve.points_over((d0 - 0.1, d1)).is_none(), "case {case}");
@@ -487,7 +499,9 @@ fn the_control_points_eval_blends_over_a_range_hold_it() {
     // `eval(1)` is the point after the jump, of the span after the knot,
     // whose points a range that ends there takes in (the near look's own
     // hull of the spans a stretch crossed, until 2026-11-29, left them
-    // out). Short of the knot, the first span's alone.
+    // out). Short of the knot, the first span's alone. From the knot on,
+    // the point the curve comes from too, which the hull of the range's
+    // Bézier pieces holds (they take in the piece that ends there).
     let jumps = NurbsCurve::polynomial(
         1,
         vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
@@ -510,6 +524,10 @@ fn the_control_points_eval_blends_over_a_range_hold_it() {
     );
     assert_eq!(
         jumps.points_over((1.0, 2.0)).unwrap(),
+        &jumps.control_points()[1..]
+    );
+    assert_eq!(
+        jumps.points_over((1.5, 2.0)).unwrap(),
         &jumps.control_points()[2..]
     );
 }

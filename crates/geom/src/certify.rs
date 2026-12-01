@@ -1928,8 +1928,11 @@ impl CurveBound<'_> {
     /// over too: the span's reach is at most the farthest of the control
     /// points of the Bézier pieces cut to the range plus that pad, and
     /// those are convex combinations of these (Boehm's insertions, de
-    /// Casteljau's cuts: the distance to a segment is convex, so none is
-    /// farther than the farthest of these) but for their rounding, which
+    /// Casteljau's cuts; where the range starts on a knot at which the
+    /// curve jumps, the piece that ends there gives the point the curve
+    /// comes from, which `points_over` takes in for that: the distance to
+    /// a segment is convex, so none is farther than the farthest of these)
+    /// but for their rounding, which
     /// the rest of the pad covers: the insertions, up to `2 p` convex steps
     /// for a piece's points, the cuts, and the rounding of both distances.
     /// `None` for an analytic curve, a range past the domain, a weight
