@@ -1639,7 +1639,12 @@ fn past_domain(curve: &Curve3, range: (f64, f64)) -> bool {
 /// passed over where its boxes are, or its chords less both reaches are
 /// (`segment_gap` less its rounding), further apart than `near`; the
 /// others are split, the piece whose reach is the larger, as the look's
-/// own proof halved its stretches. Not proven where [`APART`] pairs were
+/// own proof halved its stretches. The whole edges are tried first, a
+/// spline edge by its own control points, uncut, before its Bézier pieces
+/// are made (since 2026-12-01: those pieces, made for every spline edge
+/// the look paired, were most of the bound's cost; the first test passes
+/// over only pairs the pieces would, `CurveBound::hull_span`, so no answer
+/// moved). Not proven where [`APART`] pairs were
 /// looked at first, or two points of the edges are seen that near, and
 /// never for a spline edge whose range runs past its curve's domain
 /// ([`past_domain`]). Every point of each edge lies in a piece, so where

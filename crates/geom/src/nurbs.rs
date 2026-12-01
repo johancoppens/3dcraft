@@ -98,6 +98,25 @@ fn domain_of(knots: &[f64], degree: usize) -> (f64, f64) {
     }
 }
 
+/// The knot span `[knots[k], knots[k + 1])` whose `degree + 1` control
+/// points, from `k − degree` on, de Boor's algorithm blends at `t`, for a
+/// checked knot vector of `count` control points and its domain
+/// `(start, end)`: the span that holds `t`, the last of the domain closed;
+/// before the domain the first and past it the last (the end spans carried
+/// on); for a `t` that is not a number the first (NaN compares false both
+/// ways and falls through to `start`). [`NurbsCurve::eval`]'s (`Along::new`),
+/// and so [`NurbsCurve::points_over`]'s (2026-12-01: one function for both,
+/// moved out of `Along::new` as it was).
+#[inline]
+fn span_of(knots: &[f64], degree: usize, count: usize, (start, end): (f64, f64), t: f64) -> usize {
+    let inside = if t > start { t.min(end) } else { start };
+    knots
+        .partition_point(|&k| k <= inside)
+        .saturating_sub(1)
+        .min(count.saturating_sub(1))
+        .max(degree)
+}
+
 const ZERO: H = H {
     p: Vec3::ZERO,
     w: 0.0,
@@ -132,18 +151,11 @@ impl<const N: usize> Along<N> {
     /// the hodograph's numbers are left at zero.
     fn new(knots: &[f64], degree: usize, count: usize, t: f64, derivative: bool) -> Self {
         let (start, end) = domain_of(knots, degree);
-        // NaN compares false both ways and falls through to `start`.
-        let inside = if t > start { t.min(end) } else { start };
         // Beyond the domain the end span continues as the polynomial it
         // is, as a Bézier patch continues: the span is the end one, the
         // blend factors are taken at the parameter itself (NaN: the start).
+        let span = span_of(knots, degree, count, (start, end), t);
         let t = if t.is_nan() { start } else { t };
-        // The knot span [span, span + 1) holding t; the last one is closed.
-        let span = knots
-            .partition_point(|&k| k <= inside)
-            .saturating_sub(1)
-            .min(count.saturating_sub(1))
-            .max(degree);
         let first = span - degree;
         let mut along = Self {
             degree,
@@ -886,6 +898,61 @@ impl NurbsCurve {
         (!points.is_empty()).then_some(points)
     }
 
+    /// The control points whose convex hull holds the curve as
+    /// [`NurbsCurve::eval`] gives it over `range` (its two parameters in
+    /// either order) inside the domain, uncut: those `eval` blends there,
+    /// `P[k − p] ..= P[k']`, `k` the knot span it takes at the range's
+    /// start and `k'` the one at its end (`span_of`, `eval`'s own; the span
+    /// it takes only grows with the parameter, and at a knot where the
+    /// curve may jump it takes the span after it, whose points are among
+    /// these). Every point `eval` gives there is de Boor's blend of one
+    /// span's `p + 1` points, with factors between 0 and 1 inside the
+    /// domain: a convex combination where every weight is positive, the
+    /// weights `wᵢ Nᵢ / W`. Where the range starts on a knot inside the
+    /// domain at which the curve may jump (repeated more often than the
+    /// degree), from the point the curve comes from on its left too, the
+    /// last of the span that ends there: no point `eval` gives over the
+    /// range, but one the Bézier pieces of the range hold
+    /// ([`hull_points_in`] takes in the piece that ends at the range's
+    /// start), so that these hold all they hold. Taken as they are, with no
+    /// Bézier piece made and no cut (2026-12-01: the cheap first test of
+    /// two curves, `certify::CurveBound::tree`; [`NurbsCurve::hull_points`]
+    /// cuts the pieces to the range, which holds the curve more closely).
+    /// `None` where the range is not finite or runs past the domain (`eval`
+    /// carries an end span on there, and the curve leaves this hull), or a
+    /// weight among them is not positive and finite, or a weighted point
+    /// is not finite.
+    pub fn points_over(&self, range: (f64, f64)) -> Option<&[Vec3]> {
+        if !(range.0.is_finite() && range.1.is_finite()) || self.runs_past_domain(range) {
+            return None;
+        }
+        let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
+        let (degree, count) = (self.degree, self.homogeneous.len());
+        let domain = self.domain();
+        let mut first = span_of(&self.knots, degree, count, domain, r0).checked_sub(degree)?;
+        // How often `r0` is a knot, by bisection (the knots rise).
+        let repeated = self
+            .knots
+            .partition_point(|&k| k <= r0)
+            .saturating_sub(self.knots.partition_point(|&k| k < r0));
+        if r0 > domain.0 && r0 < domain.1 && repeated > degree {
+            // The span that ends at `r0` starts at the last knot below it,
+            // `knots[l]`; its last control point `P[l]` is where the curve
+            // comes from (`r0` is repeated at least as often as the degree).
+            let before = self.knots.partition_point(|&k| k < r0).checked_sub(1)?;
+            first = first.min(before);
+        }
+        let last = span_of(&self.knots, degree, count, domain, r1);
+        let weighted = self.homogeneous.get(first..=last)?;
+        if !weighted
+            .iter()
+            .all(|h| h.w.is_finite() && h.w > 0.0 && h.p.is_finite())
+        {
+            return None;
+        }
+        self.ctrl.get(first..=last)
+    }
+
     /// The knot span of the domain that holds `t`, as the `k` of
     /// `knots[k] ≤ t < knots[k + 1]`: the first for a `t` before the
     /// domain, the last that is not empty for one at or past its end.
@@ -1050,6 +1117,116 @@ pub fn hull_points_in(pieces: &[CurvePiece], range: (f64, f64)) -> Option<Vec<Ve
         }
     }
     (!points.is_empty()).then_some(points)
+}
+
+/// [`hull_points_in`]'s points given one by one to `each` as they are
+/// made, with no list made of them and each piece cut on the stack: the
+/// same points, bit for bit, in the same order (the same cuts by
+/// `split_row_into`, which `split_row` makes its lists with, and the same
+/// divisions by the weights; a test holds them to `hull_points_in`'s). How
+/// many it gave; `None` where `hull_points_in` gives none (some may have
+/// been given by then). Since 2026-12-01: the boolean's near look asks the
+/// farthest of them from a chord for every piece of every spline edge it
+/// makes a tree of (`certify::CurveBound::span`): in the corpus the
+/// hulls, lists and all, took 0.09 s of the 0.36 s its bound took.
+pub fn hull_points_each(
+    pieces: &[CurvePiece],
+    range: (f64, f64),
+    mut each: impl FnMut(Vec3),
+) -> Option<usize> {
+    if !(range.0.is_finite() && range.1.is_finite()) {
+        return None;
+    }
+    let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
+    // The pieces before the range end before it (their spans in order).
+    let first = pieces.partition_point(|((_, b), _)| *b < r0);
+    let mut given = 0_usize;
+    for ((a, b), piece) in pieces.iter().skip(first) {
+        let (a, b) = (*a, *b);
+        if a > r1 {
+            break;
+        }
+        if !(b >= r0 && b > a) {
+            continue;
+        }
+        let cuts = (r0.max(a), r1.min(b));
+        let made = if piece.len() <= 8 {
+            cut_piece_each::<8>(piece, (a, b), cuts, &mut each)
+        } else if piece.len() <= MAX_DEGREE + 1 {
+            cut_piece_each::<{ MAX_DEGREE + 1 }>(piece, (a, b), cuts, &mut each)
+        } else {
+            // Longer than a checked spline's pieces: the lists, as
+            // `hull_points_in` makes them.
+            let mut row: Vec<H> = piece.iter().map(|&(p, w)| H { p: p * w, w }).collect();
+            let (from, to) = cuts;
+            if from > a {
+                row = split_row(&row, (from - a) / (b - a)).1;
+            }
+            if to < b {
+                row = split_row(&row, (to - from) / (b - from)).0;
+            }
+            give_points(&row, &mut each)
+        };
+        given = given.saturating_add(made?);
+    }
+    (given > 0).then_some(given)
+}
+
+/// One piece of [`hull_points_each`], of at most `M` points, cut from its
+/// span `(a, b)` to `(from, to)` as `hull_points_in` cuts it: the right
+/// part from `from`, then the left part of that to `to`, each only where
+/// the cut is inside; in arrays on the stack.
+fn cut_piece_each<const M: usize>(
+    piece: &[(Vec3, f64)],
+    (a, b): (f64, f64),
+    (from, to): (f64, f64),
+    each: &mut impl FnMut(Vec3),
+) -> Option<usize> {
+    let n = piece.len();
+    let (mut row, mut left, mut right) = ([ZERO; M], [ZERO; M], [ZERO; M]);
+    for (slot, &(p, w)) in row.iter_mut().zip(piece) {
+        *slot = H { p: p * w, w };
+    }
+    // Which array holds the row as cut so far: 0 `row`, 1 `left`, 2
+    // `right`.
+    let mut at = 0;
+    if from > a {
+        let s = (from - a) / (b - a);
+        split_row_into(row.get(..n)?, s, left.get_mut(..n)?, right.get_mut(..n)?);
+        at = 2;
+    }
+    if to < b {
+        let s = (to - from) / (b - from);
+        if at == 2 {
+            split_row_into(right.get(..n)?, s, left.get_mut(..n)?, row.get_mut(..n)?);
+        } else {
+            split_row_into(row.get(..n)?, s, left.get_mut(..n)?, right.get_mut(..n)?);
+        }
+        at = 1;
+    }
+    let cut = match at {
+        1 => left.get(..n)?,
+        2 => right.get(..n)?,
+        _ => row.get(..n)?,
+    };
+    give_points(cut, each)
+}
+
+/// The points of a cut row, each its weighted point over its weight, given
+/// to `each`; how many. `None` at a weight that is not positive and finite
+/// or a point that is not finite ([`hull_points_in`]'s test).
+fn give_points(row: &[H], each: &mut impl FnMut(Vec3)) -> Option<usize> {
+    for h in row {
+        if !(h.w.is_finite() && h.w > 0.0) {
+            return None;
+        }
+        let p = h.p * (1.0 / h.w);
+        if !p.is_finite() {
+            return None;
+        }
+        each(p);
+    }
+    Some(row.len())
 }
 
 /// One Bézier piece of a curve: its span of the curve's parameter, and its
