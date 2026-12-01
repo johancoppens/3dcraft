@@ -284,6 +284,87 @@ fn a_chamfer_as_wide_as_the_arm_of_an_l_takes_the_arm_s_top_and_leaves_the_rest(
 }
 
 #[test]
+fn a_blend_wider_than_the_arm_is_too_large_and_one_within_the_tolerance_of_it_builds() {
+    // The same edge, the blend half a tolerance narrower or wider than
+    // the arm: the border lies within the tolerance of the top's front
+    // edge, and the body is the exact one's within the tolerance times
+    // its area. Wider by an eighth of the arm: too large, with the arm's
+    // width as what fits.
+    for k in SCALES {
+        for (index, frame) in frames(k).iter().enumerate() {
+            let body = prism(frame, k, &ELL, 10.0);
+            let edge = edge_at(&body, frame, k, [7.0, 4.0, 10.0]);
+            let front = edge_at(&body, frame, k, [5.0, 0.0, 10.0]);
+            let top = shared(&body, edge, front);
+            let cut = |along: f64| {
+                chamfer(
+                    &body,
+                    &[ChamferEdge {
+                        edge,
+                        first: top,
+                        size: ChamferSize::Distances {
+                            first: along * k,
+                            second: 3.0 * k,
+                        },
+                    }],
+                    &tolerance(k),
+                )
+            };
+            let round = |r: f64| {
+                fillet(
+                    &body,
+                    &[FilletEdge {
+                        edge,
+                        radius: r * k,
+                    }],
+                    &tolerance(k),
+                )
+            };
+            for off in [-0.5e-6, 0.5e-6] {
+                let what = format!("scale {k}, frame {index}, off by {off}");
+                let made = cut(4.0 + off).unwrap_or_else(|e| panic!("{what}: chamfer: {e}"));
+                sound(&made.body, k, &what);
+                let m = mass(&made.body);
+                assert!(
+                    (m.volume - 604.0 * k * k * k).abs() <= m.area * 1e-6 * k,
+                    "{what}: chamfer volume {}",
+                    m.volume
+                );
+                assert_eq!(made.body.faces.len(), 9, "{what}");
+                let made = round(4.0 + off).unwrap_or_else(|e| panic!("{what}: round: {e}"));
+                sound(&made.body, k, &what);
+                let m = mass(&made.body);
+                assert!(
+                    (m.volume - (544.0 + 24.0 * PI) * k * k * k).abs() <= m.area * 1e-6 * k,
+                    "{what}: round volume {}",
+                    m.volume
+                );
+                assert_eq!(made.body.faces.len(), 9, "{what}");
+            }
+            let what = format!("scale {k}, frame {index}");
+            let error = cut(4.5)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: a chamfer of 4.5 built"));
+            let (fits, face) = largest(&error, k)
+                .unwrap_or_else(|| panic!("{what}: chamfer 4.5 not too large: {error}"));
+            assert!(
+                (fits - 4.0).abs() <= 1e-4 && face == top,
+                "{what}: chamfer 4.5: {fits} is not 4 on the top: {error}"
+            );
+            let error = round(4.5)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: a round of 4.5 built"));
+            let (fits, face) = largest(&error, k)
+                .unwrap_or_else(|| panic!("{what}: round 4.5 not too large: {error}"));
+            assert!(
+                (fits - 4.0).abs() <= 1e-4 && face == top,
+                "{what}: round 4.5: {fits} is not 4 on the top: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_round_as_wide_as_the_arm_of_an_l_takes_the_arm_s_top_and_leaves_the_rest() {
     // The same edge rounded 4: the round is tangent to the top along its
     // front edge from x = 4 to 10. It takes the spandrel (1 − π/4) 16 over

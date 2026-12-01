@@ -37,6 +37,19 @@
 //! loop stays as it is and the blend is refused further on. Only faces
 //! the body had and whose loops the blend changed are looked at, so a
 //! face it did not touch stays as it was, bit for bit.
+//!
+//! **When.** After each chain of a blend is built, so that the next one
+//! is built on faces bounded by their loops (its corner on what is left
+//! of an edge, where the stretch ends, not on a second vertex in that
+//! place); but for a stretch a chain still to build stands on ([`Hold`]:
+//! the chains were laid out on the body as it was given), which waits for
+//! the pass at the end. While a border is held to its face inside the
+//! construction the stretch it makes is still in the loop: an edge of the
+//! face that ends where the shorter edge of that stretch ends is not
+//! taken to run over the longer one ([`joints`]).
+
+// `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use super::used_up::{changed, users};
 use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, curves_within};
