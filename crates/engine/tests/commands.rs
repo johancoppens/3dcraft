@@ -943,7 +943,8 @@ fn file_new_takes_the_cap_on_entity_tolerances() {
     });
     run(&mut s, "file.new", json!({"tolerance": 1e-5}));
     let inspected = run(&mut s, "document.inspect", json!({}));
-    // Absent when the document sets none (1000 times the tolerance).
+    // Absent when the document sets none (10 000 times the tolerance
+    // since 2026-12-01).
     assert!(inspected["tolerance"].get("loosest").is_none());
     run(
         &mut s,
@@ -952,7 +953,9 @@ fn file_new_takes_the_cap_on_entity_tolerances() {
     );
     let inspected = run(&mut s, "document.inspect", json!({}));
     assert_eq!(inspected["tolerance"]["loosest"].as_f64(), Some(3e-4));
-    for bad in [json!(1e-6), json!(-1.0), json!("wide")] {
+    // Below the tolerance, above the greatest tolerance a document may
+    // have (1e3), not a number.
+    for bad in [json!(1e-6), json!(-1.0), json!(2e3), json!("wide")] {
         let message = error(
             &mut s,
             "file.new",

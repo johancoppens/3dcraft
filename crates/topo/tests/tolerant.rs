@@ -244,8 +244,13 @@ fn a_loose_edge_is_proven_on_its_faces_not_sampled() {
 #[test]
 fn the_table_is_held_to_the_cap_and_the_invariant() {
     let tol = tolerance(1.0);
+    // `check` holds the table to the default cap (`DEFAULT_LOOSEST` times
+    // the tolerance: 1e-2 here since 2026-12-01, 1e-3 before; the edge
+    // was 2e-3 then): an edge at twice it is above it, and within a cap of
+    // four times it.
+    let cap = craft3d_topo::default_loosest(tol.linear);
     let mut body = block(1.0);
-    body.set_edge_tolerance(EdgeId(0), 2e-3).unwrap();
+    body.set_edge_tolerance(EdgeId(0), 2.0 * cap).unwrap();
     let found = check(&body, &tol);
     assert!(
         found
@@ -253,12 +258,16 @@ fn the_table_is_held_to_the_cap_and_the_invariant() {
             .any(|d| matches!(d, Defect::ToleranceAboveCap { .. })),
         "{found:?}"
     );
-    assert_eq!(check_capped(&body, &tol, 1e-2), Vec::new());
+    assert_eq!(check_capped(&body, &tol, 4.0 * cap), Vec::new());
+    // Within the default cap, `check` passes it.
+    let mut within = block(1.0);
+    within.set_edge_tolerance(EdgeId(0), 0.5 * cap).unwrap();
+    assert_eq!(check(&within, &tol), Vec::new());
     // A vertex tighter than an edge that ends at it.
     let start = body.edges[0].start;
     body.set_vertex_tolerance(start, 1e-5).unwrap();
     assert!(
-        check_capped(&body, &tol, 1e-2)
+        check_capped(&body, &tol, 4.0 * cap)
             .iter()
             .any(|d| matches!(d, Defect::VertexTighterThanEdge { vertex, .. } if *vertex == start))
     );

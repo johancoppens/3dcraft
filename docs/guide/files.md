@@ -166,6 +166,21 @@ document, so it rebuilds without it. An imported body is a feature like any othe
 measure it. Its faces are named by their order in the file (`F5:face(0)`). What cannot be read is refused,
 naming the part of the file at fault.
 
+Files from other programs often have edges or corners that lie a little off their faces. Up to 10 000 times
+the document's tolerance they are read as they are: 10 µm in a document in mm, 100 µm in cm, 254 µm in
+inches, 3 mm in feet, 1 cm in metres (a document saved before 3DCraft took this default keeps the cap it had,
+a thousand times its tolerance; `document.setTolerance` with `"loosest": null` gives it the new default). Nothing is moved: each gap is kept as that edge's or corner's own tolerance
+(`document.check` lists them under `loose`). A file with larger gaps is refused, and the refusal names the cap
+that reads the edge or corner it stopped at; `document.setTolerance` with `loosest` set to that cap (in the
+document's unit) lets the import read it, or stop at another one that needs more and say so. A gap larger
+than a thousandth of the body's size (and than the default cap) is a broken file, not a tolerance, and
+no cap is offered for it.
+
+Booleans and other operations on such a body work at its largest gap (`document.check` gives it, under
+`loose`). With one edge 9 µm off, a gap or an overlap of a few micrometres between that body and another,
+anywhere, is read as a touch, and one of 4.5 to 18 µm is refused as neither one place nor two; at 30 µm it is
+answered as for exact bodies.
+
 A **FreeCAD document** (`.FCStd`) imports the same way: one body per finished, visible object (a cut, not
 the two shapes it was cut from; a PartDesign body, not its pads and pockets), named after its label, where
 FreeCAD placed it and in its colour. Hidden objects are left out and listed in the result. FreeCAD's history

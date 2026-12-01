@@ -1,0 +1,5 @@
+[
+ ["file.import", {"path": "loose.step"}],
+ ["feature.cylinder", {"name": "Pin", "radius": "3 mm", "height": "40 mm", "position": ["5 mm", "10 mm", "-5 mm"]}],
+ ["feature.boolean", {"name": "Drilled", "target": "F1", "tool": "Pin", "op": "subtract"}]
+]

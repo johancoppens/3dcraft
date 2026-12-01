@@ -2238,13 +2238,16 @@ mod tests {
         let frame = craft3d_math::Frame::WORLD;
         let block = craft3d_kernel::primitives::block(&frame, 1.0, 1.0, 1.0).unwrap();
         let mut doc = Document::new(Units::default());
-        // 5e-3 is above the default cap (1e-3 at 1e-6).
+        // Twice the default cap is above it (`DEFAULT_LOOSEST` times the
+        // tolerance: 1e-2 at 1e-6 since 2026-12-01, when 5e-3 was taken
+        // here as above the 1e-3 before), within a cap of four times it.
+        let cap = doc.tolerance.loosest_linear();
         let mut loose = block.clone();
         loose
-            .set_edge_tolerance(craft3d_topo::EdgeId(0), 5e-3)
+            .set_edge_tolerance(craft3d_topo::EdgeId(0), 2.0 * cap)
             .unwrap();
         assert!(checked(&doc, loose.clone()).is_err());
-        doc.tolerance.loosest = Some(1e-2);
+        doc.tolerance.loosest = Some(4.0 * cap);
         assert!(checked(&doc, loose).is_ok());
         // 5e-4 is within the default cap, above a cap of 1e-4.
         let mut looser = block;

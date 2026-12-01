@@ -240,9 +240,11 @@ fn what_cannot_be_imported_is_refused_and_changes_nothing() {
     }
     // A vertex moved off its edges by ten times the cap on an entity's
     // tolerance is refused with the gap (crates/io/tests/step_import.rs
-    // has the file-level variants, and a gap within the cap read).
+    // has the file-level variants, and a gap within the cap read). The
+    // default cap is 1e-2 mm since 2026-12-01 (1e-3 mm before, when the
+    // vertex was moved by 1e-2 mm).
     let text = std::fs::read_to_string(dir.join("out.step")).unwrap();
-    let moved = text.replacen("CARTESIAN_POINT('',(40.,", "CARTESIAN_POINT('',(40.01,", 1);
+    let moved = text.replacen("CARTESIAN_POINT('',(40.,", "CARTESIAN_POINT('',(40.1,", 1);
     assert_ne!(moved, text);
     std::fs::write(dir.join("moved.step"), moved).unwrap();
     let e = error(&mut s, "file.import", json!({"path": "moved.step"}));
@@ -335,6 +337,179 @@ fn the_deep_check_meshes_a_loose_import_on_its_tolerances() {
     let check = run(&mut s, "document.check", json!({"deep": true}));
     assert_eq!(check["ok"], true, "{check}");
     assert_eq!(check["looseMeshesChecked"], 1, "{check}");
+}
+
+/// A block's STEP file (exported here, `size` in mm) with its first corner
+/// at x = `corner` moved along x to `to` (the text of the coordinate, as
+/// `"10.005"`), written to `file` in `dir`.
+fn block_with_a_moved_corner(dir: &Path, size: [f64; 3], corner: &str, to: &str, file: &str) {
+    let mut s = session_in(dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "feature.block", json!({"size": size}));
+    run(&mut s, "file.export", json!({"path": "block.step"}));
+    let text = std::fs::read_to_string(dir.join("block.step")).unwrap();
+    let moved = text.replacen(
+        &format!("CARTESIAN_POINT('',({corner},"),
+        &format!("CARTESIAN_POINT('',({to},"),
+        1,
+    );
+    assert_ne!(moved, text);
+    std::fs::write(dir.join(file), moved).unwrap();
+}
+
+/// What D1 is for (the developer's decision of 2026-12-01): a file whose
+/// corner lies 5 µm off its edges (5000 tolerances), refused under the
+/// cap of 1 µm that a document had by default until then, reads in a
+/// new document in mm, under the default cap of 10 µm, through the
+/// command (regeneration's import, the check at the document's cap); the
+/// same file in a document whose cap is 1e-3 mm, as a document saved
+/// before keeps it, is refused.
+#[test]
+fn a_file_with_a_gap_of_a_few_micrometres_reads_in_a_new_document() {
+    let dir = workdir("step-import", "default-cap");
+    block_with_a_moved_corner(&dir, [10.0, 20.0, 30.0], "10.", "10.005", "loose.step");
+    let mut s = session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    let imported = run(&mut s, "file.import", json!({"path": "loose.step"}));
+    let report = &imported["bodies"][0]["import"];
+    assert!(
+        report["looseVertices"].as_u64().unwrap() + report["looseEdges"].as_u64().unwrap() >= 1,
+        "{imported}"
+    );
+    let check = run(&mut s, "document.check", json!({}));
+    assert_eq!(check["ok"], true, "{check}");
+    let loose = check["loose"].as_array().unwrap();
+    let largest = loose[0]["largest"].as_f64().unwrap();
+    assert!((5e-3..=1e-2).contains(&largest), "{check}");
+    // Under the cap a document had before: refused, the cap named.
+    let mut s = session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm", "loosest": 1e-3}));
+    let e = error(&mut s, "file.import", json!({"path": "loose.step"}));
+    assert!(e.contains("more than the cap 1e-3"), "{e}");
+    assert!(e.contains("in the document's unit reads this "), "{e}");
+    assert!(bodies(&mut s).is_empty());
+}
+
+/// A document saved before format 79 that holds a loose import
+/// regenerates as it did (the developer, 2026-12-01: files saved before
+/// keep their cap; the review of round 2). A block whose file puts a
+/// corner 9.5e-4 mm off its edges, imported into a new document and
+/// saved: the corner is recorded at `min(1.125 × 9.5e-4, cap)`, the
+/// record's margin on the gap held to the cap (`topo::record`), so
+/// 1.06875e-3 under the new default of 1e-2 mm. The same file with its
+/// manifest made a version-78 one without a cap of its own (as 0.3.x
+/// wrote it) opens with the cap of 1e-3 mm written in, and its import is
+/// recorded at exactly that cap, as 0.3.x recorded it.
+#[test]
+fn an_older_document_with_a_loose_import_regenerates_as_it_did() {
+    let dir = workdir("step-import", "older-loose");
+    block_with_a_moved_corner(&dir, [10.0, 20.0, 30.0], "10.", "10.00095", "loose.step");
+    let largest = |s: &mut Session| -> f64 {
+        let check = run(s, "document.check", json!({}));
+        assert_eq!(check["ok"], true, "{check}");
+        check["loose"][0]["largest"].as_f64().unwrap()
+    };
+    let mut s = session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "file.import", json!({"path": "loose.step"}));
+    let now = largest(&mut s);
+    let want = 1.125 * 9.5e-4;
+    assert!(
+        (now - want).abs() <= 1e-9 * want,
+        "{now:e} against {want:e}"
+    );
+    run(&mut s, "file.save", json!({"path": "new.3dcraft"}));
+    // As 0.3.x wrote it: format 78, no cap of its own.
+    let bytes = std::fs::read(dir.join("new.3dcraft")).unwrap();
+    let entries = craft3d_zipstore::read_stored(&bytes).unwrap();
+    let manifest = entries.iter().find(|e| e.name == "manifest.json").unwrap();
+    let mut value: Value = serde_json::from_slice(manifest.data).unwrap();
+    assert_eq!(value["format_version"], 79);
+    assert!(value["document"]["tolerance"].get("loosest").is_none());
+    value["format_version"] = json!(78);
+    let text = serde_json::to_vec(&value).unwrap();
+    let mut written: Vec<(&str, &[u8])> = vec![("manifest.json", text.as_slice())];
+    for entry in entries.iter().filter(|e| e.name != "manifest.json") {
+        written.push((entry.name, entry.data));
+    }
+    let old = craft3d_zipstore::write_stored(&written).unwrap();
+    std::fs::write(dir.join("old.3dcraft"), old).unwrap();
+    let mut o = session_in(&dir);
+    run(&mut o, "file.open", json!({"path": "old.3dcraft"}));
+    let inspect = run(&mut o, "document.inspect", json!({}));
+    assert_eq!(
+        inspect["tolerance"]["loosest"].as_f64(),
+        Some(1000.0 * 1e-6),
+        "{}",
+        inspect["tolerance"]
+    );
+    let then = largest(&mut o);
+    assert_eq!(
+        then,
+        1000.0 * 1e-6,
+        "recorded at the cap it was saved under"
+    );
+}
+
+/// An import refused over the cap on an entity's own tolerance names the
+/// cap that reads it, in tolerances and, where the file's unit is not the
+/// document's, in the file's unit, and the command that raises it; set to
+/// the cap it names, the file reads (the developer's decisions of
+/// 2026-12-01). A block 10 × 20 × 30 mm whose file puts a corner 0.0195 mm
+/// off its edges, into a document in mm (the default cap 1e-2 mm), and a
+/// block 100 × 200 × 300 mm whose file puts one 0.195 mm off, into a
+/// document in cm (1e-2 cm): each gap is 0.0195 of the document's unit,
+/// named rounded up to two digits, 2e-2 (20 000 tolerances; 2e-1 in the
+/// file's millimetres for the second). A corner 0.5 mm off the small
+/// block, more than a thousandth of its size, is named a broken file and
+/// given no command. The words are the code's (a regression test of
+/// them); that the cap named is enough is checked by reading the file
+/// under it.
+#[test]
+fn a_refusal_over_the_cap_names_the_cap_that_reads_it_and_that_cap_does() {
+    let dir = workdir("step-import", "cap-needed");
+    block_with_a_moved_corner(&dir, [10.0, 20.0, 30.0], "10.", "10.0195", "near.step");
+    block_with_a_moved_corner(&dir, [100.0, 200.0, 300.0], "100.", "100.195", "far.step");
+    for (units, file, in_file) in [("mm", "near.step", false), ("cm", "far.step", true)] {
+        let mut s = session_in(&dir);
+        run(&mut s, "file.new", json!({"units": units}));
+        let e = error(&mut s, "file.import", json!({"path": file}));
+        for words in [
+            "refused rather than moved",
+            "; a cap of 2e-2 in the document's unit reads this ",
+            "(20000 times the tolerance",
+            "`document.setTolerance` with {\"loosest\": 2e-2} raises the cap from 1e-2; another edge or corner of the file may need more",
+        ] {
+            assert!(e.contains(words), "{units}: `{words}` in {e}");
+        }
+        assert_eq!(
+            e.contains("; 2e-1 in the file's unit"),
+            in_file,
+            "{units}: {e}"
+        );
+        assert!(bodies(&mut s).is_empty(), "{units}");
+        // Set to the cap it names, the file reads, the corner loose.
+        run(&mut s, "document.setTolerance", json!({"loosest": 2e-2}));
+        let imported = run(&mut s, "file.import", json!({"path": file}));
+        let report = &imported["bodies"][0]["import"];
+        assert!(
+            report["looseVertices"].as_u64().unwrap() >= 1,
+            "{units}: {imported}"
+        );
+        let check = run(&mut s, "document.check", json!({}));
+        assert_eq!(check["ok"], true, "{units}: {check}");
+    }
+    // Far off for its size: a broken file, no cap offered.
+    block_with_a_moved_corner(&dir, [10.0, 20.0, 30.0], "10.", "10.5", "broken.step");
+    let mut s = session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    let e = error(&mut s, "file.import", json!({"path": "broken.step"}));
+    assert!(
+        e.contains("more than a thousandth of the body's size")
+            && e.contains("the file looks broken here rather than loose"),
+        "{e}"
+    );
+    assert!(!e.contains("document.setTolerance"), "{e}");
 }
 
 #[test]
@@ -1352,7 +1527,8 @@ fn freecad_cone_sections_read_and_go_back() {
 /// The cap on an entity's own tolerance (`loosest`) is part of what a
 /// result depends on (2026-10-31, the class-A review): a loose import (a
 /// corner 1e-4 mm off its edges) united with a block is built under the
-/// default cap of 1e-3 mm and refused under 5e-5; `document.setTolerance`
+/// default cap (1e-2 mm since 2026-12-01, 1e-3 mm before) and refused
+/// under 5e-5; `document.setTolerance`
 /// changing only the cap must rebuild them, not hand back the cached
 /// bodies. Each state is held to the same document opened afresh from
 /// its saved file.

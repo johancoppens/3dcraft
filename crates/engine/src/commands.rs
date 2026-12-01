@@ -58,8 +58,8 @@ macro_rules! spec {
 pub(crate) use spec;
 
 pub(crate) static SPECS: &[CommandSpec] = &[
-    spec!("file.new", "New Document", r#"{"units": "um|mm|cm|m|in|ft" = "mm", "tolerance": number = 1e-6, "angular": number = 1e-9, "loosest": number = 1000 × tolerance}"#,
-        "Creates an empty document and makes it the active one. The tolerance is in the document's length unit, from 1e-12 to 1e3; angular is the angular tolerance in radians, from 1e-12 to 1e-3 (document.setTolerance changes both later). loosest is the cap on the tolerance any vertex or edge may have of its own (geometry that is not exact to the document's tolerance, as imported files bring it), at least the tolerance: an operation on a body with an entity looser than it refuses.", doc: false, file_new),
+    spec!("file.new", "New Document", r#"{"units": "um|mm|cm|m|in|ft" = "mm", "tolerance": number = 1e-6, "angular": number = 1e-9, "loosest": number = 10000 × tolerance}"#,
+        "Creates an empty document and makes it the active one. The tolerance is in the document's length unit, from 1e-12 to 1e3; angular is the angular tolerance in radians, from 1e-12 to 1e-3 (document.setTolerance changes both later). loosest is the cap on the tolerance any vertex or edge may have of its own (geometry that is not exact to the document's tolerance, as imported files bring it), from the tolerance to 1e3, or to the default where that is larger (by default 10000 times the tolerance: 10 µm in a document in mm, 100 µm in cm, 254 µm in inches, 3 mm in feet, 1 cm in metres): an operation on a body with an entity looser than it refuses, and an import refused over it says the cap that reads it.", doc: false, file_new),
     spec!("file.open", "Open", r#"{"path": string}"#,
         "Opens a .3dcraft file from the read root and makes it the active document.", doc: false, file_open),
     spec!("file.save", "Save", r#"{"path": string = the document's own path, "overwrite": boolean = false, "thumbnail": boolean = true for a Jig}"#,
@@ -1001,10 +1001,16 @@ pub(crate) fn file_new(session: &mut Session, params: &Value) -> Run {
         document.tolerance.angular = angular;
     }
     if let Some(loosest) = p.number("loosest")? {
-        if !(loosest.is_finite() && loosest >= document.tolerance.linear) {
+        // At most the greatest tolerance a document may have, or the
+        // default cap where that is larger (a tolerance above 0.1): a cap
+        // above it reads a broken file as a loose one (2026-12-01).
+        let most =
+            Tolerance::GREATEST_LINEAR.max(Tolerance::DEFAULT_LOOSEST * document.tolerance.linear);
+        if !(loosest.is_finite() && loosest >= document.tolerance.linear && loosest <= most) {
             return fail(format!(
-                "file.new: `loosest` must be a finite length at least the tolerance {:e} {}; got {loosest:e}",
+                "file.new: `loosest` must be a finite length from the tolerance {:e} {} to {most:e} {}; got {loosest:e}",
                 document.tolerance.linear,
+                length.symbol(),
                 length.symbol()
             ));
         }
