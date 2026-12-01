@@ -455,6 +455,7 @@ Surface/surface intersection, imprint, classify and sew; union, subtract and int
 - The opened figures in boxes thousands of times their size: where the arms seeded a hundredth of the longest step out leave the march refusing or with nothing, it is asked again with the arms near the point, 26 of the 28 the crossing ([`design/booleans.md`](design/booleans.md) › *A crossing point's arms seeded beyond the figure*) (2026-11-26)
 - What such a march asked again gives is taken only where it is checked as a crossing: every answer taken for the crossing before keeps its bits, and 759 wrong and 364 refused are the crossing ([`design/booleans.md`](design/booleans.md) › *An answer asked again, checked as a crossing*) (2026-11-26)
 - One nearest point of an edge: the boolean's range-aware search moved to `geom` as `Curve3::nearest_in`, asked by the 8 other places that asked an edge's whole curve, and an ellipse's search that runs out says *not found* ([`design/geometry.md`](design/geometry.md) › *One nearest point of an edge*) (2026-11-29)
+- Tolerant modelling, the band in one place: the rules of the boolean, the face operations and the plane cut that read a quarter, half, twice or four times the tolerance read it through `craft3d_math::Band`, the other multiples of the tolerance in those files named with their reasons but for the few listed as left; no answer moved, bit for bit ([`design/booleans.md`](design/booleans.md) › Method, *The band in one place*) (2026-12-01)
 
 #### Open
 The [boolean checklist](#the-boolean-checklist) › *Owed, by cause*.

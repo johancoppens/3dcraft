@@ -77,7 +77,7 @@
 use super::distance;
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::segment::nearest_points;
-use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_math::{Band, Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, Edge, EdgeId, FaceId, VertexId};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,8 +99,12 @@ const BETWEEN: usize = 8;
 /// tolerance: edges a tolerance apart bound a face that is thin, which is
 /// a face (`craft3d_topo`'s rule of simple loops), and crossing edges are
 /// no distance apart; half of it tells the two apart whatever rounding
-/// does to an edge that stops exactly a tolerance short.
-const MEET: f64 = 0.5;
+/// does to an edge that stops exactly a tolerance short. The band's
+/// [`Band::same`].
+const MEET: f64 = Band::SAME;
+/// How small a step ends the search for where two edges come nearest, as
+/// a share of the distance they are asked to come within.
+const SETTLED: f64 = 1e-3;
 
 /// An edge followed in steps: its parameters and points, how far the
 /// curve may be from the chords, and the box of the points.
@@ -246,7 +250,7 @@ fn nearest_pair(a: &Edge, b: &Edge, mut s: f64, mut t: f64, tol: f64) -> (f64, f
         s = (s + ds).clamp(a.range.0, a.range.1);
         t = (t + dt).clamp(b.range.0, b.range.1);
         let moved = (s - was_s).abs() * aa.sqrt() + (t - was_t).abs() * bb.sqrt();
-        if moved <= 1e-3 * tol {
+        if moved <= SETTLED * tol {
             break;
         }
     }

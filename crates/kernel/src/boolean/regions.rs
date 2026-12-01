@@ -29,7 +29,7 @@ use super::outline::{Seg, Sheet, boxes, left_of, outward_normal};
 use super::{Arc, Reason};
 use craft3d_geom::Surface;
 use craft3d_math::Portable;
-use craft3d_math::{Frame, Vec3};
+use craft3d_math::{Band, Frame, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -51,8 +51,14 @@ const TIE: f64 = 1e-3;
 
 /// How many tolerances apart two arcs must be, at the distance from a
 /// vertex where their order is read, for the order to be theirs and not
-/// that of the curves' approximation.
+/// that of the curves' approximation. A number of its own, chosen: not
+/// the band's four.
 const APART: f64 = 4.0;
+
+/// The nearest to a vertex, in tolerances, that the order of the arcs
+/// about it is read ([`untie`]); nearer, the arcs are refused as tangent.
+/// There [`APART`] tolerances are a quarter of a radian about the vertex.
+const NEAREST_READ: f64 = 16.0;
 
 const TANGENT: Reason = "two curves leave a point in the same direction and stay together (tangent contact of higher order)";
 /// Reached by ordinary geometry (docs/design/booleans.md, the tube
@@ -161,7 +167,7 @@ fn untie(
     };
     for part in [0.125, 0.25, 0.5, 1.0] {
         let distance = part * nearest;
-        if !(distance.is_finite() && distance > 16.0 * tol) {
+        if !(distance.is_finite() && distance > NEAREST_READ * tol) {
             return Err(TANGENT);
         }
         let mut keyed = Vec::with_capacity(run.len());
@@ -571,7 +577,7 @@ fn group(
             &all,
             &all_boxes,
             own,
-            4.0 * tol,
+            Band::of(tol).joined(),
             Some(&chart),
         )?;
         measured.push(Measured {

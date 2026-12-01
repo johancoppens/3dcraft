@@ -74,14 +74,14 @@ use super::Reason;
 use super::outline::{Outline, Sheet, locate, nearest, onto, outward_normal, surface_distance};
 use super::section::{Kept, Solid};
 use craft3d_geom::Curve3;
-use craft3d_math::{Frame, Vec3};
+use craft3d_math::{Band, Frame, Vec3};
 use craft3d_topo::EdgeId;
 
 /// How far a hit must be from where the three surfaces meet, in
 /// tolerances, to be moved there. Closer than that it is merged with any
 /// other place found there (half the tolerance) with room to spare, and is
-/// left as it was found.
-const MOVE: f64 = 0.25;
+/// left as it was found: the band's [`Band::placed`].
+const MOVE: f64 = Band::PLACED;
 
 /// How far, in tolerances, the point where the three surfaces meet may
 /// always be from the hit; further only as far as the angle explains
@@ -96,6 +96,12 @@ pub(super) const CAP: f64 = 65536.0;
 /// determinant of the three, a measure free of scale) for the point
 /// where they meet to be told.
 const SPAN: f64 = 1e-10;
+
+/// How near, in tolerances, a search of this module is to where it is
+/// going when it stops (Newton's steps onto three surfaces, onto the curve
+/// two meet in, and to where two curves cross): a millionth, where what is
+/// left is rounding.
+const SETTLED: f64 = 1e-6;
 
 /// The most Newton steps.
 const STEPS: usize = 32;
@@ -121,7 +127,7 @@ pub(super) fn meet(sheets: [Sheet; 3], start: Vec3, reach: f64, tol: f64) -> Opt
     let on = |p: Vec3| {
         sheets
             .iter()
-            .all(|&sheet| surface_distance(sheet, p) <= 0.25 * tol)
+            .all(|&sheet| surface_distance(sheet, p) <= Band::of(tol).placed())
     };
     let mut p = start;
     for _ in 0..STEPS {
@@ -137,7 +143,7 @@ pub(super) fn meet(sheets: [Sheet; 3], start: Vec3, reach: f64, tol: f64) -> Opt
         // Within a millionth of the tolerance of the three tangent planes:
         // what is left is rounding, which a step only magnifies where the
         // surfaces are close to tangent.
-        if offsets.iter().all(|o| o.abs() <= 1e-6 * tol) {
+        if offsets.iter().all(|o| o.abs() <= SETTLED * tol) {
             return on(p).then_some(p);
         }
         let [n0, n1, n2] = normals;
@@ -151,7 +157,7 @@ pub(super) fn meet(sheets: [Sheet; 3], start: Vec3, reach: f64, tol: f64) -> Opt
         if !p.is_finite() || p.distance(start) > reach {
             return None;
         }
-        if step.length() <= 1e-6 * tol {
+        if step.length() <= SETTLED * tol {
             return on(p).then_some(p);
         }
     }
@@ -278,7 +284,7 @@ fn onto_both([a, b]: [Sheet; 2], start: Vec3, tol: f64) -> Option<(Vec3, Vec3)> 
         if sine.is_nan() || sine <= CROSS {
             return None;
         }
-        if offsets.iter().all(|o| o.abs() <= 1e-6 * tol) {
+        if offsets.iter().all(|o| o.abs() <= SETTLED * tol) {
             return Some((p, along.normalized()?));
         }
         // The least step to both tangent planes lies along the two
@@ -409,7 +415,7 @@ pub(super) fn touch(
     if surface_distance(surface, point) > REACHES * tol
         || both
             .iter()
-            .any(|&sheet| surface_distance(sheet, point) > 0.25 * tol)
+            .any(|&sheet| surface_distance(sheet, point) > Band::of(tol).placed())
     {
         return None;
     }
@@ -525,6 +531,7 @@ fn side_of(
     normal: Vec3,
     tol: f64,
 ) -> Option<bool> {
+    let band = Band::of(tol);
     let frame = Frame::from_z(p, normal)?;
     let (x, y) = (frame.x(), frame.y());
     let diagonal = std::f64::consts::FRAC_1_SQRT_2;
@@ -542,7 +549,7 @@ fn side_of(
     for direction in directions {
         let mut s = 0.0;
         for _ in 0..WALK {
-            s += (2.0 * tol).max(0.25 * s);
+            s += band.apart().max(0.25 * s);
             if s > CAP * tol {
                 break;
             }
@@ -560,7 +567,7 @@ fn side_of(
             if !d.is_finite() {
                 break;
             }
-            if d.abs() >= 2.0 * tol {
+            if d.abs() >= band.apart() {
                 let side = d > 0.0;
                 if found.is_some_and(|known| known != side) {
                     return None;
@@ -639,6 +646,7 @@ pub(super) fn border_crossings(
     against: &Outline,
     tol: f64,
 ) -> Vec<(f64, Vec3)> {
+    let band = Band::of(tol);
     let mut found: Vec<(f64, Vec3)> = Vec::new();
     let Some(edge) = own.body.edge(id) else {
         return found;
@@ -729,14 +737,15 @@ pub(super) fn border_crossings(
             else {
                 continue;
             };
-            let clear = p.distance(start.point) > 2.0 * tol && p.distance(end.point) > 2.0 * tol;
+            let clear =
+                p.distance(start.point) > band.apart() && p.distance(end.point) > band.apart();
             if !(s > t0 && s < t1 && clear) {
                 continue;
             }
             if !(tangent_at(first, second, p) && tangent_at(face, other, p)) {
                 continue;
             }
-            if found.iter().any(|&(_, q)| q.distance(p) <= 0.5 * tol) {
+            if found.iter().any(|&(_, q)| q.distance(p) <= band.same()) {
                 continue;
             }
             found.push((s, p));
@@ -805,7 +814,7 @@ fn curves_cross(
             .abs()
             .max(((next.1 - t) * dq.length()).abs());
         (s, t) = next;
-        if moved <= 1e-6 * tol {
+        if moved <= SETTLED * tol {
             let (p, dp) = a.derivatives(s);
             let (q, dq) = b.derivatives(t);
             let (Some(u), Some(v)) = (dp.normalized(), dq.normalized()) else {

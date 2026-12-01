@@ -62,7 +62,7 @@ use super::outline::{Outline, Side};
 use super::section::Solid;
 use super::{Reason, Stop};
 use craft3d_geom::Surface;
-use craft3d_math::Vec3;
+use craft3d_math::{Band, Vec3};
 
 /// What [`coincide`] found of a pair of faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,7 +286,7 @@ fn feet(
     for &u in &us {
         for &v in &vs {
             let p = own.surface.eval(u, v);
-            if !(p.is_finite() && other_box.contains(p, 2.0 * tol)) {
+            if !(p.is_finite() && other_box.contains(p, Band::of(tol).apart())) {
                 feet.push(None);
                 continue;
             }
@@ -302,7 +302,7 @@ fn feet(
                 feet.push(None);
                 continue;
             }
-            if d <= 0.25 * tol && !own.within(p, tol) {
+            if d <= Band::of(tol).placed() && !own.within(p, tol) {
                 possible += 1;
             }
             feet.push(Some(Foot {
@@ -349,7 +349,7 @@ fn sample(
             };
             // Only a sample of this face whose foot is inside the other
             // face is over it.
-            let near = d <= 0.25 * tol;
+            let near = d <= Band::of(tol).placed();
             // Every sample near the other surface is asked whether it is
             // over the other face and how its normal lies there, not only
             // the first few: a fold or a turned patch further on must not
@@ -431,7 +431,7 @@ fn between(rows: &[Row], tol: f64) -> bool {
             }
         }
     }
-    most + 0.125 * bend <= 0.5 * tol
+    most + 0.125 * bend <= Band::of(tol).same()
 }
 
 #[cfg(test)]

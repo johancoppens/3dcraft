@@ -20,7 +20,7 @@ use super::poly::Poly;
 use craft3d_geom::intersect::{CurveHit, CurveIntersection, intersect_curve_surface};
 use craft3d_geom::{Curve3, GeomError, Surface};
 use craft3d_math::Portable;
-use craft3d_math::{Tolerance, Vec3};
+use craft3d_math::{Band, Tolerance, Vec3};
 
 const FREEFORM: &str = craft3d_math::bug_text!(
     "a freeform (Bézier or NURBS) surface that was not indexed for booleans"
@@ -42,6 +42,10 @@ type Window = (f64, f64, bool);
 /// What part of the distance in the middle a bound below it is asked to
 /// reach for a window (the bound is refined no further than that).
 const WINDOW_ASKED: f64 = 0.9;
+/// How far over the distance it has to exceed a bound below the curve's
+/// distance is asked for, as a factor: a thousandth more (the bound is
+/// refined no further than what it is asked for).
+const OVER: f64 = 1.001;
 /// A stretch whose window would take more than this part of half of it
 /// is not bounded as a whole first (see `numeric`).
 const STRETCH_BEFORE_WINDOW: f64 = 0.5;
@@ -269,7 +273,7 @@ fn closest(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
 fn deepest(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64, positive: bool, tol: f64) -> f64 {
     let sign = if positive { 1.0 } else { -1.0 };
     let t = least(&|t| sign * f(t), lo, hi);
-    if f(t).abs() <= 0.5 * tol {
+    if f(t).abs() <= Band::of(tol).same() {
         t
     } else {
         closest(f, lo, hi)
@@ -376,7 +380,7 @@ fn numeric(
         }
     };
     // Stretches shorter than a quarter of the tolerance are not divided.
-    let finest = (0.25 * tol / speed).max((end - start) * 1e-13);
+    let finest = (Band::of(tol).placed() / speed).max((end - start) * 1e-13);
     // A curve on the surface, as far as a look at it can tell (which is
     // all the caller's own test does): found here rather than by dividing
     // it into ten thousand stretches that are each on it.
@@ -440,7 +444,7 @@ fn numeric(
         // finest resolution for nothing.
         let certain = match lower {
             Some(bound) if value.abs() - stray > tol => {
-                bound(curve.eval(mid), 1.001 * (tol + stray)).min(value.abs())
+                bound(curve.eval(mid), OVER * (tol + stray)).min(value.abs())
             }
             _ => value.abs(),
         };
@@ -456,7 +460,7 @@ fn numeric(
         // distance where there is one (cheap: a few boxes), else by the
         // distance itself.
         let off = |t: f64| match lower {
-            Some(bound) => bound(curve.eval(t), 1.001 * tol) > tol,
+            Some(bound) => bound(curve.eval(t), OVER * tol) > tol,
             None => f(t).abs() > tol,
         };
         // Where the curve cannot come within the tolerance of the surface
@@ -599,6 +603,7 @@ fn hits_of_runs(
     level: Option<&Level<'_>>,
     lower: Option<&dyn Fn(Vec3, f64) -> f64>,
 ) -> Result<Vec<CurveHit>, GeomError> {
+    let band = Band::of(tol);
     // Where the distance is zero on a stretch it crosses zero on: in
     // closed form where there is one, else by bisection.
     let root = |f: &dyn Fn(f64) -> f64, lo: f64, hi: f64| {
@@ -647,7 +652,7 @@ fn hits_of_runs(
             && long
             && [0.25, 0.5, 0.75]
                 .iter()
-                .all(|&k| f(lo + (hi - lo) * k).abs() <= 0.25 * tol)
+                .all(|&k| f(lo + (hi - lo) * k).abs() <= band.placed())
         {
             let leave = |inside: f64, outside: f64| {
                 let (mut a, mut b) = (inside, outside);
@@ -656,7 +661,7 @@ fn hits_of_runs(
                     if !(mid != a && mid != b) {
                         break;
                     }
-                    if f(mid).abs() <= 0.25 * tol {
+                    if f(mid).abs() <= band.placed() {
                         a = mid;
                     } else {
                         b = mid;
@@ -710,7 +715,7 @@ fn hits_of_runs(
             // search says, less half a tolerance: its pieces are boxes a
             // quarter of the tolerance across, so one of them nearer than
             // that holds a point of the surface nearer than the search's.
-            let asked = off - 0.5 * tol;
+            let asked = off - band.same();
             if lower.is_some_and(|bound| bound(curve.eval(t), asked) < asked) {
                 return Err(GeomError::NoConvergence(MISSED));
             }
@@ -897,7 +902,7 @@ fn by_quartic(
         .into_iter()
         .map(|t| curve.eval(t).length())
         .fold(surface_size(sheet.surface), f64::max);
-    let margin = 2.0 * tol + ROUNDING * f64::EPSILON * size;
+    let margin = Band::of(tol).apart() + ROUNDING * f64::EPSILON * size;
     let mut stretches = vec![range];
     let (mut clear, mut looks) = (true, 0);
     while let Some((a, b)) = stretches.pop() {
@@ -1379,7 +1384,7 @@ fn coaxial(curve: &Curve3, sheet: Sheet, tol: f64) -> Option<CurveIntersection> 
     let along = axis * offset.dot(axis);
     let off_axis = (offset - along).length();
     let delta = off_axis + radius * tilt;
-    if !(delta.is_finite() && delta <= 0.25 * tol) {
+    if !(delta.is_finite() && delta <= Band::of(tol).placed()) {
         return None;
     }
     // A point of the circle about the axis at the same height and radius.
@@ -1448,7 +1453,7 @@ fn ruling(
     let angle = (ray.angle_to(into) - alpha.abs()).abs();
     let reach = (t0 - at).abs().max((t1 - at).abs());
     // (False for NaN as well.)
-    let close = miss + angle * reach <= 0.25 * tol;
+    let close = miss + angle * reach <= Band::of(tol).placed();
     if !close {
         return None;
     }
@@ -1493,8 +1498,8 @@ fn curve_hits_freeform(
             tree.segment_lower_bound(
                 curve.eval(a),
                 curve.eval(b),
-                0.25 * tolerance.linear,
-                1.001 * (needed + fat),
+                tolerance.band().placed(),
+                OVER * (needed + fat),
             ) - fat
         }
     });
@@ -1514,7 +1519,7 @@ fn curve_hits_freeform(
         range,
         Probe {
             distance: &|p| tree.signed_distance(p),
-            lower: Some(&|p, threshold| tree.lower_bound(p, 0.25 * tolerance.linear, threshold)),
+            lower: Some(&|p, threshold| tree.lower_bound(p, tolerance.band().placed(), threshold)),
             lower_stretch: lower_stretch
                 .as_ref()
                 .map(|l| l as &dyn Fn(f64, f64, f64) -> f64),

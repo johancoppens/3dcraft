@@ -35,7 +35,7 @@ use crate::KernelError;
 use crate::boolean::{BooleanOp, BooleanOptions, BooleanResult, FaceSource, Operand, boolean_with};
 use crate::primitives::block;
 use craft3d_geom::{Plane, Surface};
-use craft3d_math::{Frame, Tolerance, Vec3};
+use craft3d_math::{Band, Frame, Tolerance, Vec3};
 use craft3d_topo::{Body, BodyKind, FaceId};
 
 const OPERATION: &str = "plane cut";
@@ -52,8 +52,8 @@ const MARGIN: f64 = 32.0;
 
 /// How far from the plane, in tolerances, the body's box must be for the
 /// body to be answered without a boolean: the distance from which the
-/// boolean takes two faces as apart.
-const CLEAR: f64 = 2.0;
+/// boolean takes two faces as apart, the band's [`Band::apart`].
+const CLEAR: f64 = Band::APART;
 
 /// A sheet has no inside to keep a side of.
 const NOT_SOLID: &str = "a body that is a sheet, which has no inside: a plane cuts solids";
