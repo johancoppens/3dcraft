@@ -80,7 +80,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::{
-    BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface, hull_points_in,
+    BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface, hull_points_each,
 };
 use craft3d_math::Portable;
 use craft3d_math::segment::{nearest_points, point_segment, segment_gap};
@@ -653,10 +653,7 @@ impl<'a> CurveBound<'a> {
         let middle = 0.5 * (a + b);
         let pieces = self.pieces();
         let count = pieces.len();
-        let index = pieces
-            .iter()
-            .position(|((_, hi), _)| middle <= *hi)
-            .unwrap_or(count.saturating_sub(1));
+        let index = piece_at(pieces, middle).unwrap_or(count.saturating_sub(1));
         let ((lo, hi), points) = pieces.get(index)?;
         let width = hi - lo;
         if !(width > 0.0) {
@@ -1766,7 +1763,7 @@ impl CurveBound<'_> {
     /// - **A spline over a range inside its domain**, across its knots too,
     ///   every weight involved positive: within the farthest of the
     ///   control points of its Bézier pieces cut to the range
-    ///   ([`hull_points_in`], exact cuts by de Casteljau's algorithm) from
+    ///   ([`crate::hull_points_in`], exact cuts by de Casteljau's algorithm) from
     ///   the chord, their convex hull holding it; padded for the rounding
     ///   of the two cuts (`4 p + 8` units in the last place of what enters
     ///   the evaluation, two cuts of `p` convex steps each and the division
@@ -1823,10 +1820,7 @@ impl CurveBound<'_> {
             return true;
         }
         let middle = 0.5 * (a + b);
-        let index = pieces
-            .iter()
-            .position(|((_, hi), _)| middle <= *hi)
-            .unwrap_or(count - 1);
+        let index = piece_at(pieces, middle).unwrap_or(count - 1);
         let Some(((lo, hi), _)) = pieces.get(index) else {
             return false;
         };
@@ -1839,7 +1833,10 @@ impl CurveBound<'_> {
         };
         let (knots, degree) = (spline.knots(), spline.degree());
         if index + 1 < count && b >= *hi {
-            let repeated = knots.iter().filter(|&&k| k == *hi).count();
+            // How often `hi` is a knot, by bisection (the knots rise).
+            let repeated = knots
+                .partition_point(|&k| k <= *hi)
+                .saturating_sub(knots.partition_point(|&k| k < *hi));
             if repeated > degree {
                 return false;
             }
@@ -1898,14 +1895,18 @@ impl CurveBound<'_> {
         if !(a >= d0 && b <= d1) {
             return None;
         }
-        let points = hull_points_in(self.pieces(), (a, b))?;
+        // The farthest of `hull_points_in`'s points, with no list of them
+        // made (`hull_points_each`, since 2026-12-01: the same points, so
+        // the same distance; a distance that is not a number, none).
         let mut far = 0.0_f64;
-        for point in points {
+        let mut lost = false;
+        hull_points_each(self.pieces(), (a, b), |point| {
             let d = point_segment(point, p, q);
-            if d.is_nan() {
-                return None;
-            }
+            lost |= d.is_nan();
             far = far.max(d);
+        })?;
+        if lost {
+            return None;
         }
         let pad = (4 * spline.degree() + 8) as f64 * f64::EPSILON * self.size;
         let reach = far + pad;
@@ -1975,6 +1976,20 @@ impl CurveBound<'_> {
         }
         Some(out)
     }
+}
+
+/// The first of a spline's Bézier `pieces` whose span ends at or after
+/// `middle`, as `position(|((_, hi), _)| middle <= *hi)` finds it, by
+/// bisection (since 2026-12-01: in the corpus [`CurveBound::in_one_piece`]
+/// with its scans took 0.07 s of the 0.36 s the near look's bound of two
+/// edges took, its pieces some 15 a spline): their ends rise (`bezier_pieces`
+/// gives one piece a span, in order, none empty), so `hi < middle` holds
+/// for a run of them from the first and for none after. `None` where
+/// none ends there, as for a `middle` past the last end or not a number.
+fn piece_at(pieces: &[CurvePiece], middle: f64) -> Option<usize> {
+    let index = pieces.partition_point(|((_, hi), _)| *hi < middle);
+    let ((_, hi), _) = pieces.get(index)?;
+    (middle <= *hi).then_some(index)
 }
 
 /// The box round a piece's capsule: its chord's ends, widened by its

@@ -467,6 +467,42 @@ fn a_splines_first_piece_holds_it_no_more_closely_than_its_root() {
     assert!(firsts > 1000, "{firsts}");
 }
 
+/// [`piece_at`] finds the piece the scan it stands for found
+/// (`position(|((_, hi), _)| middle <= *hi)`, until 2026-12-01): over the
+/// pieces of random splines of every kind of [`random_curve`], at middles
+/// inside them, on their ends, before and past them, and at a middle that
+/// is not a number or is infinite.
+#[test]
+fn the_piece_found_by_bisection_is_the_piece_the_scan_found() {
+    let mut rng = Rng(0x5eed_2026_1202);
+    let mut asked = 0_usize;
+    for kind in 3..8 {
+        for _ in 0..64 {
+            let (curve, _) = random_curve(&mut rng, kind, 1.0, Vec3::ZERO);
+            let Curve3::Nurbs(spline) = &curve else {
+                panic!("kind {kind} is a spline");
+            };
+            let pieces = spline.bezier_pieces();
+            let mut middles = vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+            for ((lo, hi), _) in &pieces {
+                middles.extend([*lo, *hi, 0.5 * (lo + hi), lo - 1.0, hi + 1.0]);
+                middles.push(lo + (hi - lo) * rng.next());
+            }
+            for middle in middles {
+                let scanned = pieces.iter().position(|((_, hi), _)| middle <= *hi);
+                assert_eq!(
+                    piece_at(&pieces, middle),
+                    scanned,
+                    "kind {kind} at {middle}"
+                );
+                asked += 1;
+            }
+        }
+    }
+    assert!(piece_at(&[], 0.5).is_none());
+    assert!(asked > 2000, "{asked}");
+}
+
 /// Bad ranges and thresholds are never apart, and never panic.
 #[test]
 fn pieces_apart_takes_bad_input_without_panicking() {

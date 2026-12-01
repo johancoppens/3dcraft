@@ -7,7 +7,7 @@
 #[path = "hull_points/review.rs"]
 mod review;
 
-use craft3d_geom::{NurbsCurve, hull_points_in, piece_points_over};
+use craft3d_geom::{NurbsCurve, hull_points_each, hull_points_in, piece_points_over};
 use craft3d_math::{Bbox3, Frame, Vec3};
 
 /// A cubic of uneven spans whose last control point is far out.
@@ -530,4 +530,84 @@ fn the_control_points_eval_blends_over_a_range_hold_it() {
         jumps.points_over((1.5, 2.0)).unwrap(),
         &jumps.control_points()[2..]
     );
+}
+
+/// `hull_points_each` gives `hull_points_in`'s points one by one, bit for
+/// bit and in the same order, and none where it gives none (2026-12-01: the
+/// near look's bound reads the farthest of them with no list made): on
+/// 1500 splines of degrees 1 to 5, rational and not, clamped and not, with
+/// inner knots of every multiplicity up to the degree plus one, at three
+/// scales, over ranges inside one piece, across knots, from and to each
+/// knot, the whole domain, past either end, one parameter, backwards and
+/// not a number.
+#[test]
+fn the_hull_points_given_one_by_one_are_the_hull_points() {
+    let mut seed = 0x0e4c_2026_1201_u64;
+    let (mut ranges, mut none) = (0_usize, 0_usize);
+    for case in 0..1500 {
+        // Every seventh of degree 9 to 12: pieces longer than the short
+        // arrays on the stack.
+        let degree = if case % 7 == 0 {
+            9 + case % 4
+        } else {
+            1 + case % 5
+        };
+        let k = [1e-3, 1.0, 1e6][case % 3];
+        let curve = match std::panic::catch_unwind(move || {
+            let mut s = seed;
+            (random_spline(degree, &mut s, k), s)
+        }) {
+            Ok((curve, moved)) => {
+                seed = moved;
+                curve
+            }
+            // Knots that leave no domain: another.
+            Err(_) => {
+                seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                continue;
+            }
+        };
+        let pieces = curve.bezier_pieces();
+        let (d0, d1) = curve.domain();
+        let w = d1 - d0;
+        let mut tried = vec![
+            (d0, d1),
+            (d0 + 0.3 * w, d0 + 0.6 * w),
+            (d0 + 0.01 * w, d0 + 0.02 * w),
+            (d0 - 0.5 * w, d0 + 0.5 * w),
+            (d0 + 0.5 * w, d1 + 0.5 * w),
+            (d0 + 0.6 * w, d0 + 0.2 * w),
+            (d0 + 0.4 * w, d0 + 0.4 * w),
+            (d1 + 1.0, d1 + 2.0),
+            (d0, f64::NAN),
+            (f64::NEG_INFINITY, d1),
+        ];
+        for &u in curve.knots() {
+            tried.push((d0, u));
+            tried.push((u, d1));
+        }
+        for range in tried {
+            let collected = hull_points_in(&pieces, range);
+            let mut given = Vec::new();
+            let count = hull_points_each(&pieces, range, |p| given.push(p));
+            let bits = |p: &Vec3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+            match collected {
+                Some(points) => {
+                    assert_eq!(count, Some(points.len()), "case {case} {range:?}");
+                    let (a, b): (Vec<_>, Vec<_>) = (
+                        points.iter().map(bits).collect(),
+                        given.iter().map(bits).collect(),
+                    );
+                    assert_eq!(a, b, "case {case} {range:?}");
+                }
+                None => {
+                    assert_eq!(count, None, "case {case} {range:?}");
+                    none += 1;
+                }
+            }
+            ranges += 1;
+        }
+    }
+    println!("{ranges} ranges, {none} with no points");
+    assert!(ranges > 15000 && none > 1000, "{ranges} {none}");
 }

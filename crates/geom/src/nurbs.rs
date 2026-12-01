@@ -1115,6 +1115,116 @@ pub fn hull_points_in(pieces: &[CurvePiece], range: (f64, f64)) -> Option<Vec<Ve
     (!points.is_empty()).then_some(points)
 }
 
+/// [`hull_points_in`]'s points given one by one to `each` as they are
+/// made, with no list made of them and each piece cut on the stack: the
+/// same points, bit for bit, in the same order (the same cuts by
+/// `split_row_into`, which `split_row` makes its lists with, and the same
+/// divisions by the weights; a test holds them to `hull_points_in`'s). How
+/// many it gave; `None` where `hull_points_in` gives none (some may have
+/// been given by then). Since 2026-12-01: the boolean's near look asks the
+/// farthest of them from a chord for every piece of every spline edge it
+/// makes a tree of (`certify::CurveBound::span`): in the corpus the
+/// hulls, lists and all, took 0.09 s of the 0.36 s its bound took.
+pub fn hull_points_each(
+    pieces: &[CurvePiece],
+    range: (f64, f64),
+    mut each: impl FnMut(Vec3),
+) -> Option<usize> {
+    if !(range.0.is_finite() && range.1.is_finite()) {
+        return None;
+    }
+    let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
+    // The pieces before the range end before it (their spans in order).
+    let first = pieces.partition_point(|((_, b), _)| *b < r0);
+    let mut given = 0_usize;
+    for ((a, b), piece) in pieces.iter().skip(first) {
+        let (a, b) = (*a, *b);
+        if a > r1 {
+            break;
+        }
+        if !(b >= r0 && b > a) {
+            continue;
+        }
+        let cuts = (r0.max(a), r1.min(b));
+        let made = if piece.len() <= 8 {
+            cut_piece_each::<8>(piece, (a, b), cuts, &mut each)
+        } else if piece.len() <= MAX_DEGREE + 1 {
+            cut_piece_each::<{ MAX_DEGREE + 1 }>(piece, (a, b), cuts, &mut each)
+        } else {
+            // Longer than a checked spline's pieces: the lists, as
+            // `hull_points_in` makes them.
+            let mut row: Vec<H> = piece.iter().map(|&(p, w)| H { p: p * w, w }).collect();
+            let (from, to) = cuts;
+            if from > a {
+                row = split_row(&row, (from - a) / (b - a)).1;
+            }
+            if to < b {
+                row = split_row(&row, (to - from) / (b - from)).0;
+            }
+            give_points(&row, &mut each)
+        };
+        given = given.saturating_add(made?);
+    }
+    (given > 0).then_some(given)
+}
+
+/// One piece of [`hull_points_each`], of at most `M` points, cut from its
+/// span `(a, b)` to `(from, to)` as `hull_points_in` cuts it: the right
+/// part from `from`, then the left part of that to `to`, each only where
+/// the cut is inside; in arrays on the stack.
+fn cut_piece_each<const M: usize>(
+    piece: &[(Vec3, f64)],
+    (a, b): (f64, f64),
+    (from, to): (f64, f64),
+    each: &mut impl FnMut(Vec3),
+) -> Option<usize> {
+    let n = piece.len();
+    let (mut row, mut left, mut right) = ([ZERO; M], [ZERO; M], [ZERO; M]);
+    for (slot, &(p, w)) in row.iter_mut().zip(piece) {
+        *slot = H { p: p * w, w };
+    }
+    // Which array holds the row as cut so far: 0 `row`, 1 `left`, 2
+    // `right`.
+    let mut at = 0;
+    if from > a {
+        let s = (from - a) / (b - a);
+        split_row_into(row.get(..n)?, s, left.get_mut(..n)?, right.get_mut(..n)?);
+        at = 2;
+    }
+    if to < b {
+        let s = (to - from) / (b - from);
+        if at == 2 {
+            split_row_into(right.get(..n)?, s, left.get_mut(..n)?, row.get_mut(..n)?);
+        } else {
+            split_row_into(row.get(..n)?, s, left.get_mut(..n)?, right.get_mut(..n)?);
+        }
+        at = 1;
+    }
+    let cut = match at {
+        1 => left.get(..n)?,
+        2 => right.get(..n)?,
+        _ => row.get(..n)?,
+    };
+    give_points(cut, each)
+}
+
+/// The points of a cut row, each its weighted point over its weight, given
+/// to `each`; how many. `None` at a weight that is not positive and finite
+/// or a point that is not finite ([`hull_points_in`]'s test).
+fn give_points(row: &[H], each: &mut impl FnMut(Vec3)) -> Option<usize> {
+    for h in row {
+        if !(h.w.is_finite() && h.w > 0.0) {
+            return None;
+        }
+        let p = h.p * (1.0 / h.w);
+        if !p.is_finite() {
+            return None;
+        }
+        each(p);
+    }
+    Some(row.len())
+}
+
 /// One Bézier piece of a curve: its span of the curve's parameter, and its
 /// control points with their weights.
 pub type CurvePiece = ((f64, f64), Vec<(Vec3, f64)>);
