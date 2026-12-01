@@ -2024,6 +2024,20 @@ impl Desk {
             {
                 advance.timing.waiting += since.elapsed().as_secs_f64();
             }
+            // The look asked for, as a picture of the window shows it
+            // (`drive`): the studio look's environment is prepared now,
+            // waiting for it once per environment and process, rather than
+            // the plain look drawn while a thread prepares it, so a frame
+            // does not depend on how far that thread got (on a slow
+            // machine the first frames after the look was switched on were
+            // plain, and averaged nothing). A look that cannot be prepared
+            // is drawn plain, as on screen. (Nor is a frame the one that
+            // says the look is being prepared: `Shell::frame_exact`.)
+            let looked = Instant::now();
+            let _ = self.host.shell.prepare_look();
+            if let Some(advance) = self.rec.advance.as_mut() {
+                advance.timing.waiting += looked.elapsed().as_secs_f64();
+            }
             let Some(recording) = self
                 .rec
                 .recorder
@@ -2969,12 +2983,90 @@ mod tests {
     /// frames of its still: by default a frame is one pass, read back
     /// once; `accumulate: 16` waits for the average (more passes, only the
     /// last read back). Prints where the time goes.
+    ///
+    /// On WARP (Windows' software rasteriser, a CPU adapter on DX12) the
+    /// window is 800 x 500, an advance asks for 2 frames, a frame waits for
+    /// 2 frames of the average and an advance for at most 110 s: WARP drew
+    /// one studio pass at 1600 x 1000 in 38 to 57 s (public CI, 2026-11-16
+    /// to 2026-11-27), past the 30 s an advance waits by default, so 2 of
+    /// its 6 frames were drawn, and 16 such passes are past what a frame
+    /// may take to settle. 800 x 500 keeps the wide layout, as 1600 x 1000
+    /// does; at 400 x 250 (the narrow layout) the viewport did not average
+    /// its still in the review's probe of 2026-11-28, so the averaging half
+    /// went unasserted (that probe ran before the fix below, its first
+    /// recording a few fast frames, so its environment may still have been
+    /// prepared then). Every other adapter runs that size too, after the
+    /// full one, so the size WARP gets is shown to average where a GPU runs
+    /// it.
+    ///
+    /// The averaging half asserts what the shell says the viewport does
+    /// once the view changed: where it says it averages its still
+    /// ([`Shell::converging`]), a frame that waits for the average takes
+    /// more than one pass; where it says it does not, the test prints the
+    /// reason the shell gives ([`why_it_does_not_average`]), and a shell
+    /// that gives none fails it. Before `ui.advance` prepared the studio
+    /// look's environment, the frames were drawn in the plain look while a
+    /// thread prepared it, and the averaging half could meet a viewport
+    /// still drawn plain, which averages nothing: one pass a frame on the
+    /// public CI's macOS runner (Apple's Paravirtual device, 2026-11-28;
+    /// the cause read from the code: docs/design/rendering.md › *The same
+    /// in a frame-exact recording*), while the Strix, quicker, had it
+    /// prepared in time.
+    ///
+    /// What is counted is passes a frame, not what the studio look costs
+    /// once on a device, so the test prepares the environment and draws two
+    /// passes of the look before the timed recordings, and prints what each
+    /// took: the first on a device makes the look's pipelines and uploads
+    /// its environment. On WARP that one-time cost fell into the first
+    /// frame-exact frame of public CI 46168552630: one pass of 131.7 s,
+    /// past the advance's 110 s, which answered with the one frame it drew
+    /// (the limit is read between frames, and a frame is never cut). It was
+    /// slowed by [`a_frame_exact_frame_waits_for_the_studio_looks_environment`]
+    /// doing the same on its own device at the same time (the two ended
+    /// 0.12 s apart), by at least 1.24 times: the whole of this test, with
+    /// at least six studio passes, took 106 s in 46142682679 without it.
+    /// How much of that pass was the one-time cost was not measured there;
+    /// the warm-up's two times say it in the next run. That `ui.advance`
+    /// prepares the environment itself is the other test's to show; the
+    /// two hold [`STUDIO_ON_A_DEVICE`], one at a time.
     #[test]
     fn a_frame_exact_frame_is_one_pass_unless_it_waits_for_the_average() {
+        let _one = studio_on_a_device();
         let Ok(state) = craft3d_ui_egui::direct::headless_render_state() else {
             println!("SKIPPED: no graphics adapter");
             return;
         };
+        let adapter = state.adapter.get_info();
+        let warp = adapter.device_type == eframe::wgpu::DeviceType::Cpu
+            && adapter.backend == eframe::wgpu::Backend::Dx12;
+        // The window, the frames an advance asks for, the frames of the
+        // average a frame waits for, the advance's timeout.
+        let small = ([800.0_f32, 500.0], 2_u32, 2_u32, r#","timeout":110"#);
+        let runs = if warp {
+            println!(
+                "WARP ({}): the window is 800 x 500, 2 frames an advance, an average of 2, an advance for at most 110 s",
+                adapter.name
+            );
+            vec![small]
+        } else {
+            vec![([1600.0, 1000.0], 6, 16, ""), small]
+        };
+        for (run, &(size, frames, average, timeout)) in runs.iter().enumerate() {
+            frame_exact_at(&state, size, frames, average, timeout, run == 0);
+        }
+    }
+
+    /// [`a_frame_exact_frame_is_one_pass_unless_it_waits_for_the_average`]
+    /// in a window of `width` x `height`, with `frames` an advance and an
+    /// average of `average`; `late`: also an advance that runs out of time.
+    fn frame_exact_at(
+        state: &eframe::egui_wgpu::RenderState,
+        [width, height]: [f32; 2],
+        frames: u32,
+        average: u32,
+        timeout: &str,
+        late: bool,
+    ) {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp/craft3d-desk-record-speed");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2986,10 +3078,10 @@ mod tests {
             read: Access::Root(dir.clone()),
             write: Access::Root(dir.clone()),
         }));
-        host.shell.attach_gpu(&state).unwrap();
+        host.shell.attach_gpu(state).unwrap();
         let mut desk = Desk::new(host, incoming, picker);
-        desk.set_window_points([1600.0, 1000.0]);
-        desk.attach_recorder(Some(&state));
+        desk.set_window_points([width, height]);
+        desk.attach_recorder(Some(state));
         let ctx = egui::Context::default();
         let serve = |desk: &mut Desk, line: &str| -> Value {
             let answer = ask(&requests, line);
@@ -3011,41 +3103,79 @@ mod tests {
         ] {
             assert_eq!(serve(&mut desk, line)["ok"], true, "{line}");
         }
-        desk.offscreen_pass(&ctx, 0.0, Vec::new(), false).unwrap();
-        for (accumulate, path, view) in [(1, "one", "top"), (16, "sixteen", "front")] {
+        // The look made ready before anything is timed: its environment,
+        // then a first pass on this device (its pipelines made, the
+        // environment uploaded) and a second, a pass alone. Each is read
+        // back, so its time is the drawing done, not only handed to the
+        // device.
+        desk.host.shell.prepare_look().unwrap();
+        let mut warm = [0.0_f64; 2];
+        for took in &mut warm {
+            let began = Instant::now();
+            desk.offscreen_pass(&ctx, 0.0, Vec::new(), true).unwrap();
+            *took = began.elapsed().as_secs_f64();
+        }
+        let warmed = format!(
+            "at {width} x {height} the first warm-up pass in the studio look took {:.0} ms, the second {:.0} ms",
+            warm[0] * 1e3,
+            warm[1] * 1e3
+        );
+        println!("{warmed}");
+        for (accumulate, path, view) in [(1, "one", "top"), (average, "average", "front")] {
             // Another view: the viewport starts its average again.
             let view = format!(r#"{{"id":4,"method":"ui.set","params":{{"view":"{view}"}}}}"#);
             assert_eq!(serve(&mut desk, &view)["ok"], true);
             desk.offscreen_pass(&ctx, 0.0, Vec::new(), false).unwrap();
+            // What the shell says the viewport does now, before the frames
+            // finish its average: whether it averages its still, and if
+            // not, why.
             let averages = desk.host.shell.converging();
+            let why_not = why_it_does_not_average(&desk.host.shell);
             let start = format!(
                 r#"{{"id":5,"method":"ui.record","params":{{"path":"{path}","step":true,"accumulate":{accumulate}}}}}"#
             );
             assert_eq!(serve(&mut desk, &start)["ok"], true);
             let began = Instant::now();
-            let reply = serve(
-                &mut desk,
-                r#"{"id":6,"method":"ui.advance","params":{"frames":6}}"#,
+            let advance = format!(
+                r#"{{"id":6,"method":"ui.advance","params":{{"frames":{frames}{timeout}}}}}"#
             );
-            let took = began.elapsed().as_secs_f64() / 6.0;
+            let reply = serve(&mut desk, &advance);
+            let took = began.elapsed().as_secs_f64() / f64::from(frames);
             let result = &reply["result"];
             println!(
-                "accumulate {accumulate}: {:.0} ms a frame at 1600 x 1000, {}",
+                "accumulate {accumulate}: {:.0} ms a frame at {width} x {height}, {}",
                 took * 1e3,
                 result["timing"]
             );
-            assert_eq!(result["frames"], 6, "{reply}");
+            assert_eq!(result["frames"], frames, "{warmed}: {reply}");
             assert_eq!(result["complete"], true);
             let passes = result["timing"]["passesPerFrame"].as_f64().unwrap();
             if accumulate == 1 {
                 assert_eq!(passes, 1.0, "{reply}");
             } else if averages {
-                assert!(passes > 1.0, "{reply}");
+                assert!(
+                    passes > 1.0,
+                    "at {width} x {height} the shell says the viewport averages its still: {reply}"
+                );
+                println!(
+                    "at {width} x {height} the shell says the viewport averages its still: {passes} passes a frame, more than 1 asserted"
+                );
             } else {
-                println!("the viewport does not average its still here (no direct GPU path)");
+                let Some(why) = why_not else {
+                    panic!(
+                        "at {width} x {height} the shell says the viewport does not average its still and gives no reason (drawn on the window's device, the studio look drawn as asked); render {:?}: {reply}",
+                        desk.host.shell.render_stats()
+                    );
+                };
+                println!(
+                    "at {width} x {height} the shell says the viewport does not average its still, so {passes} passes a frame: {why}"
+                );
             }
             let stop = r#"{"id":7,"method":"ui.record","params":{"stop":true}}"#;
             assert_eq!(serve(&mut desk, stop)["ok"], true);
+        }
+        if !late {
+            return;
         }
         // Out of time: the frames drawn so far, the rest left to ask for.
         let start = r#"{"id":8,"method":"ui.record","params":{"path":"late","step":true}}"#;
@@ -3063,6 +3193,147 @@ mod tests {
             )["ok"],
             true
         );
+    }
+
+    /// The tests of this binary that draw the studio look on a device of
+    /// their own and are not ignored, one at a time: on a software adapter
+    /// two at once share the processor (WARP, public CI 46168552630: the
+    /// frame test's first studio pass took 131.7 s while the other test
+    /// drew its own, the two ending 0.12 s apart and the binary's other
+    /// tests long done), past what an advance waits.
+    static STUDIO_ON_A_DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// [`STUDIO_ON_A_DEVICE`], held until dropped.
+    fn studio_on_a_device() -> std::sync::MutexGuard<'static, ()> {
+        STUDIO_ON_A_DEVICE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Why `shell` says its viewport does not average its still, in its
+    /// own words: it has no path that draws on the window's device
+    /// ([`Shell::draws_directly`]; a picture drawn another way is one
+    /// frame of the look, [`Shell::studio_once`]), or the device drew the
+    /// studio look in the plain look ([`Shell::studio_failure`]). `None`
+    /// when it gives no reason, a frame the direct path refused (drawn
+    /// another way) included.
+    fn why_it_does_not_average(shell: &Shell) -> Option<String> {
+        if !shell.draws_directly() {
+            let fallback = shell.renderer_report().fallback;
+            return Some(format!(
+                "it is not drawn on the window's device ({}), and a picture drawn another way is one frame of the look",
+                fallback.as_deref().unwrap_or("no direct GPU path")
+            ));
+        }
+        shell
+            .studio_failure()
+            .map(|why| format!("the window's device draws the studio look plain: {why}"))
+    }
+
+    /// The first frame of a frame-exact recording made right after the
+    /// studio look is switched on shows the studio look, its environment
+    /// prepared by `ui.advance` first (as a picture of the window is),
+    /// never the plain look drawn while a thread prepares it, which made
+    /// the frames depend on how far that thread got (2026-11-28). The
+    /// environment is
+    /// `outdoor`, which no other test of this binary uses, so it is not
+    /// prepared yet when the frame is asked for (where it is, the test
+    /// says so); the thread takes some 120 ms for it on the Strix
+    /// (docs/design/rendering.md › *Preparing an environment*), and a
+    /// frame of 800 x 500 is drawn and answered sooner there. Drawn on the
+    /// window's device in the studio look, the viewport then averages its
+    /// still, one frame of it done: on OpenGL too, where the first studio
+    /// frame outside a recording is the plain one that says the look is
+    /// being prepared, which a frame-exact frame never is (the review of
+    /// 2026-11-28, read from the code and not run there: with no
+    /// environment prepared before, this test would fail there).
+    #[test]
+    fn a_frame_exact_frame_waits_for_the_studio_looks_environment() {
+        let _one = studio_on_a_device();
+        let Ok(state) = craft3d_ui_egui::direct::headless_render_state() else {
+            println!("SKIPPED: no graphics adapter");
+            return;
+        };
+        let environment = "outdoor";
+        if craft3d_engine::look::environment_ready(environment) {
+            println!(
+                "{environment} was prepared already in this process: this proves nothing here"
+            );
+        }
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/craft3d-desk-record-environment");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = craft3d_engine::canonical(&dir).unwrap();
+        let (requests, incoming) = mpsc::channel();
+        let picker = Picker::new(Arc::new(SystemDialogs), Arc::new(|| {}));
+        let mut host = Host::new(Session::new(Workspace {
+            read: Access::Root(dir.clone()),
+            write: Access::Root(dir.clone()),
+        }));
+        host.shell.attach_gpu(&state).unwrap();
+        let mut desk = Desk::new(host, incoming, picker);
+        desk.set_window_points([800.0, 500.0]);
+        desk.attach_recorder(Some(&state));
+        let ctx = egui::Context::default();
+        let serve = |desk: &mut Desk, line: &str| -> Value {
+            let answer = ask(&requests, line);
+            for _ in 0..20000 {
+                desk.turn();
+                desk.drive(&ctx);
+                if let Ok(reply) = answer.try_recv() {
+                    return serde_json::from_str(&reply.unwrap()).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("no reply to {line}");
+        };
+        let look = format!(
+            r#"{{"id":3,"method":"ui.set","params":{{"look":{{"mode":"studio","environment":"{environment}"}}}}}}"#
+        );
+        for line in [
+            r#"{"id":1,"method":"engine.execute","params":{"command":"file.new","params":{}}}"#,
+            r#"{"id":2,"method":"engine.execute","params":{"command":"feature.block","params":{"size":["40 mm","30 mm","20 mm"]}}}"#,
+            look.as_str(),
+        ] {
+            assert_eq!(serve(&mut desk, line)["ok"], true, "{line}");
+        }
+        // A pass as the window draws one, which a frame of the recording
+        // was before the fix: the plain look while the environment is
+        // prepared (where the thread was not quicker than the pass).
+        desk.offscreen_pass(&ctx, 0.0, Vec::new(), false).unwrap();
+        println!(
+            "a pass as the window draws it, right after the look was switched on: averaging {}, {environment} prepared {}",
+            desk.host.shell.converging(),
+            craft3d_engine::look::environment_ready(environment)
+        );
+        let start = r#"{"id":4,"method":"ui.record","params":{"path":"first","step":true}}"#;
+        assert_eq!(serve(&mut desk, start)["ok"], true);
+        let reply = serve(
+            &mut desk,
+            r#"{"id":5,"method":"ui.advance","params":{"frames":1,"timeout":110}}"#,
+        );
+        assert_eq!(reply["result"]["frames"], 1, "{reply}");
+        assert!(
+            craft3d_engine::look::environment_ready(environment),
+            "the frame was drawn before the studio look's environment was prepared: {reply}"
+        );
+        let shell = &desk.host.shell;
+        if shell.converging() {
+            println!(
+                "the first frame was drawn in the studio look: the viewport averages its still"
+            );
+        } else {
+            let Some(why) = why_it_does_not_average(shell) else {
+                panic!(
+                    "after the first frame the shell says the viewport does not average its still and gives no reason; render {:?}: {reply}",
+                    shell.render_stats()
+                );
+            };
+            println!("the viewport does not average its still: {why}");
+        }
+        let stop = r#"{"id":6,"method":"ui.record","params":{"stop":true}}"#;
+        assert_eq!(serve(&mut desk, stop)["ok"], true);
     }
 
     /// The status bar names the file a request opens, without its folder

@@ -31,7 +31,8 @@ pub use curve::{Circle, Curve3, Ellipse, Line};
 pub use nearest::{SPLINE_FLOOR, Search, Searched};
 pub use nurbs::{
     AtU, AtV, BezierSpan, CurvePiece, DerivativeBounds, DerivativeCache, MAX_CONTROL_POINTS,
-    NurbsCurve, NurbsSurface, RationalBezierPatch, hull_points_in, piece_points_over,
+    NurbsCurve, NurbsSurface, RationalBezierPatch, hull_points_each, hull_points_in,
+    piece_points_over,
 };
 pub use surface::{
     Cone, Cylinder, Plane, Sphere, Surface, SurfaceKey, Torus, forget_projections, kept_projections,

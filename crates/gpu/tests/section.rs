@@ -184,7 +184,8 @@ fn scenes_of(name: &str, mesh: &Mesh, cap: bool, start: usize, out: &mut Vec<Sce
 
 /// What a failing comparison leaves behind, before it fails: the CPU
 /// picture, the GPU picture and their differences
-/// (`failed-<scene>-<backend>-<kind>.png` in the evidence directory), and a
+/// (`<prefix>-<scene>-<backend>-<kind>.png` in the evidence directory:
+/// `failed`, or `known` where a known difference allows it), and a
 /// text with every pixel outside the band whose colour is two or more
 /// levels off, the box around them, and the scene rendered three times
 /// more on the same renderer: a frame that comes out right again is a race
@@ -200,9 +201,10 @@ fn record_failure(
     gpu: &craft3d_gpu::Frame,
     band: &[bool],
     offscreen: &mut craft3d_gpu::Offscreen,
+    prefix: &str,
 ) {
     let base = format!(
-        "failed-{}-{}-{}",
+        "{prefix}-{}-{}-{}",
         scene.name,
         adapter.backend.to_lowercase(),
         adapter.device_type.to_lowercase()
@@ -283,15 +285,139 @@ fn gl_race_rendered_again(
     (parity.id_outside + parity.depth_outside + parity.color_outside == 0).then_some(parity)
 }
 
+/// The see-through tie on Apple's Paravirtual device, the virtual GPU of
+/// the public CI's macOS runners (`common::Known`; docs/design/rendering.md
+/// › *Known differences on the CI's software and virtual GPUs*): in these
+/// two see-through scenes, and in no other that was compared there, the
+/// layer behind the front is taken from another surface than the CPU's
+/// where two surfaces tie (by the cap's outline on the ball; where two
+/// blocks touch), so some pixels take the other surface's colour. Each
+/// scene's own measure, the same bytes on every public run that reached it
+/// (2026-11-16 43808279907, the ball only, before the hatch classes;
+/// 2026-11-23 45115891590 both attempts, 2026-11-27 45967346239, 2026-11-28
+/// 46142682679, 46168552630 and 46194829504): the pixels outside the band
+/// over the colour tolerance, the most levels off there, and the band's
+/// pixels over it, of the band's; ids and distances within their
+/// tolerances in both. Each test stopped at its scene, so the scenes after
+/// it were not compared on that device before 2026-11-30; they are held
+/// strictly there, and a public run measures them.
+const TIES_ON_PARAVIRTUAL: [Tie; 2] = [
+    Tie {
+        scene: "section-sphere-3-x1-seethrough",
+        pixels: 21,
+        levels: 27,
+        band_over: 22,
+        band: 1946,
+    },
+    Tie {
+        scene: "hatched-section-classes-round2-oblique-seethrough",
+        pixels: 18,
+        levels: 32,
+        band_over: 99,
+        band: 8017,
+    },
+];
+
+/// What one scene of [`TIES_ON_PARAVIRTUAL`] measured.
+struct Tie {
+    scene: &'static str,
+    pixels: usize,
+    levels: usize,
+    band_over: usize,
+    band: usize,
+}
+
+/// A test stops after this many scenes fail, with them all: enough to see
+/// whether one scene or many differ on an adapter, without a listing of
+/// every pixel of an adapter that differs everywhere.
+const MOST_FAILURES: usize = 10;
+
+/// When `parity` fails only by the see-through tie of Apple's Paravirtual
+/// device, in a scene of [`TIES_ON_PARAVIRTUAL`] and within what that scene
+/// measured there with a margin of a tenth, the line that says so; `None`
+/// on any other adapter, in any other scene, and where anything else
+/// differs or the tie differs by more, so the failure stands.
+fn known_see_through_tie(
+    scene: &Scene,
+    adapter: &craft3d_gpu::AdapterSummary,
+    cpu: &craft3d_gpu::Frame,
+    gpu: &craft3d_gpu::Frame,
+    band: &[bool],
+    parity: &Parity,
+) -> Option<String> {
+    if common::Known::of_adapter(adapter) != Some(common::Known::AppleParavirtual) {
+        return None;
+    }
+    let tie = TIES_ON_PARAVIRTUAL.iter().find(|t| t.scene == scene.name)?;
+    let levels = (0..cpu.ids.len())
+        .filter(|&i| !band[i])
+        .flat_map(|i| (0..3).map(move |c| cpu.rgb[i * 3 + c].abs_diff(gpu.rgb[i * 3 + c])))
+        .max()
+        .map_or(0, usize::from);
+    let pixels_allowed = common::count_with_margin(tie.pixels);
+    let levels_allowed = common::count_with_margin(tie.levels);
+    let band_allowed = common::count_with_margin(tie.band_over);
+    let band_strict = (parity.band as f64 * common::BAND_MISMATCH).ceil() as usize;
+    // Everything but the colours the tie moves, as strict as anywhere.
+    let rest = Parity {
+        color_outside: 0,
+        color_band: 0,
+        ..*parity
+    };
+    let within = parity.color_outside <= pixels_allowed
+        && levels <= levels_allowed
+        && parity.color_band <= band_allowed
+        && rest.failure(&scene.name).is_none();
+    within.then(|| {
+        format!(
+            "KNOWN DIFFERENCE {} on {adapter}: the see-through tie, {} pixels outside the band \
+             over the colour tolerance (allowed {pixels_allowed}, measured {}, strict 0), at \
+             most {levels} levels off (allowed {levels_allowed}, measured {}), {} of the band's \
+             {} pixels over it (allowed {band_allowed}, measured {} of {}, strict \
+             {band_strict}); the layer behind a see-through front is taken from another of two \
+             surfaces that tie; {}",
+            scene.name,
+            parity.color_outside,
+            tie.pixels,
+            tie.levels,
+            parity.color_band,
+            parity.band,
+            tie.band_over,
+            tie.band,
+            common::KNOWN_DOC
+        )
+    })
+}
+
 /// Renders every scene with both renderers on every adapter and checks
 /// parity. Returns the number of comparisons.
 fn check(group: &str, scenes: &[Scene]) -> usize {
+    check_known(group, scenes, None)
+}
+
+/// [`check`]; with `tie`, the name of a test one of whose scenes showed the
+/// tie on Apple's Paravirtual device ([`TIES_ON_PARAVIRTUAL`]), that tie
+/// is allowed there in that scene and every adapter says which it is.
+fn check_known(group: &str, scenes: &[Scene], tie: Option<&str>) -> usize {
     let mut compared = 0;
+    let mut failures = Vec::new();
     let mut log = String::new();
     let mut worst = (0_usize, 0_usize, 0.0_f64, 0_usize, 0_usize);
     for mut offscreen in offscreens() {
         let adapter = offscreen.adapter().clone();
+        if let Some(test) = tie {
+            common::say_adapter(
+                test,
+                &adapter.to_string(),
+                common::Known::of_adapter(&adapter),
+                common::Known::AppleParavirtual,
+                "the see-through tie is allowed in the scene that showed it",
+            );
+        }
         for scene in scenes {
+            if failures.len() >= MOST_FAILURES {
+                break;
+            }
             let cpu = craft3d_render::render_colored(
                 &scene.mesh,
                 &scene.colors,
@@ -332,8 +458,16 @@ fn check(group: &str, scenes: &[Scene]) -> usize {
             }
             let caps = cpu.ids.iter().filter(|&&id| id == SECTION_FACE).count();
             log.push_str(&format!("{label}: cap pixels {caps}, {parity:?}\n"));
+            // The known difference of Apple's device in this scene, if that
+            // is all that differs (`TIES_ON_PARAVIRTUAL`); never on OpenGL,
+            // so the frame rendered again below cannot change it.
+            let known = tie.and_then(|_| {
+                parity.failure(&label)?;
+                known_see_through_tie(scene, &adapter, &cpu, &gpu, &band, &parity)
+            });
             if parity.id_outside + parity.depth_outside + parity.color_outside > 0 {
-                record_failure(scene, &adapter, &cpu, &gpu, &band, &mut offscreen);
+                let prefix = if known.is_some() { "known" } else { "failed" };
+                record_failure(scene, &adapter, &cpu, &gpu, &band, &mut offscreen, prefix);
                 if let Some(clean) = gl_race_rendered_again(scene, &adapter, &cpu, &mut offscreen) {
                     eprintln!(
                         "{label}: the frame above is counted as rendered again, which matches \
@@ -343,7 +477,19 @@ fn check(group: &str, scenes: &[Scene]) -> usize {
                     parity = clean;
                 }
             }
-            parity.check(&label);
+            if let Some(failure) = parity.failure(&label) {
+                match &known {
+                    Some(line) => {
+                        common::say(line);
+                        log.push_str(line);
+                        log.push('\n');
+                    }
+                    None => {
+                        eprintln!("{failure}");
+                        failures.push(failure);
+                    }
+                }
+            }
             let differing: usize = parity.color_histogram.iter().skip(1).sum();
             worst.0 = worst.0.max(differing);
             worst.1 = worst
@@ -368,6 +514,16 @@ fn check(group: &str, scenes: &[Scene]) -> usize {
     println!("{summary}");
     log.push_str(&summary);
     std::fs::write(evidence(&format!("parity-section-{group}.txt")), log).unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} scenes failed{}: {failures:#?}",
+        failures.len(),
+        if failures.len() >= MOST_FAILURES {
+            " (the test stopped there)"
+        } else {
+            ""
+        }
+    );
     compared
 }
 
@@ -394,7 +550,13 @@ fn cut_open_reference_solids_match_the_cpu_renderer() {
             &mut scenes,
         );
     }
-    let compared = check("solids", &scenes);
+    // The see-through tie of Apple's Paravirtual device is a known
+    // difference in one scene here (`TIES_ON_PARAVIRTUAL`).
+    let compared = check_known(
+        "solids",
+        &scenes,
+        Some("cut_open_reference_solids_match_the_cpu_renderer"),
+    );
     assert_eq!(compared, all.len() * 14 * offscreens().len());
 }
 
@@ -931,7 +1093,13 @@ fn hatch_classes_of_parts_match_the_cpu_renderer() {
         craft3d_render::render_colored(&first.mesh, &first.colors, &first.camera, &first.params)
             .unwrap();
     assert!(cpu.ids.contains(&SECTION_FACE), "{}", first.name);
-    let compared = check("classes", &scenes);
+    // The see-through tie of Apple's Paravirtual device is a known
+    // difference in one scene here (`TIES_ON_PARAVIRTUAL`).
+    let compared = check_known(
+        "classes",
+        &scenes,
+        Some("hatch_classes_of_parts_match_the_cpu_renderer"),
+    );
     assert_eq!(compared, scenes.len() * offscreens().len());
 }
 

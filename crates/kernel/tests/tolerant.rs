@@ -329,8 +329,19 @@ fn refusal(error: &KernelError) -> String {
 }
 
 fn run_case(scale: f64, k: f64, a_kind: usize, b_kind: usize, seed: u64) -> Tally {
+    run_case_capped(
+        scale,
+        k,
+        a_kind,
+        b_kind,
+        seed,
+        1000.0 * tolerance(scale).linear,
+    )
+}
+
+/// [`run_case`] with the gaps recorded under `cap`.
+fn run_case_capped(scale: f64, k: f64, a_kind: usize, b_kind: usize, seed: u64, cap: f64) -> Tally {
     let tol = tolerance(scale);
-    let cap = 1000.0 * tol.linear;
     let gap = k * tol.linear;
     let mut rng = Rng(seed);
     let mut tally = Tally::default();
@@ -469,6 +480,15 @@ fn perturbed_bodies_pass_with_their_tolerances_and_booleans_on_them_are_right_or
     let tallies = map_parallel(cases, |(scale, k, a, b, seed)| {
         run_case(scale, k, a, b, seed)
     });
+    let total = summed(tallies);
+    println!("{total:#?}");
+    // Most of them are results, not refusals.
+    assert!(total.right * 2 > total.booleans, "{total:#?}");
+    assert_eq!(total.other_topology, 0, "{total:#?}");
+}
+
+/// The tallies of many cases, added up.
+fn summed(tallies: Vec<Tally>) -> Tally {
     let mut total = Tally::default();
     for t in tallies {
         total.bodies += t.bodies;
@@ -488,30 +508,90 @@ fn perturbed_bodies_pass_with_their_tolerances_and_booleans_on_them_are_right_or
         total.reference_refused += t.reference_refused;
         total.worst_ratio = total.worst_ratio.max(t.worst_ratio);
     }
+    total
+}
+
+/// Gaps of a thousand to ten thousand tolerances, as real files have them
+/// (the default cap is 10 000 tolerances since the developer's decision
+/// of 2026-12-01; 12 % of the Onshape models of the ABC dataset's first
+/// chunk had gaps above 1000): each body perturbed twice by `k` = 1000,
+/// 2500 and 4500 tolerances (so that two perturbations of one entity
+/// stay within the cap, as 300 did under the cap of 1000 above) and
+/// recorded under the default cap. The perturbed bodies pass with their
+/// tolerances and fail with a tenth of them, and the booleans on them are
+/// right within the bound or refused, never invalid, at 1e-3, 1 and 1e6.
+/// The torus is left out: its tube crosses the block's top 5.1e-3 of the
+/// scale from the block's side (its outer equator, 0.05 above the top,
+/// touches the plane of that side), within these gaps, so a perturbation
+/// may carry it across that side, which changes the topology the oracle
+/// holds the result to.
+#[test]
+fn gaps_up_to_the_default_cap_pass_and_booleans_on_them_are_right_or_refused() {
+    let mut cases = Vec::new();
+    for scale in [1e-3_f64, 1.0, 1e6] {
+        for k in [1000.0_f64, 2500.0, 4500.0] {
+            for a_kind in 0..2 {
+                for b_kind in [0, 1, 3, 4] {
+                    for s in 0..2u64 {
+                        let seed = (scale.to_bits() ^ k.to_bits())
+                            .wrapping_mul(37)
+                            .wrapping_add((a_kind * 10 + b_kind) as u64 * 1000 + s);
+                        cases.push((scale, k, a_kind, b_kind, seed));
+                    }
+                }
+            }
+        }
+    }
+    let tallies = map_parallel(cases, |(scale, k, a, b, seed)| {
+        let cap = craft3d_topo::default_loosest(tolerance(scale).linear);
+        run_case_capped(scale, k, a, b, seed, cap)
+    });
+    let total = summed(tallies);
     println!("{total:#?}");
-    // Most of them are results, not refusals.
+    assert!(total.seen > 0, "{total:#?}");
     assert!(total.right * 2 > total.booleans, "{total:#?}");
     assert_eq!(total.other_topology, 0, "{total:#?}");
 }
 
 #[test]
 fn a_boolean_on_an_entity_above_the_cap_is_refused() {
+    use craft3d_kernel::boolean::{BooleanOptions, boolean_with};
     let tol = tolerance(1.0);
     let a = first(0, 1.0);
+    // An edge 2e-3 off: above a cap of 1e-3 given, built within the
+    // default (`DEFAULT_LOOSEST` times the tolerance, 1e-2 since the
+    // developer's decision of 2026-12-01; until then 1e-3, and this
+    // boolean was refused by default).
     let mut b = second(0, 1.0);
     b.set_edge_tolerance(EdgeId(0), 2e-3).unwrap();
-    match boolean(&a, &b, BooleanOp::Union, &tol) {
+    let capped = |loosest: Option<f64>| BooleanOptions {
+        loosest,
+        ..Default::default()
+    };
+    match boolean_with(&a, &b, BooleanOp::Union, &tol, &capped(Some(1e-3))) {
         Err(KernelError::ToleranceAboveCap { tolerance, cap, .. }) => {
             assert_eq!((tolerance, cap), (2e-3, 1e-3));
         }
         other => panic!("{other:?}"),
     }
-    let options = craft3d_kernel::boolean::BooleanOptions {
-        loosest: Some(1e-2),
-        ..Default::default()
-    };
-    let made =
-        craft3d_kernel::boolean::boolean_with(&a, &b, BooleanOp::Union, &tol, &options).unwrap();
+    let made = boolean(&a, &b, BooleanOp::Union, &tol).unwrap();
+    assert!(made.body.is_tolerant());
+    // An edge at twice the default cap is refused by default, and built
+    // under a cap that holds it.
+    let cap = craft3d_topo::default_loosest(tol.linear);
+    let mut c = second(0, 1.0);
+    c.set_edge_tolerance(EdgeId(0), 2.0 * cap).unwrap();
+    match boolean(&a, &c, BooleanOp::Union, &tol) {
+        Err(KernelError::ToleranceAboveCap {
+            tolerance,
+            cap: refused_at,
+            ..
+        }) => {
+            assert_eq!((tolerance, refused_at), (2.0 * cap, cap));
+        }
+        other => panic!("{other:?}"),
+    }
+    let made = boolean_with(&a, &c, BooleanOp::Union, &tol, &capped(Some(4.0 * cap))).unwrap();
     assert!(made.body.is_tolerant());
 }
 

@@ -106,6 +106,9 @@ pub fn thicken_with(
 /// [`thicken_with`] held to the document's cap on an entity's own tolerance
 /// (`loosest`; `None` for the default, `topo::DEFAULT_LOOSEST` times the
 /// linear tolerance): a body with loose entities above it is refused.
+///
+/// No second try is made here: a refusal is the first try's (the second
+/// try needs the caller's test of its body, [`thicken_with_snapping`]).
 pub fn thicken_with_capped(
     body: &Body,
     faces: &[FaceId],
@@ -115,12 +118,69 @@ pub fn thicken_with_capped(
     tolerance: &Tolerance,
     loosest: Option<f64>,
 ) -> Result<Shelled, KernelError> {
-    crate::loose_op::run(
+    thicken_held(
+        body, faces, thickness, side, blends, tolerance, loosest, None,
+    )
+}
+
+/// [`thicken_with_capped`] with the second try (tolerant modelling's stage 3, the
+/// developer's decision of 2026-12-01). A body without loose entities
+/// whose layer is refused only because the boolean of its two bodies
+/// was refused at the edge of tolerance is tried once more with that
+/// boolean at four times the tolerance (at most the cap;
+/// `loose_op::run_snapping`). What that builds may have loose entities
+/// (`Body::tolerances`), each measured, at most at four times the
+/// tolerance and never above the cap; it is returned only when it passes
+/// the check at the document's tolerance with what it carries and
+/// `sound` ([`crate::Sound`]: free of self-intersection, as the deep check
+/// tells it), and otherwise the first refusal is returned, word for word.
+/// Whatever is built without the second try is bit for bit what
+/// [`thicken_with_capped`] builds. (No such layer is known:
+/// the offset that makes the two bodies refuses a face within about twice
+/// the tolerance of another part of the body before the boolean is asked,
+/// `tests/tool_snap.rs`.)
+#[allow(clippy::too_many_arguments)]
+pub fn thicken_with_snapping(
+    body: &Body,
+    faces: &[FaceId],
+    thickness: f64,
+    side: Side,
+    blends: &Blends,
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: crate::Sound<'_>,
+) -> Result<Shelled, KernelError> {
+    thicken_held(
+        body,
+        faces,
+        thickness,
+        side,
+        blends,
+        tolerance,
+        loosest,
+        Some(sound),
+    )
+}
+
+/// [`thicken_with_capped`], or with `sound` [`thicken_with_snapping`].
+#[allow(clippy::too_many_arguments)]
+fn thicken_held(
+    body: &Body,
+    faces: &[FaceId],
+    thickness: f64,
+    side: Side,
+    blends: &Blends,
+    tolerance: &Tolerance,
+    loosest: Option<f64>,
+    sound: Option<crate::Sound<'_>>,
+) -> Result<Shelled, KernelError> {
+    crate::loose_op::run_snapping(
         OPERATION,
         body,
         tolerance,
         loosest,
-        |at| thicken_at(body, faces, thickness, side, blends, at),
+        sound,
+        |at, snap| thicken_at(body, faces, thickness, side, blends, at, snap),
         |r| {
             let outer = |skin: crate::shell::Skin| skin == crate::shell::Skin::Outer;
             let sources = crate::loose_op::Sources {
@@ -153,6 +213,7 @@ fn thicken_at(
     side: Side,
     blends: &Blends,
     tolerance: &Tolerance,
+    snap: Option<crate::loose_op::Snap>,
 ) -> Result<Shelled, KernelError> {
     if !(thickness.is_finite() && thickness > 0.0) {
         return Err(KernelError::InvalidSize {
@@ -204,7 +265,10 @@ fn thicken_at(
         ..BooleanOptions::default()
     };
     // The two bodies are made from a loose one: their entities may meet
-    // as far off as two of its gaps (`loose_op::for_tool`).
+    // as far off as two of its gaps (`loose_op::for_tool`); made from one
+    // without loose entities, they snap only in the second try of a
+    // layer whose boolean was refused at the edge of tolerance
+    // (`loose_op::Snap`).
     let cut = crate::loose_op::boolean_for_tool(
         &outer,
         &inner,
@@ -212,6 +276,7 @@ fn thicken_at(
         body,
         tolerance,
         &options,
+        snap,
     )
     .map_err(|error| KernelError::FaceOpBoolean {
         operation: OPERATION,

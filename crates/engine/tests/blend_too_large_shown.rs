@@ -151,6 +151,17 @@ fn short_cone(k: f64, t: Turn) -> Made {
     cone_hole(k, t, [-2.5, 0.02, 6.0])
 }
 
+/// [`short_cone`] in a document whose cap on an entity's own tolerance is
+/// its tolerance (`loosest`): no entity may be looser, so a fillet refused
+/// by the boolean that cuts its tool is not tried a second time with that
+/// boolean at four times the tolerance (the tool snap, 2026-12-01), and
+/// answers as it did before that day.
+fn short_cone_capped(k: f64, t: Turn) -> Made {
+    let (mut setup, faces) = short_cone(k, t);
+    setup[0].1["loosest"] = json!(1e-6 * k);
+    (setup, faces)
+}
+
 fn short_cone_limit() -> f64 {
     let c = (2.5_f64 * 2.5 + 0.02 * 0.02).sqrt();
     6.0 * (1.0 - (c + 2.5) / 7.5)
@@ -455,17 +466,29 @@ fn a_chamfer_that_takes_a_whole_lens_is_too_large_where_the_result_shows_it() {
 /// to Z, at every scale, was *"too large … below 1.99793"* (a bisection on
 /// the boolean's refusals, *"a curve that runs along a surface within the
 /// tolerance"*), while 0.9995 of it (1.99894) builds and passes the deep
-/// check. It is now the boolean's refusal in the fillet's words. (Turned 30
-/// degrees about Z it builds; the right answer is a body, owed:
-/// `blend_invalid_tool.rs` › `owed_a_short_cone_is_never_said_too_large_below_a_radius_that_builds`.)
+/// check. Since 2026-11-25 it is the boolean's refusal in the fillet's
+/// words, not a size. (Turned 30 degrees about Z it builds; the right
+/// answer is a body.)
+///
+/// An expectation changed on 2026-12-01 (docs/design/booleans.md ›
+/// *Tolerant modelling, stage 3*; the developer's decision of that day):
+/// the refusal was held in every document. A fillet refused because the
+/// boolean that cuts its tool was refused at the edge of tolerance is now
+/// tried once more with that boolean at four times the tolerance, and
+/// this one builds: the right answer, a radius below what fits. The
+/// refusal is held as before where that second try is not made, in a
+/// document whose cap on an entity's own tolerance is its tolerance; in a
+/// document as it is made the fillet is held built and through the deep
+/// check here, and to its closed form in `blend_invalid_tool.rs` ›
+/// `a_short_cone_builds_at_radii_that_fit_near_the_tangency`.
 #[test]
 fn a_size_found_where_the_builds_fail_at_the_boolean_is_not_said() {
     let limit = short_cone_limit();
     let mut wrong = Vec::new();
     for k in SCALES {
         for t in [Turn::None, Turn::Cycle] {
-            let label = format!("short cone k={k:e} {t:?} at 0.999");
-            let got = blend(short_cone, k, t, 0.999 * limit, false, false);
+            let label = format!("short cone k={k:e} {t:?} at 0.999, capped at the tolerance");
+            let got = blend(short_cone_capped, k, t, 0.999 * limit, false, false);
             said(&label, &got);
             let words = got.words();
             if got.below().is_some()
@@ -473,6 +496,12 @@ fn a_size_found_where_the_builds_fail_at_the_boolean_is_not_said() {
                 || !words.contains("the boolean that cuts this fillet refused it")
             {
                 wrong.push(format!("{label}: not the boolean's refusal: {got:?}"));
+            }
+            let label = format!("short cone k={k:e} {t:?} at 0.999");
+            let got = blend(short_cone, k, t, 0.999 * limit, false, true);
+            said(&label, &got);
+            if !matches!(got, Answer::Built { deep: Some(true) }) {
+                wrong.push(format!("{label}: not built and checked: {got:?}"));
             }
             let label = format!("short cone k={k:e} {t:?} at 0.9995");
             let got = blend(short_cone, k, t, 0.9995 * limit, false, true);

@@ -80,7 +80,7 @@ use super::{
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::support::{Piece, SurfaceNets, surface_piece};
 use craft3d_geom::{Curve3, Surface};
-use craft3d_math::{Bbox3, Tolerance, Vec3};
+use craft3d_math::{Band, Bbox3, Tolerance, Vec3};
 use craft3d_topo::{Body, VertexId};
 use std::collections::BTreeSet;
 
@@ -100,8 +100,9 @@ pub(crate) const MOST_PLACES: usize = 1 << 12;
 /// How far inside a face, in tolerances, a place has to lie from the
 /// face's boundary to count as inside it: the distance within which two
 /// points are not told apart (the section's guard). Nearer the boundary
-/// a place says nothing: there the checks of edges and vertices ask.
-const INSIDE: f64 = 2.0;
+/// a place says nothing: there the checks of edges and vertices ask. The
+/// band's [`Band::apart`].
+const INSIDE: f64 = Band::APART;
 
 /// The places a curve is asked at where its cuts could not be found: so
 /// many, evenly along it. What they find is a meeting; what they miss is
@@ -219,7 +220,7 @@ pub(crate) fn look(
             let Some(box_b) = solid.boxes.get(fb) else {
                 continue;
             };
-            if !box_a.meets(box_b, 2.0 * tol) || share(&corners, fa, fb) {
+            if !box_a.meets(box_b, tolerance.band().apart()) || share(&corners, fa, fb) {
                 continue;
             }
             asked = asked.saturating_add(1);
@@ -277,7 +278,7 @@ pub(crate) fn any_near(body: &Body, changed: &BTreeSet<usize>, tol: f64) -> bool
         .collect();
     let corners = corners(body);
     let tree = FaceTree::new(&boxes);
-    let near = 2.0 * tol;
+    let near = Band::of(tol).apart();
     changed.iter().any(|&fa| {
         let Some(box_a) = boxes.get(fa) else {
             return false;
@@ -750,7 +751,7 @@ fn meet_along_through(
         return false;
     }
     let mut cuts: Vec<Cut> = Vec::new();
-    let shared = overlap(box_x, box_b, 2.0 * tol).unwrap_or(within);
+    let shared = overlap(box_x, box_b, tolerance.band().apart()).unwrap_or(within);
     let named = [solid.name(x), solid.name(y)];
     let (cx, cy) = (solid.cover(x, tol), solid.cover(y, tol));
     let of_x = edge_cuts(
@@ -828,14 +829,15 @@ fn pair(
     rule: &mut Rule<'_>,
 ) -> Result<Option<Met>, Stopped> {
     let tol = tolerance.linear;
+    let band = tolerance.band();
     // A flat face and a freeform one, or two freeform ones, proven apart
     // by their surfaces alone, before the outline of a freeform face is
     // asked for ([`flat_apart`], [`freeform_apart`]).
     let surface = |face: usize| solid.body.faces.get(face).map(|f| &f.surface);
     if let (Some(sa), Some(sb)) = (surface(fa), surface(fb))
-        && (flat_apart(sa, sb, 2.0 * tol)
-            || flat_apart(sb, sa, 2.0 * tol)
-            || freeform_apart(sa, sb, 2.0 * tol))
+        && (flat_apart(sa, sb, band.apart())
+            || flat_apart(sb, sa, band.apart())
+            || freeform_apart(sa, sb, band.apart()))
     {
         return Ok(None);
     }
@@ -888,7 +890,7 @@ fn pair(
                 // The section counts the two as touching within half the
                 // tolerance, apart or through; between that and the
                 // tolerance they are in the band of 2026-10-22.
-                let touch = qa.distance(qb) <= 0.5 * tol;
+                let touch = qa.distance(qb) <= band.same();
                 if !touch || rule.contacts().touch(p, fa, fb) {
                     return Ok(Some(two.met(p, SelfMeet::Touching)));
                 }
@@ -907,7 +909,7 @@ fn pair(
     // Where the edges of either face meet the other's surface: between two
     // of those places a curve leaves neither face.
     let mut cuts: Vec<Cut> = Vec::new();
-    let shared = overlap(box_a, box_b, 2.0 * tol).unwrap_or(within);
+    let shared = overlap(box_a, box_b, band.apart()).unwrap_or(within);
     let named = [solid.name(fa), solid.name(fb)];
     let (ca, cb) = (solid.cover(fa, tol), solid.cover(fb, tol));
     let of_a = edge_cuts(
@@ -971,19 +973,19 @@ fn pair(
                         let (meets, touch) = if curve.tangent {
                             let deep = matches!(
                                 passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol),
-                                Passage::Lens(depth) if depth > 0.5 * tol
+                                Passage::Lens(depth) if depth > band.same()
                             );
                             // Within half the tolerance of each other, as
                             // a point of touch.
                             let near = match (onto(oa.sheet(), p), onto(ob.sheet(), p)) {
-                                (Some(qa), Some(qb)) => qa.distance(qb) <= 0.5 * tol,
+                                (Some(qa), Some(qb)) => qa.distance(qb) <= band.same(),
                                 _ => false,
                             };
                             (SelfMeet::Touching, near && !deep)
                         } else {
                             match passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol) {
                                 Passage::Crossing => (SelfMeet::Crossing, false),
-                                Passage::Lens(depth) => (SelfMeet::Touching, depth <= 0.5 * tol),
+                                Passage::Lens(depth) => (SelfMeet::Touching, depth <= band.same()),
                                 Passage::Touch => (SelfMeet::Touching, true),
                             }
                         };

@@ -501,11 +501,12 @@ pub(crate) fn build(
                 radius,
             })
             .collect();
-        let made = kernel::fillet_capped(
+        let made = kernel::fillet_snapping(
             body,
             &requests,
             &tolerance,
             Some(doc.tolerance.loosest_linear()),
+            &|second: &craft3d_topo::Body| crate::selfcheck::sound(second, tolerance.linear),
         ).map_err(|error| match error {
             KernelError::InvalidSize { value, .. } => format!(
                 "radius: a radius of {value} {unit} is too small to tell from the edge at this document's tolerance"
@@ -535,11 +536,12 @@ pub(crate) fn build(
                 })
             })
             .collect();
-        let made = kernel::fillet_by_law_capped(
+        let made = kernel::fillet_by_law_snapping(
             body,
             &requests,
             &tolerance,
             Some(doc.tolerance.loosest_linear()),
+            &|second: &craft3d_topo::Body| crate::selfcheck::sound(second, tolerance.linear),
         )
         .map_err(|error| match error {
             KernelError::InvalidSize { name: "radius", value } => format!(

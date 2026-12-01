@@ -564,6 +564,12 @@ fn files_stay_inside_the_roots() {
     assert_eq!(missing.matches("cannot open").count(), 1, "{missing}");
     assert!(missing.contains("there is no such file"), "{missing}");
     assert_eq!(missing.matches("missing.3dcraft").count(), 1, "{missing}");
+    // A folder is said to be one, not "permission denied" (Windows) or
+    // `Is a directory (os error 21)` (Unix).
+    std::fs::create_dir_all(dir.join("folder.3dcraft")).unwrap();
+    let folder = error(&mut session, "file.open", json!({"path": "folder.3dcraft"}));
+    assert!(folder.contains("it is a folder, not a file"), "{folder}");
+    std::fs::remove_dir(dir.join("folder.3dcraft")).unwrap();
     assert!(error(&mut session, "file.save", json!({})).contains("give a `path`"));
     // Saving into a directory that does not exist fails cleanly.
     assert!(
@@ -937,7 +943,8 @@ fn file_new_takes_the_cap_on_entity_tolerances() {
     });
     run(&mut s, "file.new", json!({"tolerance": 1e-5}));
     let inspected = run(&mut s, "document.inspect", json!({}));
-    // Absent when the document sets none (1000 times the tolerance).
+    // Absent when the document sets none (10 000 times the tolerance
+    // since 2026-12-01).
     assert!(inspected["tolerance"].get("loosest").is_none());
     run(
         &mut s,
@@ -946,7 +953,9 @@ fn file_new_takes_the_cap_on_entity_tolerances() {
     );
     let inspected = run(&mut s, "document.inspect", json!({}));
     assert_eq!(inspected["tolerance"]["loosest"].as_f64(), Some(3e-4));
-    for bad in [json!(1e-6), json!(-1.0), json!("wide")] {
+    // Below the tolerance, above the greatest tolerance a document may
+    // have (1e3), not a number.
+    for bad in [json!(1e-6), json!(-1.0), json!(2e3), json!("wide")] {
         let message = error(
             &mut s,
             "file.new",
