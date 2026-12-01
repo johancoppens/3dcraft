@@ -4059,6 +4059,42 @@ pub(super) fn blend(
     }
 }
 
+/// [`stretch::cancel_stretches`] between two chains of one blend: of what
+/// the chains built so far (`built`) used up exactly in `out`, all but
+/// the stretches a chain still to build stands on ([`stretch::Hold`]).
+fn settle(
+    out: &mut Body,
+    body: &Body,
+    chains: &[chain::Chain],
+    meets: &[chain::Meet],
+    built: &[bool],
+    tolerance: &Tolerance,
+) -> std::collections::BTreeSet<EdgeId> {
+    let mut hold = stretch::Hold::default();
+    for (chain, done) in chains.iter().zip(built) {
+        if *done {
+            continue;
+        }
+        for piece in &chain.pieces {
+            hold.edges.insert(piece.edge);
+            if let Some(data) = out.edge(piece.edge) {
+                hold.vertices.extend([data.start, data.end]);
+            }
+        }
+        for joint in &chain.joints {
+            hold.vertices.insert(joint.vertex);
+            if let Some(switch) = joint.switch {
+                hold.edges.insert(switch.smooth);
+            }
+        }
+        for meet in chain.meets.iter().flatten().filter_map(|m| meets.get(*m)) {
+            hold.vertices.insert(meet.vertex);
+            hold.edges.insert(meet.third);
+        }
+    }
+    stretch::cancel_stretches(out, body, &hold, tolerance)
+}
+
 /// What the construction in place answers when the body it built fails
 /// the check with `defects` (`face_was`: per face of that body, the index
 /// it had before the faces were renumbered).
@@ -4179,6 +4215,10 @@ fn blend_items(
     let mut out = body.clone();
     let mut blends = Vec::with_capacity(requests.len());
     let mut with_meets = Vec::new();
+    // The edges kept where a stretch or a whole face was used up: between
+    // other faces now.
+    let mut merged = std::collections::BTreeSet::new();
+    let mut built = vec![false; chains.len()];
     for (index, found) in chains.iter().enumerate() {
         if found.meets.iter().any(Option::is_some) {
             with_meets.push(index);
@@ -4200,6 +4240,16 @@ fn blend_items(
             behind_all(body, &out, &made, items, first, tolerance)?;
             blends.extend(made);
         }
+        // A stretch of a face this chain used up exactly goes out of the
+        // face's loop before the next chain is built, so that it is built
+        // on a body whose faces are bounded by their loops (its corner on
+        // what is left of an edge, not on a second vertex in the place of
+        // one the stretch ends in); but a stretch a chain still to build
+        // stands on, which is left for the end.
+        if let Some(flag) = built.get_mut(index) {
+            *flag = true;
+        }
+        merged.extend(settle(&mut out, body, &chains, &meets, &built, tolerance));
         no_stranded_loop(&out, first, tolerance)?;
     }
     if !with_meets.is_empty() {
@@ -4243,7 +4293,12 @@ fn blend_items(
     // lie on another edge of its face from a vertex they share) goes out
     // of the face's loop, and the faces across it share one edge there; a
     // face used up whole goes, and the edges on its two sides become one.
-    let mut merged = stretch::cancel_stretches(&mut out, body, tolerance);
+    merged.extend(stretch::cancel_stretches(
+        &mut out,
+        body,
+        &stretch::Hold::default(),
+        tolerance,
+    ));
     merged.extend(used_up::drop_used_up(&mut out, body, tolerance));
     let (edge_was, vertex_was) = compact(&mut out);
     let face_was = compact_faces(&mut out);

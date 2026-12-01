@@ -66,6 +66,28 @@ struct Lying {
     gone: Option<VertexId>,
 }
 
+/// What the chains of a blend still to be built stand on: their edges
+/// (with the smooth edges at their joints and the third edges of their
+/// meets) and the vertices those end in. The chains were laid out on the
+/// body as it was given, so a stretch that is one of these edges, or that
+/// has one of these vertices at its hinge or where it ends, is left in
+/// its loop until they are built.
+#[derive(Default)]
+pub(super) struct Hold {
+    pub edges: BTreeSet<EdgeId>,
+    pub vertices: BTreeSet<VertexId>,
+}
+
+impl Hold {
+    fn holds(&self, lying: &Lying) -> bool {
+        self.edges.contains(&lying.short)
+            || self.edges.contains(&lying.long)
+            || self.vertices.contains(&lying.hinge)
+            || self.vertices.contains(&lying.far)
+            || lying.gone.is_some_and(|v| self.vertices.contains(&v))
+    }
+}
+
 /// A stretch of one loop that cancels, with what taking it out needs.
 struct Stretch {
     ring: LoopId,
@@ -84,12 +106,13 @@ struct Stretch {
 }
 
 /// Takes out of the loops of `body` every stretch a blend of `before` used
-/// up exactly (see the module): of the faces `before` had, in those whose
-/// loops the blend changed. Returns the edges kept along the stretches,
-/// which lie between other faces now.
+/// up exactly (see the module), but those `hold` holds: of the faces
+/// `before` had, in those whose loops the blend changed. Returns the
+/// edges kept along the stretches, which lie between other faces now.
 pub(super) fn cancel_stretches(
     body: &mut Body,
     before: &Body,
+    hold: &Hold,
     tolerance: &Tolerance,
 ) -> BTreeSet<EdgeId> {
     let mut kept = BTreeSet::new();
@@ -119,7 +142,7 @@ pub(super) fn cancel_stretches(
             })
             .unwrap_or(0);
         for _ in 0..most {
-            let Some(found) = find(body, face, tolerance) else {
+            let Some(found) = find(body, face, hold, tolerance) else {
                 break;
             };
             let Some(edge) = apply(body, &found) else {
@@ -131,8 +154,9 @@ pub(super) fn cancel_stretches(
     kept
 }
 
-/// The first stretch of a loop of `face` that cancels.
-fn find(body: &Body, face: FaceId, tolerance: &Tolerance) -> Option<Stretch> {
+/// The first stretch of a loop of `face` that cancels and `hold` does not
+/// hold.
+fn find(body: &Body, face: FaceId, hold: &Hold, tolerance: &Tolerance) -> Option<Stretch> {
     for id in &body.face(face)?.loops {
         let Some(ring) = body.loop_(*id) else {
             continue;
@@ -147,7 +171,7 @@ fn find(body: &Body, face: FaceId, tolerance: &Tolerance) -> Option<Stretch> {
             let (Some(a), Some(b)) = (ring.coedges.get(i), ring.coedges.get((i + 1) % n)) else {
                 continue;
             };
-            if let Some(found) = hinge(body, face, *id, *a, *b, tolerance) {
+            if let Some(found) = hinge(body, face, *id, *a, *b, hold, tolerance) {
                 return Some(found);
             }
         }
@@ -287,16 +311,21 @@ fn lies_along(body: &Body, a: Coedge, b: Coedge, tolerance: &Tolerance) -> Optio
 
 /// Whether the coedges `a` and `b` of the loop `ring` of `face`, `b`
 /// following `a`, run out and back along one curve from the vertex
-/// between them ([`lies_along`]), with all that taking the stretch out
-/// needs.
+/// between them ([`lies_along`]) and `hold` does not hold them, with all
+/// that taking the stretch out needs.
 fn hinge(
     body: &Body,
     face: FaceId,
     ring: LoopId,
     a: Coedge,
     b: Coedge,
+    hold: &Hold,
     tolerance: &Tolerance,
 ) -> Option<Stretch> {
+    let lying = lies_along(body, a, b, tolerance)?;
+    if hold.holds(&lying) {
+        return None;
+    }
     let Lying {
         short,
         long,
@@ -304,7 +333,7 @@ fn hinge(
         far,
         at,
         gone,
-    } = lies_along(body, a, b, tolerance)?;
+    } = lying;
     let (es, el) = (body.edge(short)?, body.edge(long)?);
     let stretch = stretch_of(el, hinge, at);
     let within = Within {
@@ -626,7 +655,7 @@ mod tests {
     #[test]
     fn the_border_is_kept_where_it_lies_on_the_face_beyond() {
         let (mut body, before) = part([above(), upright()]);
-        let kept = cancel_stretches(&mut body, &before, &tolerance());
+        let kept = cancel_stretches(&mut body, &before, &Hold::default(), &tolerance());
         assert_eq!(kept.into_iter().collect::<Vec<_>>(), [EdgeId(0)]);
         assert_eq!(body.edges.len(), 5);
         // What is left of the long edge goes on from the border's far
@@ -650,7 +679,7 @@ mod tests {
     #[test]
     fn the_stretch_of_the_long_edge_is_kept_where_the_border_is_not_on_the_face_beyond() {
         let (mut body, before) = part([upright(), above()]);
-        let kept = cancel_stretches(&mut body, &before, &tolerance());
+        let kept = cancel_stretches(&mut body, &before, &Hold::default(), &tolerance());
         assert_eq!(kept.into_iter().collect::<Vec<_>>(), [EdgeId(5)]);
         assert_eq!(body.edges.len(), 6);
         assert_eq!(body.edges[5].range, (0.0, 6.0));
@@ -673,12 +702,12 @@ mod tests {
     fn a_stretch_that_lies_on_neither_face_across_stays() {
         let (mut body, before) = part([above(), above()]);
         let same = body.clone();
-        assert!(cancel_stretches(&mut body, &before, &tolerance()).is_empty());
+        assert!(cancel_stretches(&mut body, &before, &Hold::default(), &tolerance()).is_empty());
         assert_eq!(body, same);
         // Unchanged since before: not looked at.
         let (mut body, _) = part([above(), upright()]);
         let same = body.clone();
-        assert!(cancel_stretches(&mut body, &same, &tolerance()).is_empty());
+        assert!(cancel_stretches(&mut body, &same, &Hold::default(), &tolerance()).is_empty());
         assert_eq!(body, same);
     }
 
@@ -687,7 +716,7 @@ mod tests {
         for twice in [false, true] {
             // The border kept.
             let (mut body, before) = whole([above(), upright()], twice);
-            let kept = cancel_stretches(&mut body, &before, &tolerance());
+            let kept = cancel_stretches(&mut body, &before, &Hold::default(), &tolerance());
             assert_eq!(kept.into_iter().collect::<Vec<_>>(), [EdgeId(0)], "{twice}");
             assert_eq!(
                 body.loops[0].coedges,
@@ -700,7 +729,7 @@ mod tests {
             assert_eq!(body.edges[2].start, VertexId(0), "{twice}");
             // The edge back kept.
             let (mut body, before) = whole([upright(), above()], twice);
-            let kept = cancel_stretches(&mut body, &before, &tolerance());
+            let kept = cancel_stretches(&mut body, &before, &Hold::default(), &tolerance());
             assert_eq!(kept.into_iter().collect::<Vec<_>>(), [EdgeId(1)], "{twice}");
             assert_eq!(body.loops[0].coedges.len(), 3, "{twice}");
             assert_eq!(body.loops[1].coedges, [coedge(1, false)], "{twice}");
@@ -708,6 +737,31 @@ mod tests {
             assert_eq!(body.edges[1].end, VertexId(0), "{twice}");
             assert_eq!(body.edges[0].start, VertexId(u32::MAX), "{twice}");
         }
+    }
+
+    #[test]
+    fn a_stretch_a_chain_still_to_build_stands_on_stays() {
+        // Its longer edge, its shorter edge, its hinge or the vertex where
+        // it ends held: left in the loop; another edge or vertex held:
+        // taken out.
+        let held = |edges: &[u32], vertices: &[u32]| Hold {
+            edges: edges.iter().map(|e| EdgeId(*e)).collect(),
+            vertices: vertices.iter().map(|v| VertexId(*v)).collect(),
+        };
+        for hold in [
+            held(&[1], &[]),
+            held(&[0], &[]),
+            held(&[], &[1]),
+            held(&[], &[0]),
+        ] {
+            let (mut body, before) = part([above(), upright()]);
+            let same = body.clone();
+            assert!(cancel_stretches(&mut body, &before, &hold, &tolerance()).is_empty());
+            assert_eq!(body, same);
+        }
+        let (mut body, before) = part([above(), upright()]);
+        let kept = cancel_stretches(&mut body, &before, &held(&[3], &[2, 4]), &tolerance());
+        assert_eq!(kept.into_iter().collect::<Vec<_>>(), [EdgeId(0)]);
     }
 
     #[test]
@@ -728,7 +782,7 @@ mod tests {
         let mut before = body.clone();
         before.loops[0].coedges.clear();
         let same = body.clone();
-        assert!(cancel_stretches(&mut body, &before, &tolerance()).is_empty());
+        assert!(cancel_stretches(&mut body, &before, &Hold::default(), &tolerance()).is_empty());
         assert_eq!(body, same);
     }
 }
