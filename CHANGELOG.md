@@ -4,6 +4,10 @@ All notable changes to 3DCraft are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-01
+
+Three fixes. On Windows, an assembly whose source path climbs above its drive is refused when it is saved into another folder, no longer saved with another path. A folder given where a file is read is said to be a folder. And a frame-exact recording made right after switching on the studio look records the studio look from its first frame. Files of 0.3.0 open unchanged. The known limitations list the fillets, chamfers and moved or offset faces that 0.3.x builds wrong while the feature says ok, and how to keep clear of them.
+
 ### Fixed
 
 - **On Windows, an assembly whose source path climbs above its drive is refused when it is saved into another folder, no longer saved with another path.** A source path in an assembly's file that climbs, by its `..`, above the drive the assembly is on (`D:\`) leads to no file. 3DCraft took the drive as one more folder to climb out of, so such a path was turned into another one, and a save of the assembly into another folder wrote that path and answered ok. The save is refused now, as on Linux and macOS: it names the instance, says that its source leads to no file and how to point the instance at its file again (`instance.edit`) or pack the sources into the assembly (`assembly.pack`), and writes nothing. Such a path above a share (`\\server\share`) was refused already, as on another drive or share; it is now refused for what it is, a path that leads to no file. Only a source path that was broken already, edited by hand or carried over from another computer, is concerned.
@@ -347,7 +351,8 @@ The first release for people outside the project. 3DCraft is a parametric 3D CAD
 - An AI agent cannot drive the web version yet.
 - Some modelling cases are refused rather than built (the message says which): among them some booleans and freeform fillets, curved sheet-metal bends along a spline and some sharp ones, curved origami creases, and text wrapped onto a surface other than a cylinder or a cone. Text is laid out glyph by glyph with kerning; shaping for complex scripts (such as Arabic or the Indic scripts) is for a later version. Every refusal reported helps.
 
-[Unreleased]: https://github.com/johancoppens/3dcraft/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/johancoppens/3dcraft/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/johancoppens/3dcraft/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/johancoppens/3dcraft/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/johancoppens/3dcraft/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/johancoppens/3dcraft/compare/v0.1.3...v0.2.0

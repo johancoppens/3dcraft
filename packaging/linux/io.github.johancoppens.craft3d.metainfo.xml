@@ -25,6 +25,12 @@
     <mediatype>application/x-craft3d-assembly</mediatype>
   </provides>
   <releases>
+    <release version="0.3.1" date="2026-12-01">
+      <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.3.1</url>
+      <description>
+        <p>On Windows, an assembly whose source path climbs above its drive is refused when it is saved into another folder, no longer saved with another path; a folder given where a file is read is said to be a folder; and a frame-exact recording made right after switching on the studio look records that look from its first frame.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-27">
       <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.3.0</url>
       <description>
