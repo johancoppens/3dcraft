@@ -910,8 +910,11 @@ fn farthest(body: &Body, face: FaceId, across: &Across, way: &Way) -> Option<f64
 /// boundary lies on the trace between the foot and that point, so the
 /// trace between them is the face's. `None` where that is not shown: the
 /// boundary's meetings not all found, one of them at the foot itself
-/// (within two tolerances: nothing of the face is known to lie beyond it),
-/// one not on the trace, or none ahead of the foot.
+/// (within three tolerances: the probe takes the foot for the face's up to
+/// a tolerance from its boundary, and a point given lies within a tolerance
+/// and a half of the boundary's point it stands for, so nothing of the face
+/// is known to lie beyond the foot), one not on the trace, or none ahead of
+/// the foot.
 fn nearest(
     body: &Body,
     across: &Across,
@@ -923,7 +926,7 @@ fn nearest(
     let near = 2.0 * tol;
     let mut ends: Option<f64> = None;
     for q in met(body, face, smooth, across, tol)? {
-        if !(length(sub(q, foot)) > near) {
+        if !(length(sub(q, foot)) > 3.0 * tol) {
             return None;
         }
         let t = way.parameter(across, q, near)?;
@@ -1513,6 +1516,58 @@ mod tests {
             let past = high + 5.0 * k;
             let none_ahead = nearest(&block, &across, (top, none), &way, (past, foot(past)), tol);
             assert!(none_ahead.is_none(), "{k}: {none_ahead:?}");
+            // The rule, told of a stretch by a stand-in. A trace that keeps
+            // clear all the way: clear. One that runs in at once: shown
+            // where the top goes on from the foot to its end in the plane,
+            // not held with that end at the foot itself, and clear from a
+            // foot past all the top reaches. One that runs in only past
+            // where the top ends in the plane (it reaches farther to one
+            // side, 5.59 along the line): not held.
+            let clear = |_: &Stretch| Held::Clear;
+            let shown = |_: &Stretch| Held::Shown;
+            let ends = (top, none);
+            let held = sought(
+                &block,
+                &across,
+                ends,
+                &way,
+                (between, foot(between)),
+                tol,
+                &clear,
+            );
+            assert_eq!(held, Held::Clear, "{k}");
+            let held = sought(
+                &block,
+                &across,
+                ends,
+                &way,
+                (between, foot(between)),
+                tol,
+                &shown,
+            );
+            assert_eq!(held, Held::Shown, "{k}");
+            let held = sought(&block, &across, ends, &way, (high, foot(high)), tol, &shown);
+            assert_eq!(held, Held::Undecided, "{k}");
+            let out = far + k;
+            let held = sought(&block, &across, ends, &way, (out, foot(out)), tol, &shown);
+            assert_eq!(held, Held::Clear, "{k}");
+            let longer = high - between + 0.5 * k;
+            let late = |stretch: &Stretch| match stretch {
+                Stretch::Plain(Piece::Segment { a, b }) if length(sub(*b, *a)) > longer => {
+                    Held::Shown
+                }
+                _ => Held::Clear,
+            };
+            let held = sought(
+                &block,
+                &across,
+                ends,
+                &way,
+                (between, foot(between)),
+                tol,
+                &late,
+            );
+            assert_eq!(held, Held::Undecided, "{k}");
             // One of the crossing sides drawn as a cubic spline on its
             // line: found at the same place; its range past its domain:
             // nothing is shown.
