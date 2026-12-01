@@ -240,9 +240,11 @@ fn what_cannot_be_imported_is_refused_and_changes_nothing() {
     }
     // A vertex moved off its edges by ten times the cap on an entity's
     // tolerance is refused with the gap (crates/io/tests/step_import.rs
-    // has the file-level variants, and a gap within the cap read).
+    // has the file-level variants, and a gap within the cap read). The
+    // default cap is 1e-2 mm since 2026-12-01 (1e-3 mm before, when the
+    // vertex was moved by 1e-2 mm).
     let text = std::fs::read_to_string(dir.join("out.step")).unwrap();
-    let moved = text.replacen("CARTESIAN_POINT('',(40.,", "CARTESIAN_POINT('',(40.01,", 1);
+    let moved = text.replacen("CARTESIAN_POINT('',(40.,", "CARTESIAN_POINT('',(40.1,", 1);
     assert_ne!(moved, text);
     std::fs::write(dir.join("moved.step"), moved).unwrap();
     let e = error(&mut s, "file.import", json!({"path": "moved.step"}));
@@ -335,6 +337,66 @@ fn the_deep_check_meshes_a_loose_import_on_its_tolerances() {
     let check = run(&mut s, "document.check", json!({"deep": true}));
     assert_eq!(check["ok"], true, "{check}");
     assert_eq!(check["looseMeshesChecked"], 1, "{check}");
+}
+
+/// An import refused over the cap on an entity's own tolerance names the
+/// cap its file needs, in tolerances and, where the file's unit is not
+/// the document's, in the file's unit, and the command that raises it;
+/// set to the cap it names, the file reads (the developer's decision of
+/// 2026-12-01). A block whose file puts a corner 0.05 mm off its edges,
+/// into a document in mm (the default cap 1e-2 mm), and one whose file
+/// puts it 0.5 mm off, into a document in cm (1e-2 cm): each corner is
+/// 0.05 of the document's unit off, which with the record's margin
+/// (1.125) is 0.05625, named rounded up to two digits, 5.7e-2 (57 000
+/// tolerances; 5.7e-1 in the file's millimetres). The words are the
+/// code's (a regression test of them); that the cap named is enough is
+/// checked by reading the file under it.
+#[test]
+fn a_refusal_over_the_cap_names_the_cap_the_file_needs_and_that_cap_reads_it() {
+    let dir = workdir("step-import", "cap-needed");
+    let mut s = session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "feature.block", json!({"size": [10, 20, 30]}));
+    run(&mut s, "file.export", json!({"path": "block.step"}));
+    let text = std::fs::read_to_string(dir.join("block.step")).unwrap();
+    for (file, x) in [("near.step", "10.05"), ("far.step", "10.5")] {
+        let moved = text.replacen(
+            "CARTESIAN_POINT('',(10.,",
+            &format!("CARTESIAN_POINT('',({x},"),
+            1,
+        );
+        assert_ne!(moved, text);
+        std::fs::write(dir.join(file), moved).unwrap();
+    }
+    for (units, file, in_file) in [("mm", "near.step", false), ("cm", "far.step", true)] {
+        let mut s = session_in(&dir);
+        run(&mut s, "file.new", json!({"units": units}));
+        let e = error(&mut s, "file.import", json!({"path": file}));
+        for words in [
+            "refused rather than moved",
+            "the file needs a cap of at least 5.7e-2 for this ",
+            "(57000 times the tolerance",
+            "`document.setTolerance` with {\"loosest\": 5.7e-2} raises the cap from 1e-2",
+        ] {
+            assert!(e.contains(words), "{units}: `{words}` in {e}");
+        }
+        assert_eq!(
+            e.contains("5.70e-1 in the file's unit"),
+            in_file,
+            "{units}: {e}"
+        );
+        assert!(bodies(&mut s).is_empty(), "{units}");
+        // Set to the cap it names, the file reads, the corner loose.
+        run(&mut s, "document.setTolerance", json!({"loosest": 5.7e-2}));
+        let imported = run(&mut s, "file.import", json!({"path": file}));
+        let report = &imported["bodies"][0]["import"];
+        assert!(
+            report["looseVertices"].as_u64().unwrap() >= 1,
+            "{units}: {imported}"
+        );
+        let check = run(&mut s, "document.check", json!({}));
+        assert_eq!(check["ok"], true, "{units}: {check}");
+    }
 }
 
 #[test]
@@ -1352,7 +1414,8 @@ fn freecad_cone_sections_read_and_go_back() {
 /// The cap on an entity's own tolerance (`loosest`) is part of what a
 /// result depends on (2026-10-31, the class-A review): a loose import (a
 /// corner 1e-4 mm off its edges) united with a block is built under the
-/// default cap of 1e-3 mm and refused under 5e-5; `document.setTolerance`
+/// default cap (1e-2 mm since 2026-12-01, 1e-3 mm before) and refused
+/// under 5e-5; `document.setTolerance`
 /// changing only the cap must rebuild them, not hand back the cached
 /// bodies. Each state is held to the same document opened afresh from
 /// its saved file.

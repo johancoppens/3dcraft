@@ -604,6 +604,15 @@ fn a_vertex_off_its_edges_by_more_than_the_cap_is_refused_with_the_gap() {
         "{error}"
     );
     assert!(error.contains("refused rather than moved"), "{error}");
+    // And the cap the file needs (2026-12-01): the gap with the record's
+    // margin, 1.125e-2, rounded up to two digits (the words are the
+    // code's: a regression test of them).
+    for words in [
+        "the file needs a cap of at least 1.2e-2 for this ",
+        " (12000 times the tolerance): `document.setTolerance` with {\"loosest\": 1.2e-2} raises the cap from 1e-3",
+    ] {
+        assert!(error.contains(words), "`{words}` in {error}");
+    }
 }
 
 #[test]
@@ -1920,6 +1929,10 @@ fn a_face_apart_by_more_than_the_cap_is_refused_naming_its_edge() {
     let error = read_all(&apart).unwrap_err();
     assert!(error.contains("edge #"), "{error}");
     assert!(error.contains("refused rather than moved"), "{error}");
+    // How to raise the cap (2026-12-01).
+    for words in ["`document.setTolerance` with ", " raises the cap from 1e-3"] {
+        assert!(error.contains(words), "`{words}` in {error}");
+    }
 }
 
 /// `file`, a sheet of open shells as the export writes it, as a solid of

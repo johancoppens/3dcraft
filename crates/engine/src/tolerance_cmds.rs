@@ -28,7 +28,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[spec!(
     "document.setTolerance",
     "Set Tolerances",
     r#"{"linear": number = kept, "angular": number = kept, "loosest": number or null = kept}"#,
-    "Changes the modelling tolerances of the active document (one undo step), as file.new sets them: linear in the document's length unit (1e-12 to 1e3), angular in radians (1e-12 to 1e-3; the default 1e-9), loosest the cap on an entity's own tolerance (at least linear; null takes it away, so it is 1000 times linear). What is not given is kept. The document is regenerated with them: what counts as the same place and direction, and the thresholds the proven measures hold to (measure.continuity: the tolerance, the angular tolerance, and for curvature min(angular / L, 2 linear / L^2) over an edge of length L), so a long seam's G2 is proven against a curvature threshold that a design of that size can state. Returns {linear, angular, loosest, was: the tolerances before}.",
+    "Changes the modelling tolerances of the active document (one undo step), as file.new sets them: linear in the document's length unit (1e-12 to 1e3), angular in radians (1e-12 to 1e-3; the default 1e-9), loosest the cap on an entity's own tolerance (at least linear; null takes it away, so it is 10000 times linear): an import refused over the cap says the cap its file needs. What is not given is kept. The document is regenerated with them: what counts as the same place and direction, and the thresholds the proven measures hold to (measure.continuity: the tolerance, the angular tolerance, and for curvature min(angular / L, 2 linear / L^2) over an edge of length L), so a long seam's G2 is proven against a curvature threshold that a design of that size can state. Returns {linear, angular, loosest, was: the tolerances before}.",
     doc: true,
     set_tolerance
 )];
@@ -126,7 +126,13 @@ mod tests {
         let out = s
             .execute("document.setTolerance", &json!({"loosest": null}))
             .unwrap();
-        assert_eq!(out["loosest"], 0.1, "1000 times linear");
+        // Without a cap of its own the document's is the default multiple
+        // of the linear tolerance (10 000 times since 2026-12-01).
+        assert_eq!(
+            out["loosest"].as_f64(),
+            Some(craft3d_doc::Tolerance::DEFAULT_LOOSEST * 1e-4),
+            "the default multiple of linear"
+        );
         s.execute("edit.undo", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();

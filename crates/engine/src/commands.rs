@@ -58,8 +58,8 @@ macro_rules! spec {
 pub(crate) use spec;
 
 pub(crate) static SPECS: &[CommandSpec] = &[
-    spec!("file.new", "New Document", r#"{"units": "um|mm|cm|m|in|ft" = "mm", "tolerance": number = 1e-6, "angular": number = 1e-9, "loosest": number = 1000 × tolerance}"#,
-        "Creates an empty document and makes it the active one. The tolerance is in the document's length unit, from 1e-12 to 1e3; angular is the angular tolerance in radians, from 1e-12 to 1e-3 (document.setTolerance changes both later). loosest is the cap on the tolerance any vertex or edge may have of its own (geometry that is not exact to the document's tolerance, as imported files bring it), at least the tolerance: an operation on a body with an entity looser than it refuses.", doc: false, file_new),
+    spec!("file.new", "New Document", r#"{"units": "um|mm|cm|m|in|ft" = "mm", "tolerance": number = 1e-6, "angular": number = 1e-9, "loosest": number = 10000 × tolerance}"#,
+        "Creates an empty document and makes it the active one. The tolerance is in the document's length unit, from 1e-12 to 1e3; angular is the angular tolerance in radians, from 1e-12 to 1e-3 (document.setTolerance changes both later). loosest is the cap on the tolerance any vertex or edge may have of its own (geometry that is not exact to the document's tolerance, as imported files bring it), at least the tolerance (by default 10000 times it, 10 µm at the default tolerance in mm): an operation on a body with an entity looser than it refuses, and an import whose file needs more says how much.", doc: false, file_new),
     spec!("file.open", "Open", r#"{"path": string}"#,
         "Opens a .3dcraft file from the read root and makes it the active document.", doc: false, file_open),
     spec!("file.save", "Save", r#"{"path": string = the document's own path, "overwrite": boolean = false, "thumbnail": boolean = true for a Jig}"#,

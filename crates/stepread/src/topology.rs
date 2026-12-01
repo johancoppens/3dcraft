@@ -249,10 +249,19 @@ impl Builder<'_, '_> {
                     }
                     Conic::Parabola { .. } => "",
                 };
+                // The vertex is later measured against the arc's end and
+                // recorded with the record's margin.
+                let needed = crate::finish::cap_needed(
+                    "vertex",
+                    Ok(off * craft3d_topo::RECORD_MARGIN),
+                    self.tolerance,
+                    self.cap,
+                    self.report,
+                );
                 return self.bad(
                     id,
                     &format!(
-                        "vertex #{step} lies {off:e} off {}, more than the cap {:e}{branch}",
+                        "vertex #{step} lies {off:e} off {}, more than the cap {:e}{branch}{needed}",
                         self.describe(geometry),
                         self.cap
                     ),

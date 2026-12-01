@@ -223,10 +223,18 @@ struct Tally {
     worst_gap_ratio: f64,
     worst_volume_ratio: f64,
     largest_tolerance_in_tols: f64,
+    /// Sewn bodies held to fail with a tenth of their tolerances.
+    tenths: usize,
     failures: Vec<String>,
 }
 
 fn run_case(kind: usize, scale: f64, k: f64, seed: u64) -> Tally {
+    round_trip(kind, scale, k, seed, false)
+}
+
+/// [`run_case`]; with `tenth`, a sewn body with a table must also fail the
+/// check once every tolerance in it is a tenth of what was recorded.
+fn round_trip(kind: usize, scale: f64, k: f64, seed: u64, tenth: bool) -> Tally {
     let mut tally = Tally::default();
     let tol = tolerance(scale);
     let cap = default_loosest(tol.linear);
@@ -295,6 +303,24 @@ fn run_case(kind: usize, scale: f64, k: f64, seed: u64) -> Tally {
             &defects[..defects.len().min(3)]
         ));
         return tally;
+    }
+    // The tolerances recorded are needed: with a tenth of each (the
+    // vertices' set after the edges', which raise their vertices) the
+    // check finds a gap.
+    if tenth && b.is_tolerant() {
+        let mut less = b.clone();
+        for (e, t) in b.tolerances.edges() {
+            less.set_edge_tolerance(e, t / 10.0).unwrap();
+        }
+        for (v, t) in b.tolerances.vertices() {
+            less.set_vertex_tolerance(v, t / 10.0).unwrap();
+        }
+        if check_capped(&less, &tol, cap).is_empty() {
+            tally
+                .failures
+                .push(format!("{what}: passes with a tenth of its tolerances"));
+        }
+        tally.tenths += 1;
     }
     // Nothing moved: every point and curve is the exploded body's.
     for v in &b.vertices {
@@ -398,6 +424,63 @@ fn loose_faces_sew_back_into_the_body_they_came_from() {
     }
     assert!(all.failures.is_empty(), "{} failures", all.failures.len());
     assert_eq!(all.sewn, all.cases);
+}
+
+/// The round trip with gaps of a thousand to ten thousand tolerances, as
+/// real files have them (the default cap, at which sewing joins and
+/// records, is 10 000 tolerances since the developer's decision of
+/// 2026-12-01): every face moved by up to k = 1000 and 3000 tolerances
+/// and a vertex nudged by half that, so two neighbours lie up to 7500
+/// apart (the share of the cap 300 had under the cap of 1000). Each body
+/// is sewn back as it was, valid with the tolerances it recorded, and
+/// fails the check with a tenth of them; its volume within the bound of
+/// the gaps; at three scales. The block less a torus is left out: the
+/// torus's crossing of the top passes 5.1e-3 of the scale from the
+/// block's side, within these gaps, so its top face's loops, sewn to the
+/// edges of neighbours moved apart, may cross: not the body exploded.
+#[test]
+fn loose_faces_thousands_of_tolerances_apart_sew_back() {
+    let mut cases = Vec::new();
+    for kind in (0..BODIES).filter(|&kind| kind != 6) {
+        for scale in [1e-3, 1.0, 1e6] {
+            for k in [1000.0, 3000.0] {
+                for seed in [1u64, 2] {
+                    cases.push((kind, scale, k, seed));
+                }
+            }
+        }
+    }
+    let tallies = map_parallel(cases, |(kind, scale, k, seed)| {
+        round_trip(kind, scale, k, seed, true)
+    });
+    let mut all = Tally::default();
+    for t in tallies {
+        all.cases += t.cases;
+        all.sewn += t.sewn;
+        all.loose += t.loose;
+        all.tenths += t.tenths;
+        all.worst_volume_ratio = all.worst_volume_ratio.max(t.worst_volume_ratio);
+        all.largest_tolerance_in_tols = all
+            .largest_tolerance_in_tols
+            .max(t.largest_tolerance_in_tols);
+        all.failures.extend(t.failures);
+    }
+    println!(
+        "sewing round trip, coarse: {} cases, {} sewn back ({} loose, {} failing with a tenth of their tolerances), largest tolerance {:.1} tolerances, worst volume {:.3} of its bound",
+        all.cases,
+        all.sewn,
+        all.loose,
+        all.tenths,
+        all.largest_tolerance_in_tols,
+        all.worst_volume_ratio
+    );
+    for f in all.failures.iter().take(20) {
+        println!("  {f}");
+    }
+    assert!(all.failures.is_empty(), "{} failures", all.failures.len());
+    assert_eq!(all.sewn, all.cases);
+    assert_eq!(all.loose, all.cases);
+    assert_eq!(all.tenths, all.cases);
 }
 
 /// A face moved by twice the cap is never sewn to its neighbours: it is
@@ -1330,9 +1413,12 @@ fn a_side_whose_pieces_do_not_reach_along_it_is_left_whole() {
 // ---------------------------------------------- the mass bound's gap term
 
 /// Bodies exploded with each plane face moved within its own plane, and a
-/// cylinder's side along its axis, by up to k tolerances (the surfaces stay where they were, so the solid they
-/// bound is the original's; only the boundaries the edges give the faces
-/// are off) and sewn: the measured volume and area lie within the bound
+/// cylinder's side along its axis, by up to k tolerances (the surfaces
+/// stay where they were, so the solid they bound is the original's; only
+/// the boundaries the edges give the faces are off; k = 30 and 300, and
+/// 1000 and 3000, gaps up to 6000 tolerances as real files have them,
+/// within the default cap of 10 000 since 2026-12-01) and sewn: the
+/// measured volume and area lie within the bound
 /// `mass_bound` gives them, which for a loose body includes its gaps
 /// (`topo::gap_bound`), plus the original's own bound; and so they do
 /// within the gap term alone (what the bound gains over the same body
@@ -1350,7 +1436,7 @@ fn the_mass_bound_covers_the_gaps_of_a_sewn_body() {
             let cap = default_loosest(tol.linear);
             let (name, original) = body(kind, scale);
             let (reference, own) = mass_bound(&original).unwrap();
-            for k in [30.0_f64, 300.0] {
+            for k in [30.0_f64, 300.0, 1000.0, 3000.0] {
                 for seed in [1u64, 2, 3] {
                     let mut rng = Rng(seed ^ (kind as u64) << 24 ^ k.to_bits());
                     let moves: Vec<Vec3> = original

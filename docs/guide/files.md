@@ -159,6 +159,13 @@ document, so it rebuilds without it. An imported body is a feature like any othe
 measure it. Its faces are named by their order in the file (`F5:face(0)`). What cannot be read is refused,
 naming the part of the file at fault.
 
+Files from other programs often have edges or corners that lie a little off their faces. Up to 10 000 times
+the document's tolerance (10 µm in a document in mm) they are read as they are: nothing is moved, and each
+gap is kept as that edge's or corner's own tolerance (`document.check` lists them under `loose`). A file with
+larger gaps is refused, and the refusal says the cap it needs; `document.setTolerance` with `loosest` set to
+that cap (in the document's unit) lets the import read it. Operations on such a body work at its largest gap,
+so a cap far above the default makes them coarser.
+
 A **FreeCAD document** (`.FCStd`) imports the same way: one body per finished, visible object (a cut, not
 the two shapes it was cut from; a PartDesign body, not its pads and pockets), named after its label, where
 FreeCAD placed it and in its colour. Hidden objects are left out and listed in the result. FreeCAD's history

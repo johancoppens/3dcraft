@@ -158,14 +158,15 @@ fn surface_shape(surface: &Surface) -> String {
 
 /// What the prover proves of `curve` on `surface` past the cap, in a
 /// bounded number of pieces: the first of [`PAST_CAP`] times the cap it
-/// proves, or where the last proof stopped.
+/// proves, or where the last proof stopped; and the bound proven, `None`
+/// when none was.
 fn past_cap(
     curve: &Curve3,
     range: (f64, f64),
     surface: &Surface,
     tolerance: &craft3d_math::Tolerance,
     cap: f64,
-) -> String {
+) -> (String, Option<f64>) {
     use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
     let bounded = CurveBound::new(curve);
     let mut stopped = 0.5 * (range.0 + range.1);
@@ -177,7 +178,7 @@ fn past_cap(
             most: DIAGNOSE_PIECES,
         };
         match curve_on_surface(&bounded, range, surface, None, &[], within) {
-            Ok(p) => return format!("proven within {:.2e}", p.bound),
+            Ok(p) => return (format!("proven within {:.2e}", p.bound), Some(p.bound)),
             Err(not) => stopped = not.at,
         }
     }
@@ -187,14 +188,23 @@ fn past_cap(
     } else {
         0.0
     };
-    format!("not proven within {last:.0e} in {DIAGNOSE_PIECES} pieces (stopped at {s:.3} of it)")
+    (
+        format!(
+            "not proven within {last:.0e} in {DIAGNOSE_PIECES} pieces (stopped at {s:.3} of it)"
+        ),
+        None,
+    )
 }
 
 /// What the faces of `edge` and the samples say about it, for the
 /// message of a refusal: per face its sampled distance and where, the
 /// file's surface entity (`describe`, else the surface's kind) and what
 /// the prover proves past the cap ([`past_cap`]); the edge's
-/// curve entity (likewise) and its length.
+/// curve entity (likewise) and its length. Beside the text, the largest
+/// of the bounds proven past the cap over the edge's faces: what the
+/// edge needs (the cap a refusal names, `finish::cap_needed`), `None`
+/// when a face was not proven within the last of [`PAST_CAP`] times the
+/// cap (or the edge has no face).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn edge(
     body: &Body,
@@ -205,9 +215,9 @@ pub(crate) fn edge(
     cap: f64,
     uncertainty: Option<f64>,
     describe: &dyn Fn(Entity) -> Option<String>,
-) -> String {
+) -> (String, Option<f64>) {
     let Some(e) = body.edge(edge) else {
-        return String::new();
+        return (String::new(), None);
     };
     let mut out = String::new();
     let curve = describe(Entity::Edge(edge_step)).unwrap_or_else(|| e.curve.kind().to_string());
@@ -224,6 +234,10 @@ pub(crate) fn edge(
     };
     let _ = write!(out, "a {curve}{} {length:.3e} long; ", shape(&e.curve));
     let mut first = true;
+    // The largest bound proven past the cap; `None` once a face is not
+    // proven (and while no face is).
+    let mut needed: Option<f64> = None;
+    let mut unproven = false;
     for (f, face) in body.faces.iter().enumerate() {
         let uses = face.loops.iter().any(|l| {
             body.loop_(*l)
@@ -236,7 +250,11 @@ pub(crate) fn edge(
         let surface =
             describe(Entity::Face(face_step)).unwrap_or_else(|| face.surface.kind().to_string());
         let (distance, at) = sampled(&e.curve, e.range, &face.surface);
-        let proven = past_cap(&e.curve, e.range, &face.surface, tolerance, cap);
+        let (proven, bound) = past_cap(&e.curve, e.range, &face.surface, tolerance, cap);
+        match bound {
+            Some(b) if b.is_finite() => needed = Some(needed.map_or(b, |n| n.max(b))),
+            _ => unproven = true,
+        }
         let _ = write!(
             out,
             "{}face #{face_step} ({surface}{}): sampled up to {distance:.2e} off at {at:.3} of it, {proven}",
@@ -248,5 +266,5 @@ pub(crate) fn edge(
     if let Some(u) = uncertainty {
         let _ = write!(out, "; the file's uncertainty {u:.1e}");
     }
-    out
+    (out, if unproven { None } else { needed })
 }
