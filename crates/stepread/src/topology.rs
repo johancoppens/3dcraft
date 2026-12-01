@@ -250,15 +250,15 @@ impl Builder<'_, '_> {
                     Conic::Parabola { .. } => "",
                 };
                 // The vertex is later measured against the arc's end: a
-                // cap of its distance reads it here. The body's size is
-                // what is read of it so far.
+                // cap of its distance reads it here. No bound by the body's
+                // size: what is read of the body so far may be one face.
                 let needed = crate::finish::cap_needed(
                     crate::finish::Reach::Reads("vertex"),
                     Ok(off),
                     self.tolerance,
                     self.cap,
                     self.report,
-                    crate::finish::size_of(&self.body),
+                    None,
                 );
                 return self.bad(
                     id,

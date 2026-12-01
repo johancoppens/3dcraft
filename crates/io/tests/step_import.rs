@@ -290,12 +290,20 @@ fn file_of(name: &str, body: &Body) -> StepFile {
 }
 
 fn read_all(file: &StepFile) -> Result<Vec<craft3d_stepread::Imported>, String> {
+    read_all_capped(file, 1000.0 * (tolerance(1.0)).linear)
+}
+
+/// [`read_all`] under the cap `loosest`.
+fn read_all_capped(
+    file: &StepFile,
+    loosest: f64,
+) -> Result<Vec<craft3d_stepread::Imported>, String> {
     let text = craft3d_step::write(file).unwrap();
     let parsed = parse(text.as_bytes()).map_err(|e| e.to_string())?;
     let options = Options {
         metres_per_unit: 1e-3,
         tolerance: tolerance(1.0),
-        loosest: 1000.0 * (tolerance(1.0)).linear,
+        loosest,
     };
     (0..parsed.items().len())
         .map(|i| parsed.build(i, &options).map_err(|e| e.to_string()))
@@ -623,6 +631,33 @@ fn a_vertex_off_its_edges_by_more_than_the_cap_is_refused_with_the_gap() {
         ),
     ] {
         assert!(error.contains(&words), "`{words}` in {error}");
+    }
+}
+
+/// The cap a refusal names reads the file in one round (the review of
+/// 2026-12-01, round 2: a corner moved by 3.9e-3 or 7.8e-3 was named
+/// 3.9e-3 or 7.8e-3, its gap come back a rounding step low from the
+/// measure, and then refused again under it; now named a few rounding
+/// steps up). A corner moved by each of these under a cap of 1e-3: the
+/// cap named, at least the move, reads it.
+#[test]
+fn the_cap_a_refusal_names_reads_the_file_in_one_round() {
+    for by in [3.9e-3, 7.8e-3, 1e-2, 2.345e-3, 1.05e-3] {
+        let file = block_with_a_moved_corner(by);
+        let error = read_all(&file).unwrap_err();
+        let named: f64 = error
+            .split("; a cap of ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{by:e}: no cap named in {error}"));
+        let read = read_all_capped(&file, named)
+            .unwrap_or_else(|e| panic!("{by:e}: named {named:e}, refused again: {e}"));
+        assert!(
+            read[0].report.loose_vertices >= 1,
+            "{by:e}: {:?}",
+            read[0].report
+        );
     }
 }
 

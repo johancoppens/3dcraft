@@ -390,6 +390,67 @@ fn a_file_with_a_gap_of_a_few_micrometres_reads_in_a_new_document() {
     assert!(bodies(&mut s).is_empty());
 }
 
+/// A document saved before format 79 that holds a loose import
+/// regenerates as it did (the developer, 2026-12-01: files saved before
+/// keep their cap; the review of round 2). A block whose file puts a
+/// corner 9.5e-4 mm off its edges, imported into a new document and
+/// saved: the corner is recorded at `min(1.125 × 9.5e-4, cap)`, the
+/// record's margin on the gap held to the cap (`topo::record`), so
+/// 1.06875e-3 under the new default of 1e-2 mm. The same file with its
+/// manifest made a version-78 one without a cap of its own (as 0.3.x
+/// wrote it) opens with the cap of 1e-3 mm written in, and its import is
+/// recorded at exactly that cap, as 0.3.x recorded it.
+#[test]
+fn an_older_document_with_a_loose_import_regenerates_as_it_did() {
+    let dir = workdir("step-import", "older-loose");
+    block_with_a_moved_corner(&dir, [10.0, 20.0, 30.0], "10.", "10.00095", "loose.step");
+    let largest = |s: &mut Session| -> f64 {
+        let check = run(s, "document.check", json!({}));
+        assert_eq!(check["ok"], true, "{check}");
+        check["loose"][0]["largest"].as_f64().unwrap()
+    };
+    let mut s = session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "file.import", json!({"path": "loose.step"}));
+    let now = largest(&mut s);
+    let want = 1.125 * 9.5e-4;
+    assert!(
+        (now - want).abs() <= 1e-9 * want,
+        "{now:e} against {want:e}"
+    );
+    run(&mut s, "file.save", json!({"path": "new.3dcraft"}));
+    // As 0.3.x wrote it: format 78, no cap of its own.
+    let bytes = std::fs::read(dir.join("new.3dcraft")).unwrap();
+    let entries = craft3d_zipstore::read_stored(&bytes).unwrap();
+    let manifest = entries.iter().find(|e| e.name == "manifest.json").unwrap();
+    let mut value: Value = serde_json::from_slice(manifest.data).unwrap();
+    assert_eq!(value["format_version"], 79);
+    assert!(value["document"]["tolerance"].get("loosest").is_none());
+    value["format_version"] = json!(78);
+    let text = serde_json::to_vec(&value).unwrap();
+    let mut written: Vec<(&str, &[u8])> = vec![("manifest.json", text.as_slice())];
+    for entry in entries.iter().filter(|e| e.name != "manifest.json") {
+        written.push((entry.name, entry.data));
+    }
+    let old = craft3d_zipstore::write_stored(&written).unwrap();
+    std::fs::write(dir.join("old.3dcraft"), old).unwrap();
+    let mut o = session_in(&dir);
+    run(&mut o, "file.open", json!({"path": "old.3dcraft"}));
+    let inspect = run(&mut o, "document.inspect", json!({}));
+    assert_eq!(
+        inspect["tolerance"]["loosest"].as_f64(),
+        Some(1000.0 * 1e-6),
+        "{}",
+        inspect["tolerance"]
+    );
+    let then = largest(&mut o);
+    assert_eq!(
+        then,
+        1000.0 * 1e-6,
+        "recorded at the cap it was saved under"
+    );
+}
+
 /// An import refused over the cap on an entity's own tolerance names the
 /// cap that reads it, in tolerances and, where the file's unit is not the
 /// document's, in the file's unit, and the command that raises it; set to
