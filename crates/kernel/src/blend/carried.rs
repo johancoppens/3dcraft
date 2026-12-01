@@ -79,10 +79,11 @@
 //! is held as up to a straight far edge: shown in the region, the chamfer
 //! is refused as through that face. Where neither is shown (the face ends
 //! in the plane short of where its surface runs in, and may reach farther
-//! in another plane or beyond a hole; an edge of the face lies in the
-//! plane; a spline edge past its curve's domain; more pieces than
-//! [`MOST_PIECES`]), the chamfer is refused as not held
-//! (`Reason::CarriedUnheld`): the rule is never passed over.
+//! in another plane or beyond a hole; its boundary comes within three
+//! tolerances of the foot itself; an edge of the face lies in the plane; a
+//! spline edge past its curve's domain; more pieces than [`MOST_PIECES`]),
+//! the chamfer is refused as not held (`Reason::CarriedUnheld`): the rule
+//! is never passed over.
 //!
 //! **Edges along the edge** (`along_edges`). Where a face ends along its
 //! trace is found from its edges along the edge that are straight: a line
