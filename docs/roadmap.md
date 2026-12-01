@@ -139,7 +139,7 @@ The developer's first priority (2026-10-13): what makes 3DCraft pro. Each item i
 - [ ] The trough's halves in that review's family in `geom` (30 settings): 3 still fail with c6b7609d (14 without it), one where the ends of two curves lie 0.24 tolerances apart and two as *not a meeting*; a pin with those 3 settings (found 2026-11-27; [`design/booleans.md`](design/booleans.md) › *Owed* › *The marcher*).
 - [ ] A curve drawn straight into the point of a thin-holed torus 12 tolerances off the crossing where the review's oracle allows 8.5: its deviation is measured at three places of a span and never at the point; holding the points too would move the bits of 951 of the review's 5 752 answers, the developer's to decide (2026-11-26; [`design/booleans.md`](design/booleans.md) › *Owed* › *The marcher*).
 - [ ] A curved surface that lies along a trough it crosses at a shallow angle is refused as nearly coincident over too large an area before any march (found 2026-11-20; [`design/booleans.md`](design/booleans.md) › *Owed* › *The marcher*).
-- [ ] Beside a border along which the surfaces are tangent (a fillet's on the face it rounds) a seed is the border only in the march taken up again: the march as first made still traces such seeds, a run that comes into that strip from outside still follows rounding, and a tangent stretch that is not the whole border has no rule (2026-12-01; [`design/booleans.md`](design/booleans.md) › *Owed* › *The marcher*).
+- [ ] Beside a border along which the surfaces are tangent (a fillet's on the face it rounds) a seed is the border, but a run that comes into that strip from outside still follows rounding, and a tangent stretch that is not the whole border has no rule (2026-12-01; [`design/booleans.md`](design/booleans.md) › *Owed* › *The marcher*).
 
 **Oracles owed** (the developer, 2026-10-17; approaches seen in another project's test setup, built our own way):
 
@@ -455,7 +455,7 @@ Surface/surface intersection, imprint, classify and sew; union, subtract and int
 - The opened figures in boxes thousands of times their size: where the arms seeded a hundredth of the longest step out leave the march refusing or with nothing, it is asked again with the arms near the point, 26 of the 28 the crossing ([`design/booleans.md`](design/booleans.md) › *A crossing point's arms seeded beyond the figure*) (2026-11-26)
 - What such a march asked again gives is taken only where it is checked as a crossing: every answer taken for the crossing before keeps its bits, and 759 wrong and 364 refused are the crossing ([`design/booleans.md`](design/booleans.md) › *An answer asked again, checked as a crossing*) (2026-11-26)
 - One nearest point of an edge: the boolean's range-aware search moved to `geom` as `Curve3::nearest_in`, asked by the 8 other places that asked an edge's whole curve, and an ellipse's search that runs out says *not found* ([`design/geometry.md`](design/geometry.md) › *One nearest point of an edge*) (2026-11-29)
-- A fillet's face against a face of another body that lies on the face it rounds (random designs 20787031 and 20812206, refused as an intersection curve that could not be fitted): a seed beside the border along which the two are tangent is that border in the march taken up again, every pair the march as first made answers the same ([`design/booleans.md`](design/booleans.md) › *A seed beside a border of tangency*) (2026-12-01)
+- A fillet's face against a face of another body that lies on the face it rounds (random designs 20787031 and 20812206, refused as an intersection curve that could not be fitted): a seed beside the border along which the two are tangent is that border, the corpus and the benchmark as before ([`design/booleans.md`](design/booleans.md) › *A seed beside a border of tangency*) (2026-12-01)
 
 #### Open
 The [boolean checklist](#the-boolean-checklist) › *Owed, by cause*.
@@ -931,7 +931,7 @@ Applications built on 3DCraft, not part of it (the rule in `docs/decisions.md`, 
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-01 | minor | The boolean checklist: the fit refusals of random designs 20787031 and 20812206 traced to seeds beside a fillet's border of tangency and built (a seed there is the border in the march taken up again) |
+| 2026-12-01 | minor | The boolean checklist: the fit refusals of random designs 20787031 and 20812206 traced to seeds beside a fillet's border of tangency and built (a seed there is the border) |
 | 2026-11-30 | minor | The boolean checklist: issue 3's three roofs refused at 1 cm are no model for the snap at a working tolerance (refused at 1, 2, 4, 10 and 20 cm, built at 1e-6 m, measured); owed, a blend's face that could not be approximated within the tolerance (6 or 7 of 70 build at 4 to 1000 tolerances) under the blends, and the fuzz's 3 intersection curves that could not be fitted under the marcher |
 | 2026-11-29 | minor | M9: owed, a blend's trace and a plate's run that `Curve3::project` misses on a whole spline (found by the probe of the consolidation's item 6) |
 | 2026-11-29 | minor | The boolean checklist: the nearest point of an ellipse that gave up (owed since 2026-11-21) settled as *not found*, with every edge's nearest point asked of one search in `geom` (the consolidation round's item 6) |
