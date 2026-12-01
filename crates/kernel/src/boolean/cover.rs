@@ -79,7 +79,7 @@ use super::outline::{Outline, Sheet, Side, nearest};
 use crate::boxtree::BoxTree;
 use craft3d_geom::{Curve3, RationalBezierPatch, Surface};
 use craft3d_math::Portable;
-use craft3d_math::{Bbox3, Vec3};
+use craft3d_math::{Band, Bbox3, Vec3};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -327,7 +327,7 @@ fn node(
     let mut inside = inside;
     if !inside && let Some(outline) = face.outline {
         let middle = lo.lerp(hi, 0.5);
-        let reach = 0.5 * lo.distance(hi) + 2.0 * face.tol;
+        let reach = 0.5 * lo.distance(hi) + Band::of(face.tol).apart();
         if !boundary_within(outline, middle, reach) {
             let at = face.surface.eval(0.5 * (a + b), 0.5 * (c + d));
             match outline.side(at, face.tol) {

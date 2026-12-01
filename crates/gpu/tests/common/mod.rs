@@ -134,6 +134,21 @@
 //! A see-through cut-open picture has both arguments at once: its two
 //! layers are the CPU frames at opacity 1 and 0 with the section, and the
 //! face behind the front is found with the section too ([`behind_ids`]).
+//!
+//! # Known differences of two of the public CI's adapters
+//!
+//! Microsoft's WARP (the Windows runners) and Apple's Paravirtual device
+//! (the macOS runners) differ from the CPU renderer in a few scenes, by
+//! the same bytes on every public run since 2026-11-16, and every other
+//! adapter tested meets them: granite (`layers.rs`) and the edge pixels of
+//! the two zebra close-ups (`analysis.rs`) on WARP, the see-through tie in two
+//! scenes (`section.rs`) on Apple's device. Those tests allow, on that
+//! adapter only ([`Known`]) and in those scenes only, what each scene
+//! measured there with a margin of [`KNOWN_MARGIN`], say so in the log
+//! ([`say`]) and keep their pictures; above it, and in every other scene,
+//! they fail as before. Their causes and what mends them:
+//! docs/design/rendering.md › *Known differences on the CI's software and
+//! virtual GPUs* (2026-11-30).
 
 #![allow(
     dead_code,
@@ -1186,4 +1201,96 @@ pub fn frame_difference(name: &str, expected: &Frame, got: &Frame) -> Option<Str
         first.join("; "),
         path.display()
     ))
+}
+
+// ---------------------------------------------------------------------
+// Known differences of the public CI's software and virtual GPUs
+// (docs/design/rendering.md › *Known differences on the CI's software and
+// virtual GPUs*, 2026-11-30).
+
+/// Where the known differences are described, for the lines that use one.
+pub const KNOWN_DOC: &str =
+    "docs/design/rendering.md › Known differences on the CI's software and virtual GPUs";
+
+/// The margin over what was measured that a known difference is allowed:
+/// a tenth more. Every measurement was the same, byte for byte, on every
+/// public run that reached it; the margin is for a driver of the same
+/// adapter that moves a few pixels, not for another difference.
+pub const KNOWN_MARGIN: f64 = 1.1;
+
+/// An adapter with a known difference, matched by exactly what its
+/// `AdapterInfo` says (the public CI's logs print it: `name (backend,
+/// device type, driver)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// Microsoft's WARP, the software rasteriser of DirectX 12 on the
+    /// Windows runners: name `Microsoft Basic Render Driver`, backend
+    /// `Dx12`, device type `Cpu` (driver 10.0.26100.33648 on every run
+    /// measured).
+    Warp,
+    /// The virtual GPU of the macOS runners (a virtual machine on Apple
+    /// silicon): name `Apple Paravirtual device`, backend `Metal`, device
+    /// type `IntegratedGpu` (no driver string).
+    AppleParavirtual,
+}
+
+impl Known {
+    /// The adapter of this name, backend and device type (as `{:?}` writes
+    /// them), if it has a known difference.
+    pub fn of(name: &str, backend: &str, device_type: &str) -> Option<Known> {
+        match (name, backend, device_type) {
+            ("Microsoft Basic Render Driver", "Dx12", "Cpu") => Some(Known::Warp),
+            ("Apple Paravirtual device", "Metal", "IntegratedGpu") => Some(Known::AppleParavirtual),
+            _ => None,
+        }
+    }
+
+    /// The adapter of an offscreen renderer, if it has a known difference.
+    pub fn of_adapter(adapter: &craft3d_gpu::AdapterSummary) -> Option<Known> {
+        Self::of(&adapter.name, &adapter.backend, &adapter.device_type)
+    }
+
+    /// What is matched, for the log.
+    pub fn matched(self) -> &'static str {
+        match self {
+            Known::Warp => "WARP (name \"Microsoft Basic Render Driver\", Dx12, Cpu)",
+            Known::AppleParavirtual => {
+                "Apple's Paravirtual device (name \"Apple Paravirtual device\", Metal, IntegratedGpu)"
+            }
+        }
+    }
+}
+
+/// `measured` with the margin: the most a known difference may come to.
+pub fn with_margin(measured: f64) -> f64 {
+    measured * KNOWN_MARGIN
+}
+
+/// A count measured with the margin, a tenth rounded up to a whole one
+/// (21 gives 24, 27 gives 30): the most a known difference may count.
+pub fn count_with_margin(measured: usize) -> usize {
+    measured + measured.div_ceil(10)
+}
+
+/// A line on the test's output that the harness does not hold back, so a
+/// log keeps it whether the test passes or fails: which adapter a test
+/// with a known difference ran on, and what it allowed there.
+pub fn say(line: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{line}\n").as_bytes());
+}
+
+/// Says which adapter `test` runs on, and whether `allowed` (what the
+/// known difference of the adapter `wanted` allows) applies there or every
+/// comparison is strict.
+pub fn say_adapter(test: &str, adapter: &str, known: Option<Known>, wanted: Known, allowed: &str) {
+    match known {
+        Some(k) if k == wanted => say(&format!(
+            "KNOWN-DIFFERENCES {test} on {adapter}: {}, so {allowed} up to what was measured \
+             there with a margin of a tenth; everything else strict ({KNOWN_DOC})",
+            k.matched()
+        )),
+        _ => say(&format!(
+            "KNOWN-DIFFERENCES {test} on {adapter}: no known difference here, every comparison strict"
+        )),
+    }
 }

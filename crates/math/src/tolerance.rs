@@ -3,9 +3,14 @@
 
 /// The cap on any vertex's or edge's own tolerance (tolerant entities,
 /// `craft3d_topo::Tolerances`) when a document sets none, as a multiple of
-/// its linear tolerance: 1 µm at the default 1e-6 mm (the decision of
-/// 2026-10-18). The one source for `craft3d_topo` and `craft3d_doc`.
-pub const DEFAULT_LOOSEST: f64 = 1000.0;
+/// its linear tolerance: 10 µm at the default 1e-6 mm (the developer's
+/// decision of 2026-12-01, which raised it from 1000 times, 1 µm, set on
+/// 2026-10-18: 12 % of the Onshape models of the ABC dataset's first
+/// chunk were refused at 1 µm, about three quarters of them with gaps
+/// within 10 µm; a document saved before keeps the 1000 times it had, which
+/// `craft3d_format`'s migration to format 79 writes into it). The one
+/// source for `craft3d_topo` and `craft3d_doc`.
+pub const DEFAULT_LOOSEST: f64 = 10_000.0;
 
 /// How close counts as the same place or the same direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,5 +57,13 @@ mod tests {
             assert!(Tolerance::new(1e-6, bad).is_none());
         }
         assert_eq!(Tolerance::default().linear, 1e-6);
+    }
+
+    /// The default cap on an entity's own tolerance is the developer's
+    /// decision of 2026-12-01 (10 µm at the default tolerance in mm). A
+    /// default value: a regression test, not a proof.
+    #[test]
+    fn the_default_cap_is_ten_thousand_tolerances() {
+        assert_eq!(DEFAULT_LOOSEST, 10_000.0);
     }
 }

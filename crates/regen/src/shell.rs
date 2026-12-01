@@ -8,7 +8,7 @@ use crate::{Contributors, FeatureResult, Kept, Names, length};
 use craft3d_doc::{Document, FeatureId, FeatureKind, PersistentName, Shell};
 use craft3d_expr::Evaluation;
 use craft3d_kernel::KernelError;
-use craft3d_kernel::shell::{Skin, shell_with_capped};
+use craft3d_kernel::shell::{Skin, shell_with_snapping};
 use craft3d_topo::Body;
 
 const NOUN: &str = "a shell";
@@ -42,13 +42,14 @@ pub(crate) fn build(
     }
     let open = face_ops::pick(&hollowed.open, "open", NOUN, hollowed.source, &source)?;
     let blends = face_ops::blends(doc, variables, &source);
-    let made = shell_with_capped(
+    let made = shell_with_snapping(
         source.body,
         thickness,
         &open,
         &blends,
         &source.tolerance,
         Some(source.loosest),
+        &|second: &craft3d_topo::Body| crate::selfcheck::sound(second, source.tolerance.linear),
     )
     .map_err(|error| {
         let thread = made_by_thread(doc, &error, &source);

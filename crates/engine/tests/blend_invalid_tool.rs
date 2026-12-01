@@ -33,6 +33,7 @@
 
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
+use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug)]
 enum Turn {
@@ -89,6 +90,16 @@ type Make = fn(f64, Turn, f64) -> Steps;
 
 fn new(k: f64) -> (&'static str, Value) {
     ("file.new", json!({"units": "mm", "tolerance": 1e-6 * k}))
+}
+
+/// `steps` in a document whose cap on an entity's own tolerance is its
+/// tolerance (`loosest`): no entity may be looser, so a fillet refused by
+/// the boolean that cuts its tool is not tried a second time with that
+/// boolean at four times the tolerance (the tool snap, 2026-12-01), and
+/// answers as it did before that day.
+fn capped(mut steps: Steps, k: f64) -> Steps {
+    steps[0].1["loosest"] = json!(1e-6 * k);
+    steps
 }
 
 fn fillet(name: &str, faces: [&str; 2], r: f64) -> (&'static str, Value) {
@@ -389,6 +400,12 @@ fn too_large(
 /// The steps run, the last through the deep check: the volume and area of
 /// the document, or why it is not built and checked.
 fn built_volume(steps: &Steps) -> Result<(f64, f64), String> {
+    built_measured(steps).map(|(volume, area, _)| (volume, area))
+}
+
+/// [`built_volume`], and the largest tolerance any entity of a body has
+/// of its own (`document.check` › `loose`; 0 when no body has one).
+fn built_measured(steps: &Steps) -> Result<(f64, f64, f64), String> {
     let mut s = Session::new(Workspace::unrestricted());
     for (id, params) in steps {
         let made = s.execute(id, params).unwrap();
@@ -400,11 +417,17 @@ fn built_volume(steps: &Steps) -> Result<(f64, f64), String> {
     if check["ok"] != true {
         return Err(format!("the deep check: {check}"));
     }
+    let loosest = check["loose"].as_array().map_or(0.0, |bodies| {
+        bodies
+            .iter()
+            .filter_map(|body| body["largest"].as_f64())
+            .fold(0.0, f64::max)
+    });
     let measured = s
         .execute("document.measure", &json!({"inertia": false}))
         .unwrap();
     match (measured["volume"].as_f64(), measured["area"].as_f64()) {
-        (Some(volume), Some(area)) => Ok((volume, area)),
+        (Some(volume), Some(area)) => Ok((volume, area, loosest)),
         _ => Err(format!("not measured: {measured}")),
     }
 }
@@ -510,9 +533,10 @@ const OTHER_WAY: [(f64, f64); 2] = [(2.39437, 50.91545176504402), (2.396, 50.908
 /// A regression test of today's answer, not of the right one. Radii build
 /// and pass the deep check up to 2.394358 (held here at 0.9 to 2.39435),
 /// and since 2026-11-25 also at 2.39437 to 2.396 (below); at 2.3963 the
-/// tool's cut is refused as an imprint that does not fit (held here; on
-/// `main` before that day the boolean's invalid body), and at the edge of
-/// tolerance from 2.3964 (the review of 2026-11-24, which swept 2.3943 to
+/// tool's cut was refused as an imprint that does not fit (on `main`
+/// before 2026-11-25 the boolean's invalid body) and is built since
+/// 2026-12-01 (below); from 2.3964 it is refused at the edge of tolerance
+/// (held here at 2.3964; the review of 2026-11-24, which swept 2.3943 to
 /// 2.397). Past the cap (2.45, 2.5 and 3; at every scale and turned at
 /// 2.5) the fillet is refused as the result shows it, *"the fillet takes
 /// away the whole of a face next to the edge, or does not reach it: the
@@ -541,11 +565,40 @@ const OTHER_WAY: [(f64, f64); 2] = [(2.39437, 50.91545176504402), (2.396, 50.908
 /// boolean's invalid body: no evidence of room from the result, so it is
 /// not said. The words have no oracle of their own; what they claim, that
 /// the radius is past what the cap leaves, is held to the closed form.
+///
+/// An expectation changed on 2026-12-01 (docs/design/booleans.md ›
+/// *Tolerant modelling, stage 3*; the developer's decision of that day):
+/// 2.3963 was held refused. The radius is below the 2.39655 the cap
+/// leaves, so by the closed form the fillet fits and the right answer is
+/// a body; what refused it was the boolean that cuts the fillet's tool,
+/// at the edge of tolerance (*"an imprinted curve that does not fit the
+/// edges it should coincide with"*), and a fillet refused so is now tried
+/// once more with that boolean at four times the tolerance. The body it
+/// builds is held, beside the deep check, to where the bodies at 2.3960,
+/// 2.3961 and 2.3962 lead (their volumes carried on by their second
+/// difference: the volume is smooth in the radius below the cap, and the
+/// third difference at this step is some 1e-9), built in a document whose
+/// cap on an entity's own tolerance is its tolerance, where no second try
+/// is made and none of them has a loose entity: within the tolerance
+/// times the area (measured 2.0e-7 off, against 9.7e-5; the two bodies
+/// held to the other way round are 2.0e-7 and 8.8e-7 off theirs). Its
+/// entities carry at most four times the tolerance (measured: two edges
+/// and four vertices, the largest 2.73 tolerances). In the capped
+/// document 2.3963 is refused as it was, and 2.3964 is refused in both.
+///
+/// Held at every scale and turn (the review of 2026-12-01, which measured
+/// all twelve: built, the deep check clean, one loose body with its
+/// largest tolerance 2.73 tolerances, 2.47 turned 30 degrees, the volume
+/// within 2e-3 of the bound unturned and 1.4e-2 turned 30 degrees, and
+/// refused in the capped document). At 1e3 turned 30 degrees one of the
+/// three radii below it is itself not built without a second try, so
+/// nothing leads there: that body is held to the one at scale 1 in the
+/// same turn, scaled, which is held to its own three.
 #[test]
 fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
     const WHOLE: &str = "the fillet takes away the whole of a face next to the edge, or does not reach it: the radius is too large";
     let cap = 7.5 - ((1.25_f64 * 1.25 + 7.5 * 7.5).sqrt() - 2.5);
-    let (builds_up_to, refused_from) = (2.39435, 2.3963);
+    let (builds_up_to, snapped, refused_from) = (2.39435, 2.3963, 2.3964);
     let mut wrong = Vec::new();
     for r in [0.9, 1.25, 1.3, builds_up_to] {
         let label = format!("124545 k=1 r={r}");
@@ -562,12 +615,58 @@ fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
             )),
         }
     }
-    let label = format!("124545 k=1 r={refused_from}");
-    let got = answer(&s124545(1.0, Turn::None, refused_from));
-    said(&label, &got);
-    if !matches!(got, Answer::Refused(_)) {
-        wrong.push(format!("{label}: not refused: {got:?}"));
+    // Built by the second try (the expectation changed on 2026-12-01,
+    // above), at every scale and turn: where the three radii below it
+    // lead, by bodies built without one.
+    let boolean_refused = |wrong: &mut Vec<String>, label: &str, steps: &Steps| {
+        let got = answer(steps);
+        said(label, &got);
+        match &got {
+            Answer::Refused(words)
+                if words.contains("the boolean that cuts this fillet refused it")
+                    && words.contains("(at the edge of tolerance)") => {}
+            _ => wrong.push(format!("{label}: not the boolean's refusal: {got:?}")),
+        }
+    };
+    for t in TURNS {
+        // The body at scale 1 in this turn, which the others are, scaled.
+        let unit = built_measured(&s124545(1.0, t, snapped));
+        for k in SCALES {
+            let leading: Vec<Result<(f64, f64, f64), String>> = [2.3960, 2.3961, 2.3962]
+                .into_iter()
+                .map(|r| built_measured(&capped(s124545(k, t, r), k)))
+                .collect();
+            let led = match leading.as_slice() {
+                [Ok((v0, _, l0)), Ok((v1, _, l1)), Ok((v2, _, l2))]
+                    if [*l0, *l1, *l2] == [0.0; 3] =>
+                {
+                    Some(3.0 * v2 - 3.0 * v1 + v0)
+                }
+                // One of the three is not built without a second try: the
+                // body at scale 1, scaled.
+                _ => unit.as_ref().ok().map(|(volume, _, _)| volume * k * k * k),
+            };
+            let label = format!("124545 k={k:e} {t:?} r={snapped}");
+            let got = built_measured(&s124545(k, t, snapped));
+            println!("{label}: {got:?}, held to {led:?}; the radii below it {leading:?}");
+            match (led, &got) {
+                (Some(led), Ok((volume, area, loosest)))
+                    if (volume - led).abs() <= 1e-6 * k * area
+                        && *loosest > 1e-6 * k
+                        && *loosest <= 4.0e-6 * k => {}
+                _ => wrong.push(format!(
+                    "{label}: not built, checked, loose within four tolerances and where the radii below it lead ({led:?}): {got:?}, from {leading:?}"
+                )),
+            }
+            // Where no entity may be looser than the tolerance it is
+            // refused as it was.
+            let label = format!("124545 k={k:e} {t:?} r={snapped}, capped at the tolerance");
+            boolean_refused(&mut wrong, &label, &capped(s124545(k, t, snapped), k));
+        }
     }
+    // A radius further on is refused in every document.
+    let label = format!("124545 k=1 r={refused_from}");
+    boolean_refused(&mut wrong, &label, &s124545(1.0, Turn::None, refused_from));
     let mut past = vec![(1.0, Turn::None, 2.45), (1.0, Turn::None, 3.0)];
     for k in SCALES {
         past.push((k, Turn::None, 2.5));
@@ -701,7 +800,7 @@ fn short_cone_limit() -> f64 {
 /// 15 - (22.5 - sqrt(minor² - 25)), the cone's least of 7.5 - |c| - 2.5
 /// (its base's circle) and h (1 - (|c| + 2.5) / 7.5) (the lowest point of
 /// its meeting with the hole); just under it (0.999 of it, the short cone
-/// 0.98: [`owed_a_short_cone_is_never_said_too_large_below_a_radius_that_builds`])
+/// 0.98: [`a_short_cone_builds_at_radii_that_fit_near_the_tangency`])
 /// builds and passes the deep check. At every scale and turn, whether or
 /// not the boolean's body is invalid there.
 #[test]
@@ -762,18 +861,107 @@ fn rims_made_anew_whose_wall_ends_on_a_spline_are_too_large_past_what_the_faces_
     held(&wrong);
 }
 
-/// Owed, found by the review of 2026-11-23: the short cone's rim
-/// ([`cone_hole_short`]) at 0.999 of what fits, unturned and turned X to Y
-/// to Z, at every scale, is refused by the boolean near the tangency
-/// (*"a curve that runs along a surface within the tolerance"*); turned 30
-/// degrees about Z it builds, and so does the limit itself, 1.999936,
-/// which passes the deep check. The right answer is a body. Until
-/// 2026-11-25 it was said too large, *"below 1.99793"*, by the search on
-/// builds alone from that refusal (`main` 1f196da4 to 22f0bb13); since then
-/// it is said as the boolean's refusal (`blend_too_large_shown.rs`).
+/// What comes after the loose body: 124545's fillet at 2.3963 is the one
+/// body through the commands whose entities carry a tolerance of their
+/// own though nothing loose went in (two edges and four vertices, the
+/// largest 2.73 tolerances), and later features take it as they take an
+/// import (found right by the review of 2026-12-01, held here).
+///
+/// - *A box that holds it whole, less the body* (the loose body as the
+///   tool; the box 12 × 17 × 17 about it): built, the deep check clean,
+///   the volume the box's less the body's within the tolerance times the
+///   area (measured 6.5e-7 off, against 1.5e-3), and the loose entities
+///   kept at the tolerance they had.
+/// - *Saved and opened in another session:* the body is derived again
+///   from the history, and its volume, its area and its largest tolerance
+///   are the same bits.
 #[test]
-#[ignore = "owed: the boolean refuses the short cone's rim near the tangency, at radii that fit"]
-fn owed_a_short_cone_is_never_said_too_large_below_a_radius_that_builds() {
+fn the_loose_body_of_124545_goes_on_through_a_boolean_and_a_saved_file() {
+    let base = s124545(1.0, Turn::None, 2.3963);
+    let (volume, _, loosest) = built_measured(&base).unwrap();
+    assert!(loosest > 1e-6 && loosest <= 4.0e-6, "{loosest}");
+
+    let mut steps = base.clone();
+    steps.push((
+        "feature.block",
+        json!({"size": [12.0, 17.0, 17.0], "position": [-1.0, -8.5, -8.5], "name": "Box"}),
+    ));
+    steps.push((
+        "feature.boolean",
+        json!({"op": "subtract", "target": "Box", "tool": "N4", "name": "Cavity"}),
+    ));
+    let cavity = built_measured(&steps);
+    let expected = 12.0 * 17.0 * 17.0 - volume;
+    println!("the box less the body: {cavity:?}, expected {expected}");
+    match &cavity {
+        Ok((left, area, kept))
+            if (left - expected).abs() <= 1e-6 * area && kept.to_bits() == loosest.to_bits() => {}
+        _ => panic!("the box less the body: {cavity:?}, expected {expected}, loose {loosest}"),
+    }
+
+    // The volume, the area and the largest loose tolerance of the document,
+    // as bits, after the deep check.
+    let bits = |s: &mut Session| {
+        let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+        assert_eq!(check["ok"], true, "{check}");
+        let measured = s
+            .execute("document.measure", &json!({"inertia": false}))
+            .unwrap();
+        let largest = check["loose"][0]["largest"].as_f64().unwrap();
+        [
+            measured["volume"].as_f64().unwrap().to_bits(),
+            measured["area"].as_f64().unwrap().to_bits(),
+            largest.to_bits(),
+        ]
+    };
+    let mut s = Session::new(Workspace::unrestricted());
+    for (id, params) in &base {
+        let made = s.execute(id, params).unwrap();
+        assert_ne!(made["status"], "failed", "{id} {params}: {made}");
+    }
+    let before = bits(&mut s);
+    assert_eq!(before[2], loosest.to_bits());
+    let path =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tool-snap-124545.3dcraft");
+    let path = path.to_string_lossy();
+    s.execute("file.save", &json!({"path": path, "overwrite": true}))
+        .unwrap();
+    let mut opened = Session::new(Workspace::unrestricted());
+    opened.execute("file.open", &json!({"path": path})).unwrap();
+    let after = bits(&mut opened);
+    let _ = std::fs::remove_file(&*path);
+    assert_eq!(before, after, "saved and opened again");
+}
+
+/// The short cone's rim ([`cone_hole_short`]) at 0.999 of what fits,
+/// unturned and turned X to Y to Z, at every scale: the boolean that cuts
+/// the fillet's tool refuses it near the tangency (*"a curve that runs
+/// along a surface within the tolerance"*), at a radius that fits; turned
+/// 30 degrees about Z it builds, and so does the limit itself, 1.999936,
+/// which passes the deep check. The right answer is a body (found by the
+/// review of 2026-11-23). Until 2026-11-25 it was said too large, *"below
+/// 1.99793"*, by the search on builds alone from that refusal (`main`
+/// 1f196da4 to 22f0bb13); from then until 2026-12-01 it was said as the
+/// boolean's refusal, and this test was owed (ignored, as
+/// `owed_a_short_cone_is_never_said_too_large_below_a_radius_that_builds`).
+/// Since 2026-12-01 a fillet refused so is tried once more with that
+/// boolean at four times the tolerance (docs/design/booleans.md ›
+/// *Tolerant modelling, stage 3*), and it builds, with no entity looser
+/// than the tolerance.
+///
+/// The body is held to a closed form in which the kernel has no part but
+/// the volume it measures before the fillet: all round the rim (the wall
+/// stands higher than the radius everywhere, the base reaches further)
+/// the fillet takes away what the corner's spandrel, of area r² (1 - π/4)
+/// with its centroid r (5/6 - π/4) / (1 - π/4) from the wall, sweeps about
+/// the hole's axis at radius 2.5: 2π (2.5 r² (1 - π/4) + r³ (5/6 - π/4)).
+/// Within the tolerance times the area (measured: to rounding, 3e-13 of
+/// 280). The radius 0.9995 of what fits, which builds without a second
+/// try, is held to the same. Where no entity may be looser than the
+/// tolerance, 0.999 is the boolean's refusal still
+/// (`blend_too_large_shown.rs`).
+#[test]
+fn a_short_cone_builds_at_radii_that_fit_near_the_tangency() {
     let limit = short_cone_limit();
     let mut wrong = Vec::new();
     builds(
@@ -786,8 +974,25 @@ fn owed_a_short_cone_is_never_said_too_large_below_a_radius_that_builds() {
     );
     for k in SCALES {
         for t in [Turn::None, Turn::Cycle] {
-            let label = format!("short cone k={k:e} {t:?} r={}", 0.999 * limit);
-            builds(&mut wrong, &label, cone_hole_short, k, t, 0.999 * limit);
+            let mut steps = cone_hole_short(k, t, limit);
+            steps.pop();
+            let whole = built_volume(&steps);
+            for r in [0.999 * limit, 0.9995 * limit] {
+                let label = format!("short cone k={k:e} {t:?} r={r}");
+                let got = built_measured(&cone_hole_short(k, t, r));
+                let spandrel =
+                    2.5 * r * r * (1.0 - 0.25 * PI) + r * r * r * (5.0 / 6.0 - 0.25 * PI);
+                let gone = 2.0 * PI * spandrel * k * k * k;
+                println!("{label}: {got:?}, before the fillet {whole:?}, the fillet takes {gone}");
+                match (&whole, &got) {
+                    (Ok((before, _)), Ok((volume, area, loosest)))
+                        if (volume - (before - gone)).abs() <= 1e-6 * k * area
+                            && *loosest == 0.0 => {}
+                    _ => wrong.push(format!(
+                        "{label}: not built, checked and the closed form: {got:?}, before the fillet {whole:?}, the fillet takes {gone}"
+                    )),
+                }
+            }
         }
     }
     held(&wrong);

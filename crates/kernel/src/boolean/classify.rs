@@ -14,7 +14,7 @@ use super::{
 use super::{face_id, geometry};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::{Curve3, GeomError, Line, Surface};
-use craft3d_math::{Tolerance, Vec3};
+use craft3d_math::{Band, Tolerance, Vec3};
 use craft3d_topo::Coedge;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,12 +59,12 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
     // A point within reach of a face of the solid is neither inside nor
     // outside it by any margin that means something.
     let mut tested = crate::work::Tally::faces();
-    for face in solid.candidates(|b| b.contains(p, 2.0 * tol)) {
+    for face in solid.candidates(|b| b.contains(p, Band::of(tol).apart())) {
         tested.one();
         let Some(box_) = solid.boxes.get(face) else {
             return Err(Stop::of(LOST));
         };
-        if !box_.contains(p, 2.0 * tol) {
+        if !box_.contains(p, Band::of(tol).apart()) {
             continue;
         }
         let outline = solid.outline(face)?;
@@ -73,8 +73,9 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
         let sheet = outline.sheet();
         let far = sheet
             .tree
-            .is_some_and(|tree| tree.lower_bound(p, tol, 2.001 * tol) >= 2.0 * tol);
-        let near = !far && signed_distance(sheet, p).is_some_and(|d| d.abs() < 2.0 * tol);
+            .is_some_and(|tree| tree.lower_bound(p, tol, 2.001 * tol) >= Band::of(tol).apart());
+        let near =
+            !far && signed_distance(sheet, p).is_some_and(|d| d.abs() < Band::of(tol).apart());
         if near && let Ok((u, v)) = outline.surface.project(p) {
             let named = [solid.name(face)];
             let foot = outline.surface.eval(u, v);
@@ -97,13 +98,13 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
         // looked at starts at the point and ends well beyond the
         // face, so that neither end of it is a place where the ray
         // is found near the surface without having crossed it.
-        let from = -2.0 * tol;
+        let from = -Band::of(tol).apart();
         // The faces whose boxes the ray may meet ahead of the point, in
         // the order of the faces (a node passes unless the ray misses it
         // or leaves it behind the point).
         let (origin, direction) = (line.origin(), line.direction());
         let reach = solid.candidates(|b| {
-            line_in_box(origin, direction, b, 2.0 * tol)
+            line_in_box(origin, direction, b, Band::of(tol).apart())
                 .is_some_and(|(_, leave)| leave.is_nan() || leave > from)
         });
         for face in reach {
@@ -112,14 +113,14 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
                 return Err(Stop::of(LOST));
             };
             let Some((enter, leave)) =
-                line_in_box(line.origin(), line.direction(), box_, 2.0 * tol)
+                line_in_box(line.origin(), line.direction(), box_, Band::of(tol).apart())
             else {
                 continue;
             };
             if !(leave.is_finite() && leave > from) {
                 continue;
             }
-            let leave = leave + 16.0 * tol + 0.01 * (leave - enter.max(from));
+            let leave = leave + RAY_PAD * tol + RAY_PAD_SHARE * (leave - enter.max(from));
             let outline = solid.outline(face)?;
             let named = [solid.name(face)];
             let side = |q: Vec3| outline.side(q, tol).map_err(|r| Stop::of(r).at(&named));
@@ -142,7 +143,7 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
                 }
                 // (Further from the face than its cover is outside it.)
                 if hit.t < 0.0
-                    || !box_.contains(hit.point, 2.0 * tol)
+                    || !box_.contains(hit.point, Band::of(tol).apart())
                     || !solid.may_hold(face, hit.point, tol)
                 {
                     continue;
@@ -162,8 +163,17 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
 
 /// How far from its boundary, in tolerances, a point that tells where a
 /// region is must lie: away from the arcs along which the other body
-/// passes through the face, which are on the other body.
-const MARGIN: f64 = 4.0;
+/// passes through the face, which are on the other body. The band's
+/// [`Band::joined`], the margin a face's outline keeps too.
+const MARGIN: f64 = Band::JOINED;
+
+/// How far past the ends of the stretch of a ray that lies in a face's
+/// box the ray is asked where it meets the face, in tolerances, and as a
+/// share of that stretch besides: so that neither end is a place where the
+/// ray is found near the surface without having crossed it. Chosen, not
+/// derived; the probe's rays take the same (`probe.rs`).
+pub(super) const RAY_PAD: f64 = 16.0;
+pub(super) const RAY_PAD_SHARE: f64 = 0.01;
 
 /// Up to `want` points of `region` to tell where it is by: at the margin
 /// from its boundary, or, for a region that holds none there and that the
@@ -406,11 +416,11 @@ fn beside(
     // A face on the region's surface that lies on the other side of its
     // edge along the arc: the second face of an edge that one wall is on.
     let mut far_side = false;
-    for face in other.candidates(|b| b.contains(p, 2.0 * tol)) {
+    for face in other.candidates(|b| b.contains(p, Band::of(tol).apart())) {
         let Some(box_) = other.boxes.get(face) else {
             return Err(Stop::of(LOST));
         };
-        if !box_.contains(p, 2.0 * tol) {
+        if !box_.contains(p, Band::of(tol).apart()) {
             continue;
         }
         let outline = other.outline(face)?;
@@ -699,7 +709,7 @@ pub(super) fn face_regions<'o>(
         && own
             .boxes
             .get(face)
-            .is_some_and(|own_box| !own_box.meets(other_box, 4.0 * tol));
+            .is_some_and(|own_box| !own_box.meets(other_box, Band::of(tol).joined()));
     let outline = if apart {
         None
     } else {

@@ -129,9 +129,10 @@ fn a_boss_root_in_place_is_the_tools_result_at_every_seam_angle() {
                     plans.clone(),
                     &routed,
                     &tol,
+                    None,
                 )
                 .unwrap_or_else(|f| panic!("{what}: in place: {:?}", f.error));
-                let tools = build(&body, &uses, &at_vertex, plans, &tol)
+                let tools = build(&body, &uses, &at_vertex, plans, &tol, None)
                     .unwrap_or_else(|f| panic!("{what}: tools: {:?}", f.error));
                 assert_eq!(check(&rolled.body, &tol), [], "{what}");
                 let (a, b) = (
@@ -259,7 +260,7 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
                 first: None,
                 size,
             };
-            let made = blend(&body, &[request], &tol);
+            let made = blend(&body, &[request], &tol, None);
             if s < 3.0 {
                 let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 assert_eq!(check(&made.body, &tol), [], "{what}");

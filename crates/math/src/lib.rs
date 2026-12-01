@@ -5,6 +5,7 @@
 //! Kernel maths is `f64` throughout (AGENTS.md rule 3). Operations that can
 //! fail on degenerate input (normalising a zero vector) return `Option`.
 
+mod band;
 mod bits;
 mod bug;
 mod frame;
@@ -17,6 +18,7 @@ mod threads;
 mod tolerance;
 mod transform;
 
+pub use band::Band;
 pub use bits::{Bits, bits_of};
 pub use bug::BUG;
 pub use frame::Frame;

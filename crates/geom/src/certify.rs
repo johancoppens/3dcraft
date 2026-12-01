@@ -80,12 +80,14 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::{
-    BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface, hull_points_in,
+    BezierSpan, Curve3, CurvePiece, NurbsCurve, RationalBezierPatch, Surface, hull_points_each,
 };
 use craft3d_math::Portable;
 use craft3d_math::segment::{nearest_points, point_segment, segment_gap};
 use craft3d_math::{Bbox3, Vec3};
+use std::cell::OnceCell;
 use std::f64::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 /// Orders of derivative carried: 0 to 4, what the error of cubic Hermite
 /// interpolation needs.
@@ -489,7 +491,12 @@ pub struct SurfaceBound<'a> {
 /// A curve made ready for proofs: its Bézier pieces, or its kind.
 pub struct CurveBound<'a> {
     curve: CurveRef<'a>,
-    pieces: Vec<CurvePiece>,
+    /// A spline's Bézier pieces, made the first time they are read
+    /// ([`CurveBound::pieces`]; when the bound was made until 2026-12-01,
+    /// also for a curve no proof read them of: the boolean's near look
+    /// makes a bound of every edge it pairs, and most pairs of two splines
+    /// are told apart by their control points alone, [`CurveBound::tree`]).
+    pieces: OnceLock<Vec<CurvePiece>>,
     /// For a spline curve, the size of what enters its evaluation (see
     /// [`SurfaceBound`]).
     size: f64,
@@ -500,6 +507,24 @@ pub struct CurveBound<'a> {
 /// are convex combinations (each step loses at most an ulp or two of the
 /// largest point), the analytic kinds a few products and a sine.
 const ROUNDING_ULPS: f64 = 64.0;
+
+/// How many times the pad of [`CurveBound::span`]'s cut hull (`4 p + 8`
+/// units in the last place, its two cuts) a spline's uncut control points
+/// are padded by in the first test of two curves
+/// ([`CurveBound::hull_span`]): once for the cuts, and seven times more
+/// for the knot insertions that make the Bézier pieces and the rounding
+/// of the distances of both, so that the first test never passes over a
+/// pair the span would not. A margin measured, not derived (Boehm's
+/// insertions at the knots about a piece chain through its points, more
+/// of them at a high degree): the review of 2026-12-01 (Check 46730727147,
+/// 114 090 ranges at degrees 1 to 12, 20 and 32, half of them on nets
+/// whose cut points reach the farthest uncut one, where only rounding
+/// parts the two) found the first's reach above the root's by at least
+/// 6.9 of these units, and
+/// `the_first_piece_is_never_below_the_root_on_wide_knot_vectors` holds it
+/// so. A margin of rounding (about 3.6e-14 of the curve's size at degree
+/// 3), not a tolerance.
+const FIRST_PAD: f64 = 8.0;
 
 /// The size of what enters the evaluation of a spline: the largest
 /// control point times the heaviest over the lightest weight.
@@ -539,17 +564,13 @@ pub struct NotProven {
 
 impl<'a> CurveBound<'a> {
     pub fn new(curve: &'a Curve3) -> CurveBound<'a> {
-        let pieces = match curve {
-            Curve3::Nurbs(c) => c.bezier_pieces(),
-            Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => Vec::new(),
-        };
         let size = match curve {
             Curve3::Nurbs(c) => net_size(c.control_points(), c.weights()),
             Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => 0.0,
         };
         CurveBound {
             curve: CurveRef::Curve(curve),
-            pieces,
+            pieces: OnceLock::new(),
             size,
         }
     }
@@ -557,9 +578,19 @@ impl<'a> CurveBound<'a> {
     pub fn nurbs(curve: &'a NurbsCurve) -> CurveBound<'a> {
         CurveBound {
             curve: CurveRef::Nurbs(curve),
-            pieces: curve.bezier_pieces(),
+            pieces: OnceLock::new(),
             size: net_size(curve.control_points(), curve.weights()),
         }
+    }
+
+    /// A spline's Bézier pieces ([`NurbsCurve::bezier_pieces`]), made
+    /// the first time they are asked for and kept; none for an analytic
+    /// curve, whose lock is never touched.
+    fn pieces(&self) -> &[CurvePiece] {
+        let Some(c) = self.spline() else {
+            return &[];
+        };
+        self.pieces.get_or_init(|| c.bezier_pieces())
     }
 
     fn derivatives(&self, t: f64) -> (Vec3, Vec3) {
@@ -592,7 +623,7 @@ impl<'a> CurveBound<'a> {
     /// The parameters where the curve's derivatives may jump (its knots),
     /// strictly inside `(lo, hi)`.
     fn breaks(&self, lo: f64, hi: f64) -> Vec<f64> {
-        self.pieces
+        self.pieces()
             .iter()
             .skip(1)
             .map(|((start, _), _)| *start)
@@ -627,13 +658,10 @@ impl<'a> CurveBound<'a> {
             CurveRef::Curve(Curve3::Nurbs(_)) | CurveRef::Nurbs(_) => {}
         }
         let middle = 0.5 * (a + b);
-        let count = self.pieces.len();
-        let index = self
-            .pieces
-            .iter()
-            .position(|((_, hi), _)| middle <= *hi)
-            .unwrap_or(count.saturating_sub(1));
-        let ((lo, hi), points) = self.pieces.get(index)?;
+        let pieces = self.pieces();
+        let count = pieces.len();
+        let index = piece_at(pieces, middle).unwrap_or(count.saturating_sub(1));
+        let ((lo, hi), points) = pieces.get(index)?;
         let width = hi - lo;
         if !(width > 0.0) {
             return None;
@@ -1320,6 +1348,32 @@ impl<'a> SurfaceBound<'a> {
         target: f64,
         most: usize,
     ) -> Result<Proven, NotProven> {
+        self.curve_within_careful(curve, range, start, breaks, target, most, most)
+    }
+
+    /// [`SurfaceBound::curve_within`], the careful proof allowed at most
+    /// `careful` pieces where the first may take `most`: a careful proof
+    /// that is not going to hold asks the surface's projection for every
+    /// piece until its pieces run out, and on a spline of many spans each
+    /// projection is a search (ABC chunk 0 on 2026-12-01: 65 536 pieces,
+    /// up to 79 s, for one target of an edge's measure, and the measure
+    /// asks again at every target up to twice the cap;
+    /// `craft3d_topo::measure_curve`). What the first proof proves, and
+    /// what the careful one proves within `careful` pieces, is the answer
+    /// [`SurfaceBound::curve_within`] gives, bit for bit; what the careful
+    /// one would need more pieces for is refused at the place the first
+    /// proof stopped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curve_within_careful(
+        &self,
+        curve: &CurveBound<'_>,
+        range: (f64, f64),
+        start: (f64, f64),
+        breaks: &[f64],
+        target: f64,
+        most: usize,
+        careful: usize,
+    ) -> Result<Proven, NotProven> {
         let (lo, hi) = range;
         if !(lo.is_finite() && hi.is_finite() && hi > lo && target.is_finite()) {
             return Err(NotProven { at: lo });
@@ -1337,7 +1391,7 @@ impl<'a> SurfaceBound<'a> {
         {
             return Err(refused);
         }
-        self.prove(curve, range, start, breaks, target, most, Feet::Careful)
+        self.prove(curve, range, start, breaks, target, careful, Feet::Careful)
             .map_err(|_| refused)
     }
 
@@ -1524,7 +1578,7 @@ impl<'a> SurfaceBound<'a> {
         points.extend(curve.breaks(lo, hi));
         // Analytic curves have no knots: eight pieces to start from, so
         // that no foot is far from the one it starts from.
-        if curve.pieces.is_empty() {
+        if curve.pieces().is_empty() {
             points.extend((1..8).map(|k| lo + (hi - lo) * f64::from(k) / 8.0));
         }
         points.extend(breaks.iter().copied().filter(|t| *t > lo && *t < hi));
@@ -1669,11 +1723,37 @@ pub fn curve_on_surface(
     breaks: &[f64],
     within: Within,
 ) -> Result<Proven, NotProven> {
+    curve_on_surface_careful(curve, range, surface, start, breaks, within, within.most)
+}
+
+/// [`curve_on_surface`], the careful proof allowed at most `careful`
+/// pieces where the first may take `within.most`
+/// ([`SurfaceBound::curve_within_careful`]): for a caller that asks again
+/// at targets in steps (`craft3d_topo::measure_curve`).
+pub fn curve_on_surface_careful(
+    curve: &CurveBound<'_>,
+    range: (f64, f64),
+    surface: &Surface,
+    start: Option<(f64, f64)>,
+    breaks: &[f64],
+    within: Within,
+    careful: usize,
+) -> Result<Proven, NotProven> {
     let middle = NotProven {
         at: 0.5 * (range.0 + range.1),
     };
     let bound = SurfaceBound::new(surface).ok_or(middle)?;
-    let prove = |start| bound.curve_within(curve, range, start, breaks, within.target, within.most);
+    let prove = |start| {
+        bound.curve_within_careful(
+            curve,
+            range,
+            start,
+            breaks,
+            within.target,
+            within.most,
+            careful,
+        )
+    };
     match start {
         Some(start) => prove(start),
         // A projection alone may name either end of a closed spline's
@@ -1742,7 +1822,7 @@ impl CurveBound<'_> {
     /// - **A spline over a range inside its domain**, across its knots too,
     ///   every weight involved positive: within the farthest of the
     ///   control points of its Bézier pieces cut to the range
-    ///   ([`hull_points_in`], exact cuts by de Casteljau's algorithm) from
+    ///   ([`crate::hull_points_in`], exact cuts by de Casteljau's algorithm) from
     ///   the chord, their convex hull holding it; padded for the rounding
     ///   of the two cuts (`4 p + 8` units in the last place of what enters
     ///   the evaluation, two cuts of `p` convex steps each and the division
@@ -1753,7 +1833,12 @@ impl CurveBound<'_> {
     /// The rounding of the evaluations is added ([`CurveBound::rounding`]).
     /// `None` where no bound is a number.
     fn span(&self, a: f64, b: f64) -> Option<Span> {
-        let ends = [self.eval(a), self.eval(b)];
+        self.span_from(a, b, [self.eval(a), self.eval(b)])
+    }
+
+    /// [`CurveBound::span`] with the curve's points at `a` and `b`, `ends`,
+    /// evaluated already: the same piece, bit for bit.
+    fn span_from(&self, a: f64, b: f64, ends: [Vec3; 2]) -> Option<Span> {
         let jets = if self.in_one_piece(a, b) {
             self.jets(a, b, ends[0])
                 .map(|jet| (get(&jet, 2) / 8.0).min(0.5 * get(&jet, 1)))
@@ -1788,17 +1873,14 @@ impl CurveBound<'_> {
     /// review of the consolidation's item 5: a spline of degree 1 that
     /// jumps was proven apart from a line it crosses).
     fn in_one_piece(&self, a: f64, b: f64) -> bool {
-        let count = self.pieces.len();
+        let pieces = self.pieces();
+        let count = pieces.len();
         if count == 0 {
             return true;
         }
         let middle = 0.5 * (a + b);
-        let index = self
-            .pieces
-            .iter()
-            .position(|((_, hi), _)| middle <= *hi)
-            .unwrap_or(count - 1);
-        let Some(((lo, hi), _)) = self.pieces.get(index) else {
+        let index = piece_at(pieces, middle).unwrap_or(count - 1);
+        let Some(((lo, hi), _)) = pieces.get(index) else {
             return false;
         };
         let inside = (index == 0 || a >= *lo) && (index + 1 == count || b <= *hi);
@@ -1810,7 +1892,10 @@ impl CurveBound<'_> {
         };
         let (knots, degree) = (spline.knots(), spline.degree());
         if index + 1 < count && b >= *hi {
-            let repeated = knots.iter().filter(|&&k| k == *hi).count();
+            // How often `hi` is a knot, by bisection (the knots rise).
+            let repeated = knots
+                .partition_point(|&k| k <= *hi)
+                .saturating_sub(knots.partition_point(|&k| k < *hi));
             if repeated > degree {
                 return false;
             }
@@ -1869,18 +1954,75 @@ impl CurveBound<'_> {
         if !(a >= d0 && b <= d1) {
             return None;
         }
-        let points = hull_points_in(&self.pieces, (a, b))?;
+        // The farthest of `hull_points_in`'s points, with no list of them
+        // made (`hull_points_each`, since 2026-12-01: the same points, so
+        // the same distance; a distance that is not a number, none).
         let mut far = 0.0_f64;
-        for point in points {
+        let mut lost = false;
+        hull_points_each(self.pieces(), (a, b), |point| {
+            let d = point_segment(point, p, q);
+            lost |= d.is_nan();
+            far = far.max(d);
+        })?;
+        if lost {
+            return None;
+        }
+        let pad = (4 * spline.degree() + 8) as f64 * f64::EPSILON * self.size;
+        let reach = far + pad;
+        reach.is_finite().then_some(reach)
+    }
+
+    /// The piece over `[a, b]` of a spline held by its own control points,
+    /// uncut: `ends` the curve's points at `a` and `b`, and every point of
+    /// the curve over the range within the farthest of those points from
+    /// the chord between them ([`NurbsCurve::points_over`], the points
+    /// `eval` blends over the range, whose convex hull holds every point it
+    /// gives there), padded by [`FIRST_PAD`] times [`CurveBound::span`]'s
+    /// pad for its two cuts, `4 p + 8` units in the last place of what
+    /// enters the evaluation, with the rounding of the evaluations on top.
+    /// No Bézier piece is made for it, and no cut: the first test of two
+    /// curves ([`CurveBound::tree`], since 2026-12-01).
+    ///
+    /// Its chord is the span's, and its reach is never below the span's,
+    /// so that a pair of pieces this passes over is one the spans pass
+    /// over too: the span's reach is at most the farthest of the control
+    /// points of the Bézier pieces cut to the range plus that pad, and
+    /// those are convex combinations of these (Boehm's insertions, de
+    /// Casteljau's cuts; where the range starts on a knot at which the
+    /// curve jumps, the piece that ends there gives the point the curve
+    /// comes from, which `points_over` takes in for that: the distance to
+    /// a segment is convex, so none is farther than the farthest of these)
+    /// but for their rounding, which the rest of the pad covers (the
+    /// insertions, the cuts and both distances; measured, [`FIRST_PAD`]).
+    /// And where this has a bound the span has one: `points_over` passed,
+    /// so every weight of the pieces is positive and every weighted point
+    /// finite, the cut pieces' hull exists and with it the span's own
+    /// reach (the review of 2026-12-01 counted no range of 114 090 with a
+    /// first and no root). `None` for an analytic curve, a range past the
+    /// domain, a weight among the points not positive and finite, or a
+    /// number that is not one.
+    fn hull_span(&self, a: f64, b: f64, ends: [Vec3; 2]) -> Option<Span> {
+        let spline = self.spline()?;
+        let points = spline.points_over((a, b))?;
+        let [p, q] = ends;
+        if !(p.is_finite() && q.is_finite()) {
+            return None;
+        }
+        let mut far = 0.0_f64;
+        for &point in points {
             let d = point_segment(point, p, q);
             if d.is_nan() {
                 return None;
             }
             far = far.max(d);
         }
-        let pad = (4 * spline.degree() + 8) as f64 * f64::EPSILON * self.size;
-        let reach = far + pad;
-        reach.is_finite().then_some(reach)
+        let pad = FIRST_PAD * (4 * spline.degree() + 8) as f64 * f64::EPSILON * self.size;
+        let reach = far + pad + self.rounding(a).max(self.rounding(b));
+        reach.is_finite().then_some(Span {
+            range: (a, b),
+            ends,
+            reach,
+        })
     }
 
     /// The pieces of `range` between its knots (an analytic curve's
@@ -1896,6 +2038,20 @@ impl CurveBound<'_> {
         }
         Some(out)
     }
+}
+
+/// The first of a spline's Bézier `pieces` whose span ends at or after
+/// `middle`, as `position(|((_, hi), _)| middle <= *hi)` finds it, by
+/// bisection (since 2026-12-01: in the corpus [`CurveBound::in_one_piece`]
+/// with its scans took 0.07 s of the 0.36 s the near look's bound of two
+/// edges took, its pieces some 15 a spline): their ends rise (`bezier_pieces`
+/// gives one piece a span, in order, none empty), so `hi < middle` holds
+/// for a run of them from the first and for none after. `None` where
+/// none ends there, as for a `middle` past the last end or not a number.
+fn piece_at(pieces: &[CurvePiece], middle: f64) -> Option<usize> {
+    let index = pieces.partition_point(|((_, hi), _)| *hi < middle);
+    let ((_, hi), _) = pieces.get(index)?;
+    (middle <= *hi).then_some(index)
 }
 
 /// The box round a piece's capsule: its chord's ends, widened by its
@@ -1965,17 +2121,25 @@ type TreeNode = (usize, usize, (Vec3, Vec3), Option<[usize; 2]>);
 /// `lo..hi` and the box round all their capsules; its children are the
 /// two halves (none for one piece). A node of more than one piece holds
 /// the piece over all of their range too where the curve's kind bounds
-/// one across them (`wholes`, [`CurveBound::span`]: a line, an arc, a
-/// spline inside its domain by its hull; 2026-11-29), whose chord is
+/// one across them ([`Tree::whole`], [`CurveBound::span`]: a line, an arc,
+/// a spline inside its domain by its hull; 2026-11-29), whose chord is
 /// tested before the node is split, as the near look's stretches were.
 struct Tree {
     pieces: Vec<Span>,
     nodes: Vec<TreeNode>,
-    wholes: Vec<Option<Span>>,
+    /// Each node's piece over its whole range, made the first time it is
+    /// read ([`Tree::whole`]; for every node when the tree was made, until
+    /// 2026-12-01: a pair is mostly told apart high up the tree, and the
+    /// nodes below are never read).
+    wholes: Vec<OnceCell<Option<Span>>>,
 }
 
 impl Tree {
-    fn new(curve: &CurveBound<'_>, pieces: Vec<Span>) -> Option<Tree> {
+    /// The tree over `pieces`, the curve's between its knots over a range,
+    /// `root` the piece over that whole range ([`CurveTree`]'s, the first
+    /// node's whole: [`CurveBound::span`] over the same range, from the
+    /// same points).
+    fn new(pieces: Vec<Span>, root: Option<Span>) -> Option<Tree> {
         let mut tree = Tree {
             pieces,
             nodes: Vec::new(),
@@ -1986,19 +2150,28 @@ impl Tree {
             return None;
         }
         tree.build(0, count)?;
-        let mut wholes = Vec::with_capacity(tree.nodes.len());
-        for &(lo, hi, _, children) in &tree.nodes {
-            let whole = match (children, tree.pieces.get(lo), hi.checked_sub(1)) {
-                (Some(_), Some(first), Some(last)) => {
-                    let last = tree.pieces.get(last)?;
-                    curve.span(first.range.0, last.range.1)
-                }
-                _ => None,
-            };
-            wholes.push(whole);
+        tree.wholes = tree.nodes.iter().map(|_| OnceCell::new()).collect();
+        if count > 1
+            && let Some(first) = tree.wholes.first()
+        {
+            let _ = first.set(root);
         }
-        tree.wholes = wholes;
         Some(tree)
+    }
+
+    /// The piece over node `k`'s whole range, where it holds more than one
+    /// piece and the curve's kind bounds one across them
+    /// ([`CurveBound::span`]); made once.
+    fn whole(&self, curve: &CurveBound<'_>, k: usize) -> Option<Span> {
+        let cell = self.wholes.get(k)?;
+        *cell.get_or_init(|| {
+            let &(lo, hi, _, children) = self.nodes.get(k)?;
+            let last = hi.checked_sub(1).and_then(|i| self.pieces.get(i));
+            match (children, self.pieces.get(lo), last) {
+                (Some(_), Some(first), Some(last)) => curve.span(first.range.0, last.range.1),
+                _ => None,
+            }
+        })
     }
 
     /// Builds the node over `lo..hi` (and those below it); its index.
@@ -2051,7 +2224,11 @@ enum Part {
 /// points of the curves nearest where two pieces' chords meet are
 /// themselves within the threshold: then the curves come that close
 /// ([`Apart::No`]). At most `most` pairs are looked at; past that the
-/// answer is [`Apart::Unknown`].
+/// answer is [`Apart::Unknown`]. Before any piece is made the two curves
+/// over their whole ranges are tried: a spline held by its own control
+/// points, uncut, then by its Bézier pieces cut to the range (the tree's
+/// root), an analytic curve by its kind ([`CurveBound::tree`]; the first
+/// since 2026-12-01, which changes no answer: [`CurveBound::hull_span`]).
 ///
 /// One proof for every caller since 2026-11-29 (the consolidation of
 /// 2026-11-28, item 5 (b)): the boolean's near look had one of its own
@@ -2102,36 +2279,77 @@ pub fn curves_apart_counted(
 /// edge by edge, since 2026-11-29).
 pub struct CurveTree {
     range: (f64, f64),
+    /// The curve's points at the ends of the range: the chord of the first
+    /// piece and of the root.
+    ends: [Vec3; 2],
+    /// The first piece over the whole range, tried before anything is
+    /// made: a spline's held by its own control points, uncut
+    /// ([`CurveBound::hull_span`], since 2026-12-01), an analytic curve's
+    /// its root.
+    first: Option<Span>,
+    /// Whether the first piece is the root (an analytic curve's).
+    first_is_root: bool,
     /// The piece over the whole range, where the curve's kind bounds one
-    /// ([`CurveBound::span`]): tried first, before any tree is made.
-    root: Option<Span>,
+    /// ([`CurveBound::span`]): tried next, made the first time two firsts
+    /// do not tell (a spline's reads its Bézier pieces; made with the
+    /// tree until 2026-12-01).
+    root: OnceCell<Option<Span>>,
     /// The tree of the pieces between knots, made the first time the roots
     /// do not tell (`None` inside where a piece has no bound).
-    tree: std::cell::OnceCell<Option<Tree>>,
+    tree: OnceCell<Option<Tree>>,
+}
+
+impl CurveTree {
+    /// The piece over the whole range ([`CurveBound::span`] from the
+    /// ends), made once (an analytic curve's with the first).
+    fn root(&self, curve: &CurveBound<'_>) -> Option<Span> {
+        *self
+            .root
+            .get_or_init(|| curve.span_from(self.range.0, self.range.1, self.ends))
+    }
 }
 
 impl CurveBound<'_> {
     /// The pieces of the curve over `range` for [`trees_apart`] (between its
     /// knots; an analytic curve one piece, halved as it is looked at: eight
     /// to start from until 2026-11-29, made for every pair however far
-    /// apart), and how many points of the curve it evaluated: the piece
-    /// over the whole range, two; the tree of the pieces is made only when
-    /// a pair needs it (since 2026-11-29: the review of the consolidation's
-    /// item 5, SHOULD 2, measured the near look's bound ten times as dear
-    /// as its own of before, most of it the trees of splines whose roots
-    /// were apart). `None` where the range is not finite or does not run
-    /// forward.
+    /// apart), and how many points of the curve it evaluated: its two ends.
+    /// What is made here is the first piece over the whole range, from
+    /// them: a spline's held by its control points, uncut, with no Bézier
+    /// piece made ([`CurveBound::hull_span`]; since 2026-12-01, when the
+    /// near look's bound still cost some seven times its own of before,
+    /// most of it each spline edge's Bézier pieces, made for the root of
+    /// every edge it paired), an analytic curve's its root
+    /// ([`CurveBound::span`]). A spline's root, over the same ends, is made
+    /// the first time two firsts do not tell a pair apart; the tree of the
+    /// pieces the first time two roots do not (since 2026-11-29: the review
+    /// of the consolidation's item 5, SHOULD 2, measured the near look's
+    /// bound ten times as dear as its own of before, most of it the trees
+    /// of splines whose roots were apart). `None` where the range is not
+    /// finite or does not run forward.
     pub fn tree(&self, range: (f64, f64)) -> (Option<CurveTree>, u64) {
         let (lo, hi) = range;
         if !(lo.is_finite() && hi.is_finite() && hi > lo) {
             return (None, 0);
         }
-        let root = self.span(lo, hi);
+        let ends = [self.eval(lo), self.eval(hi)];
+        let root = OnceCell::new();
+        let first_is_root = self.spline().is_none();
+        let first = if first_is_root {
+            let whole = self.span_from(lo, hi, ends);
+            let _ = root.set(whole);
+            whole
+        } else {
+            self.hull_span(lo, hi, ends)
+        };
         (
             Some(CurveTree {
                 range,
+                ends,
+                first,
+                first_is_root,
                 root,
-                tree: std::cell::OnceCell::new(),
+                tree: OnceCell::new(),
             }),
             2,
         )
@@ -2154,24 +2372,38 @@ pub fn trees_apart(
     }
     let evaluated = std::cell::Cell::new(0_u64);
     let count = |pieces: u64| evaluated.set(evaluated.get().saturating_add(2 * pieces));
-    // The roots first: two curves whose pieces over their whole ranges
-    // are apart by their boxes or their chords are apart, and no tree is
-    // made for them.
-    if let (Some(pa), Some(pb)) = (ta.root, tb.root) {
+    // Two pieces over the whole ranges apart by their boxes or their
+    // chords.
+    let whole_apart = |pa: &Span, pb: &Span| {
         let [x0, x1] = pa.ends;
         let [y0, y1] = pb.ends;
-        if box_distance(capsule_box(&pa), capsule_box(&pb)) > threshold
+        box_distance(capsule_box(pa), capsule_box(pb)) > threshold
             || chords_gap(x0, x1, y0, y1) - pa.reach - pb.reach > threshold
-        {
-            return (Apart::Yes, 0);
-        }
+    };
+    // The firsts, then the roots: two curves whose pieces over their whole
+    // ranges are apart are apart, and nothing more is made for them. A
+    // first's chord is its root's and its reach no less, and where a first
+    // has a bound its root has one ([`CurveBound::hull_span`]), so firsts
+    // apart are roots apart: the firsts change no answer, only what is
+    // made (since 2026-12-01).
+    if let (Some(pa), Some(pb)) = (&ta.first, &tb.first)
+        && whole_apart(pa, pb)
+    {
+        return (Apart::Yes, 0);
+    }
+    if !(ta.first_is_root && tb.first_is_root)
+        && let (Some(pa), Some(pb)) = (ta.root(a), tb.root(b))
+        && whole_apart(&pa, &pb)
+    {
+        return (Apart::Yes, 0);
     }
     let made = |curve: &CurveBound<'_>, t: &CurveTree| {
         if t.tree.get().is_none() {
             let tree = curve
                 .spans(t.range)
-                .and_then(|pieces| Tree::new(curve, pieces));
-            // The pieces, and the nodes' pieces over their ranges.
+                .and_then(|pieces| Tree::new(pieces, t.root(curve)));
+            // The pieces, and the nodes' pieces over their ranges (made as
+            // they are read since 2026-12-01, counted here as before).
             count(tree.as_ref().map_or(1, |t| t.nodes.len()) as u64);
             let _ = t.tree.set(tree);
         }
@@ -2201,9 +2433,9 @@ pub fn trees_apart(
         }
     };
     // A part's piece, or the piece over a node's whole range.
-    let as_whole = |tree: &Tree, part: &Part| -> Option<Span> {
+    let as_whole = |curve: &CurveBound<'_>, tree: &Tree, part: &Part| -> Option<Span> {
         as_piece(tree, part).or_else(|| match part {
-            Part::Node(k) => tree.wholes.get(*k).copied().flatten(),
+            Part::Node(k) => tree.whole(curve, *k),
             Part::Piece(_) => None,
         })
     };
@@ -2239,7 +2471,7 @@ pub fn trees_apart(
         if box_distance(bx, by) > threshold {
             continue;
         }
-        let wholes = (as_whole(ta, &x), as_whole(tb, &y));
+        let wholes = (as_whole(a, ta, &x), as_whole(b, tb, &y));
         if let (Some(px), Some(py)) = wholes {
             let [x0, x1] = px.ends;
             let [y0, y1] = py.ends;

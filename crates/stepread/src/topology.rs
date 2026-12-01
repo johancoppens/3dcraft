@@ -249,10 +249,21 @@ impl Builder<'_, '_> {
                     }
                     Conic::Parabola { .. } => "",
                 };
+                // The vertex is later measured against the arc's end: a
+                // cap of its distance reads it here. No bound by the body's
+                // size: what is read of the body so far may be one face.
+                let needed = crate::finish::cap_needed(
+                    crate::finish::Reach::Reads("vertex"),
+                    Ok(off),
+                    self.tolerance,
+                    self.cap,
+                    self.report,
+                    None,
+                );
                 return self.bad(
                     id,
                     &format!(
-                        "vertex #{step} lies {off:e} off {}, more than the cap {:e}{branch}",
+                        "vertex #{step} lies {off:e} off {}, more than the cap {:e}{branch}{needed}",
                         self.describe(geometry),
                         self.cap
                     ),

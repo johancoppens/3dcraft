@@ -155,6 +155,13 @@ const FROZEN: &[(u32, usize, u64)] = &[
     // block's own left face moved in, and a kept copy of it cut by the
     // base plane moved up, the side above kept.
     (78, 3770, 0xba69_a85d_2569_940a),
+    // 79: written by craft3d-cli of 0c055f7a (the build of the workshop's
+    // Check run 46717741184, by a test of that commit that printed the
+    // file to its log): a block 10 x 20 x 30 mm read from a STEP file of
+    // the same CLI whose first corner was moved 0.005 mm off its edges,
+    // which reads only under the default cap of format 79 (10 000
+    // tolerances), drilled by a pin.
+    (79, 8086, 0x3bac_0f03_6f45_991e),
 ];
 
 fn dir() -> PathBuf {

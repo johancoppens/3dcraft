@@ -93,6 +93,13 @@ yourself; a `tolerance` alone, with no `quality` or `angle`, has no angle criter
 `tolerance`, `angle`, `quality` and how many meshes are `closed` (watertight). A mesh of more than 20
 million triangles, all bodies together, is refused: choose a coarser quality.
 
+Where a body cannot be meshed with the angle (a thin, strongly curved face such as a propeller blade can
+do that), it is written without it, as the window draws it, and the result's `warnings` name it (the
+status line says *1 warning*). Its triangles are those the same export makes with `"angle": 0` (unless
+the export would then pass the 20 million triangles): STL and 3MF at Normal and Fine keep their finer
+accuracy for printing wherever the body can be meshed there. The other bodies keep the angle. A finer
+quality or `tolerance` may hold the angle there.
+
 ## Showing a model: glTF
 
 **glTF** (`.glb`, one binary file) is the format web pages, game engines and renderers load. It carries
@@ -158,6 +165,21 @@ too (one feature per placed solid, with their colours), and converts the units. 
 document, so it rebuilds without it. An imported body is a feature like any other: cut it, round it,
 measure it. Its faces are named by their order in the file (`F5:face(0)`). What cannot be read is refused,
 naming the part of the file at fault.
+
+Files from other programs often have edges or corners that lie a little off their faces. Up to 10 000 times
+the document's tolerance they are read as they are: 10 µm in a document in mm, 100 µm in cm, 254 µm in
+inches, 3 mm in feet, 1 cm in metres (a document saved before 3DCraft took this default keeps the cap it had,
+a thousand times its tolerance; `document.setTolerance` with `"loosest": null` gives it the new default). Nothing is moved: each gap is kept as that edge's or corner's own tolerance
+(`document.check` lists them under `loose`). A file with larger gaps is refused, and the refusal names the cap
+that reads the edge or corner it stopped at; `document.setTolerance` with `loosest` set to that cap (in the
+document's unit) lets the import read it, or stop at another one that needs more and say so. A gap larger
+than a thousandth of the body's size (and than the default cap) is a broken file, not a tolerance, and
+no cap is offered for it.
+
+Booleans and other operations on such a body work at its largest gap (`document.check` gives it, under
+`loose`). With one edge 9 µm off, a gap or an overlap of a few micrometres between that body and another,
+anywhere, is read as a touch, and one of 4.5 to 18 µm is refused as neither one place nor two; at 30 µm it is
+answered as for exact bodies.
 
 A **FreeCAD document** (`.FCStd`) imports the same way: one body per finished, visible object (a cut, not
 the two shapes it was cut from; a PartDesign body, not its pads and pockets), named after its label, where

@@ -1,0 +1,103 @@
+{
+  "format_version": 79,
+  "written_by": "0c055f7a0dd418e28d8ddf5f085486441814151a",
+  "how": "craft3d-cli of that commit (the workshop's Check run 46717741184 on the build server, run by a test that printed the file to its log: apps/craft3d-cli/tests/write_fixture.rs of that commit): craft3d-cli run --new '{\"units\": \"mm\"}' --cmd feature.block --params '{\"name\": \"Block\", \"size\": [\"10 mm\", \"20 mm\", \"30 mm\"]}' --cmd file.export --params '{\"path\": \"block.step\"}', the first CARTESIAN_POINT('',(10., of block.step moved to 10.005 (a corner 0.005 mm, 5000 tolerances, off its edges) and written as loose.step, then craft3d-cli run --new '{\"units\": \"mm\"}' --script v79.steps.json --out v79.3dcraft, then craft3d-cli run v79.3dcraft --cmd document.inspect for the features and bodies; format 79: a document without a cap on an entity's own tolerance means 10 000 times the linear tolerance (10 um here), under which the import of loose.step reads (under the 1 um of earlier versions it is refused); the imported block drilled by a pin of radius 3 mm through its 30 mm: 6000 - 270 pi = 5151.77 mm3 in closed form",
+  "rollback": null,
+  "features": [
+    {
+      "bodyUsedBy": "F3",
+      "id": "F1",
+      "name": "Block",
+      "params": {
+        "data": {
+          "bytes": 6440,
+          "sha256": "b943f01ba492f8ac6efabab4bea3de539192aa5e2946e0692b3ac67ac44c9fdd"
+        },
+        "fileName": "loose.step",
+        "solid": 0,
+        "type": "import"
+      },
+      "status": "ok",
+      "suppressed": false
+    },
+    {
+      "bodyUsedBy": "F3",
+      "id": "F2",
+      "name": "Pin",
+      "params": {
+        "height": "40 mm",
+        "orientation": {
+          "angle": "0 deg",
+          "axis": [
+            "0",
+            "0",
+            "1"
+          ]
+        },
+        "position": [
+          "5 mm",
+          "10 mm",
+          "-5 mm"
+        ],
+        "radius": "3 mm",
+        "type": "cylinder"
+      },
+      "status": "ok",
+      "suppressed": false
+    },
+    {
+      "id": "F3",
+      "name": "Drilled",
+      "params": {
+        "keep_tool": false,
+        "op": "subtract",
+        "target": 1,
+        "tool": 2,
+        "type": "boolean"
+      },
+      "status": "ok",
+      "suppressed": false
+    }
+  ],
+  "bodies": [
+    {
+      "area": 2708.938009881548,
+      "bbox": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          10.005,
+          20.0,
+          30.0
+        ]
+      ],
+      "bboxTolerance": 0.05204745920678116,
+      "centroid": [
+        5.0,
+        10.0,
+        14.999999999999996
+      ],
+      "edges": 14,
+      "faceNames": [
+        "F3:copy(0)/F1:face(0)",
+        "F3:copy(0)/F1:face(1)",
+        "F3:copy(0)/F1:face(2)",
+        "F3:copy(0)/F1:face(3)",
+        "F3:copy(0)/F1:face(4)",
+        "F3:copy(0)/F1:face(5)",
+        "F3:copy(1)/F2:face(0)"
+      ],
+      "faces": 7,
+      "feature": "F3",
+      "kind": "solid",
+      "name": "Drilled",
+      "shells": 1,
+      "valid": true,
+      "vertices": 10,
+      "volume": 5151.769983530758
+    }
+  ]
+}

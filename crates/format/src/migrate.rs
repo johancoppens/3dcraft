@@ -39,7 +39,7 @@ const STEPS: &[Step] = &[
     v50_to_v51, v51_to_v52, v52_to_v53, v53_to_v54, v54_to_v55, v55_to_v56, v56_to_v57, v57_to_v58,
     v58_to_v59, v59_to_v60, v60_to_v61, v61_to_v62, v62_to_v63, v63_to_v64, v64_to_v65, v65_to_v66,
     v66_to_v67, v67_to_v68, v68_to_v69, v69_to_v70, v70_to_v71, v71_to_v72, v72_to_v73, v73_to_v74,
-    v74_to_v75, v75_to_v76, v76_to_v77, v77_to_v78,
+    v74_to_v75, v75_to_v76, v76_to_v77, v77_to_v78, v78_to_v79,
 ];
 
 /// Version 2 adds the `cone` and `torus` feature kinds and an optional
@@ -1321,6 +1321,46 @@ fn v77_to_v78(manifest: Value) -> Result<Value, String> {
     Ok(manifest)
 }
 
+/// The default cap on an entity's own tolerance before version 79, as a
+/// multiple of the linear tolerance (`craft3d_math::DEFAULT_LOOSEST` was
+/// 1000 until 2026-12-01).
+const V78_DEFAULT_LOOSEST: f64 = 1000.0;
+
+/// Version 79 raises the default cap on an entity's own tolerance (the
+/// document's `tolerance.loosest`, absent for the default) from 1000 to
+/// 10 000 times the linear tolerance (the developer's decision of
+/// 2026-12-01). A file of an older version keeps the cap it was saved
+/// with (the developer, the same day): one without a cap of its own, or
+/// with `null`, gets `loosest` = 1000 times its linear tolerance (as the
+/// reader brings it into range) written in, so its imports read as they
+/// did; one with a cap keeps it. A tolerance that is no object, or a
+/// linear tolerance that is no positive finite number, is left for the
+/// reader to refuse.
+fn v78_to_v79(mut manifest: Value) -> Result<Value, String> {
+    use craft3d_doc::Tolerance;
+    let Some(tolerance) = manifest
+        .get_mut("document")
+        .and_then(|d| d.get_mut("tolerance"))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(manifest);
+    };
+    if !matches!(tolerance.get("loosest"), None | Some(Value::Null)) {
+        return Ok(manifest);
+    }
+    let Some(linear) = tolerance
+        .get("linear")
+        .and_then(Value::as_f64)
+        .filter(|l| l.is_finite() && *l > 0.0)
+    else {
+        return Ok(manifest);
+    };
+    let loosest =
+        V78_DEFAULT_LOOSEST * linear.clamp(Tolerance::LEAST_LINEAR, Tolerance::GREATEST_LINEAR);
+    tolerance.insert("loosest".to_string(), Value::from(loosest));
+    Ok(manifest)
+}
+
 // One step per version after the first: forgetting either half of a
 // version bump does not compile.
 const _: () = assert!(STEPS.len() + 1 == FORMAT_VERSION as usize);
@@ -1691,5 +1731,86 @@ mod tests {
         let e = migrate_with(manifest, 77, steps).unwrap_err();
         assert!(e.to_string().contains("a newer 3DCraft is needed"), "{e}");
         assert!(e.to_string().contains("76"), "{e}");
+    }
+
+    /// A document as version 78 wrote it, without a cap of its own. Never
+    /// edit this: it stands for the files people have on disk.
+    const V78_NO_CAP: &str = r#"{
+  "format": "3dcraft",
+  "format_version": 78,
+  "document": {
+    "units": { "length": "mm", "angle": "deg" },
+    "tolerance": { "linear": 1e-6, "angular": 1e-9 },
+    "variables": [],
+    "features": [
+      { "id": 1, "name": "A", "kind": { "type": "block", "position": ["0", "0", "0"], "size": ["10", "10", "10"] } }
+    ],
+    "next_feature_id": 2
+  }
+}"#;
+
+    /// Version 79: a file of an older version keeps the cap on an entity's
+    /// own tolerance it was saved with (the developer, 2026-12-01): 1000
+    /// times its linear tolerance when it sets none, its own when it sets
+    /// one; a version-79 file without one means the new default, 10 000
+    /// times.
+    #[test]
+    fn an_older_file_keeps_the_cap_it_was_saved_with() {
+        let doc = crate::from_manifest_json(V78_NO_CAP.as_bytes()).unwrap();
+        assert_eq!(doc.tolerance.loosest, Some(1000.0 * 1e-6));
+        assert_eq!(doc.tolerance.loosest_linear(), 1000.0 * 1e-6);
+        // Its own cap, kept; `null` is no cap; another linear tolerance,
+        // a thousand times it; out of range, a thousand times what the
+        // reader brings it to (1e-12 to 1e3).
+        for (tolerance, loosest) in [
+            (
+                json!({"linear": 1e-6, "angular": 1e-9, "loosest": 5e-4}),
+                5e-4,
+            ),
+            (
+                json!({"linear": 1e-6, "angular": 1e-9, "loosest": null}),
+                1000.0 * 1e-6,
+            ),
+            (json!({"linear": 1e-3, "angular": 1e-9}), 1000.0 * 1e-3),
+            (json!({"linear": 1e-13, "angular": 1e-9}), 1000.0 * 1e-12),
+            (json!({"linear": 5e4, "angular": 1e-9}), 1000.0 * 1e3),
+        ] {
+            let mut manifest: Value = serde_json::from_str(V78_NO_CAP).unwrap();
+            manifest["document"]["tolerance"] = tolerance.clone();
+            let migrated = v78_to_v79(manifest).unwrap();
+            assert_eq!(
+                migrated["document"]["tolerance"]["loosest"].as_f64(),
+                Some(loosest),
+                "{tolerance}"
+            );
+        }
+        // What the reader refuses is left to it.
+        for tolerance in [json!({"linear": -1.0}), json!({"linear": "fine"}), json!(3)] {
+            let mut manifest: Value = serde_json::from_str(V78_NO_CAP).unwrap();
+            manifest["document"]["tolerance"] = tolerance.clone();
+            let migrated = v78_to_v79(manifest.clone()).unwrap();
+            assert_eq!(migrated, manifest, "{tolerance}");
+        }
+        let plain = json!({"document": {"features": []}});
+        assert_eq!(v78_to_v79(plain.clone()).unwrap(), plain);
+        // A version-79 file without a cap means the default.
+        let current = V78_NO_CAP.replacen("\"format_version\": 78", "\"format_version\": 79", 1);
+        let doc = crate::from_manifest_json(current.as_bytes()).unwrap();
+        assert_eq!(doc.tolerance.loosest, None);
+        assert_eq!(
+            doc.tolerance.loosest_linear(),
+            craft3d_doc::Tolerance::DEFAULT_LOOSEST * 1e-6
+        );
+    }
+
+    /// A version-79 file to a build whose last version is 78 (0.3.x): it
+    /// says a newer 3DCraft is needed.
+    #[test]
+    fn a_79_file_tells_a_78_build_that_a_newer_3dcraft_is_needed() {
+        let steps = STEPS.get(..77).unwrap();
+        let manifest = json!({"format": "3dcraft", "format_version": 79, "document": {}});
+        let e = migrate_with(manifest, 79, steps).unwrap_err();
+        assert!(e.to_string().contains("a newer 3DCraft is needed"), "{e}");
+        assert!(e.to_string().contains("78"), "{e}");
     }
 }
