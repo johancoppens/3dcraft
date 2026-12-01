@@ -3494,3 +3494,551 @@ fn a_chamfer_carried_onto_a_lip_that_runs_into_its_region_is_refused_whatever_it
         }
     }
 }
+
+// A face beyond with no straight far edge along the edge (2026-12-01): the
+// rule of a face beyond the foot that runs into the region between the feet,
+// held from the face's own boundary.
+
+/// A piece of a lip's wall in the section (y, z), from its start to its
+/// end.
+#[derive(Clone, Copy, Debug)]
+enum Run {
+    Line(P, P),
+    /// About `c` with the radius `r`, from the angle `from` to `to`
+    /// (clockwise: `to` the smaller).
+    Arc {
+        c: P,
+        r: f64,
+        from: f64,
+        to: f64,
+    },
+    Cubic([P; 4]),
+}
+
+impl Run {
+    /// The point at `t` (0 at its start, 1 at its end) and the way it runs
+    /// on there.
+    fn at(&self, t: f64) -> (P, P) {
+        match *self {
+            Run::Line(p, q) => (
+                [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])],
+                [q[0] - p[0], q[1] - p[1]],
+            ),
+            Run::Arc { c, r, from, to } => {
+                let a = from + t * (to - from);
+                let turn = (to - from).signum();
+                (
+                    [c[0] + r * a.pcos(), c[1] + r * a.psin()],
+                    [-turn * a.psin(), turn * a.pcos()],
+                )
+            }
+            Run::Cubic(ctrl) => bezier(&ctrl, t),
+        }
+    }
+
+    /// `½ ∮ (x dy - y dx)` along it from its start to `t`: a segment's and
+    /// an arc's in closed form, a cubic's by Gauss–Legendre, exact for its
+    /// degree.
+    fn green(&self, t: f64) -> f64 {
+        match *self {
+            Run::Line(p, _) => segment_green(p, self.at(t).0),
+            Run::Arc { c, r, from, to } => {
+                let a = from + t * (to - from);
+                0.5 * (r * r * (a - from)
+                    + r * (c[0] * (a.psin() - from.psin()) - c[1] * (a.pcos() - from.pcos())))
+            }
+            Run::Cubic(ctrl) => spline_green(&ctrl, t),
+        }
+    }
+}
+
+/// A boss whose wall leaves the top at E, curls over and comes down as a
+/// lip to 0.4 or so above the top (the section (y, z) at scale 1): the
+/// face beside the edge, and the face beyond it that the wall goes on as,
+/// tangentially. `Spline`: the lip of [`LIP`], a plane 1 high and a cubic.
+/// `Plane`: the arc of radius 2.5 about (30.5, 10) from E over to 45°, and
+/// its tangent plane down to z = 10.4. `Round`: a plane 1 high and the arc
+/// of radius 2.5 about (30.5, 11) over and down to −10°. From the lip's
+/// end a plane goes up and out, then up to the block's top and back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lip {
+    Spline,
+    Plane,
+    Round,
+}
+
+impl Lip {
+    /// The wall from E: the face beside the edge and the face beyond it.
+    fn wall(self) -> [Run; 2] {
+        match self {
+            Lip::Spline => [Run::Line(E, LIP[0]), Run::Cubic(LIP)],
+            Lip::Plane => {
+                let before = Run::Arc {
+                    c: [30.5, 10.0],
+                    r: 2.5,
+                    from: PI,
+                    to: 0.25 * PI,
+                };
+                let (t, d) = before.at(1.0);
+                let run = (t[1] - 10.4) / -d[1];
+                [before, Run::Line(t, [t[0] + run * d[0], t[1] + run * d[1]])]
+            }
+            Lip::Round => [
+                Run::Line(E, [28.0, 11.0]),
+                Run::Arc {
+                    c: [30.5, 11.0],
+                    r: 2.5,
+                    from: PI,
+                    to: -PI / 18.0,
+                },
+            ],
+        }
+    }
+
+    /// Where the lip ends, where the plane up from there goes to, and the
+    /// block's top.
+    fn tip(self) -> P {
+        let [_, beyond] = self.wall();
+        beyond.at(1.0).0
+    }
+
+    fn rise(self) -> P {
+        let q = self.tip();
+        [q[0] + 2.0, q[1] + 1.6]
+    }
+
+    fn height(self) -> f64 {
+        match self {
+            Lip::Spline => 16.0,
+            Lip::Plane | Lip::Round => 18.0,
+        }
+    }
+
+    /// The outline but for the wall, as segments, counter-clockwise.
+    fn lines(self) -> [(P, P); 7] {
+        let (q, r, h) = (self.tip(), self.rise(), self.height());
+        [
+            ([0.0, 0.0], [40.0, 0.0]),
+            ([40.0, 0.0], [40.0, 10.0]),
+            ([40.0, 10.0], E),
+            (q, r),
+            (r, [r[0], h]),
+            ([r[0], h], [0.0, h]),
+            ([0.0, h], [0.0, 0.0]),
+        ]
+    }
+
+    /// The section's area, by Green's theorem.
+    fn section(self) -> f64 {
+        let [before, beyond] = self.wall();
+        self.lines()
+            .iter()
+            .map(|(p, q)| segment_green(*p, *q))
+            .sum::<f64>()
+            + before.green(1.0)
+            + beyond.green(1.0)
+    }
+
+    /// The boss, 40 long along x of `frame`, at scale `k`.
+    fn body(self, frame: &Frame, k: f64, tol: &Tolerance) -> Body {
+        let s = |p: P| [p[0] * k, p[1] * k];
+        let mut curves: Vec<Curve2> = self
+            .lines()
+            .iter()
+            .map(|(a, b)| Curve2::Line {
+                start: s(*a),
+                end: s(*b),
+            })
+            .collect();
+        for run in self.wall() {
+            curves.push(match run {
+                Run::Line(a, b) => Curve2::Line {
+                    start: s(a),
+                    end: s(b),
+                },
+                // Counter-clockwise, so from its end to its start.
+                Run::Arc { c, .. } => Curve2::Arc {
+                    center: s(c),
+                    start: s(run.at(1.0).0),
+                    end: s(run.at(0.0).0),
+                },
+                Run::Cubic(ctrl) => Curve2::Spline(Spline2 {
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    control: ctrl.iter().map(|p| s(*p)).collect(),
+                }),
+            });
+        }
+        let curves: Vec<SketchCurve> = curves
+            .into_iter()
+            .enumerate()
+            .map(|(i, curve)| SketchCurve {
+                id: i as u64 + 1,
+                curve,
+            })
+            .collect();
+        let profiles = detect_profiles(&curves, tol).unwrap();
+        let along = Frame::new(frame.origin(), frame.x(), frame.y()).unwrap();
+        extrude(&profiles, &along, 0.0, 40.0 * k, tol).unwrap().body
+    }
+
+    /// The parameter of the face beyond up to which its distance from E
+    /// grows: its end, or on the arc the point farthest from E.
+    fn farthest(self) -> f64 {
+        match self.wall() {
+            [_, Run::Arc { c, from, to, .. }] => {
+                ((c[1] - E[1]).patan2(c[0] - E[0]) - from) / (to - from)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// The parameter at which the face beyond lies at `y`, on the stretch
+    /// from the foot on where its y grows (on the arc up to its point
+    /// farthest out).
+    fn at_y(self, y: f64) -> f64 {
+        let [_, beyond] = self.wall();
+        let most = match beyond {
+            Run::Arc { from, to, .. } => -from / (to - from),
+            _ => 1.0,
+        };
+        let (mut lo, mut hi) = (0.0, most);
+        assert!(beyond.at(lo).0[0] < y && beyond.at(hi).0[0] > y, "{y}");
+        for _ in 0..200 {
+            let middle = 0.5 * (lo + hi);
+            if beyond.at(middle).0[0] < y {
+                lo = middle;
+            } else {
+                hi = middle;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+}
+
+/// The chamfer of a lip's edge E, `b` along the wall and `a` along the top,
+/// carried onto the face beyond, as the construction in place measures it,
+/// worked out in the section: the foot (the first point of the face beyond
+/// at the straight distance from E that `b` gives on the wall, its chord on
+/// an arc: the distance grows up to [`Lip::farthest`], checked at 4096
+/// points), at the parameter `at`; the region's area (Green's theorem);
+/// how far the wall up to the foot reaches past the line between the feet
+/// (between the lines square to it through the feet, among 40001 points of
+/// each face); and how the face beyond arrives at the foot, against the
+/// line's normal away from E (negative: from past the line).
+struct Hung {
+    lip: Lip,
+    at: f64,
+    foot: P,
+    area: f64,
+    past: f64,
+    arrives: f64,
+    /// The line between the feet: its unit direction, its unit normal away
+    /// from E, its length.
+    line: (P, P, f64),
+}
+
+impl Hung {
+    fn of(lip: Lip, b: f64, a: f64) -> Hung {
+        let [before, beyond] = lip.wall();
+        let d = match before {
+            Run::Arc { r, .. } => 2.0 * r * (b / (2.0 * r)).psin(),
+            _ => b,
+        };
+        let distance = |t: f64| {
+            let (p, _) = beyond.at(t);
+            (p[0] - E[0]).phypot(p[1] - E[1])
+        };
+        let most = lip.farthest();
+        for i in 0..4096 {
+            let (t0, t1) = (
+                most * f64::from(i) / 4096.0,
+                most * f64::from(i + 1) / 4096.0,
+            );
+            assert!(distance(t1) > distance(t0), "the distance turns at {t0}");
+        }
+        assert!(distance(0.0) < d && distance(most) > d, "{lip:?} {b}");
+        let (mut lo, mut hi) = (0.0, most);
+        for _ in 0..200 {
+            let middle = 0.5 * (lo + hi);
+            if distance(middle) < d {
+                lo = middle;
+            } else {
+                hi = middle;
+            }
+        }
+        let at = 0.5 * (lo + hi);
+        let (foot, way) = beyond.at(at);
+        let g = [E[0] + a, E[1]];
+        let signed =
+            before.green(1.0) + beyond.green(at) + segment_green(foot, g) + segment_green(g, E);
+        let len = (g[0] - foot[0]).phypot(g[1] - foot[1]);
+        let w = [(g[0] - foot[0]) / len, (g[1] - foot[1]) / len];
+        let mut n = [-w[1], w[0]];
+        if (E[0] - foot[0]) * n[0] + (E[1] - foot[1]) * n[1] > 0.0 {
+            n = [w[1], -w[0]];
+        }
+        let mut hung = Hung {
+            lip,
+            at,
+            foot,
+            area: -signed,
+            past: f64::NEG_INFINITY,
+            arrives: (way[0] * n[0] + way[1] * n[1]) / way[0].phypot(way[1]),
+            line: (w, n, len),
+        };
+        for i in 0..=40_000 {
+            let u = f64::from(i) / 40_000.0;
+            for p in [before.at(u).0, beyond.at(at * u).0] {
+                let (along, height) = hung.against(p);
+                if (0.0..=len).contains(&along) {
+                    hung.past = hung.past.max(height);
+                }
+            }
+        }
+        hung
+    }
+
+    /// `p` along the line between the feet from the foot, and past it.
+    fn against(&self, p: P) -> (f64, f64) {
+        let (w, n, _) = self.line;
+        let o = [p[0] - self.foot[0], p[1] - self.foot[1]];
+        (o[0] * w[0] + o[1] * w[1], o[0] * n[0] + o[1] * n[1])
+    }
+
+    /// How deep the face beyond reaches into the region between the feet
+    /// from the foot up to its parameter `upto`, among 40001 points.
+    fn depth(&self, upto: f64) -> f64 {
+        let [_, beyond] = self.lip.wall();
+        let mut depth = 0.0_f64;
+        for i in 0..=40_000 {
+            let t = self.at + (upto - self.at) * f64::from(i) / 40_000.0;
+            let (along, height) = self.against(beyond.at(t).0);
+            if (0.0..=self.line.2).contains(&along) {
+                depth = depth.max(-height);
+            }
+        }
+        depth
+    }
+}
+
+/// What cuts a lip off across the edge, from 0.2 above the top up: all of
+/// the boss beyond a plane upright on the top and slanted to the edge,
+/// `y = at + slope (x − 20)`, or within a cylinder upright on the top about
+/// `(x, y) = (20, at + radius)`. Either way the lip ends at `y = at` in the
+/// plane across the edge at its middle, at an edge that is no line along
+/// the edge: a spline's or a plane's curve across it, an ellipse's arc.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trim {
+    Slant { at: f64, slope: f64 },
+    Round { at: f64, radius: f64 },
+}
+
+impl Trim {
+    fn at(self) -> f64 {
+        match self {
+            Trim::Slant { at, .. } | Trim::Round { at, .. } => at,
+        }
+    }
+}
+
+/// `body` (a lip's boss in `frame` at scale `k`) cut off by `trim`.
+fn trimmed(
+    body: &Body,
+    frame: &Frame,
+    k: f64,
+    trim: Trim,
+    tol: &Tolerance,
+) -> Result<Body, KernelError> {
+    let tool = match trim {
+        Trim::Slant { at, slope } => {
+            let origin = frame.point(-10.0 * k, (at - 30.0 * slope) * k, 10.2 * k);
+            let slanted = Frame::new(origin, frame.z(), frame.x() + frame.y() * slope).unwrap();
+            primitives::block(&slanted, 70.0 * k, 20.0 * k, 15.0 * k)?
+        }
+        Trim::Round { at, radius } => {
+            let base = frame
+                .at(frame.point(20.0 * k, (at + radius) * k, 10.2 * k))
+                .unwrap();
+            primitives::cylinder(&base, radius * k, 15.0 * k)?
+        }
+    };
+    Ok(boolean(body, &tool, BooleanOp::Subtract, tol)?.body)
+}
+
+/// The chamfer of the edge E of `body` (a lip's boss, whole or cut off),
+/// `b` along the wall (the face beside E that is not the top) and `a`
+/// along the top, at scale `k`.
+fn lip_chamfer(
+    body: &Body,
+    frame: &Frame,
+    k: f64,
+    b: f64,
+    a: f64,
+) -> Result<craft3d_kernel::chamfer::ChamferResult, KernelError> {
+    let edge = edge_near(body, frame.point(20.0 * k, E[0] * k, E[1] * k));
+    let wall = faces_of(body, edge)
+        .into_iter()
+        .find(|f| match &body.faces[f.0 as usize].surface {
+            Surface::Plane(p) => p.frame().z().cross(frame.z()).length() > 1e-9,
+            _ => true,
+        })
+        .unwrap();
+    let request = ChamferEdge {
+        edge,
+        first: wall,
+        size: ChamferSize::Distances {
+            first: b * k,
+            second: a * k,
+        },
+    };
+    chamfer(body, &[request], &tolerance(k))
+}
+
+/// A lip with a chamfer `b` along its wall, the distance along the top with
+/// which the lip runs into the region between the feet (`wrong`) and the
+/// one with which it keeps clear (`right`), and the ways it is cut off
+/// across the edge.
+struct HungCase {
+    lip: Lip,
+    b: f64,
+    wrong: f64,
+    right: f64,
+    trims: Vec<Trim>,
+}
+
+fn hung_cases() -> Vec<HungCase> {
+    vec![
+        HungCase {
+            lip: Lip::Spline,
+            b: 4.0,
+            wrong: 8.0,
+            right: 4.0,
+            trims: vec![
+                Trim::Slant {
+                    at: 32.5,
+                    slope: 0.02,
+                },
+                Trim::Round {
+                    at: 32.5,
+                    radius: 6.0,
+                },
+            ],
+        },
+        HungCase {
+            lip: Lip::Plane,
+            b: 6.35,
+            wrong: 8.0,
+            right: 4.0,
+            trims: vec![
+                Trim::Slant {
+                    at: 33.1,
+                    slope: 0.015,
+                },
+                Trim::Round {
+                    at: 33.1,
+                    radius: 6.0,
+                },
+            ],
+        },
+        HungCase {
+            lip: Lip::Round,
+            b: 5.1,
+            wrong: 8.0,
+            right: 4.0,
+            trims: vec![Trim::Slant {
+                at: 32.65,
+                slope: 0.012,
+            }],
+        },
+    ]
+}
+
+#[test]
+fn a_chamfer_carried_onto_a_lip_cut_off_across_the_edge_is_held_from_the_lips_boundary() {
+    // Three bosses whose wall curls over into a lip, the face beyond a
+    // spline, a plane or a cylinder. With the larger distance along the top
+    // the cut line is carried onto the lip, which comes to its foot from
+    // past the line between the feet and goes on into the region between
+    // them (the wall and the lip up to the foot keep clear): no chamfer of
+    // that size exists. Whole, the lip ends at a line along the edge, and
+    // the rule holds it. Cut off across the edge (beyond a slanted plane,
+    // within a cylinder across), it ends at a curve that is no line along
+    // the edge: until 2026-12-01 no far edge was found there, the face
+    // beyond the foot was not followed, and the chamfer went to the
+    // construction unheld. Now where the face ends in the plane across the
+    // edge is found from its boundary, and the lip, which reaches 0.15 and
+    // more into the region before it ends there, shows the chamfer through
+    // it: refused, as through a face or too large. With the smaller
+    // distance the lip leaves its foot away from the region: built, and the
+    // body it was with the region added. At three scales in three frames.
+    for HungCase {
+        lip,
+        b,
+        wrong,
+        right,
+        trims,
+    } in hung_cases()
+    {
+        let through = Hung::of(lip, b, wrong);
+        assert!(
+            through.past <= 1e-9 && through.arrives < -0.1,
+            "{lip:?}: {} {}",
+            through.past,
+            through.arrives
+        );
+        for end in trims.iter().map(|t| lip.at_y(t.at())).chain([1.0]) {
+            assert!(end > through.at, "{lip:?}: {end}");
+            let depth = through.depth(end);
+            assert!(depth > 0.15, "{lip:?} to {end}: {depth}");
+        }
+        let clear = Hung::of(lip, b, right);
+        assert!(
+            clear.past <= 1e-9 && clear.arrives > 0.5,
+            "{lip:?}: {} {}",
+            clear.past,
+            clear.arrives
+        );
+        for k in [1e-3, 1.0, 1e6] {
+            let tol = tolerance(k);
+            for frame in frames(k) {
+                let whole = lip.body(&frame, k, &tol);
+                assert_close(
+                    mass(&whole).volume,
+                    40.0 * lip.section() * k * k * k,
+                    &format!("{lip:?} at {k}"),
+                );
+                let mut bodies = vec![("whole".to_string(), whole.clone())];
+                for trim in &trims {
+                    let what = format!("{lip:?} {trim:?} at {k}");
+                    let cut = trimmed(&whole, &frame, k, *trim, &tol)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(check(&cut, &tol), [], "{what}");
+                    bodies.push((format!("{trim:?}"), cut));
+                }
+                for (way, body) in &bodies {
+                    let what = format!("{lip:?} {way} at {k}");
+                    let error = lip_chamfer(body, &frame, k, b, wrong)
+                        .err()
+                        .unwrap_or_else(|| panic!("{what}: built"));
+                    let decided = match &error {
+                        KernelError::ChamferTooLarge { .. } => true,
+                        KernelError::Chamfer { reason, .. } => {
+                            reason.contains("pass through a face")
+                        }
+                        _ => false,
+                    };
+                    assert!(decided, "{what}: {error}");
+                    let made = lip_chamfer(body, &frame, k, b, right)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(check(&made.body, &tol), [], "{what}");
+                    assert_close(
+                        mass(&made.body).volume,
+                        mass(body).volume + 40.0 * clear.area * k * k * k,
+                        &what,
+                    );
+                }
+            }
+        }
+    }
+}
