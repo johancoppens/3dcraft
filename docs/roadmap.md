@@ -130,7 +130,7 @@ The developer's first priority (2026-10-13): what makes 3DCraft pro. Each item i
 
 **Tangent contact at a border**
 
-- [ ] Group B's rest: a border within a few thousandths above the tangent circle, one touch for two crossings, refused at the edge of tolerance as before; random design 124545's fillet, refused at the boolean near its cap, built up to 2.396 since 2026-11-25 and up to the cap's 2.39654 since 2026-12-01 (found 2026-11-24; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
+- [ ] Group B's rest: a border within a few thousandths above the tangent circle, one touch for two crossings, refused at the edge of tolerance as before (found 2026-11-24; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
 - [ ] The patterned torus's rest: a stretch of a curve of touch that ends outside a face where the result keeps both stands as before, one leaving a face and coming back between its ends is unseen, and a point telling where a face's piece lies can fall on a curve of touch not cut into the face (found 2026-11-25; [`design/booleans.md`](design/booleans.md) › *Owed* › *Tangent contact at a border*).
 
 **The marcher**

@@ -433,6 +433,38 @@ fn built_measured(steps: &Steps) -> Result<(f64, f64, f64), String> {
 }
 
 /// The radius `r` (at scale 1) builds, and the body passes the deep check.
+/// The radius `r` (at scale 1) builds a body that passes the deep check
+/// and has no entity with a tolerance of its own, and a document capped
+/// at its tolerance ([`capped`]: no second try is made there) builds a
+/// body of the same volume and area, bit for bit. Its volume and area;
+/// `None`, and a line in `wrong`, when any of that does not hold.
+fn built_exact_capped_or_not(
+    wrong: &mut Vec<String>,
+    label: &str,
+    (make, k, t, r): (Make, f64, Turn, f64),
+) -> Option<(f64, f64)> {
+    let free = built_measured(&make(k, t, r));
+    let under_cap = built_measured(&capped(make(k, t, r), k));
+    println!("{label}: {free:?}; capped at the tolerance: {under_cap:?}");
+    match (&free, &under_cap) {
+        (Ok((volume, area, loose)), Ok((v, a, l)))
+            if *loose == 0.0
+                && *l == 0.0
+                && volume.to_bits() == v.to_bits()
+                && area.to_bits() == a.to_bits() =>
+        {
+            Some((*volume, *area))
+        }
+        _ => {
+            wrong.push(format!(
+                "{label}: not built, checked, exact and the same body when capped: \
+                 {free:?}; capped: {under_cap:?}"
+            ));
+            None
+        }
+    }
+}
+
 fn builds(wrong: &mut Vec<String>, label: &str, make: Make, k: f64, t: Turn, r: f64) {
     let got = answer(&make(k, t, r));
     said(label, &got);
@@ -569,15 +601,40 @@ const OTHER_WAY: [(f64, f64); 5] = [
 /// branch by its second try, the cut at four times the tolerance, with
 /// two edges and four vertices up to 2.73 tolerances loose, refused it in
 /// a document capped at its tolerance, and held it so here. Merged after
-/// the repair above, that never met `main`: the cut is built at the first
-/// try, at the document's tolerance, so no second try is made, in a
-/// capped document as in any other, and no entity is loose (held below:
-/// the largest tolerance of an entity's own is none, and the capped
-/// document builds the same). The test that followed that loose body
-/// through a boolean and a saved file is gone with its subject: no blend
-/// through the commands is known that the second try builds with loose
-/// entities (docs/design/booleans.md › *Tolerant modelling, stage 3* ›
-/// *Owed*, with what was tried).
+/// the repair above, that never met `main`: the cut is built at the
+/// document's tolerance. What is checked below, at every placement the
+/// body is held at ([`built_exact_capped_or_not`]): no entity has a
+/// tolerance of its own, and a document capped at its tolerance, where
+/// no second try is made, builds a body of the same volume and area, bit
+/// for bit. The capped document's body is the first try's, there being
+/// no other, and the other document's is that body. That nothing is
+/// loose would not show which try built it: a second try can leave
+/// nothing loose (`tool_snap.rs`'s blends beside a lump).
+///
+/// The test that followed that loose body through a boolean and a saved
+/// file, `the_loose_body_of_124545_goes_on_through_a_boolean_and_a_saved_file`,
+/// is gone with its subject, an expectation given up (docs/testing.md ›
+/// *Changing an expectation*): no blend through the commands is known
+/// that the second try builds with loose entities (docs/design/
+/// booleans.md › *Tolerant modelling, stage 3* › *Owed*, with what was
+/// tried). Its path, a body with loose entities through a later boolean
+/// and a saved file, regenerated to the same body, is still held by
+/// tests that depend on no blend: `format_versions.rs` ›
+/// `the_file_of_every_format_version_regenerates_to_what_its_build_made`
+/// for the file of format 79 (a loose import drilled by a boolean and
+/// saved: reopened to the writing build's body, saved again and reopened
+/// bit for bit) and
+/// `the_v79_import_reads_under_the_new_default_cap_and_v78_keeps_the_old_one`
+/// (the drilled body to its closed form, checked clean and listed as
+/// loose); `step_import.rs` ›
+/// `changing_only_the_cap_rebuilds_what_it_decides` (a loose import
+/// united with a lug, saved and reopened under three caps); and the
+/// kernel's `tolerant.rs` (a loose operand as target and as tool under
+/// the three operations; no file). No longer held by any test: a body
+/// that a second try leaves loose, regenerated after a reload; through
+/// the commands, a loose body as a boolean's tool; and the value of the
+/// loose tolerance carried through the boolean and the reload, bit for
+/// bit (the file of format 79 holds only that the result is loose).
 ///
 /// An expectation changed on 2026-11-25 (docs/design/booleans.md › *Two
 /// operands' edges placed apart on one tangency line*): 2.39437 was held
@@ -611,15 +668,13 @@ fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
     }
     for (r, other_way) in OTHER_WAY {
         let label = format!("124545 k=1 r={r}");
-        let got = built_measured(&s124545(1.0, Turn::None, r));
-        println!("{label}: {got:?}, the other way round {other_way}");
-        match got {
-            // No entity with a tolerance of its own: built at the first try.
-            Ok((volume, area, loosest))
-                if (volume - other_way).abs() <= 1e-6 * area && loosest == 0.0 => {}
-            _ => wrong.push(format!(
-                "{label}: not built, checked, exact and {other_way}: {got:?}"
-            )),
+        let made = built_exact_capped_or_not(&mut wrong, &label, (s124545, 1.0, Turn::None, r));
+        if let Some((volume, area)) = made {
+            println!("{label}: the other way round {other_way}");
+            let same_set = (volume - other_way).abs() <= 1e-6 * area;
+            if !same_set {
+                wrong.push(format!("{label}: {volume} is not {other_way}"));
+            }
         }
     }
     // Just under the cap, at the other scales and turned.
@@ -633,15 +688,7 @@ fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
         (1.0, Turn::Z30),
     ] {
         let label = format!("124545 k={k:e} {t:?} r={under}");
-        builds(&mut wrong, &label, s124545, k, t, under);
-        // And where no entity may be looser than the tolerance: the same
-        // body, no second try being made in either document.
-        let label = format!("124545 k={k:e} {t:?} r={under}, capped at the tolerance");
-        let got = built_measured(&capped(s124545(k, t, under), k));
-        println!("{label}: {got:?}");
-        if !matches!(got, Ok((_, _, loosest)) if loosest == 0.0) {
-            wrong.push(format!("{label}: not built, checked and exact: {got:?}"));
-        }
+        built_exact_capped_or_not(&mut wrong, &label, (s124545, k, t, under));
     }
     let mut past = vec![
         (1.0, Turn::None, 2.3966),
