@@ -264,7 +264,11 @@ pub(crate) enum Reason {
     /// trace across the edge is not worked out (a cone, a spline face
     /// whose control net is not an extrusion's along the edge,
     /// `rolling::extrusion`: one whose sections change along it) or what
-    /// it shows is not decided (`carried`): whether the chamfer's line
+    /// it shows is not decided (`carried`; since 2026-12-01 also a face
+    /// beyond that runs on from the foot towards the chamfer and has no
+    /// straight edge along the edge to end it, where its boundary does not
+    /// show whether it reaches into the region between the feet,
+    /// `carried::sought`): whether the chamfer's line
     /// keeps clear of the faces is not known, so nothing is built. Not
     /// read by `fit` as no room, nor as a size a smaller one mends:
     /// nothing about the room is shown. Until 2026-11-26 such a chamfer
@@ -408,7 +412,7 @@ impl Reason {
                 "the chamfer face would pass through a face beside the edge (its line across the edge runs through that face, as through a pipe chamfered far along it): the distance is too large for that face"
             }
             Reason::CarriedUnheld => {
-                "the cut line on a face beside the edge would run on across a smooth edge of that face onto this face, and whether the chamfer's line keeps clear of the faces there is not worked out for this face (a cone; a freeform face whose control net is not that of an extrusion along the edge, such as one whose section changes along it; or a section that lies at the cut line's distance from the edge more than once, or is too intricate to decide): the chamfer is not built; give a distance that keeps the cut line on the face beside the edge"
+                "the cut line on a face beside the edge would run on across a smooth edge of that face onto this face, and whether the chamfer's line keeps clear of the faces there is not worked out for this face (a cone; a freeform face whose control net is not that of an extrusion along the edge, such as one whose section changes along it; a section that lies at the cut line's distance from the edge more than once, or is too intricate to decide; or a face that runs on past the cut line towards the chamfer and is not ended by an edge along this edge, where what ends it does not show whether it reaches into the chamfer): the chamfer is not built; give a distance that keeps the cut line on the face beside the edge"
             }
             Reason::FreeRunsOver => {
                 "the chamfer's border runs off a face beside the edge across one of its other edges along the way: the distance is too large for that face, or the chamfer would have to carry on onto the next face, which is not built yet"
