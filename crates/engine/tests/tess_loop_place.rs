@@ -46,14 +46,23 @@ fn root() -> PathBuf {
 
 const PROPELLER: &str = "docs/examples/published/ship-propeller.3dcraft";
 
-/// The body of the feature named Propeller.
-fn propeller() -> Arc<Body> {
+/// Held by each test of this file, so that one reads the process's count of
+/// points carried (`craft3d_tess::loop_placing`) while no other meshes.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The body of the propeller's feature named `name`.
+fn body_named(name: &str) -> Arc<Body> {
     let doc = craft3d_format::from_bytes(&std::fs::read(root().join(PROPELLER)).unwrap()).unwrap();
     let regen = craft3d_regen::regenerate(&doc);
     let found = regen
         .bodies()
-        .find(|(id, _)| doc.feature(*id).is_some_and(|f| f.name == "Propeller"));
+        .find(|(id, _)| doc.feature(*id).is_some_and(|f| f.name == name));
     found.map(|(_, body)| body.clone()).unwrap()
+}
+
+/// The body of the feature named Propeller.
+fn propeller() -> Arc<Body> {
+    body_named("Propeller")
 }
 
 fn cell_of(p: Vec3, cell: f64) -> [i64; 3] {
@@ -269,6 +278,9 @@ fn holds(body: &Body, mesh: &Mesh, tolerance: f64, what: &str) {
 
 #[test]
 fn the_ship_propeller_meshes_with_the_angle_at_normal_and_at_coarse() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = workdir("tess-loop-place", "propeller");
     std::fs::copy(root().join(PROPELLER), dir.join("ship-propeller.3dcraft")).unwrap();
     let mut s = session_in(&dir);
@@ -298,8 +310,8 @@ fn the_ship_propeller_meshes_with_the_angle_at_normal_and_at_coarse() {
         let before = craft3d_tess::loop_placing();
         let mesh = craft3d_tess::tessellate_body(&body, &params).unwrap();
         let after = craft3d_tess::loop_placing();
-        // Points of the loops were carried along them (this file's only
-        // test: nothing else meshes meanwhile).
+        // Points of the loops were carried along them (the tests of this
+        // file run one at a time: nothing else meshes meanwhile).
         assert!(after.carried > before.carried, "{before:?} {after:?}");
         holds(
             &body,
@@ -307,5 +319,48 @@ fn the_ship_propeller_meshes_with_the_angle_at_normal_and_at_coarse() {
             tolerance,
             &format!("the propeller at {quality} ({tolerance} mm, {degrees}°)"),
         );
+    }
+}
+
+/// The cuts for triangles that face away from the surface are bounded
+/// (`docs/design/tessellator.md` › *Facing cuts that run away*). With the
+/// blades' edges placed right, the warped plane of a blade face near its
+/// tip ran on: the hidden One blade at 1.65 mm and 20° made 1,091,490
+/// triangles (606,996 of the refinement's cuts for facing), the propeller
+/// 2,455,478 at 2 mm and 20°, and more than the budget of 4 M at 1 mm and
+/// 10°; main refused all four. Now the face is left to the plane of the
+/// scales past the bound, and each meshes closed within a few times its
+/// neighbours' counts (9,678, 7,030, 33,864 and 106,372 measured).
+#[test]
+fn facing_cuts_do_not_run_away_on_the_propeller_s_blades() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let blade = body_named("One blade");
+    let propeller = propeller();
+    for (what, body, tolerance, degrees, most) in [
+        ("the One blade", &blade, 1.65, 20.0, 30_000),
+        ("the One blade", &blade, 2.6, 20.0, 30_000),
+        ("the propeller", &propeller, 2.0, 20.0, 100_000),
+        ("the propeller", &propeller, 1.0, 10.0, 300_000),
+    ] {
+        let params = TessParams {
+            chordal_tolerance: tolerance,
+            max_angle: Some(f64::to_radians(degrees)),
+            max_triangles: Some(4_000_000),
+            ..TessParams::default()
+        };
+        let mesh = craft3d_tess::tessellate_body(body, &params)
+            .unwrap_or_else(|e| panic!("{what} at {tolerance} mm, {degrees}°: {e}"));
+        println!(
+            "{what} at {tolerance} mm, {degrees}°: {} triangles",
+            mesh.triangles.len()
+        );
+        assert!(
+            mesh.triangles.len() <= most,
+            "{what} at {tolerance} mm, {degrees}°: {} triangles",
+            mesh.triangles.len()
+        );
+        assert!(mesh.weld().unwrap().is_closed(), "{what}");
     }
 }

@@ -62,16 +62,21 @@ fn size_of(key: &[u64], mesh: &FaceMesh) -> usize {
 }
 
 /// Everything the mesh of face `face` of `body` is made from, written out:
-/// the parameters, whether this is the last round, the surface and its
-/// sense, and per loop per coedge its direction, its edge's curve, the
-/// points along the edge and whether the loop closes. `None` where the
-/// face refers to what the body does not have.
+/// the parameters, whether this is the last round, whether the loops are
+/// walked along wherever the search left a point off the surface
+/// (`walk_all`; under a bound on the work only where they jump), the
+/// surface and its sense, and per loop per coedge its direction, its
+/// edge's curve and own tolerance and those of its ends (a loose edge's
+/// points within it are not walked), the points along the edge and
+/// whether the loop closes. `None` where the face refers to what the body
+/// does not have.
 pub(crate) fn key(
     body: &Body,
     points: &[Vec<Vec3>],
     face: &Face,
     params: &TessParams,
     last: bool,
+    walk_all: bool,
 ) -> Option<Vec<u64>> {
     // Every parameter (a new one does not compile until it is written out
     // here too).
@@ -93,6 +98,7 @@ pub(crate) fn key(
         None => out.push(0),
     }
     out.push(u64::from(last));
+    out.push(u64::from(walk_all));
     face.surface.push_bits(&mut out);
     out.push(u64::from(face.reversed));
     out.push(face.loops.len() as u64);
@@ -105,6 +111,13 @@ pub(crate) fn key(
             ends.push(body.coedge_ends(*coedge)?);
             out.push(u64::from(coedge.reversed));
             edge.curve.push_bits(&mut out);
+            for own in [
+                body.edge_tolerance(coedge.edge),
+                body.vertex_tolerance(edge.start),
+                body.vertex_tolerance(edge.end),
+            ] {
+                out.push(own.map_or(u64::MAX, f64::to_bits));
+            }
             let along = points.get(coedge.edge.0 as usize)?;
             out.push(along.len() as u64);
             for p in along {

@@ -235,12 +235,15 @@ Load/save round trip of every doc type; a document built by commands over MCP sa
 #### Done
 - The parts above (2026-10-12); deviation: regeneration was a full rebuild per revision until the per-feature cache of M6
 - `Surface::project` is right near a collapsed patch edge, across a seam and at a border (2026-10-13)
-- A point of a spline face's loop that the search placed on another sheet of its surface (across a blade's nose, a turn away on a band between spirals) is walked to from its neighbour along the loop: the published ship propeller meshes with the angle at normal and coarse, every other mesh of the examples, showcase and benchmark as before ([`design/tessellator.md`](design/tessellator.md) › *A loop's points on their own sheet*) (2026-12-01)
+- A point of a spline face's loop that the search placed on another sheet of its surface (across a blade's nose, a turn away on a band between spirals) is walked to from its neighbour along the loop, except under a bound on the work: the published ship propeller meshes with the angle at normal and coarse, every other mesh of the examples, showcase and benchmark as before at six settings ([`design/tessellator.md`](design/tessellator.md) › *A loop's points on their own sheet*) (2026-12-01)
+- A face's cuts for triangles facing away from its surface bounded (16 per triangle it began with): the propeller's blade near its tip no longer runs on to millions of triangles ([`design/tessellator.md`](design/tessellator.md) › *Facing cuts that run away*) (2026-12-01)
 
 #### Open
 - [ ] `mass_properties` for a torus face bounded by loops around the tube and for a boundary through a pole or apex of an analytic surface (refused today, with ignored tests that hold the expected values)
 - [ ] `mass_properties` of a lens a few dozen tolerances thick, measured at scale 1 and refused at 1e-3 and 1e6, and of lenses 2.5 and 6 tolerances wide refused at 1 as well (found 2026-11-20; [`design/topology.md`](design/topology.md) › *A lens a few dozen tolerances thick that is not measured at every scale*)
 - [ ] Thread scaling of the tessellator on a body with many faces (unmeasured)
+- [ ] The search for a point's foot on a spline surface (`Surface::project`) still settles in a dip behind a nose narrower than its grid for a point alone (the propeller's blade edge, 0.99 mm off); a face's loops are walked along from a neighbour, nothing else is ([`design/tessellator.md`](design/tessellator.md) › *A loop's points on their own sheet*)
+- [ ] Why the cuts for triangles facing away from the surface run on in the warped plane of a blade near its tip (the propeller's hidden One blade at 1.65 mm and 20°: 607,000 cuts, 1.09 M triangles): bounded and left to the plane of the scales, not cured ([`design/tessellator.md`](design/tessellator.md) › *Facing cuts that run away*)
 
 #### Acceptance
 Oracles 1 and 4 for all primitives at three scales; exported meshes closed and oriented; mesh volume converges to the analytic value; byte-identical output for 1, 2 and N threads.
@@ -931,7 +934,7 @@ Applications built on 3DCraft, not part of it (the rule in `docs/decisions.md`, 
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-01 | minor | M3: a point of a spline face's loop that the search placed on another sheet of its surface is walked to from its neighbour along the loop; the ship propeller meshes with the angle |
+| 2026-12-01 | minor | M3: a point of a spline face's loop that the search placed on another sheet of its surface is walked to from its neighbour along the loop (not under a work bound); the ship propeller meshes with the angle; a face's cuts for facing bounded; two Open lines |
 | 2026-11-30 | minor | The boolean checklist: issue 3's three roofs refused at 1 cm are no model for the snap at a working tolerance (refused at 1, 2, 4, 10 and 20 cm, built at 1e-6 m, measured); owed, a blend's face that could not be approximated within the tolerance (6 or 7 of 70 build at 4 to 1000 tolerances) under the blends, and the fuzz's 3 intersection curves that could not be fitted under the marcher |
 | 2026-11-29 | minor | M9: owed, a blend's trace and a plate's run that `Curve3::project` misses on a whole spline (found by the probe of the consolidation's item 6) |
 | 2026-11-29 | minor | The boolean checklist: the nearest point of an ellipse that gave up (owed since 2026-11-21) settled as *not found*, with every edge's nearest point asked of one search in `geom` (the consolidation round's item 6) |
