@@ -35,6 +35,12 @@
 //!   whose foot runs 1.0806 tolerances inside the block's side (one shell:
 //!   refused as too near to tell apart; seed 20784442), and a plane cut
 //!   whose curve passes a vertex 1.1329 tolerances off (seed 20823920).
+//! - Two walls of one shell within half the tolerance (`thin_walls.rs`,
+//!   2026-12-01): read at the look's place as at a place of the section,
+//!   kept where the material between them thins to nothing (a cone's tip
+//!   under a ceiling, two holes across each other) and refused where the
+//!   shell meets itself (a cone's tip on a floor of its own body, a rod
+//!   across a rod).
 
 #![allow(
     clippy::unwrap_used,
@@ -50,6 +56,8 @@ mod edge_face_review;
 mod review;
 #[path = "boolean_near_approach/review2.rs"]
 mod review2;
+#[path = "boolean_near_approach/thin_walls.rs"]
+mod thin_walls;
 
 use common::{arc, line, polygon};
 use craft3d_kernel::KernelError;
