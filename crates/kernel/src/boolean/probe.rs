@@ -5,6 +5,7 @@
 //! outline (its loops on its surface) and the exact intersection of a
 //! curve with a surface ([`super::hits::curve_hits`]).
 
+use super::classify::{RAY_PAD, RAY_PAD_SHARE};
 use super::hits::curve_hits;
 use super::outline::{Side, line_in_box, outward_normal};
 use super::section::{self, Solid};
@@ -184,7 +185,7 @@ impl<'a> Probe<'a> {
             }
             // A little past both ends, so that neither end is a place
             // where the line is found near the surface without crossing.
-            let pad = 16.0 * tol + 0.01 * (hi - lo);
+            let pad = RAY_PAD * tol + RAY_PAD_SHARE * (hi - lo);
             let outline = solid.outline(face).map_err(refused)?;
             let named = [solid.name(face)];
             let hits =

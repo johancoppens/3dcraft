@@ -51,8 +51,14 @@ const TIE: f64 = 1e-3;
 
 /// How many tolerances apart two arcs must be, at the distance from a
 /// vertex where their order is read, for the order to be theirs and not
-/// that of the curves' approximation.
+/// that of the curves' approximation. A number of its own, chosen: not
+/// the band's four.
 const APART: f64 = 4.0;
+
+/// The nearest to a vertex, in tolerances, that the order of the arcs
+/// about it is read ([`untie`]); nearer, the arcs are refused as tangent.
+/// There [`APART`] tolerances are a quarter of a radian about the vertex.
+const NEAREST_READ: f64 = 16.0;
 
 const TANGENT: Reason = "two curves leave a point in the same direction and stay together (tangent contact of higher order)";
 /// Reached by ordinary geometry (docs/design/booleans.md, the tube
@@ -161,7 +167,7 @@ fn untie(
     };
     for part in [0.125, 0.25, 0.5, 1.0] {
         let distance = part * nearest;
-        if !(distance.is_finite() && distance > 16.0 * tol) {
+        if !(distance.is_finite() && distance > NEAREST_READ * tol) {
             return Err(TANGENT);
         }
         let mut keyed = Vec::with_capacity(run.len());

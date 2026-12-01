@@ -120,7 +120,7 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
             if !(leave.is_finite() && leave > from) {
                 continue;
             }
-            let leave = leave + 16.0 * tol + 0.01 * (leave - enter.max(from));
+            let leave = leave + RAY_PAD * tol + RAY_PAD_SHARE * (leave - enter.max(from));
             let outline = solid.outline(face)?;
             let named = [solid.name(face)];
             let side = |q: Vec3| outline.side(q, tol).map_err(|r| Stop::of(r).at(&named));
@@ -163,8 +163,17 @@ pub(super) fn inside(solid: &Solid, p: Vec3, tolerance: &Tolerance) -> Result<bo
 
 /// How far from its boundary, in tolerances, a point that tells where a
 /// region is must lie: away from the arcs along which the other body
-/// passes through the face, which are on the other body.
-const MARGIN: f64 = 4.0;
+/// passes through the face, which are on the other body. The band's
+/// [`Band::joined`], the margin a face's outline keeps too.
+const MARGIN: f64 = Band::JOINED;
+
+/// How far past the ends of the stretch of a ray that lies in a face's
+/// box the ray is asked where it meets the face, in tolerances, and as a
+/// share of that stretch besides: so that neither end is a place where the
+/// ray is found near the surface without having crossed it. Chosen, not
+/// derived; the probe's rays take the same (`probe.rs`).
+pub(super) const RAY_PAD: f64 = 16.0;
+pub(super) const RAY_PAD_SHARE: f64 = 0.01;
 
 /// Up to `want` points of `region` to tell where it is by: at the margin
 /// from its boundary, or, for a region that holds none there and that the

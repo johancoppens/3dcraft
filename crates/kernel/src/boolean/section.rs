@@ -2053,10 +2053,10 @@ fn room_of_boxes(tol: f64, a: &Bbox3, b: &Bbox3) -> f64 {
 }
 
 /// How much room, in tolerances, two faces' surfaces are met in around
-/// the part of space their boxes share ([`room_of`]): as far as the
-/// section passes over two faces as not meeting ([`APART`]), beyond every
-/// distance one of its rules reads, so that a curve is not cut off where
-/// a rule still looks.
+/// the part of space their boxes share ([`room_of`]): beyond every
+/// distance a rule of the section reads, so that a curve is not cut off
+/// where a rule still looks. Chosen with that room, not derived (the same
+/// number as [`APART`], not defined from it).
 const ROOM: f64 = 16.0;
 
 /// The part of that room that grows with the face, as a share of its
@@ -2680,8 +2680,9 @@ struct Pair<'s> {
 
 /// How far apart, in tolerances, the hulls of two faces [`beside`] each
 /// other are not proven: twice the tolerance (from where two faces are
-/// two) and the merging distance, half the tolerance, more.
-const BESIDE: f64 = 2.5;
+/// two) and the merging distance, half the tolerance, more: the band's
+/// [`Band::apart`] and [`Band::same`] together, 2.5.
+const BESIDE: f64 = Band::APART + Band::SAME;
 
 /// Whether face `fa` of A and face `fb` of B, which [`to_meet`] did not
 /// meet, were proven apart by their hulls at twice the tolerance but are

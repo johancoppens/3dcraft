@@ -47,7 +47,7 @@ These are the invariants. Every part is built so that they hold by construction,
 
 | Crate | Layer | Owns | Never |
 |---|---|---|---|
-| `math` | L0 | `f64` vectors, boxes (how near two are, or a point), straight segments in space and in the plane (`segment`, `planar`: the distances the kernel and `geom` share), frames, transforms, `Tolerance` as data and the `Band` on it (half and twice the tolerance, the distances at which two things are one or two: every distance rule reads them there), quadrature, the exact bits of values (`Bits`) | knows a curve or a surface |
+| `math` | L0 | `f64` vectors, boxes (how near two are, or a point), straight segments in space and in the plane (`segment`, `planar`: the distances the kernel and `geom` share), frames, transforms, `Tolerance` as data and the `Band` on it (half and twice the tolerance, the distances at which two things are one or two: the boolean's, the face operations' and the plane cut's distance rules read them there), quadrature, the exact bits of values (`Bits`) | knows a curve or a surface |
 | `geom` | L0 | the `Curve3` and `Surface` enums (analytic kinds and NURBS): evaluation, projection, poles, closure, knot refinement, every surface/surface and curve/surface intersection | knows topology |
 | `step` | L0 | ISO 10303-21 reader and writer with its own record model | knows CAD entities (that is `io`'s) |
 | `meshio` | L0 | STL, 3MF, OBJ and glTF writers with their own mesh models | depends on a workspace crate but `zipstore` |
