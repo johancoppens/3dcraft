@@ -8,7 +8,10 @@
 //! `commands.rs`; the face groups are made by `craft3d_io::gltf`, the file
 //! by `craft3d_meshio::gltf`.
 
-use crate::commands::{Run, appearance_name, export_tess, fail, length_unit, mesh_unit, meshes};
+use crate::commands::{
+    AngleRule, Run, angle_warnings, appearance_name, export_tess, fail, length_unit, mesh_unit,
+    meshes,
+};
 use crate::params::Params;
 use crate::{CommandError, Session};
 use craft3d_doc::Appearance;
@@ -196,7 +199,8 @@ pub(crate) fn export(session: &mut Session, p: &Params, path: &str) -> Run {
     // For showing, not printing: the automatic tolerance, never held to
     // what a printed curve needs.
     let (tess, quality, degrees) = export_tess(p, &regen, None)?;
-    let bodies = meshes(open, ID, &tess, written.only.as_deref())?;
+    // The angle a wish, as for the other mesh formats.
+    let bodies = meshes(open, ID, &tess, written.only.as_deref(), AngleRule::Wish)?;
     // What has no look of its own is drawn as the pictures draw it, not
     // in glTF's default material (white metal).
     let plain = Appearance::color(craft3d_render::RenderParams::default().color);
@@ -204,9 +208,10 @@ pub(crate) fn export(session: &mut Session, p: &Params, path: &str) -> Run {
     let mut nodes = Vec::with_capacity(bodies.len());
     let mut closed = 0_usize;
     // Points that fall on others in the file's 32-bit floats, and what is
-    // said of each body where they do.
+    // said of each body where they do, after the bodies meshed without the
+    // angle.
     let (mut merged_points, mut folded_triangles) = (0_usize, 0_usize);
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings = angle_warnings(&bodies, degrees);
     for body in &bodies {
         let name = &body.name;
         // An open mesh (a sheet) shows its inside: both sides drawn.
@@ -318,9 +323,11 @@ pub(crate) fn export(session: &mut Session, p: &Params, path: &str) -> Run {
         if primitives == Primitives::Faces {
             map.insert("faceGroups".into(), draw_calls.into());
         }
-        if !warnings.is_empty() {
+        if merged_points > 0 {
             map.insert("mergedPoints".into(), merged_points.into());
             map.insert("foldedTriangles".into(), folded_triangles.into());
+        }
+        if !warnings.is_empty() {
             map.insert("warnings".into(), warnings.into());
         }
     }
