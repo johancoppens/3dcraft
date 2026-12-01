@@ -88,6 +88,19 @@
 //! (docs/design/booleans.md › *A step of the march onto the curve beside
 //! the one it follows*).
 //!
+//! **A seed beside a border of tangency.** Where a border of the chart
+//! lies on the field and the surfaces are tangent along it (a fillet's
+//! border on the face it rounds, with the other body's face lying on that
+//! face), they part as the square of the way across, and over a strip
+//! hundreds of tolerances wide `f` is rounding: its zeros there are where
+//! rounding puts them, no curve a fit can hold to a point of the
+//! intersection. The border is reported as a curve of its own; in a march
+//! that takes branches up, a seed in that strip (the field within the
+//! tolerance all the way across to the border) is that border and starts
+//! nothing ([`Marcher::beside_tangent`]); the march as first made traces
+//! it as it always did (docs/design/booleans.md › *A seed beside a border
+//! of tangency*).
+//!
 //! **A step through a crossing point.** Where two curves of the crossing
 //! cross each other the sense of travel flips, so a step through such a
 //! point that lands on the same curve beyond it can have a tangent there
@@ -1632,6 +1645,61 @@ impl Marcher {
         let (k, (mu, mv)) = found?;
         let tol = self.tol.linear;
         self.eval(mu, mv).filter(|e| e.dist <= tol).map(|_| k)
+    }
+
+    /// Whether the place `(u, v)` on `f = 0` is a border of the chart that
+    /// lies on the field with the surfaces tangent along it: a whole
+    /// border with no sine ([`Lying::sine`]; a fillet's border on the face
+    /// it rounds), with the field within the tolerance at a quarter, half
+    /// and three quarters of the way from the place straight across to
+    /// the border. `f = 0` there is that border, reported as a curve of its
+    /// own, to within the tolerance.
+    ///
+    /// Beside such a border the surfaces part as the square of the way
+    /// across, so over a strip hundreds of tolerances wide they are within
+    /// a hundredth of a tolerance of each other and `f` there is rounding:
+    /// its zeros are where rounding puts them, at sines of 1e-8 to 1e-7,
+    /// and a run from one of them follows nothing that a fit can hold to a
+    /// point of the intersection (docs/design/booleans.md › *A seed beside
+    /// a border of tangency*). Not beside a border that is one point, and
+    /// not where the chart's speed across from the border has fallen below
+    /// a thousandth of its bound (near a pole, as [`Marcher::in_band`]).
+    fn beside_tangent(&mut self, u: f64, v: f64) -> bool {
+        let tangent = |l: &Lying| l.whole && l.sine.is_none() && l.curve.is_some();
+        let sides: Vec<usize> = self
+            .lying
+            .iter()
+            .filter(|&l| tangent(l))
+            .map(|l| l.side)
+            .collect();
+        if sides.is_empty() {
+            return false;
+        }
+        let (_, su, sv) = self.chart.at(u, v);
+        let (lu, lv) = (su.length(), sv.length());
+        let b = self.chart.bounds;
+        let ((u0, u1), (v0, v1)) = (self.chart.u, self.chart.v);
+        let tol = self.tol.linear;
+        for side in sides {
+            let (speed_across, bound_across) = if side >= 2 { (lv, b.lv) } else { (lu, b.lu) };
+            if !(speed_across > 1e-3 * bound_across) {
+                continue;
+            }
+            let (bu, bv) = match side {
+                0 => (u0, v),
+                1 => (u1, v),
+                2 => (u, v0),
+                _ => (u, v1),
+            };
+            let within = [0.25, 0.5, 0.75].into_iter().all(|s| {
+                self.eval(u + (bu - u) * s, v + (bv - v) * s)
+                    .is_some_and(|e| e.dist <= tol)
+            });
+            if within {
+                return true;
+            }
+        }
+        false
     }
 
     /// Where a step from `cur` to `next` (both on `f = 0`) comes beside a
@@ -5104,6 +5172,15 @@ impl Marcher {
             // the tolerance, `f = 0` wanders across the border, in and out
             // of the chart, all along).
             if self.in_band(u, v).is_some() {
+                continue;
+            }
+            // Beside a border along which the surfaces are tangent, the
+            // same: `f = 0` there is rounding (`beside_tangent`). Only in a
+            // march that takes branches up, which is asked where the march
+            // as first made refused: that march traces such a seed as it
+            // always did, so every pair it answers is answered the same,
+            // bit for bit.
+            if self.takes_up && self.beside_tangent(u, v) {
                 continue;
             }
             // (What the answer is checked against: every place of `f = 0`
