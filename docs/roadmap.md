@@ -242,12 +242,12 @@ Load/save round trip of every doc type; a document built by commands over MCP sa
 - A face's cuts for triangles facing away from its surface bounded (16 per triangle it began with): the propeller's blade near its tip no longer runs on to millions of triangles ([`design/tessellator.md`](design/tessellator.md) › *Facing cuts that run away*) (2026-12-01)
 
 #### Open
-- [ ] The ship propeller's blade faces with the angle criterion at the automatic tolerance and at coarse: points of a blade's edge near the tip placed across its nose ([`design/tessellator.md`](design/tessellator.md) › *The ship propeller's blades and the angle*)
 - [ ] An STL or 3MF export that gives up the print's finer chord says so in `warnings`, not in `tolerance` alone (it would change the answer of exports written today: the developer's call)
 - [ ] `mass_properties` for a torus face bounded by loops around the tube and for a boundary through a pole or apex of an analytic surface (refused today, with ignored tests that hold the expected values)
 - [ ] `mass_properties` of a lens a few dozen tolerances thick, measured at scale 1 and refused at 1e-3 and 1e6, and of lenses 2.5 and 6 tolerances wide refused at 1 as well (found 2026-11-20; [`design/topology.md`](design/topology.md) › *A lens a few dozen tolerances thick that is not measured at every scale*)
 - [ ] Thread scaling of the tessellator on a body with many faces (unmeasured)
 - [ ] The search for a point's foot on a spline surface (`Surface::project`) still settles in a dip behind a nose narrower than its grid for a point alone (the propeller's blade edge, 0.99 mm off); a face's loops are walked along from a neighbour, nothing else is ([`design/tessellator.md`](design/tessellator.md) › *A loop's points on their own sheet*)
+- [ ] A body whose print's finer chord refuses the angle, to pin a print's third and fourth tries (that chord without the angle, then the automatic tolerance without it): the propeller holds the angle there since 2026-12-01 and the dome of `pole_fan.rs` holds it at every chord of 0.1 mm and more (`crates/engine/tests/export_angle_wish.rs`)
 - [ ] Why the cuts for triangles facing away from the surface run on in the warped plane of a blade near its tip (the propeller's hidden One blade at 1.65 mm and 20°: 607,000 cuts, 1.09 M triangles): bounded and left to the plane of the scales, not cured ([`design/tessellator.md`](design/tessellator.md) › *Facing cuts that run away*)
 
 #### Acceptance
