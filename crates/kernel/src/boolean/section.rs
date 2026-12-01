@@ -1852,6 +1852,24 @@ fn junctions(
     if found.is_empty() {
         return Ok(());
     }
+    cut_at(a, b, vertices, tol, sections, &found)
+}
+
+/// Cuts the stretches of `found` (by index) at the vertices given for
+/// each, in order along it (the parameter on its curve, the vertex), and
+/// splits the edges of its two faces that such a vertex lies on, as at
+/// any end of a stretch. The pieces keep the stretch's faces and what was
+/// read of it (inside or along either face, crossing or touching); the
+/// other stretches, and the order of all of them, stay as they were.
+fn cut_at(
+    a: &Solid,
+    b: &Solid,
+    vertices: &Vertices,
+    tol: f64,
+    sections: &mut Sections,
+    found: &BTreeMap<usize, Vec<(f64, usize)>>,
+) -> Result<(), Stop> {
+    let point = |vertex: usize| vertices.points.get(vertex).copied().ok_or(Stop::of(LOST));
     let old = std::mem::take(&mut sections.stretches);
     let mut stretches = Vec::with_capacity(old.len() + found.len());
     for (index, stretch) in old.into_iter().enumerate() {
@@ -1885,6 +1903,229 @@ fn junctions(
     }
     sections.stretches = stretches;
     Ok(())
+}
+
+/// How many times [`along_rims`] goes through the stretches at most: a
+/// cut splits the edges of the stretch's other face too, and another
+/// stretch may run along one of those.
+const RIM_ROUNDS: usize = 8;
+
+/// How far, in tolerances, the middle of a stretch may be from a piece of
+/// an edge between its two vertices and still have that piece taken as
+/// the one it runs along ([`rim_piece`]): the imprint takes an arc within
+/// one tolerance of the middle (`Arcs::find_or_add`), of the edge or of
+/// one the edge's piece was merged with, itself within a tolerance of
+/// that piece's middle. Wider than both together, so that [`along_rims`]
+/// leaves alone every stretch the imprint would fit to a piece.
+const RIM_NEAR: f64 = 4.0;
+
+/// The places an edge is divided at, in order along it: its start, the
+/// vertices it is split at (`splits`), its end, each with its parameter,
+/// as `super::split_edges` will divide it. A vertex not found on the edge
+/// is left out (the imprint refuses it).
+fn edge_stops(
+    solid: &Solid,
+    id: EdgeId,
+    splits: &BTreeMap<EdgeId, BTreeSet<usize>>,
+    vertices: &Vertices,
+    tol: f64,
+) -> Option<Vec<(f64, usize)>> {
+    let edge = solid.body.edge(id)?;
+    let (start, end) = solid.ends(id)?;
+    let mut stops = Vec::new();
+    for &vertex in splits.get(&id).into_iter().flatten() {
+        let point = *vertices.points.get(vertex)?;
+        if let Some(t) = locate(&edge.curve, edge.range, point, tol) {
+            stops.push((t, vertex));
+        }
+    }
+    stops.sort_by(|p, q| p.0.total_cmp(&q.0));
+    stops.insert(0, (edge.range.0, start));
+    stops.push((edge.range.1, end));
+    Some(stops)
+}
+
+/// Whether a piece of an edge of `face`, between two places the edge is
+/// divided at with none between them ([`edge_stops`]), runs from one of
+/// the two vertices to the other past `middle` (within [`RIM_NEAR`]
+/// tolerances of it): the piece of the face's boundary a stretch between
+/// those vertices with that middle runs along.
+fn rim_piece(
+    solid: &Solid,
+    face: usize,
+    splits: &BTreeMap<EdgeId, BTreeSet<usize>>,
+    vertices: &Vertices,
+    (start, end): (usize, usize),
+    middle: Vec3,
+    tol: f64,
+) -> Result<bool, Stop> {
+    let outline = solid.outline(face)?;
+    for (l, k) in outline.pieces_near(middle, RIM_NEAR * tol) {
+        let id = solid
+            .body
+            .faces
+            .get(face)
+            .and_then(|f| f.loops.iter().filter_map(|&id| solid.body.loop_(id)).nth(l))
+            .and_then(|loop_| loop_.coedges.get(k))
+            .map(|coedge| coedge.edge)
+            .ok_or(Stop::of(LOST))?;
+        let Some(edge) = solid.body.edge(id) else {
+            return Err(Stop::of(LOST));
+        };
+        let stops = edge_stops(solid, id, splits, vertices, tol).ok_or(Stop::of(LOST))?;
+        for pair in stops.windows(2) {
+            if let [(t0, v0), (t1, v1)] = pair
+                && ((*v0 == start && *v1 == end) || (*v0 == end && *v1 == start))
+                && locate(&edge.curve, (*t0, *t1), middle, RIM_NEAR * tol).is_some()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Cuts each stretch that runs along the boundary of one of its faces
+/// where a vertex of that boundary lies on it between its ends: a stretch
+/// along an edge is the pieces of that edge, vertex by vertex.
+///
+/// A stretch along a face's boundary (within the tolerance of it at its
+/// middle and quarter points, `clip`) is a piece of an edge of the face,
+/// and the imprint holds it to that: the arc between its two vertices
+/// must be one of the arcs the face's edges were split into
+/// (`super::run`), or the boolean is refused, *"an imprinted curve that
+/// does not fit the edges it should coincide with"*. The curve of two
+/// faces is cut where an edge of either meets the other's surface and
+/// where it ends, nowhere else (`clip`). But the edge it runs along is
+/// split at every vertex found on it, by any pair of faces: where a face
+/// of the other body that is neither of the two meets it. That vertex is
+/// then on the stretch, between its ends, without having cut it, and the
+/// stretch spans two pieces of the edge and is neither. Three ways it
+/// comes about, all met in random designs (fuzz run 46334163526; the
+/// records are in the workshop's `plan/imprint-fit/RECORDS.md`,
+/// docs/design/booleans.md › *A stretch along an edge that is split
+/// between its ends*):
+///
+/// - The other body touches itself there (a wall that thins to nothing,
+///   accepted since 2026-10-18): a pocket's round wall tangent to the
+///   body's own flat face in a point or along a line, and the first
+///   body's edge, lying in that flat face, passes through the touch. The
+///   edge meets the round wall there (a vertex, of the pair with the
+///   round wall); the curve of the edge's face and the flat face, along
+///   the edge, has no cut there, since the round wall is neither.
+/// - Two edges of the two bodies lie on each other, and so do all four
+///   faces beside them along that one curve (a body against the piece
+///   that was cut from it): each pair's own curve is traced on its own,
+///   and a closed traced curve starts wherever its trace did, a vertex of
+///   that pair alone, which splits the edges for the other three.
+/// - An edge that is not found lying on the other surface by its five
+///   samples, nor crossing it, next to one that is: the vertex between
+///   the two is no cut of the curve that runs along both.
+///
+/// So: a stretch that is along a face's boundary, and for which that face
+/// has no piece of an edge from one of its vertices to the other past
+/// its middle ([`rim_piece`]: the state the imprint refuses), is cut at
+/// every vertex of the face's edges near it (their ends and the vertices
+/// they are split at) that lies within the tolerance of its curve,
+/// strictly between its parameters and further than the guard from both
+/// its ends (nearer, it would have been merged with an end, or refused
+/// as two points too near). The edges of its two faces are split at each
+/// cut as at any end of a stretch (`cut_at`), which may split an edge
+/// another stretch runs along: the stretches are gone through again
+/// until none is cut, [`RIM_ROUNDS`] times at most. Cuts in one place
+/// along the curve, or within the guard of one another, leave the stretch
+/// as it was. Whether the pieces then fit is the imprint's to say, as
+/// before: nothing is accepted here, and a stretch the imprint would fit
+/// to a piece of an edge as it is, is never cut. Where no stretch is in
+/// that state nothing changes: the stretches, their order and every bit
+/// of them are as they were.
+pub(super) fn along_rims(
+    a: &Solid,
+    b: &Solid,
+    vertices: &Vertices,
+    tol: f64,
+    sections: &mut Sections,
+) -> Result<(), Stop> {
+    let point = |vertex: usize| vertices.points.get(vertex).copied().ok_or(Stop::of(LOST));
+    let guard = vertices.guard;
+    for _ in 0..RIM_ROUNDS {
+        // Per stretch (by index): the cuts on it, in order along it.
+        let mut found: BTreeMap<usize, Vec<(f64, usize)>> = BTreeMap::new();
+        for (index, stretch) in sections.stretches.iter().enumerate() {
+            if stretch.inside_a && stretch.inside_b {
+                continue;
+            }
+            let (from, to) = (point(stretch.start)?, point(stretch.end)?);
+            let middle = stretch
+                .curve
+                .eval(0.5 * (stretch.range.0 + stretch.range.1));
+            let ends = (stretch.start, stretch.end);
+            let mut stops: Vec<(f64, usize)> = Vec::new();
+            let mut here: Option<Bbox3> = None;
+            for (solid, face, inside, splits) in [
+                (a, stretch.fa, stretch.inside_a, &sections.splits_a),
+                (b, stretch.fb, stretch.inside_b, &sections.splits_b),
+            ] {
+                if inside || rim_piece(solid, face, splits, vertices, ends, middle, tol)? {
+                    continue;
+                }
+                let held = here.get_or_insert_with(|| stretch_box(stretch, from, to));
+                for id in solid.edges_near(face, |edge| edge.meets(held, tol)) {
+                    let (start, end) = solid.ends(id).ok_or(Stop::of(LOST))?;
+                    let split = splits.get(&id).into_iter().flatten().copied();
+                    for vertex in [start, end].into_iter().chain(split) {
+                        if vertex == stretch.start || vertex == stretch.end {
+                            continue;
+                        }
+                        let p = point(vertex)?;
+                        if p.distance(from) <= guard || p.distance(to) <= guard {
+                            continue;
+                        }
+                        let at = locate(&stretch.curve, stretch.range, p, tol)
+                            .filter(|&t| t > stretch.range.0 && t < stretch.range.1);
+                        if let Some(t) = at {
+                            stops.push((t, vertex));
+                        }
+                    }
+                }
+            }
+            if stops.is_empty() {
+                continue;
+            }
+            stops.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            stops.dedup_by_key(|stop| stop.1);
+            let mut apart = true;
+            for pair in stops.windows(2) {
+                if let [(t0, v0), (t1, v1)] = pair
+                    && (t1 <= t0 || point(*v0)?.distance(point(*v1)?) <= guard)
+                {
+                    apart = false;
+                }
+            }
+            if apart {
+                found.insert(index, stops);
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        cut_at(a, b, vertices, tol, sections, &found)?;
+    }
+    Ok(())
+}
+
+/// Whether the piece of `stretch`'s curve it runs over is within the
+/// tolerance of the boundary of `face` of `solid` at its middle and its
+/// quarter points: along the boundary, as `clip` reads a stretch. `false`
+/// where the face has no outline.
+pub(super) fn along_boundary(solid: &Solid, face: usize, stretch: &Stretch, tol: f64) -> bool {
+    let Ok(outline) = solid.outline(face) else {
+        return false;
+    };
+    let (t0, t1) = stretch.range;
+    [0.25, 0.5, 0.75]
+        .into_iter()
+        .all(|k| outline.within(stretch.curve.eval(t0 + (t1 - t0) * k), tol))
 }
 
 /// The parameters along a curve that the end of a stretch at a cut may be
