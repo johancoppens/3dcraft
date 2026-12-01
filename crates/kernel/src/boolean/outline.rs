@@ -748,6 +748,11 @@ pub(super) struct Outline {
     /// projection of a sphere, the cut of a torus). Its loops then wind
     /// about the points outside it, and not about those inside.
     infinite: bool,
+    /// On a chart whose winding numbers count from no fixed level (a
+    /// torus in its cover, [`Chart::levelled`]): what the loops wind
+    /// about the points inside the face. About those outside it they
+    /// wind one more or one less.
+    level: Option<i32>,
     /// For a freeform surface: its index, shared with the pieces of the
     /// face.
     tree: Option<Arc<PatchTree>>,
@@ -799,6 +804,7 @@ impl Outline {
             return Err(UNBOUNDED);
         }
         let boxes = boxes(&loops);
+        let mut level = None;
         let infinite = if chart.is_closed() && !loops.is_empty() {
             // The loops go around a point just inside the face once, or
             // not at all when the face is the outside of them.
@@ -813,10 +819,16 @@ impl Outline {
                 }
             }
             let witness = found.ok_or(SLIVER)?;
-            match chart.winding(loops.iter().map(Vec::as_slice), About::Point(witness))? {
-                0 => true,
-                1 | -1 => false,
-                _ => return Err(TOO_CLOSE),
+            let winding = chart.winding(loops.iter().map(Vec::as_slice), About::Point(witness))?;
+            if chart.levelled() {
+                level = Some(winding);
+                false
+            } else {
+                match winding {
+                    0 => true,
+                    1 | -1 => false,
+                    _ => return Err(TOO_CLOSE),
+                }
             }
         } else {
             false
@@ -828,6 +840,7 @@ impl Outline {
             boxes,
             chart,
             infinite,
+            level,
             tree,
         })
     }
@@ -866,6 +879,15 @@ impl Outline {
                 .map(|(_, loop_)| loop_.as_slice()),
             About::Point(p),
         )?;
+        if let Some(level) = self.level {
+            // Inside at the level read inside; outside one more or one
+            // less; anything else is no side of these loops.
+            return match winding.checked_sub(level) {
+                Some(0) => Ok(Side::In),
+                Some(1 | -1) => Ok(Side::Out),
+                _ => Err(TOO_CLOSE),
+            };
+        }
         Ok(if (winding == 0) == self.infinite {
             Side::In
         } else {

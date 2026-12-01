@@ -14,6 +14,7 @@
 //! | cone | dropped along its axis onto the plane across it | nothing: the apex is an ordinary point |
 //! | sphere | stereographic projection from a point chosen clear of the loops | that point, which a face may contain |
 //! | torus | cut open along a circle that the loops do not cross, then one angle and the other as radius | the cut circle, which a face may contain |
+//! | torus whose loops cross every circle around its axis and around its tube | its cover, rolled out across the way the loops go around it (`unroll.rs`) | nothing; the winding numbers count from no fixed level |
 //! | Bézier, NURBS | its own parameters, through the nearest point; where a border of the patch is one point (a pole) the parameter rectangle drawn as a wedge or a lens | nothing: a pole is an ordinary point |
 //! | Bézier, NURBS that close on themselves | the way around as an angle: an annulus, a disc, a ball through an inversion, a torus cut open (see [`Layout`]) | a point of a ball clear of the loops, the cut of a torus |
 //!
@@ -28,12 +29,15 @@
 //!
 //! A face on a sphere or a torus may contain the missing point or circle.
 //! Its loops then wind about the points *outside* it (see
-//! `Outline::infinite`).
+//! `Outline::infinite`). In a torus's cover the loops wind by one more or
+//! one less about the points inside a face than about those outside it,
+//! from a whole number that is no one's to choose (`Outline::level`).
 
 use super::Reason;
 use super::freeform::{IRREGULAR, PatchTree};
 use super::hits::speed_bound;
 use super::outline::{Seg, Sheet};
+use super::unroll::Unrolled;
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Vec3};
@@ -47,7 +51,10 @@ pub(super) const TOO_CLOSE: Reason =
     "a point too close to a face boundary to tell inside from outside (at the edge of tolerance)";
 const NO_POLE: Reason =
     "a face on a sphere whose boundary comes close to every point tried as a centre of projection";
-const NO_CUT: Reason = "a face on a torus whose boundary crosses every circle around its axis and every circle around its tube";
+/// A torus face whose boundary could not be followed at all (a number
+/// that is not finite): one whose boundary crosses every circle is
+/// charted in the torus's cover ([`Unrolled`]).
+const NO_CUT: Reason = "a face on a torus whose boundary could not be followed around its axis and around its tube (a number of it is not finite)";
 const CUT_CROSSED: Reason = craft3d_math::bug_text!(
     "a face on a torus whose boundary runs through the cut its chart was opened along"
 );
@@ -102,6 +109,12 @@ pub(super) enum Chart {
         minor: f64,
         cut: f64,
     },
+    /// A torus whose loops cross every circle around its axis and every
+    /// circle around its tube, so that it cannot be cut open along one:
+    /// drawn in its cover (`unroll.rs`). Its winding numbers count from
+    /// no fixed level ([`Chart::levelled`]), and a loop may go around the
+    /// torus ([`Chart::turns`]).
+    Unrolled(Unrolled),
     /// A freeform surface: its own parameters are the chart, found by the
     /// nearest point through its index (drawn as a wedge or a lens where
     /// a border of the surface is one point, so that a pole is an
@@ -214,12 +227,12 @@ fn wrap(a: f64) -> f64 {
 }
 
 /// The angle from direction `a` to direction `b`, in `(-π, π]`.
-fn angle(a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(super) fn angle(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 * b.1 - a.1 * b.0).patan2(a.0 * b.0 + a.1 * b.1)
 }
 
 /// The angles about the axis and around the tube of a point of a torus.
-fn torus_angles(frame: &Frame, major: f64, p: Vec3) -> (f64, f64) {
+pub(super) fn torus_angles(frame: &Frame, major: f64, p: Vec3) -> (f64, f64) {
     let (x, y, z) = frame.local(p);
     (y.patan2(x), z.patan2(x.phypot(y) - major))
 }
@@ -455,7 +468,9 @@ impl Chart {
                         minor,
                         cut,
                     },
-                    _ => return Err(NO_CUT),
+                    // Every circle of both kinds is crossed (or cannot be
+                    // shown clear): no cut, the torus's cover instead.
+                    _ => Chart::Unrolled(Unrolled::new(frame, major, minor, loops)?),
                 }
             }
             Surface::Bezier(_) | Surface::Nurbs(_) => {
@@ -572,11 +587,34 @@ impl Chart {
             Chart::Sphere { .. }
                 | Chart::Tube { .. }
                 | Chart::Ring { .. }
+                | Chart::Unrolled(_)
                 | Chart::Patch {
                     layout: Layout::Sphere { .. } | Layout::Torus { .. },
                     ..
                 }
         )
+    }
+
+    /// True for the chart whose winding numbers count from no fixed
+    /// level (a torus in its cover): the loops of a face wind by a whole
+    /// number about the points on one side of them and by one more or
+    /// one less about those on the other, and which number is which is
+    /// read at a point known to be inside.
+    pub(super) fn levelled(&self) -> bool {
+        matches!(self, Chart::Unrolled(_))
+    }
+
+    /// How often a loop goes around a torus drawn in its cover: 1 or −1
+    /// (which way round), and 0 for a loop that does not go around it and
+    /// for every loop in any other chart. A loop that goes around bounds
+    /// nothing alone: its winding number is asked only together with
+    /// loops that go around the other way as often ([`Chart::winding`]
+    /// refuses any other set).
+    pub(super) fn turns(&self, loop_: &[Seg]) -> Result<i32, Reason> {
+        match self {
+            Chart::Unrolled(unrolled) => unrolled.turns(loop_),
+            _ => Ok(0),
+        }
     }
 
     /// For the charts of a torus cut open along a circle of it in closed
@@ -726,6 +764,8 @@ impl Chart {
                 .map_or((f64::NAN, f64::NAN), |n| tree.chart(n.u, n.v)),
             Chart::Patch { .. } => self.closed_image(p),
             Chart::Cylinder { .. } | Chart::Sphere { .. } => (0.0, 0.0),
+            // Its windings are summed in `unroll.rs`, never from here.
+            Chart::Unrolled(_) => (f64::NAN, f64::NAN),
         }
     }
 
@@ -810,6 +850,7 @@ impl Chart {
                 q,
                 lipschitz: 1.0 / (TAU * minor) + 2.0 / (major - minor),
             },
+            Chart::Unrolled(_) => return None,
         })
     }
 
@@ -842,6 +883,7 @@ impl Chart {
             | Chart::Cone(_)
             | Chart::Tube { .. }
             | Chart::Ring { .. }
+            | Chart::Unrolled(_)
             | Chart::Patch { .. } => {
                 let (x, y) = self.coordinates(p);
                 (x - target.at.0, y - target.at.1)
@@ -983,12 +1025,21 @@ impl Chart {
     }
 
     /// How many times the loops go around `about`, counter-clockwise in
-    /// the chart.
+    /// the chart. On a torus drawn in its cover ([`Chart::Unrolled`]),
+    /// counted from a level that depends on the loops asked about
+    /// ([`Chart::levelled`]).
     pub(super) fn winding<'a>(
         &self,
         loops: impl IntoIterator<Item = &'a [Seg]>,
         about: About,
     ) -> Result<i32, Reason> {
+        if let Chart::Unrolled(unrolled) = self {
+            return match about {
+                About::Point(p) => unrolled.winding(loops, p),
+                // The cover has no end.
+                About::InnerEnd => Err(TOO_CLOSE),
+            };
+        }
         let target = self.target(about).ok_or(TOO_CLOSE)?;
         if let (Chart::Sphere { .. }, About::Point(_)) = (self, about) {
             // At the centre of projection: at infinity in the chart, where

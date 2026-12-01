@@ -69,6 +69,7 @@ mod regions;
 mod section;
 mod sew;
 mod two_sheets;
+mod unroll;
 mod verify;
 mod walls;
 
