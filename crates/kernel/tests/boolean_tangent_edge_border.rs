@@ -662,6 +662,10 @@ fn the_same_tool_across_an_exact_border_divides_the_wall_as_before() {
     }));
 }
 
+/// The regions' refusal of a face whose curves run within the tolerance
+/// of each other over a stretch (`regions::UNTRACED`), by its first words.
+const UNDIVIDED: &str = "an imprinted face could not be divided into regions: the curves cut into it did not close into loops, or their loops did not nest, one way (often curves within the tolerance of each other over a stretch";
+
 /// Where the border rises above the circle by no more than a few
 /// thousandths, the circle crosses it at a degree or less, the border stays
 /// within the tolerance of the round face over both crossings (one touch
@@ -669,9 +673,31 @@ fn the_same_tool_across_an_exact_border_divides_the_wall_as_before() {
 /// runs within the tolerance of the border all the way between them: the
 /// round face's piece there is a sliver a few tolerances tall. Such a cut
 /// is built and right, or refused in words that say the edge of the
-/// tolerance; never an invalid body (on `main` too, spline or ellipse;
-/// building them is owed: docs/design/booleans.md › *A tangent edge across
-/// a spline border* › *Owed*).
+/// tolerance or that the face could not be divided for curves within the
+/// tolerance of each other over a stretch; never an invalid body (on
+/// `main` too, spline or ellipse; building them is owed:
+/// docs/design/booleans.md › *A tangent edge across a spline border* ›
+/// *Owed*).
+///
+/// An expectation changed on 2026-12-01 (docs/design/booleans.md › *A
+/// stretch along an edge that is split between its ends*): until then
+/// only the words *"at the edge of tolerance"* were taken, and the 24 of
+/// these 32 cuts that are not built said them, *"an imprinted curve that
+/// does not fit the edges it should coincide with (at the edge of
+/// tolerance)"*: the stretch between the two crossings, within the
+/// tolerance of the border, was no piece of it. It is taken as the
+/// border's pieces since that day, and those cuts are refused one step
+/// on, where the round face is divided: *"an imprinted face could not be
+/// divided into regions … (often curves within the tolerance of each
+/// other over a stretch …)"*, which is what the paragraph above says of
+/// them. Those words are taken too, and no others. What is built is held
+/// to its volume as before; a sweep of ten heights from 13.75001 to
+/// 13.76, both borders, four scales, as given and turned (160 cuts, Check
+/// 46733291343 of the workshop, the repair behind a switch) built the
+/// same 76 with the repair off and on, each within 0.005 of the
+/// tolerance times its area of the volume written here, and refused the
+/// other 84 either way (80 moved from the first words to the second, 4
+/// stayed *"partly on and partly off a face boundary"*).
 #[test]
 fn a_border_barely_above_the_circle_is_built_right_or_at_the_edge_of_tolerance() {
     let rf = 1.25;
@@ -692,7 +718,9 @@ fn a_border_barely_above_the_circle_is_built_right_or_at_the_edge_of_tolerance()
         );
         let label = format!("top {top} exact {exact} {place:?}");
         match &came {
-            Came::Refused(words) if words.contains("at the edge of tolerance") => {
+            Came::Refused(words)
+                if words.contains("at the edge of tolerance") || words.contains(UNDIVIDED) =>
+            {
                 println!("{label}: {came:?}");
                 None
             }

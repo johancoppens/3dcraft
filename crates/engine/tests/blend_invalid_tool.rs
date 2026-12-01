@@ -498,8 +498,17 @@ fn seeds_103578_and_110541_are_too_large_with_what_their_faces_leave() {
 /// volume of the same set made the other way round, `(C \ T) ∩ N0` (the
 /// cylinder less the fillet's tool, then the torus), by the kernel as it
 /// was before 2026-11-25, at scale 1 not turned (the probe of the folds,
-/// Checks 45676888557 and 45681945069 of the workshop).
-const OTHER_WAY: [(f64, f64); 2] = [(2.39437, 50.91545176504402), (2.396, 50.90830442300714)];
+/// Checks 45676888557 and 45681945069 of the workshop). The last three by
+/// the kernel as it was before 2026-12-01 (that day's repair behind a
+/// switch and off, Check 46733291343 of the workshop, which gave the first
+/// two again digit for digit).
+const OTHER_WAY: [(f64, f64); 5] = [
+    (2.39437, 50.91545176504402),
+    (2.396, 50.90830442300714),
+    (2.3963, 50.90698864320342),
+    (2.3964, 50.90654996615824),
+    (2.3965, 50.90611115322067),
+];
 
 /// Random design 124545: the cap leaves room up to 2.39655, where the
 /// fillet would take the whole cap (a chamfer of the rim, whose tool has no
@@ -507,17 +516,30 @@ const OTHER_WAY: [(f64, f64); 2] = [(2.39437, 50.91545176504402), (2.396, 50.908
 /// tool's boolean built an invalid body at 1.25 to 3 and the fillet was
 /// refused in the boolean's words, also at radii that fit.
 ///
-/// A regression test of today's answer, not of the right one. Radii build
-/// and pass the deep check up to 2.394358 (held here at 0.9 to 2.39435),
-/// and since 2026-11-25 also at 2.39437 to 2.396 (below); at 2.3963 the
-/// tool's cut is refused as an imprint that does not fit (held here; on
-/// `main` before that day the boolean's invalid body), and at the edge of
-/// tolerance from 2.3964 (the review of 2026-11-24, which swept 2.3943 to
-/// 2.397). Past the cap (2.45, 2.5 and 3; at every scale and turned at
-/// 2.5) the fillet is refused as the result shows it, *"the fillet takes
+/// Radii build and pass the deep check up to 2.394358 (held here at 0.9
+/// to 2.39435), since 2026-11-25 also at 2.39437 to 2.396, and since
+/// 2026-12-01 up to the cap (2.3963 to 2.3965 below, 2.3963 at every scale
+/// and turned). Past the cap (2.3966, 2.45, 2.5 and 3; at every scale and
+/// turned at 2.5) the fillet is too large, and its search for what fits
+/// ends at the cap: *"the largest found to fit is just below 2.39654 mm"*,
+/// held to the closed form as the chamfer's answer is.
+///
+/// An expectation changed on 2026-12-01 (docs/design/booleans.md › *A
+/// stretch along an edge that is split between its ends*). Until then
+/// 2.3963 was held refused: from there to the cap the tool's cut was
+/// refused, *"an imprinted curve that does not fit the edges it should
+/// coincide with"* (the round's curve against the cap runs within the
+/// tolerance of the cap's border beside where it meets it, and the piece
+/// cut off there, an arc of that border, kept the reading "inside the
+/// cap"). And past the cap the fillet was held to say *"the fillet takes
 /// away the whole of a face next to the edge, or does not reach it: the
-/// radius is too large"*: true by the closed form, each radius being past
-/// the 2.39655 the cap leaves.
+/// radius is too large"* without a size, its search having found nothing
+/// that fits just under the cap. The tool's cut is built there now. The
+/// bodies at 2.3963, 2.3964 and 2.3965, each under the 2.39655 the cap
+/// leaves by its closed form, are held to the same set made the other way
+/// round by the kernel as it was before that day ([`OTHER_WAY`]), within
+/// the tolerance times the area: 7.8e-7, 7.4e-7 and 5.6e-7 off, against
+/// 9.7e-5. The size said past the cap is held to that closed form.
 ///
 /// An expectation changed on 2026-11-25 (docs/design/booleans.md › *Two
 /// operands' edges placed apart on one tangency line*): 2.39437 was held
@@ -543,11 +565,9 @@ const OTHER_WAY: [(f64, f64); 2] = [(2.39437, 50.91545176504402), (2.396, 50.908
 /// the radius is past what the cap leaves, is held to the closed form.
 #[test]
 fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
-    const WHOLE: &str = "the fillet takes away the whole of a face next to the edge, or does not reach it: the radius is too large";
     let cap = 7.5 - ((1.25_f64 * 1.25 + 7.5 * 7.5).sqrt() - 2.5);
-    let (builds_up_to, refused_from) = (2.39435, 2.3963);
     let mut wrong = Vec::new();
-    for r in [0.9, 1.25, 1.3, builds_up_to] {
+    for r in [0.9, 1.25, 1.3, 2.39435] {
         let label = format!("124545 k=1 r={r}");
         builds(&mut wrong, &label, s124545, 1.0, Turn::None, r);
     }
@@ -562,13 +582,24 @@ fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
             )),
         }
     }
-    let label = format!("124545 k=1 r={refused_from}");
-    let got = answer(&s124545(1.0, Turn::None, refused_from));
-    said(&label, &got);
-    if !matches!(got, Answer::Refused(_)) {
-        wrong.push(format!("{label}: not refused: {got:?}"));
+    // Just under the cap, at the other scales and turned.
+    let under = 2.3963;
+    assert!(under < cap);
+    for (k, t) in [
+        (1e-3, Turn::None),
+        (1e3, Turn::None),
+        (1e6, Turn::None),
+        (1.0, Turn::Cycle),
+        (1.0, Turn::Z30),
+    ] {
+        let label = format!("124545 k={k:e} {t:?} r={under}");
+        builds(&mut wrong, &label, s124545, k, t, under);
     }
-    let mut past = vec![(1.0, Turn::None, 2.45), (1.0, Turn::None, 3.0)];
+    let mut past = vec![
+        (1.0, Turn::None, 2.3966),
+        (1.0, Turn::None, 2.45),
+        (1.0, Turn::None, 3.0),
+    ];
     for k in SCALES {
         past.push((k, Turn::None, 2.5));
     }
@@ -576,15 +607,7 @@ fn seed_124545_builds_what_fits_and_is_too_large_past_its_cap() {
     for (k, t, r) in past {
         assert!(r > cap);
         let label = format!("124545 k={k:e} {t:?} r={r}");
-        let got = answer(&s124545(k, t, r));
-        said(&label, &got);
-        match &got {
-            Answer::Refused(words)
-                if words.starts_with("edges.0 (between ")
-                    && words.contains(WHOLE)
-                    && below(words).is_none() => {}
-            _ => wrong.push(format!("{label}: not refused saying {WHOLE:?}: {got:?}")),
-        }
+        too_large(&mut wrong, &label, s124545, k, t, r, cap);
     }
     let chamfer = answer(&c124545(1.0, Turn::None, 2.5));
     said("124545 chamfer 2.5", &chamfer);
