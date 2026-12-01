@@ -191,7 +191,9 @@ fn meeting_wrong(label: &str, t: &Body, f: &Body, k: f64) -> Vec<String> {
     };
     let mut found = Vec::new();
     if met.curves.is_empty() {
-        found.push(format!("{label}: no curve where the fillet meets the torus"));
+        found.push(format!(
+            "{label}: no curve where the fillet meets the torus"
+        ));
     }
     for (n, c) in met.curves.iter().enumerate() {
         let worst = (0..=512)
@@ -237,8 +239,12 @@ fn wrong(
             return None;
         }
         (Ok(made), None) => {
-            let v = mass_properties(&made.body).map(|m| m.volume).unwrap_or(f64::NAN);
-            return Some(format!("{label}: built (volume {v:e}) where it leaves nothing"));
+            let v = mass_properties(&made.body)
+                .map(|m| m.volume)
+                .unwrap_or(f64::NAN);
+            return Some(format!(
+                "{label}: built (volume {v:e}) where it leaves nothing"
+            ));
         }
         (Err(e), _) => return Some(format!("{label}: refused: {e}")),
     };
@@ -260,8 +266,12 @@ fn wrong(
         "{label}: volume {:.12e} against {expected:.12e}, allowed {allowed:.1e}",
         mass.volume
     );
-    ((mass.volume - expected).abs() > allowed)
-        .then(|| format!("{label}: volume {} where set algebra gives {expected}", mass.volume))
+    ((mass.volume - expected).abs() > allowed).then(|| {
+        format!(
+            "{label}: volume {} where set algebra gives {expected}",
+            mass.volume
+        )
+    })
 }
 
 /// The pair at three scales, as built and turned: the meeting of the
@@ -288,7 +298,11 @@ fn a_fillet_on_a_face_that_lies_on_the_other_body_meets_it_along_its_border() {
         let taken = cut - round;
         println!("k={k}: C − T {cut:.12e}, F {round:.12e}, the fillet takes {taken:e}");
         let added = (-taken).max(0.0);
-        let union = if taken >= 0.0 { torus + round } else { torus + cut };
+        let union = if taken >= 0.0 {
+            torus + round
+        } else {
+            torus + cut
+        };
         let expected: [(BooleanOp, bool, Option<f64>); 4] = [
             (Union, false, Some(union)),
             (Subtract, false, Some(torus - added)),

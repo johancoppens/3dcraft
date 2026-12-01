@@ -104,12 +104,10 @@ fn torus_and_cylinder(k: f64) -> Vec<(&'static str, Value)> {
 
 /// `N2` filleted along its edges on the torus's face and its start cap.
 fn fillet(k: f64) -> Vec<(&'static str, Value)> {
-    vec![
-        (
-            "feature.fillet",
-            json!({"chain": true, "edges": [["F4:copy(0)/F3:startCap(e2)", "F4:copy(1)/F1:face(0)"], ["F4:copy(0)/F3:side(e2)", "F4:copy(0)/F3:endCap(e2)"]], "name": "N4", "radius": 1.25 * k}),
-        ),
-    ]
+    vec![(
+        "feature.fillet",
+        json!({"chain": true, "edges": [["F4:copy(0)/F3:startCap(e2)", "F4:copy(1)/F1:face(0)"], ["F4:copy(0)/F3:side(e2)", "F4:copy(0)/F3:endCap(e2)"]], "name": "N4", "radius": 1.25 * k}),
+    )]
 }
 
 /// Runs the steps; a step refused is a failure of the test.
@@ -207,15 +205,29 @@ fn a_torus_and_a_cylinder_it_bites_filleted_on_its_face_are_united() {
         let (bitten, _) = measure(&mut s, "N2");
         for (id, params) in fillet(k) {
             let made = s.execute(id, &params).unwrap();
-            assert!(made["status"] != "failed", "{label}: {id} refused: {}", made["error"]);
+            assert!(
+                made["status"] != "failed",
+                "{label}: {id} refused: {}",
+                made["error"]
+            );
         }
         let torus = 2.0 * PI * PI * 10.0 * 7.5 * 7.5 * k * k * k;
         let (round, _) = measure(&mut s, "N4");
         // The fillet takes material off `N2` (they touch along its border)
         // or adds it inside the torus.
-        let union = if round <= bitten { torus + round } else { torus + bitten };
+        let union = if round <= bitten {
+            torus + round
+        } else {
+            torus + bitten
+        };
         println!("{label}: N2 {bitten:.12e}, N4 {round:.12e}");
-        found.extend(wrong(&label, &mut s, ("union", "N0", "N4"), tol, Some(union)));
+        found.extend(wrong(
+            &label,
+            &mut s,
+            ("union", "N0", "N4"),
+            tol,
+            Some(union),
+        ));
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
