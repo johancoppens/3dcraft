@@ -55,7 +55,7 @@ use crate::shared::{curve_through, index_u32};
 
 mod passes;
 mod split;
-use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
+use craft3d_geom::intersect::{Meeting, SurfaceMeeting, meet_surfaces};
 use craft3d_geom::{Circle, Curve3, Line, NurbsCurve, Plane, Surface};
 use craft3d_math::{Band, Bbox3, Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId, edge_faces};
@@ -1133,12 +1133,106 @@ const MET_SHARES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 /// here ([`SHALLOW`]) they are no further apart than this.
 const MET_NEAR: f64 = 64.0;
 
+/// How much wider than its first room the room is in which an edge's
+/// surfaces are met once more, where no one curve passed both its ends in
+/// the first ([`met_again`]).
+const MET_ROOMS: [f64; 2] = [1.0, 4.0];
+
+/// The curve of `meeting` that passes nearest `start` and `end`, within
+/// [`MET_NEAR`] of both (for a ring, `closed`: a closed curve past its
+/// vertex), with its parameters there. Not one along which the surfaces
+/// only touch.
+fn passing(
+    meeting: &Meeting,
+    start: Vec3,
+    end: Vec3,
+    closed: bool,
+    tol: f64,
+) -> Option<(usize, f64, f64)> {
+    let mut best: Option<(f64, usize, f64, f64)> = None;
+    for (index, curve) in meeting.curves.iter().enumerate() {
+        if curve.tangent || !more(curve.range.1, curve.range.0) || (closed && !curve.closed) {
+            continue;
+        }
+        let Some((t0, d0)) = curve.curve.nearest_in(curve.range, start) else {
+            continue;
+        };
+        let (t1, d1) = if closed {
+            (t0, d0)
+        } else {
+            match curve.curve.nearest_in(curve.range, end) {
+                Some(found) => found,
+                None => continue,
+            }
+        };
+        let off = d0.max(d1);
+        if off <= MET_NEAR * tol && best.as_ref().is_none_or(|(least, ..)| off < *least) {
+            best = Some((off, index, t0, t1));
+        }
+    }
+    best.map(|(_, index, t0, t1)| (index, t0, t1))
+}
+
+/// Samples of the stretch found that must lie within the old edge, not
+/// past its ends, for their order along it to say anything ([`met_again`]).
+const MET_WITHIN: usize = 3;
+
+/// Steps an edge is followed in to see how far round a surface it goes
+/// ([`turned`]).
+const MET_STEPS: usize = 64;
+
+/// What a meeting of two surfaces is made of: its closed curves, its open
+/// ones and its points of touch, counted.
+fn make_up(meeting: &Meeting) -> (usize, usize, usize) {
+    let closed = meeting.curves.iter().filter(|curve| curve.closed).count();
+    (
+        closed,
+        meeting.curves.len().saturating_sub(closed),
+        meeting.points.len(),
+    )
+}
+
+/// How far round `surface` the `points` go one after the other, in each
+/// of its parameters that closes on itself (a cylinder's, a cone's and a
+/// ball's angle about the axis; a ring's about its axis and round its
+/// tube; 0 for a parameter that does not close): the steps between the
+/// parameters of the points, each taken the short way, added up. `None`
+/// where a point has no parameters, or a step is more than a quarter turn
+/// (near an axis or a pole, where the short way is not known to be the
+/// way gone).
+fn turned(surface: &Surface, points: &[Vec3]) -> Option<(f64, f64)> {
+    let (around_u, around_v) = (surface.period_u(), surface.period_v());
+    let mut total = (0.0_f64, 0.0_f64);
+    if around_u.is_none() && around_v.is_none() {
+        return Some(total);
+    }
+    let step = |period: Option<f64>, gone: f64| match period {
+        Some(period) => {
+            let step = short_way(gone, period);
+            (step.abs() <= 0.25 * period).then_some(step)
+        }
+        None => Some(0.0),
+    };
+    let mut last: Option<(f64, f64)> = None;
+    for point in points {
+        let (u, v) = surface.project(*point).ok()?;
+        if let Some((u0, v0)) = last {
+            total.0 += step(around_u, u - u0)?;
+            total.1 += step(around_v, v - v0)?;
+        }
+        last = Some((u, v));
+    }
+    Some(total)
+}
+
 /// [`fitted`]'s last way: the edge with curve `old` over `range` found
 /// again from `start` to `end` on the curve in which its two surfaces
 /// (`was` before, `surfaces` now, in the same order) meet now
 /// (`geom::meet_surfaces`, in a box round the old edge and its new ends
 /// that reaches as far again as the edge is wide and four times as far as
-/// its ends moved): that curve is the guess, and the edge is fitted along
+/// its ends moved, and once more in a box four times as wide where no
+/// curve of the first passes both ends): that curve is the guess, and the
+/// edge is fitted along
 /// it as along the old curve ([`fitted_from`]: the same points where the
 /// surfaces meet, the same share of the tolerance, the same checks at the
 /// end), so its ends are the vertices and its parameters the old ones.
@@ -1157,7 +1251,27 @@ const MET_NEAR: f64 = 64.0;
 /// - on a closed curve, where two stretches join the ends: the one that
 ///   is the old edge's own stretch with each end moved the short way
 ///   round. Where that is no stretch (the ends passed each other, or the
-///   edge would lap itself) the edge is gone.
+///   edge would lap itself) the edge is gone;
+/// - and back: the points of the stretch found, each taken to the nearest
+///   point of the old edge, keep their order along that (a stretch that
+///   takes in what was another curve of the meeting does not: of two
+///   ovals grown into one, each half lies nearest one point of the other
+///   half's old oval);
+/// - the stretch goes as far round each of its surfaces as the old edge
+///   went round them ([`turned`]: within half a turn; of a ring, as many
+///   times round the axis and round the tube);
+/// - the two surfaces meet, in that room, in as many closed curves, open
+///   curves and points of touch as they did before ([`make_up`]). Between
+///   the old surfaces and the new the meeting can change its kind: two
+///   curves grow into one, one parts in two, a curve is born or dies
+///   where the surfaces touch. The curve through the new ends is then not
+///   the old edge moved, and a body closed along it is another body (a
+///   ring's tube ended by a plane that moves out past the ring's middle:
+///   one curve through both arms of the tube where there were two, one
+///   round each arm; closed along it, the face of the ring bounds no
+///   region). Such a change shows in what the meeting is made of, or in
+///   how the stretch goes round its surfaces; where it is seen, the edge
+///   stays lost: the faces no longer meet along it as they did.
 ///
 /// `None` where any of this does not hold, or the surfaces cannot be met:
 /// the edge is then lost as it was before.
@@ -1198,39 +1312,30 @@ fn met_again(
         room.add(point);
     }
     let reach = start.distance(first).max(end.distance(last));
-    let margin = room.diagonal() + 4.0 * reach + MET_NEAR * tol;
     let (lo, hi) = room.corners()?;
-    if !(margin.is_finite() && lo.is_finite() && hi.is_finite()) {
-        return None;
-    }
-    let grow = Vec3::new(margin, margin, margin);
-    let room = Bbox3::from_corners(lo - grow, hi + grow);
-    let Ok(SurfaceMeeting::Meets(meeting)) = meet_surfaces(a, b, &room, tolerance) else {
-        return None;
-    };
-    // The curve nearest both ends.
-    let mut best: Option<(f64, &craft3d_geom::intersect::MeetingCurve, f64, f64)> = None;
-    for curve in &meeting.curves {
-        if curve.tangent || !more(curve.range.1, curve.range.0) || (closed && !curve.closed) {
-            continue;
+    // The first room in which one curve passes both ends: a curve that
+    // leaves the room is cut off there, and a ring cut off is no ring.
+    let mut chosen = None;
+    for wider in MET_ROOMS {
+        let margin = (room.diagonal() + 4.0 * reach) * wider + MET_NEAR * tol;
+        if !(margin.is_finite() && lo.is_finite() && hi.is_finite()) {
+            return None;
         }
-        let Some((t0, d0)) = curve.curve.nearest_in(curve.range, start) else {
-            continue;
+        let grow = Vec3::new(margin, margin, margin);
+        let space = Bbox3::from_corners(lo - grow, hi + grow);
+        let meeting = match meet_surfaces(a, b, &space, tolerance) {
+            Ok(SurfaceMeeting::Meets(meeting)) => meeting,
+            Ok(_) => return None,
+            Err(_) if craft3d_geom::allowance::exhausted() => return None,
+            Err(_) => continue,
         };
-        let (t1, d1) = if closed {
-            (t0, d0)
-        } else {
-            match curve.curve.nearest_in(curve.range, end) {
-                Some(found) => found,
-                None => continue,
-            }
-        };
-        let off = d0.max(d1);
-        if off <= MET_NEAR * tol && best.as_ref().is_none_or(|(least, ..)| off < *least) {
-            best = Some((off, curve, t0, t1));
+        if let Some((index, t0, t1)) = passing(&meeting, start, end, closed, tol) {
+            chosen = Some((space, meeting, index, t0, t1));
+            break;
         }
     }
-    let (_, found, t0, t1) = best?;
+    let (room, meeting, index, t0, t1) = chosen?;
+    let found = meeting.curves.get(index)?;
     let period = found.range.1 - found.range.0;
     // The way the curve runs round the crossing, where the edge starts.
     let (point, along) = found.curve.derivatives(t0);
@@ -1299,6 +1404,55 @@ fn met_again(
     }
     // The end of the stretch is the edge's end.
     if !closed && met.at(range, range.1).0.distance(end) > MET_NEAR * tol {
+        return None;
+    }
+    // And back: the stretch's points keep their order along the old edge.
+    // Past an end of an open edge the nearest point is that end: a stretch
+    // that grew past it stays there, and says nothing.
+    let back = |point: Vec3| old.nearest_in(range, point).map(|(t, _)| t);
+    let from_back = back(met.at(range, range.0).0)?;
+    let mut before: Option<f64> = None;
+    let mut within = 0_usize;
+    for share in MET_SHARES {
+        let t = back(met.at(range, at(share)).0)?;
+        let (here, past) = if closed {
+            (within_turn(t - from_back, range.1 - range.0), false)
+        } else {
+            (t, !(more(t, range.0) && more(range.1, t)))
+        };
+        let held = match before {
+            Some(before) if past => here >= before,
+            Some(before) => more(here, before),
+            None => past || !closed || more(here, 0.0),
+        };
+        if !held {
+            return None;
+        }
+        within += usize::from(!past);
+        before = Some(here);
+    }
+    if within < MET_WITHIN {
+        return None;
+    }
+    // As far round each surface as the old edge went.
+    let old_points: Vec<Vec3> = (0..=MET_STEPS)
+        .map(|k| old.eval(at(k as f64 / MET_STEPS as f64)))
+        .collect();
+    let new_points: Vec<Vec3> = (0..=MET_STEPS)
+        .map(|k| met.at(range, at(k as f64 / MET_STEPS as f64)).0)
+        .collect();
+    for (was, is) in [(was_a, a), (was_b, b)] {
+        let (was_u, was_v) = turned(was, &old_points)?;
+        let (is_u, is_v) = turned(is, &new_points)?;
+        if (is_u - was_u).abs() >= PI || (is_v - was_v).abs() >= PI {
+            return None;
+        }
+    }
+    // The surfaces meet in what they met in.
+    let Ok(SurfaceMeeting::Meets(were)) = meet_surfaces(was_a, was_b, &room, tolerance) else {
+        return None;
+    };
+    if make_up(&were) != make_up(&meeting) {
         return None;
     }
     match fitted_from(
