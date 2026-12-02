@@ -2900,20 +2900,39 @@ fn resurface_with(
     }
 
     // A face bounded by an edge the third way made, followed in its
-    // surface's parameters (`chart`): near where the meeting changes its
-    // kind, its boundary can cross itself there, which `topo::check` does
-    // not see on a ring and the regeneration's mesh refuses. Refused as an
-    // outline that crosses itself, so the search ends short of it.
+    // surface's parameters (`chart`): its boundary is held to not crossing
+    // itself there, which `topo::check` does not see on a ring, refused as
+    // an outline that crosses itself; and on a ring, to leaving room for
+    // the seams the mesh opens it along: near where the meeting changes
+    // its kind the hole the edge bounds goes nearly round the tube, and the
+    // regeneration's mesh refuses the face (the review of 2026-12-02,
+    // random design 20784158). That edge is lost: the faces are about to
+    // stop meeting along it as they did. Either way the search ends short.
+    let size = made.bbox().map(|b| b.diagonal()).unwrap_or(0.0);
     for face in faces_with(&uses_made, &met_edges) {
         if craft3d_geom::allowance::pass() {
             return Err(spent());
         }
+        let edge_of = |one: EdgeId, other: EdgeId| {
+            if met_edges.contains(&one) { one } else { other }
+        };
         if let chart::Charted::Crossing(one, other) = chart::loops_cross(&made, face, tolerance) {
-            let edge = if met_edges.contains(&one) { one } else { other };
             return Err(TweakError::Vanishes {
                 faces: vec![face],
-                edge: Some(edge),
+                edge: Some(edge_of(one, other)),
                 reason: OUTLINE,
+            });
+        }
+        if !chart::seam_room(&made, face, tolerance, size) {
+            let edge = met_edges.iter().copied().find(|e| {
+                uses_made
+                    .get(e.0 as usize)
+                    .is_some_and(|f| f.contains(&face))
+            });
+            return Err(TweakError::Vanishes {
+                faces: vec![face],
+                edge,
+                reason: LOST,
             });
         }
     }

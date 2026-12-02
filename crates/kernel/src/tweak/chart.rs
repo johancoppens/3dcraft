@@ -4,14 +4,12 @@
 //!
 //! **Why.** An edge found again where its two surfaces meet now
 //! (`super::met_again`) lies on both surfaces and passes every check of
-//! one edge; near where the meeting changes its kind, the face it bounds
-//! can still be no region: its boundary crosses itself in the surface's
-//! parameters. `topo::check` does not chart a face on a ring (closed both
-//! ways) and passes it, and the regeneration's mesh refuses it (*"its
-//! loops do not bound a region: the boundary crosses itself in parameter
-//! space"*). So a face that holds such an edge is followed here before
-//! the body is taken, and one whose boundary crosses itself is refused:
-//! the search for the largest size that fits then ends short of it.
+//! one edge; the face it bounds is still to be a region: its boundary
+//! must not cross itself in the surface's parameters. `topo::check` does
+//! not chart a face on a ring (closed both ways) and passes it. So a face
+//! that holds such an edge is followed here before the body is taken, and
+//! one whose boundary crosses itself is refused: the search for the
+//! largest size that fits then ends short of it.
 //!
 //! **How.** Each edge of each loop is followed in steps from its start to
 //! its end the way the loop uses it, each point taken to the surface's
@@ -26,6 +24,17 @@
 //! closes, steps are also taken a period apart. Neighbouring steps of one
 //! loop are not asked.
 //!
+//! **And room for the seams** ([`seam_room`]). A face on a ring whose
+//! loops go round nothing is meshed by opening the ring along a circle
+//! round its axis and one round its tube clear of every loop. Near where
+//! the meeting changes its kind, the hole such an edge bounds can go
+//! nearly all the way round the tube: the face is a region, but no seam
+//! fits, and the regeneration's mesh refuses it (the review's random
+//! design 20784158, its face's boundary *"crosses itself in parameter
+//! space"* within 0.0002 of the limit, though no step of it crosses
+//! another here). Such a face is held to a clear stretch of each closed
+//! parameter at least a hundredth of the body's size long.
+//!
 //! **What is not said** ([`Charted::Unknown`]): a face on a freeform
 //! surface (the third way never makes an edge there), a point that does
 //! not lie on the surface within a hundred tolerances, a point at a pole
@@ -33,6 +42,9 @@
 //! still a long way round after every halving, and a face that needs more
 //! steps than [`MOST_FACE_STEPS`] or more pairs than [`MOST_PAIRS`].
 //! Nothing is refused for what is not said.
+
+// A comparison that is not a number must fail the test it is in.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::{Tolerance, Vec3};
@@ -287,7 +299,7 @@ fn steps_of(body: &Body, face: FaceId, tol: f64) -> Option<(Vec<Step>, [Option<f
                 &mut budget,
             )?;
             // Its first point is the vertex the edge before ended in.
-            points.pop();
+            let _ = points.pop();
             points.extend(followed);
             edges.extend(std::iter::repeat_n(coedge.edge, step_margins.len()));
             margins.extend(step_margins);
@@ -371,7 +383,8 @@ fn crossings(steps: &[Step], periods: [Option<f64>; 2], all: bool) -> Option<Vec
             if looked > MOST_PAIRS {
                 return None;
             }
-            if !(c.home || d.home) || c.step == d.step {
+            let one_home = c.home || d.home;
+            if !one_home || c.step == d.step {
                 continue;
             }
             if d.hi[1] < c.lo[1] || c.hi[1] < d.lo[1] {
@@ -403,6 +416,96 @@ fn crossings(steps: &[Step], periods: [Option<f64>; 2], all: bool) -> Option<Vec
     Some(found)
 }
 
+/// How wide the widest clear stretch of each closed parameter of a ring
+/// must be ([`seam_room`]), along the ring, as a share of the body's size.
+const ROOM: f64 = 1e-2;
+
+/// Whether a face on a ring whose loops all go round nothing leaves room
+/// for the seams it is opened along to be meshed: a circle round the
+/// axis and one round the tube clear of every loop, each in a stretch of
+/// its parameter no loop reaches that is at least [`ROOM`] of `size`
+/// long on the ring (round the axis at the inner equator). `false` where
+/// a parameter has no such stretch.
+///
+/// Near where a ring's meeting with a plane changes its kind (the plane
+/// about to touch the ring's inner equator), the loop the third way finds
+/// is a hole in the ring's face that goes nearly all the way round the
+/// tube: the face is a region, but the stretch left between the hole's
+/// two ends shrinks to nothing, and the mesh of the regeneration, which
+/// opens a ring's face along a circle in that stretch, refuses it (*"its
+/// loops do not bound a region: the boundary crosses itself in parameter
+/// space"*, random design 20784158 within 0.0002 of its limit; *"a whole
+/// torus but for holes that leave no circle … clear of them for a seam"*,
+/// 20819438). A face that winds round the ring, one that cannot be
+/// followed, and one on any other surface pass.
+pub(crate) fn seam_room(body: &Body, face: FaceId, tolerance: &Tolerance, size: f64) -> bool {
+    let Some(data) = body.face(face) else {
+        return true;
+    };
+    let Surface::Torus(torus) = &data.surface else {
+        return true;
+    };
+    let Some((steps, periods)) = steps_of(body, face, tolerance.linear) else {
+        return true;
+    };
+    let (major, minor) = torus.radii();
+    // Each loop's least and greatest value of each parameter, as followed.
+    let mut spans: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for step in &steps {
+        while spans.len() <= step.loop_ {
+            spans.push(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+        }
+        let Some((least, most)) = spans.get_mut(step.loop_) else {
+            return true;
+        };
+        for p in [step.a, step.b] {
+            for ((low, high), x) in least.iter_mut().zip(most.iter_mut()).zip(p) {
+                *low = low.min(x);
+                *high = high.max(x);
+            }
+        }
+    }
+    // Round the axis the shortest circle is the inner equator's.
+    for (k, (period, radius)) in periods.into_iter().zip([major - minor, minor]).enumerate() {
+        let Some(period) = period else {
+            return true;
+        };
+        let mut runs: Vec<(f64, f64)> = Vec::new();
+        for (least, most) in &spans {
+            let (Some(low), Some(high)) = (least.get(k), most.get(k)) else {
+                return true;
+            };
+            let length = high - low;
+            if !(length.is_finite() && length < period) {
+                // A loop that goes round: not a face with holes alone.
+                return true;
+            }
+            let start = low.rem_euclid(period);
+            runs.push((start, start + length));
+        }
+        runs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (start, end) in runs {
+            match merged.last_mut() {
+                Some(run) if start <= run.1 => run.1 = run.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        let Some(first) = merged.first().copied() else {
+            return true;
+        };
+        let mut widest = 0.0_f64;
+        for (n, run) in merged.iter().enumerate() {
+            let next = merged.get(n + 1).map_or(first.0 + period, |next| next.0);
+            widest = widest.max(next - run.1);
+        }
+        if !(widest * radius >= ROOM * size) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether the loops of `face` of `body` cross one another or themselves
 /// in its surface's parameters (see the module).
 pub(crate) fn loops_cross(body: &Body, face: FaceId, tolerance: &Tolerance) -> Charted {
@@ -432,9 +535,9 @@ pub(crate) fn all_crossings(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-    use super::{Charted, all_crossings, loops_cross};
+    use super::{Charted, all_crossings, loops_cross, seam_room};
     use craft3d_geom::{Circle, Curve3, Line, Plane, Surface, Torus};
     use craft3d_math::{Frame, Portable, Tolerance, Vec3};
     use craft3d_topo::{Body, BodyKind, Coedge, EdgeId, FaceId, LoopId};
@@ -473,11 +576,12 @@ mod tests {
             .collect();
         let vertices: Vec<_> = at.iter().map(|p| body.add_vertex(*p)).collect();
         let mut coedges = Vec::new();
-        for i in 0..at.len() {
+        for (i, (from, start)) in at.iter().zip(&vertices).enumerate() {
             let j = (i + 1) % at.len();
-            let length = at[i].distance(at[j]);
-            let line = Line::new(at[i], at[j] - at[i]).unwrap();
-            let edge = body.add_edge(Curve3::Line(line), (0.0, length), vertices[i], vertices[j]);
+            let (to, end) = (at[j], vertices[j]);
+            let length = from.distance(to);
+            let line = Line::new(*from, to - *from).unwrap();
+            let edge = body.add_edge(Curve3::Line(line), (0.0, length), *start, end);
             coedges.push(Coedge {
                 edge,
                 reversed: false,
@@ -611,6 +715,69 @@ mod tests {
                         "k = {k}: {rounds:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// A ring's face whose one hole spans the angle round the axis from
+    /// `-u` to `u` and round the tube from `-v` to `v`, bounded by two arcs
+    /// round the axis and two round the tube.
+    fn holed_ring(frame: &Frame, k: f64, u: f64, v: f64) -> (Body, FaceId) {
+        let (major, minor) = (5.0 * k, 2.0 * k);
+        let mut body = Body::new(BodyKind::Solid);
+        let about_axis = |at: f64| {
+            let (sine, cosine) = at.psin_cos();
+            let on = Frame::new(frame.point(0.0, 0.0, minor * sine), frame.z(), frame.x()).unwrap();
+            Curve3::Circle(Circle::new(on, major + minor * cosine).unwrap())
+        };
+        let round_tube = |at: f64| {
+            let (sine, cosine) = at.psin_cos();
+            let centre = frame.point(major * cosine, major * sine, 0.0);
+            let on = Frame::new(
+                centre,
+                frame.vector(-sine, cosine, 0.0),
+                frame.vector(cosine, sine, 0.0),
+            )
+            .unwrap();
+            // Its parameter is minus the angle round the tube.
+            Curve3::Circle(Circle::new(on, minor).unwrap())
+        };
+        let vertex = body.add_vertex(frame.origin());
+        let mut coedges = Vec::new();
+        for (curve, range, reversed) in [
+            (about_axis(-v), (-u, u), false),
+            (round_tube(u), (-v, v), true),
+            (about_axis(v), (-u, u), true),
+            (round_tube(-u), (-v, v), false),
+        ] {
+            let edge = body.add_edge(curve, range, vertex, vertex);
+            coedges.push(Coedge { edge, reversed });
+        }
+        let hole = body.add_loop(coedges);
+        let torus = Torus::new(*frame, major, minor).unwrap();
+        let face = body.add_face(Surface::Torus(torus), false, vec![hole]);
+        (body, face)
+    }
+
+    /// A hole that goes nearly all the way round the tube leaves no room
+    /// for the seam round the axis; one that goes half way round does. The
+    /// loop itself is a region either way.
+    #[test]
+    fn a_ring_s_face_is_held_to_room_for_its_seams() {
+        for k in [1e-3, 1.0, 1e3] {
+            let tol = tolerance(k);
+            for frame in frames(k) {
+                let size = 10.0 * k;
+                let (near, face) = holed_ring(&frame, k, 0.5, std::f64::consts::PI - 0.01);
+                assert_eq!(loops_cross(&near, face, &tol), Charted::Clear, "k = {k}");
+                assert!(!seam_room(&near, face, &tol, size), "k = {k}");
+                let (half, face) = holed_ring(&frame, k, 0.5, 1.0);
+                assert_eq!(loops_cross(&half, face, &tol), Charted::Clear, "k = {k}");
+                assert!(seam_room(&half, face, &tol, size), "k = {k}");
+                // Round the axis nearly all the way: no room for the seam
+                // round the tube.
+                let (long, face) = holed_ring(&frame, k, std::f64::consts::PI - 0.01, 1.0);
+                assert!(!seam_room(&long, face, &tol, size), "k = {k}");
             }
         }
     }
