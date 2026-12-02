@@ -17,6 +17,9 @@
 //!    edges they were did not. Only the edges whose hulls reach the edges
 //!    made again are followed, and their steps are swept along one axis,
 //!    so that a step is held only against the steps whose boxes reach it.
+//!    An edge is not held against itself; a spline made again that runs
+//!    back the way it came along where its faces meet is found by which way
+//!    it runs ([`reversed`], 2026-12-02).
 //! 2. **A vertex a moved face went through** ([`swept`]). A vertex that is
 //!    not on a face that moved, and lies on the other side of that face's
 //!    surface than it did (or on it), with the face over it: beside the
@@ -2019,6 +2022,50 @@ mod tests {
         assert!(!meets(&a, &over, tol));
         assert!(meets(&a, &on, tol));
         assert!(!meets(&a, &next, tol), "a corner is a vertex they share");
+    }
+
+    /// A cubic along an edge of a block that runs out past the middle,
+    /// back, and out again to the end (every point of it on the edge's
+    /// line, so on both faces) is found running back; the same edge run
+    /// straight is not, nor the folded one where the edge given was folded
+    /// already: not the operation's doing.
+    #[test]
+    fn a_spline_that_runs_back_along_where_its_faces_meet_is_found() {
+        use craft3d_geom::NurbsCurve;
+        for k in [1e-3, 1.0, 1e6] {
+            let block = crate::primitives::block(&Frame::WORLD, 4.0 * k, 3.0 * k, 2.0 * k).unwrap();
+            let uses = craft3d_topo::edge_faces(&block);
+            let id = (0..block.edges.len())
+                .find(|&i| uses[i].len() == 2)
+                .map(|i| EdgeId(i as u32))
+                .unwrap();
+            let edge = block.edge(id).unwrap().clone();
+            let (a, b) = (edge.curve.eval(edge.range.0), edge.curve.eval(edge.range.1));
+            let spline = |s: [f64; 4]| {
+                let ctrl: Vec<Vec3> = s.iter().map(|x| a + (b - a) * *x).collect();
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                Curve3::Nurbs(NurbsCurve::polynomial(3, knots, ctrl).unwrap())
+            };
+            let with = |curve: Curve3| {
+                let mut made = block.clone();
+                made.edges[id.0 as usize].curve = curve;
+                made.edges[id.0 as usize].range = (0.0, 1.0);
+                made
+            };
+            let remade = BTreeSet::from([id]);
+            let straight = with(spline([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]));
+            let found = |given: &Body, made: &Body| {
+                reversed(given, made, &uses, &remade)
+                    .ok()
+                    .flatten()
+                    .map(|(edge, _)| edge)
+            };
+            assert_eq!(found(&block, &straight), None, "scale {k}");
+            // Out to 0.595 of the way, back to 0.405 and on to the end.
+            let folded = with(spline([0.0, 1.5, -0.5, 1.0]));
+            assert_eq!(found(&block, &folded), Some(id), "scale {k}");
+            assert_eq!(found(&folded, &folded), None, "scale {k}");
+        }
     }
 }
 
