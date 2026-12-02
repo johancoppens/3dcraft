@@ -441,9 +441,44 @@ pub(crate) fn bordering(
     pairs
 }
 
+/// Whether `a` and `b` are surfaces of revolution about one axis (within
+/// `tol` of it): cylinders, cones and tori whose axes are one line, and
+/// spheres whose centres lie on it (two spheres always are). Their meeting
+/// is circles about that axis, in closed form ([`border_only`]).
+fn coaxial(a: &Surface, b: &Surface, tol: f64) -> bool {
+    // A point on the axis and its direction; a sphere has its centre and
+    // any direction.
+    let axis = |s: &Surface| -> Option<(Vec3, Option<Vec3>)> {
+        match s {
+            Surface::Cylinder(c) => Some((c.frame().origin(), Some(c.frame().z()))),
+            Surface::Cone(c) => Some((c.frame().origin(), Some(c.frame().z()))),
+            Surface::Torus(t) => Some((t.frame().origin(), Some(t.frame().z()))),
+            Surface::Sphere(s) => Some((s.frame().origin(), None)),
+            Surface::Plane(_) | Surface::Bezier(_) | Surface::Nurbs(_) => None,
+        }
+    };
+    // How far `p` lies from the line through `q` along the unit `d`.
+    let off = |p: Vec3, q: Vec3, d: Vec3| {
+        let r = p - q;
+        (r - d * r.dot(d)).length()
+    };
+    match (axis(a), axis(b)) {
+        (Some((pa, Some(da))), Some((pb, Some(db)))) => {
+            da.cross(db).length() <= 1e-12 && off(pb, pa, da) <= tol
+        }
+        (Some((pa, Some(da))), Some((pb, None))) | (Some((pb, None)), Some((pa, Some(da)))) => {
+            off(pb, pa, da) <= tol
+        }
+        (Some((_, None)), Some((_, None))) => true,
+        _ => false,
+    }
+}
+
 /// Whether faces `a` and `b` of `body`, which share a vertex, are proven to
 /// meet only where they border each other, before the body is made ready
-/// for a look: one of them flat, their surfaces meet (by the closed form)
+/// for a look: one of them flat or the two about one axis ([`coaxial`]: a
+/// round's wall and the face it rounds onto, a boss's wall and its foot's
+/// fillet), their surfaces meet (by the closed form)
 /// in the box their boxes share in lines and circles alone, each covered by
 /// the edges they share that lie along it, their lengths summed (the
 /// edges of a valid body do not overlap), but for [`BORDER_SLACK`]
@@ -465,7 +500,10 @@ fn border_only(
     let (Some(fa), Some(fb)) = (body.faces.get(a), body.faces.get(b)) else {
         return false;
     };
-    if !matches!(fa.surface, Surface::Plane(_)) && !matches!(fb.surface, Surface::Plane(_)) {
+    if !matches!(fa.surface, Surface::Plane(_))
+        && !matches!(fb.surface, Surface::Plane(_))
+        && !coaxial(&fa.surface, &fb.surface, tol)
+    {
         return false;
     }
     // Boxes further apart than twice the tolerance hold faces that meet
@@ -1680,5 +1718,23 @@ pub(in crate::boolean) mod tests {
         let (dimple, _) = dimpled(0.0);
         let top = flat_at(&dimple, 20.0);
         assert!(bordering(&dimple, &BTreeSet::from([top]), &tolerance).is_empty());
+        // A rod with a cone on its top, about one axis: the two walls meet
+        // in the one circle they border each other along (`coaxial`).
+        let rod = primitives::cylinder(&Frame::WORLD, 5.0, 10.0).unwrap();
+        let at = Frame::WORLD.at(Vec3::new(0.0, 0.0, 10.0)).unwrap();
+        let tip = primitives::cone(&at, 5.0, 6.0).unwrap();
+        let pencil = boolean(&rod, &tip, BooleanOp::Union, &tolerance)
+            .unwrap()
+            .body;
+        let walls: BTreeSet<usize> = (0..pencil.faces.len())
+            .filter(|&f| {
+                matches!(
+                    pencil.faces[f].surface,
+                    Surface::Cylinder(_) | Surface::Cone(_)
+                )
+            })
+            .collect();
+        assert_eq!(walls.len(), 2, "the two walls");
+        assert!(bordering(&pencil, &walls, &tolerance).is_empty());
     }
 }
