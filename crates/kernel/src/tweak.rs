@@ -1177,9 +1177,10 @@ fn passing(
 /// past its ends, for their order along it to say anything ([`met_again`]).
 const MET_WITHIN: usize = 3;
 
-/// Steps an edge is followed in to see how far round a surface it goes
-/// ([`turned`]).
+/// Steps an edge is followed in to see how far round a surface it goes,
+/// and how often one of them is halved ([`turned`]).
 const MET_STEPS: usize = 64;
+const MET_DEPTH: usize = 8;
 
 /// What a meeting of two surfaces is made of: its closed curves, its open
 /// ones and its points of touch, counted.
@@ -1192,35 +1193,60 @@ fn make_up(meeting: &Meeting) -> (usize, usize, usize) {
     )
 }
 
-/// How far round `surface` the `points` go one after the other, in each
-/// of its parameters that closes on itself (a cylinder's, a cone's and a
-/// ball's angle about the axis; a ring's about its axis and round its
-/// tube; 0 for a parameter that does not close): the steps between the
-/// parameters of the points, each taken the short way, added up. `None`
-/// where a point has no parameters, or a step is more than a quarter turn
-/// (near an axis or a pole, where the short way is not known to be the
+/// How far round `surface` the curve `point_at` goes from 0 to 1, in each
+/// of the surface's parameters that closes on itself (a cylinder's, a
+/// cone's and a ball's angle about the axis; a ring's about its axis and
+/// round its tube; 0 for a parameter that does not close): the steps
+/// between the parameters of its points, each taken the short way, added
+/// up. The curve is followed in [`MET_STEPS`] steps, each halved while it
+/// goes more than an eighth of a turn. `None` where a point has no
+/// parameters, or a step is still that long after [`MET_DEPTH`] halvings
+/// (through an axis or a pole, where the short way is not known to be the
 /// way gone).
-fn turned(surface: &Surface, points: &[Vec3]) -> Option<(f64, f64)> {
+fn turned(surface: &Surface, point_at: &dyn Fn(f64) -> Vec3) -> Option<(f64, f64)> {
     let (around_u, around_v) = (surface.period_u(), surface.period_v());
     let mut total = (0.0_f64, 0.0_f64);
     if around_u.is_none() && around_v.is_none() {
         return Some(total);
     }
+    let at = |share: f64| surface.project(point_at(share)).ok();
+    // The step in one parameter, and whether it is short enough to say.
     let step = |period: Option<f64>, gone: f64| match period {
         Some(period) => {
             let step = short_way(gone, period);
-            (step.abs() <= 0.25 * period).then_some(step)
+            (step, step.abs() <= 0.125 * period)
         }
-        None => Some(0.0),
+        None => (0.0, true),
     };
-    let mut last: Option<(f64, f64)> = None;
-    for point in points {
-        let (u, v) = surface.project(*point).ok()?;
-        if let Some((u0, v0)) = last {
-            total.0 += step(around_u, u - u0)?;
-            total.1 += step(around_v, v - v0)?;
+    // The steps still to take, the first on top.
+    let mut ahead: Vec<(f64, (f64, f64), f64, (f64, f64), usize)> = Vec::new();
+    let mut last = (1.0, at(1.0)?);
+    for k in (0..MET_STEPS).rev() {
+        let share = k as f64 / MET_STEPS as f64;
+        let here = (share, at(share)?);
+        ahead.push((here.0, here.1, last.0, last.1, 0));
+        last = here;
+    }
+    let mut taken = 0_usize;
+    while let Some((s0, p0, s1, p1, depth)) = ahead.pop() {
+        taken += 1;
+        if taken > MET_STEPS << MET_DEPTH {
+            return None;
         }
-        last = Some((u, v));
+        let ((du, short_u), (dv, short_v)) =
+            (step(around_u, p1.0 - p0.0), step(around_v, p1.1 - p0.1));
+        if short_u && short_v {
+            total.0 += du;
+            total.1 += dv;
+            continue;
+        }
+        if depth >= MET_DEPTH {
+            return None;
+        }
+        let middle = 0.5 * (s0 + s1);
+        let between = at(middle)?;
+        ahead.push((middle, between, s1, p1, depth + 1));
+        ahead.push((s0, p0, middle, between, depth + 1));
     }
     Some(total)
 }
@@ -1244,22 +1270,24 @@ fn turned(surface: &Surface, points: &[Vec3]) -> Option<(f64, f64)> {
 ///   ([`crossing_way`], asked along the old edge and along the new: an
 ///   edge between its ends the other way has turned round, and stays
 ///   gone);
-/// - the old edge's points, each taken to the nearest point of the curve,
-///   keep their order along it and go round a closed curve no more than
-///   once: the curve is the old edge's own, moved, not another branch of
-///   the meeting (the other of two ovals a plane cuts a ring in);
+/// - the stretch goes as far round each of its surfaces as the old edge
+///   went round them ([`turned`]: within half a turn; of a ring, as many
+///   times round the axis and round the tube, and the same way: the two
+///   ovals a plane cuts a ring in go round the tube opposite ways, seen
+///   along the way their edges run round the crossing, so the one is not
+///   taken for the other);
+/// - unless the edge is a ring that goes round an axis or a tube, which
+///   is known by that: the old edge's points, each taken to the nearest
+///   point of the curve, keep their order along it and go round a closed
+///   curve no more than once (the curve is the old edge's own, moved, not
+///   another branch of the meeting), and back: the points of the stretch
+///   found, each taken to the nearest point of the old edge, keep their
+///   order along that (a stretch that takes in what was another curve of
+///   the meeting does not);
 /// - on a closed curve, where two stretches join the ends: the one that
 ///   is the old edge's own stretch with each end moved the short way
 ///   round. Where that is no stretch (the ends passed each other, or the
 ///   edge would lap itself) the edge is gone;
-/// - and back: the points of the stretch found, each taken to the nearest
-///   point of the old edge, keep their order along that (a stretch that
-///   takes in what was another curve of the meeting does not: of two
-///   ovals grown into one, each half lies nearest one point of the other
-///   half's old oval);
-/// - the stretch goes as far round each of its surfaces as the old edge
-///   went round them ([`turned`]: within half a turn; of a ring, as many
-///   times round the axis and round the tube);
 /// - the two surfaces meet, in that room, in as many closed curves, open
 ///   curves and points of touch as they did before ([`make_up`]). Between
 ///   the old surfaces and the new the meeting can change its kind: two
@@ -1305,6 +1333,14 @@ fn met_again(
             return None;
         }
     }
+    // How far round its two surfaces the old edge went. A ring that goes
+    // round an axis or a tube of one of them is known by that, and by the
+    // way it goes round it: of the curves two closed surfaces cross in,
+    // those the one goes into the other by and those it comes out by go
+    // round opposite ways, seen along the way the edge runs.
+    let old_at = |share: f64| old.eval(at(share));
+    let was_round = [turned(was_a, &old_at)?, turned(was_b, &old_at)?];
+    let winds = closed && was_round.iter().any(|(u, v)| u.abs() > PI || v.abs() > PI);
     // The room the surfaces are met in.
     let mut room = Bbox3::from_points(MET_SHARES.iter().map(|share| old.eval(at(*share))));
     let (first, last) = (old.eval(range.0), old.eval(range.1));
@@ -1359,6 +1395,9 @@ fn met_again(
     };
     let mut before = 0.0_f64;
     for share in MET_SHARES {
+        if winds {
+            break;
+        }
         let here = along_curve(onto(old.eval(at(share)))?);
         if !more(here, before) {
             return None;
@@ -1414,6 +1453,10 @@ fn met_again(
     let mut before: Option<f64> = None;
     let mut within = 0_usize;
     for share in MET_SHARES {
+        if winds {
+            within = MET_WITHIN;
+            break;
+        }
         let t = back(met.at(range, at(share)).0)?;
         let (here, past) = if closed {
             (within_turn(t - from_back, range.1 - range.0), false)
@@ -1435,15 +1478,9 @@ fn met_again(
         return None;
     }
     // As far round each surface as the old edge went.
-    let old_points: Vec<Vec3> = (0..=MET_STEPS)
-        .map(|k| old.eval(at(k as f64 / MET_STEPS as f64)))
-        .collect();
-    let new_points: Vec<Vec3> = (0..=MET_STEPS)
-        .map(|k| met.at(range, at(k as f64 / MET_STEPS as f64)).0)
-        .collect();
-    for (was, is) in [(was_a, a), (was_b, b)] {
-        let (was_u, was_v) = turned(was, &old_points)?;
-        let (is_u, is_v) = turned(is, &new_points)?;
+    let new_at = |share: f64| met.at(range, at(share)).0;
+    for ((was_u, was_v), is) in was_round.into_iter().zip([a, b]) {
+        let (is_u, is_v) = turned(is, &new_at)?;
         if (is_u - was_u).abs() >= PI || (is_v - was_v).abs() >= PI {
             return None;
         }
@@ -1521,6 +1558,12 @@ impl Similarity {
         self.to + self.turned(p - self.from) * self.scale
     }
 }
+
+/// Most times the first steps of a fit along a curve met are halved, and
+/// the cosine of the turn of the curve's direction over a step below
+/// which the step is halved ([`fitted_from`]).
+const MET_HALVINGS: usize = 6;
+const MET_TURN: f64 = 0.75;
 
 /// [`fitted`]'s try: the points guessed from the old curve moved as its
 /// ends moved (`carried` none), or carried by a similarity, or from a
@@ -1608,6 +1651,27 @@ fn fitted_from(
     if let Some(last) = params.last_mut() {
         *last = range.1;
     }
+    // A curve met runs at its own pace, not the old curve's: a step in
+    // which it turns far is halved, so that each point lies ahead of the
+    // one before it, seen along the curve there (the order held below).
+    if met.is_some() {
+        for _ in 0..MET_HALVINGS {
+            let mut finer: Vec<f64> = Vec::with_capacity(2 * params.len());
+            for pair in params.windows(2) {
+                let [a, b] = pair else { continue };
+                finer.push(*a);
+                let (here, there) = (along_at(*a), along_at(*b));
+                if here.dot(there) < MET_TURN * here.length() * there.length() {
+                    finer.push(0.5 * (a + b));
+                }
+            }
+            finer.extend(params.last().copied());
+            if finer.len() == params.len() {
+                break;
+            }
+            params = finer;
+        }
+    }
     let mut guesses: Vec<Vec<Option<(f64, f64)>>> = Vec::with_capacity(params.len());
     let mut points: Vec<Vec3> = Vec::with_capacity(params.len());
     let mut running = vec![None; surfaces.len()];
@@ -1616,7 +1680,7 @@ fn fitted_from(
             // Where the walk starts: the feet of the first vertex.
             let _ = meet_near(surfaces, start, tol, &mut running);
             Some(start)
-        } else if k == EDGE_START {
+        } else if k + 1 == params.len() {
             Some(end)
         } else {
             exact(t, &mut running)
@@ -3350,5 +3414,214 @@ mod similarity_tests {
         assert!(Similarity::onto(&old, range, b, a, 1e-9).is_none());
         assert!(Similarity::onto(&old, range, a, a, 1e-9).is_none());
         assert!(Similarity::onto(&old, range, a, Vec3::new(f64::NAN, 0.0, 0.0), 1e-9).is_none());
+    }
+}
+
+#[cfg(test)]
+mod met_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::{Remade, crossing_way, distance, fitted, meet, short_way, turned, within_turn};
+    use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
+    use craft3d_geom::{Curve3, Cylinder, Ellipse, Plane, Surface, Torus};
+    use craft3d_math::{Bbox3, Frame, Portable, Tolerance, Vec3};
+    use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn whole_turns_are_taken_off_and_the_short_way_is_within_half_a_turn() {
+        assert!((within_turn(7.0, TAU) - (7.0 - TAU)).abs() <= 1e-15);
+        assert!((within_turn(-1.0, TAU) - (TAU - 1.0)).abs() <= 1e-15);
+        assert_eq!(within_turn(0.0, TAU), 0.0);
+        assert!(within_turn(TAU, TAU) < 1e-15);
+        assert!((short_way(TAU - 1.0, TAU) + 1.0).abs() <= 1e-15);
+        assert!((short_way(1.0, TAU) - 1.0).abs() <= 1e-15);
+        assert!((short_way(-7.0, TAU) - (TAU - 7.0)).abs() <= 1e-15);
+        // No number, no turn: nothing, not a panic.
+        assert_eq!(within_turn(f64::NAN, TAU), 0.0);
+        assert_eq!(within_turn(1.0, 0.0), 0.0);
+    }
+
+    /// A rod of radius `radius` about z and the plane through (0, 0, 15)
+    /// tilted 30 degrees towards x, and the ellipse they meet in.
+    fn slanted(radius: f64) -> (Surface, Surface, Curve3) {
+        let rod = Surface::Cylinder(Cylinder::new(Frame::WORLD, radius).unwrap());
+        let (sine, cosine) = (0.5, 0.75_f64.sqrt());
+        let centre = Vec3::new(0.0, 0.0, 15.0);
+        let normal = Vec3::new(sine, 0.0, cosine);
+        let down = Vec3::new(cosine, 0.0, -sine);
+        let frame = Frame::new(centre, normal, down).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let ellipse = Curve3::Ellipse(Ellipse::new(frame, radius / cosine, radius).unwrap());
+        (rod, plane, ellipse)
+    }
+
+    /// The ellipse of a rod cut at a slant, the rod's radius changed from 8
+    /// to `radius`: its one vertex found where the new surfaces meet,
+    /// nearest where it was, and the edge made again.
+    fn rod_resized(radius: f64) -> (Remade, Surface, Surface, Vec3) {
+        let tol = Tolerance::new(1e-6, 1e-9).unwrap();
+        let (rod, plane, old) = slanted(8.0);
+        let (wider, _, _) = slanted(radius);
+        let vertex = meet(&[&wider, &plane], old.eval(0.3), 1e-6).unwrap();
+        let made = fitted(
+            &old,
+            (0.3, 0.3 + TAU),
+            vertex,
+            vertex,
+            true,
+            &[&rod, &plane],
+            &[&wider, &plane],
+            false,
+            false,
+            &tol,
+        );
+        (made, wider, plane, vertex)
+    }
+
+    /// A ring on one vertex that grows or shrinks by more than a little is
+    /// lost by the tries from its old curve (its vertex is not in the
+    /// plane square to the old curve there) and found where its surfaces
+    /// meet: on both, once round the rod the way it went, from its vertex
+    /// back to it.
+    #[test]
+    fn a_ring_that_changes_its_size_is_met_again() {
+        for radius in [8.5, 11.0, 20.0, 6.0, 3.0] {
+            let (made, rod, plane, vertex) = rod_resized(radius);
+            let Remade::Edge(curve, (t0, t1)) = made else {
+                panic!("radius {radius}: not made again");
+            };
+            assert!(curve.eval(t0).distance(vertex) <= 1e-9, "radius {radius}");
+            assert!(curve.eval(t1).distance(vertex) <= 1e-9, "radius {radius}");
+            let points: Vec<Vec3> = (0..=64)
+                .map(|k| curve.eval(t0 + (t1 - t0) * f64::from(k) / 64.0))
+                .collect();
+            for point in &points {
+                for surface in [&rod, &plane] {
+                    let (off, _) = distance(surface, *point).unwrap();
+                    assert!(off.abs() <= 1e-6, "radius {radius}: {off} off a surface");
+                }
+            }
+            // Once round the rod, the way the old ellipse went.
+            let (_, _, old) = slanted(8.0);
+            let (was, _) = turned(&rod, &|share| old.eval(0.3 + TAU * share)).unwrap();
+            let (is, _) = turned(&rod, &|share| curve.eval(t0 + (t1 - t0) * share)).unwrap();
+            assert!((was.abs() - TAU).abs() <= 1e-9 && (is - was).abs() <= 1e-9);
+        }
+    }
+
+    /// How far round a surface a curve goes: once round a rod's axis, not
+    /// at all on a plane, and nothing said through a rod's axis.
+    #[test]
+    fn a_curve_goes_round_a_surface_by_its_short_steps() {
+        let (rod, plane, ellipse) = slanted(8.0);
+        let ring = |share: f64| ellipse.eval(TAU * share);
+        let (u, v) = turned(&rod, &ring).unwrap();
+        assert!((u.abs() - TAU).abs() <= 1e-9 && v == 0.0);
+        assert_eq!(turned(&plane, &ring), Some((0.0, 0.0)));
+        // Half of it: half a turn; twice round: two turns.
+        let (half, _) = turned(&rod, &|share| ellipse.eval(PI * share)).unwrap();
+        assert!((half.abs() - PI).abs() <= 1e-9);
+        let (twice, _) = turned(&rod, &|share| ellipse.eval(2.0 * TAU * share)).unwrap();
+        assert!((twice.abs() - 2.0 * TAU).abs() <= 1e-9);
+        // Straight through the axis: half a turn in no distance.
+        let through = |share: f64| Vec3::new(2.0 * share - 1.0, 0.0, 3.0);
+        assert_eq!(turned(&rod, &through), None);
+        // Round a ring's tube and not round its axis.
+        let tube = Surface::Torus(Torus::new(Frame::WORLD, 5.0, 2.5).unwrap());
+        let across = |share: f64| {
+            let (sine, cosine) = (TAU * share).psin_cos();
+            Vec3::new(5.0 + 2.5 * cosine, 0.0, 2.5 * sine)
+        };
+        let (u, v) = turned(&tube, &across).unwrap();
+        assert!(u.abs() <= 1e-9 && (v.abs() - TAU).abs() <= 1e-9);
+    }
+
+    /// An edge runs one way round its faces' crossing; turned round, the
+    /// other; and across the crossing, neither.
+    #[test]
+    fn an_edge_runs_one_way_round_its_faces_crossing() {
+        let (rod, plane, ellipse) = slanted(8.0);
+        let (point, along) = ellipse.derivatives(0.3);
+        let way = crossing_way(&rod, &plane, point, along).unwrap();
+        assert_eq!(crossing_way(&rod, &plane, point, -along), Some(!way));
+        assert_eq!(crossing_way(&plane, &rod, point, along), Some(!way));
+        assert_eq!(crossing_way(&rod, &plane, point, Vec3::Z), None);
+        // All the way round, one way.
+        for k in 0..16 {
+            let (point, along) = ellipse.derivatives(TAU * f64::from(k) / 16.0);
+            assert_eq!(crossing_way(&rod, &plane, point, along), Some(way));
+        }
+    }
+
+    /// The plane x = `x` across a ring of radii 5 and 2.5 about z, and the
+    /// closed curves they meet in.
+    fn across_ring(x: f64) -> (Surface, Surface, Vec<(Curve3, (f64, f64))>) {
+        let tol = Tolerance::new(1e-6, 1e-9).unwrap();
+        let ring = Surface::Torus(Torus::new(Frame::WORLD, 5.0, 2.5).unwrap());
+        let frame = Frame::new(Vec3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let room = Bbox3::from_corners(Vec3::new(-9.0, -9.0, -9.0), Vec3::new(9.0, 9.0, 9.0));
+        let SurfaceMeeting::Meets(meeting) = meet_surfaces(&ring, &plane, &room, &tol).unwrap()
+        else {
+            panic!("the plane x = {x} misses the ring");
+        };
+        let closed = meeting
+            .curves
+            .into_iter()
+            .filter(|curve| curve.closed)
+            .map(|curve| (curve.curve, curve.range))
+            .collect();
+        (ring, plane, closed)
+    }
+
+    /// The oval round one arm of a ring's tube, in the plane x = 2, as the
+    /// plane moves to x = `x`.
+    fn oval_moved(x: f64) -> Remade {
+        let tol = Tolerance::new(1e-6, 1e-9).unwrap();
+        let (ring, plane, ovals) = across_ring(2.0);
+        assert_eq!(ovals.len(), 2, "two ovals at x = 2");
+        let (old, range) = ovals
+            .into_iter()
+            .find(|(curve, range)| curve.eval(range.0).y > 0.0)
+            .unwrap();
+        let (_, moved, _) = across_ring(x);
+        let vertex = meet(&[&ring, &moved], old.eval(range.0), 1e-6).unwrap();
+        fitted(
+            &old,
+            range,
+            vertex,
+            vertex,
+            true,
+            &[&ring, &plane],
+            &[&ring, &moved],
+            false,
+            false,
+            &tol,
+        )
+    }
+
+    /// Short of the ring's inner radius the oval is made again, on its own
+    /// arm of the tube. Past it the two ovals are one curve through both
+    /// arms: the curve through the vertex is not the old edge moved, and
+    /// the edge stays lost (closed along it, the ring's face would bound no
+    /// region: random design 20798212).
+    #[test]
+    fn an_oval_of_a_ring_is_met_again_until_the_two_ovals_are_one() {
+        for x in [2.3, 2.45, 1.0, -1.0] {
+            let Remade::Edge(curve, (t0, t1)) = oval_moved(x) else {
+                panic!("x = {x}: not made again");
+            };
+            for k in 0..=32 {
+                let point = curve.eval(t0 + (t1 - t0) * f64::from(k) / 32.0);
+                assert!((point.x - x).abs() <= 1e-6, "x = {x}: off the plane");
+                assert!(point.y > 0.0, "x = {x}: on the other arm at {point:?}");
+            }
+        }
+        for x in [2.6, 3.0, 5.0, 7.0] {
+            assert!(
+                matches!(oval_moved(x), Remade::Gone | Remade::Lost),
+                "x = {x}: made again along a curve that is not the oval"
+            );
+        }
     }
 }
