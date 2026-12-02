@@ -53,6 +53,7 @@ use crate::KernelError;
 use crate::profile::{Curve2, SketchCurve, detect_profiles};
 use crate::shared::{curve_through, index_u32};
 
+mod chart;
 mod passes;
 mod split;
 use craft3d_geom::intersect::{Meeting, SurfaceMeeting, meet_surfaces};
@@ -990,8 +991,14 @@ type Sample = (f64, Vec3, Vec<Option<(f64, f64)>>);
 /// edge is a ring on its one vertex. Only where both tries above lost the
 /// edge, where its faces cross (not tangent ones), and never with a
 /// freeform face.
+///
+/// With the edge, whether the third way made it (`true`): a face it
+/// bounds is then held to its loops not crossing in its surface's
+/// parameters ([`chart`]) before the body is taken (the review of
+/// 2026-12-02: near where the meeting changes its kind, a ring's face
+/// bounded by such an edge was no region).
 #[allow(clippy::too_many_arguments)]
-fn fitted(
+fn fitted_way(
     old: &Curve3,
     range: (f64, f64),
     start: Vec3,
@@ -1002,7 +1009,7 @@ fn fitted(
     tangent: bool,
     sideways: bool,
     tolerance: &Tolerance,
-) -> Remade {
+) -> (Remade, bool) {
     let first = fitted_from(
         old, range, start, end, surfaces, tangent, sideways, None, None, tolerance,
     );
@@ -1018,7 +1025,7 @@ fn fitted(
         || !matches!(first, Remade::Gone | Remade::Lost)
         || craft3d_geom::allowance::exhausted()
     {
-        return first;
+        return (first, false);
     }
     if let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear)
         && let found @ Remade::Edge(..) = fitted_from(
@@ -1034,15 +1041,15 @@ fn fitted(
             tolerance,
         )
     {
-        return found;
+        return (found, false);
     }
     if tangent || craft3d_geom::allowance::exhausted() {
-        return first;
+        return (first, false);
     }
     match met_again(
         old, range, start, end, closed, was, surfaces, sideways, tolerance,
     ) {
-        Some(found) => found,
+        Some(found) => (found, true),
         // A ring has no ends to change places: "turned round" is what the
         // first try says of one whose points, found in the planes square
         // to its old curve, step back onto its vertex. Looked for where
@@ -1051,10 +1058,31 @@ fn fitted(
             && matches!(first, Remade::Gone)
             && !craft3d_geom::allowance::exhausted() =>
         {
-            Remade::Lost
+            (Remade::Lost, false)
         }
-        None => first,
+        None => (first, false),
     }
+}
+
+/// [`fitted_way`]'s edge alone: for tests.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn fitted(
+    old: &Curve3,
+    range: (f64, f64),
+    start: Vec3,
+    end: Vec3,
+    closed: bool,
+    was: &[&Surface],
+    surfaces: &[&Surface],
+    tangent: bool,
+    sideways: bool,
+    tolerance: &Tolerance,
+) -> Remade {
+    fitted_way(
+        old, range, start, end, closed, was, surfaces, tangent, sideways, tolerance,
+    )
+    .0
 }
 
 /// A curve in which an edge's two surfaces meet now, as the guess of
@@ -2596,6 +2624,9 @@ fn resurface_with(
 
     // Every edge that ends in a vertex that moved, on its two surfaces.
     let mut remade: BTreeSet<EdgeId> = BTreeSet::new();
+    // The edges the third way of `fitted_way` made: their faces are held
+    // to bounding a region in their parameters, below.
+    let mut met_edges: BTreeSet<EdgeId> = BTreeSet::new();
     for (index, edge) in body.edges.iter().enumerate() {
         // Its ends as they are now: an end at a split vertex is one of the
         // new vertices.
@@ -2673,6 +2704,7 @@ fn resurface_with(
             continue;
         }
         let tangent = tangent_along(body, &faces, &edge.curve, edge.range);
+        let mut met = false;
         let made_again = match remake_unfitted(
             &edge.curve,
             edge.range,
@@ -2703,21 +2735,25 @@ fn resurface_with(
                 Some(Some((curve, range))) => Remade::Edge(curve, range),
                 // Its ends changed places along the border it runs along.
                 Some(None) => Remade::Gone,
-                None => fitted(
-                    &edge.curve,
-                    edge.range,
-                    start,
-                    end,
-                    closed,
-                    &faces
-                        .iter()
-                        .filter_map(|face| body.face(*face).map(|f| &f.surface))
-                        .collect::<Vec<_>>(),
-                    &on,
-                    tangent,
-                    faces.iter().any(|f| rebuilt.contains(f)),
-                    tolerance,
-                ),
+                None => {
+                    let (found, way) = fitted_way(
+                        &edge.curve,
+                        edge.range,
+                        start,
+                        end,
+                        closed,
+                        &faces
+                            .iter()
+                            .filter_map(|face| body.face(*face).map(|f| &f.surface))
+                            .collect::<Vec<_>>(),
+                        &on,
+                        tangent,
+                        faces.iter().any(|f| rebuilt.contains(f)),
+                        tolerance,
+                    );
+                    met = way;
+                    found
+                }
             },
             other => other,
         };
@@ -2726,6 +2762,9 @@ fn resurface_with(
                 if let Some(slot) = made.edges.get_mut(index) {
                     slot.curve = curve;
                     slot.range = range;
+                }
+                if met {
+                    met_edges.insert(id);
                 }
             }
             Remade::Gone => return Err(fail(true, EDGE_GONE)),
@@ -2769,10 +2808,11 @@ fn resurface_with(
             return Err(fail(LOST));
         };
         let (guess, range) = (edge.curve.clone(), edge.range);
+        // No surfaces they met in before: never the third way.
         let found = if lies_on(&guess, range, &on, tol) {
             Remade::Edge(guess, range)
         } else {
-            fitted(
+            fitted_way(
                 &guess,
                 range,
                 start,
@@ -2784,6 +2824,7 @@ fn resurface_with(
                 false,
                 tolerance,
             )
+            .0
         };
         match found {
             Remade::Edge(curve, range) => {
@@ -2856,6 +2897,25 @@ fn resurface_with(
             edge: Some(edge),
             reason: CROSSED,
         });
+    }
+
+    // A face bounded by an edge the third way made, followed in its
+    // surface's parameters (`chart`): near where the meeting changes its
+    // kind, its boundary can cross itself there, which `topo::check` does
+    // not see on a ring and the regeneration's mesh refuses. Refused as an
+    // outline that crosses itself, so the search ends short of it.
+    for face in faces_with(&uses_made, &met_edges) {
+        if craft3d_geom::allowance::pass() {
+            return Err(spent());
+        }
+        if let chart::Charted::Crossing(one, other) = chart::loops_cross(&made, face, tolerance) {
+            let edge = if met_edges.contains(&one) { one } else { other };
+            return Err(TweakError::Vanishes {
+                faces: vec![face],
+                edge: Some(edge),
+                reason: OUTLINE,
+            });
+        }
     }
 
     let defects = craft3d_topo::check_remembered(&made, tolerance);

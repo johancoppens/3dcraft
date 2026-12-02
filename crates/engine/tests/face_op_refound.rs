@@ -24,6 +24,14 @@
 //! - 20785242: half a ring, shelled 1.25 mm open at its cut: built, the
 //!   half ring less the half ring of a tube 1.25 mm thinner; `main` said
 //!   *below 0.00816822 mm*.
+//! - 20784158 (the review of 2026-12-02): a ring and a rod united, cut by
+//!   a plane, shelled 0.625 mm closed. Too far; the size said builds, the
+//!   body less the ring and the rod each worn by it, cut by the plane
+//!   moved in by it. Without the hollow's faces held to bounding a region
+//!   (`tweak::chart`) it said *below 0.201796 mm*, a size at which the
+//!   kernel built a face of the hollow whose boundary crossed itself in
+//!   its parameters, refused by the regeneration's mesh; `main` said
+//!   *below 0.115634 mm*.
 
 #![allow(
     clippy::unwrap_used,
@@ -247,4 +255,42 @@ fn half_a_ring_is_shelled_open_at_its_cut() {
     let mut other = run(name, &steps);
     let (hollow, _) = built(name, &mut other, "N1");
     builds(name, &mut session, "N2", solid - hollow);
+}
+
+/// Random design 20784158 (the review of 2026-12-02). A ring of radii 7.5
+/// and 5 and a rod of radius 2.5 standing across its inner equator,
+/// united, cut by the plane x = 5.40359, shelled 0.625 closed: too far.
+/// The hollow is the ring and the rod each worn by the thickness, united,
+/// on the kept side of the plane moved in by it, so the shell at the size
+/// said is the body less that. Short of 0.2018 the third way made a ring
+/// of the hollow whose face crossed itself in its parameters: the size
+/// said is short of that, and builds, the deep check clean.
+#[test]
+fn a_ring_and_a_rod_shelled_say_a_size_that_builds() {
+    let name = "s20784158";
+    let mut session = run(name, &design(name));
+    let reason = refusal(name, &mut session, "N5");
+    assert!(
+        reason.starts_with("thickness: 0.625 mm is too far: "),
+        "{reason}"
+    );
+    let said = fits(&reason, "below");
+    // More than `main` said; short of the band in which the face crossed
+    // itself (0.20159 and up, the review's).
+    assert!(said > 0.115634 && said < 0.20159, "{reason}");
+    let (solid, _) = built(name, &mut session, "N4");
+    session
+        .execute("feature.edit", &json!({"feature": "N5", "thickness": said}))
+        .unwrap();
+    // The hollow, made from the same primitives worn by `said`.
+    let mut steps = design(name);
+    steps.pop();
+    steps[1]["params"]["radius"] = json!(2.5 - said);
+    steps[1]["params"]["height"] = json!(2.5 - 2.0 * said);
+    steps[1]["params"]["position"] = json!([2.5, 8.75, 1.25 + said]);
+    steps[2]["params"]["minor"] = json!(5.0 - said);
+    steps[5]["params"]["planes"][0]["offset"] = json!(-1.25 + said);
+    let mut other = run(name, &steps);
+    let (hollow, _) = built(name, &mut other, "N4");
+    builds(name, &mut session, "N5", solid - hollow);
 }
