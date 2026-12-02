@@ -1699,10 +1699,13 @@ fn splice_chain(
     // borders, `stays_on`): the cut at an open end on its third face, and
     // an edge that goes on from a vertex to a corner past it (`cut_back`)
     // on the two faces it lies between. One that does not runs over an
-    // edge of that face: the blend reaches past it. (Until 2026-12-01
-    // these were held by the check of the whole body alone, whose answer
-    // was handed on as an invalid body, and which passed a round's cut
-    // arc through an inside corner of the face at the end.)
+    // edge of that face: the blend reaches past it. Not held against each
+    // other: two edges that one of these joins (the cut and the edge of
+    // the third face that the edge going on to the cut's corner starts
+    // from: as near as the blend is small). (Until 2026-12-01 these were
+    // held by the check of the whole body alone, whose answer was handed
+    // on as an invalid body, and which passed a round's cut arc through
+    // an inside corner of the face at the end.)
     let mut cut: Vec<FaceId> = pieces.iter().flat_map(|p| p.faces).collect();
     for kind in ends.iter().flatten() {
         if let EndKind::Third(em) = kind {
@@ -1711,6 +1714,7 @@ fn splice_chain(
     }
     cut.sort();
     cut.dedup();
+    let laid = |edge: EdgeId| edge.0 as usize >= edges_before && !second_borders.contains(&edge);
     for index in edges_before..body.edges.len() {
         let id = EdgeId(u32::try_from(index).map_err(|_| lost())?);
         if second_borders.contains(&id) {
@@ -1723,7 +1727,7 @@ fn splice_chain(
                     .filter_map(|l| body.loop_(*l))
                     .any(|l| l.coedges.iter().any(|c| c.edge == id))
             });
-            if uses && !super::keeps_clear(body, id, *face, tolerance)? {
+            if uses && !super::keeps_clear(body, id, *face, &laid, tolerance)? {
                 return Err(too_large(*face));
             }
         }

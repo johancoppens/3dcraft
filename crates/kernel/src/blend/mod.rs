@@ -121,6 +121,11 @@ use section::{Section, Trace};
 /// Most edges one blend takes.
 pub(crate) const MAX_EDGES: usize = 4096;
 
+/// The operation an invalid body is said of where it is the body given
+/// to a blend built in place that fails the check, not the one built
+/// (`rolling::unsound`): said as *"the body given to a blend is invalid"*.
+pub(crate) const BODY_GIVEN: &str = "the body given to a blend";
+
 /// Which blend is asked for: the words of what is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {

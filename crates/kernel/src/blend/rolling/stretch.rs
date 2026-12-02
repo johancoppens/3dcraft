@@ -43,10 +43,11 @@
 //! of an edge, where the stretch ends, not on a second vertex in that
 //! place); but for a stretch a chain still to build stands on ([`Hold`]:
 //! the chains were laid out on the body as it was given), which waits for
-//! the pass at the end. While a border is held to its face inside the
-//! construction the stretch it makes is still in the loop: an edge of the
-//! face that ends where the shorter edge of that stretch ends is not
-//! taken to run over the longer one ([`joints`]).
+//! the pass at the end. While an edge is held to its face inside the
+//! construction ([`super::keeps_clear`]) the stretch it makes is still in
+//! the loop, so an edge that comes near another there is held once more
+//! on a copy of the body with the face's stretches out ([`cancel_in`]):
+//! an edge that ends where a stretch ends meets what is left in a vertex.
 
 // `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -142,29 +143,51 @@ pub(super) fn cancel_stretches(
         if !in_shell.get(index).copied().unwrap_or(false) || !changed(body, before, face) {
             continue;
         }
-        // Each stretch takes a coedge out of the face's loops: at most as
-        // many as they have.
-        let most: usize = body
-            .face(face)
-            .map(|f| {
-                f.loops
-                    .iter()
-                    .filter_map(|l| body.loop_(*l))
-                    .map(|l| l.coedges.len())
-                    .sum()
-            })
-            .unwrap_or(0);
-        for _ in 0..most {
-            let Some(found) = find(body, face, hold, tolerance) else {
-                break;
-            };
-            let Some(edge) = apply(body, &found) else {
-                break;
-            };
-            kept.insert(edge);
-        }
+        cancel_face(body, face, hold, tolerance, &mut kept);
     }
     kept
+}
+
+/// Takes every stretch used up exactly out of the loops of `face` alone,
+/// whatever chains are still to be built: for a copy of the body on which
+/// an edge is held to that face as it will be bounded. Whether any was
+/// taken out.
+pub(super) fn cancel_in(body: &mut Body, face: FaceId, tolerance: &Tolerance) -> bool {
+    let mut kept = BTreeSet::new();
+    cancel_face(body, face, &Hold::default(), tolerance, &mut kept);
+    !kept.is_empty()
+}
+
+/// The stretches of the loops of `face` that `hold` does not hold, taken
+/// out one after the other; the edges kept along them go into `kept`.
+fn cancel_face(
+    body: &mut Body,
+    face: FaceId,
+    hold: &Hold,
+    tolerance: &Tolerance,
+    kept: &mut BTreeSet<EdgeId>,
+) {
+    // Each stretch takes a coedge out of the face's loops: at most as
+    // many as they have.
+    let most: usize = body
+        .face(face)
+        .map(|f| {
+            f.loops
+                .iter()
+                .filter_map(|l| body.loop_(*l))
+                .map(|l| l.coedges.len())
+                .sum()
+        })
+        .unwrap_or(0);
+    for _ in 0..most {
+        let Some(found) = find(body, face, hold, tolerance) else {
+            break;
+        };
+        let Some(edge) = apply(body, &found) else {
+            break;
+        };
+        kept.insert(edge);
+    }
 }
 
 /// The first stretch of a loop of `face` that cancels and `hold` does not
@@ -190,43 +213,6 @@ fn find(body: &Body, face: FaceId, hold: &Hold, tolerance: &Tolerance) -> Option
         }
     }
     None
-}
-
-/// Per stretch of a loop of `face` whose shorter edge ends strictly inside
-/// the longer one: the longer edge, and the vertex in which the shorter
-/// ends on it. Once the stretch is taken out, what is left of the longer
-/// edge ends in that vertex, so an edge of the face that ends there too
-/// meets it in a vertex, as any two edges of a loop may: it does not run
-/// over it ([`super::keeps_clear`]).
-pub(super) fn joints(body: &Body, face: FaceId, tolerance: &Tolerance) -> Vec<(EdgeId, VertexId)> {
-    let mut found = Vec::new();
-    let Some(data) = body.face(face) else {
-        return found;
-    };
-    for id in &data.loops {
-        let Some(ring) = body.loop_(*id) else {
-            continue;
-        };
-        let n = ring.coedges.len();
-        if n < 3 {
-            continue;
-        }
-        for i in 0..n {
-            let (Some(a), Some(b)) = (ring.coedges.get(i), ring.coedges.get((i + 1) % n)) else {
-                continue;
-            };
-            if let Some(Lying {
-                long,
-                far,
-                at: Some(_),
-                ..
-            }) = lies_along(body, *a, *b, tolerance)
-            {
-                found.push((long, far));
-            }
-        }
-    }
-    found
 }
 
 /// Whether the coedges `a` and `b` of one loop, `b` following `a`, run
@@ -288,7 +274,13 @@ fn lies_along(body: &Body, a: Coedge, b: Coedge, tolerance: &Tolerance) -> Optio
         if joined {
             return None;
         }
-        (a.edge, b.edge, far_a, None, Some(far_b))
+        // The one with the lower number stays: a vertex the body had
+        // before one the blend made, so that it keeps its name.
+        if far_a <= far_b {
+            (a.edge, b.edge, far_a, None, Some(far_b))
+        } else {
+            (b.edge, a.edge, far_b, None, Some(far_a))
+        }
     } else if let Some(t) = inside(eb, pa) {
         (a.edge, b.edge, far_a, Some(t), None)
     } else {

@@ -41,7 +41,7 @@ use craft3d_kernel::primitives;
 use craft3d_kernel::profile::{SketchCurve, detect_profiles};
 use craft3d_math::{Frame, Vec3};
 use craft3d_tess::{SelfCheckParams, TessParams, body_self_intersections, tessellate_body};
-use craft3d_topo::{Body, EdgeId, FaceId, check};
+use craft3d_topo::{Body, EdgeId, FaceId, check, face_areas};
 use std::f64::consts::PI;
 
 /// The frames every case is built on: the world, a tilted one away from
@@ -617,6 +617,226 @@ fn a_chamfer_whose_cut_line_lies_on_two_edges_in_a_row_takes_the_whole_top() {
             for beyond in [behind, before] {
                 let now = kept_chamfer(&made.faces, beyond);
                 assert!(neighbours(&made.body, FaceId(flat as u32), now), "{what}");
+            }
+        }
+    }
+}
+
+/// A base 20 × 4 with a tab 4 × 4 standing on its back edge from x = 8 to
+/// 12: the outline (0, 0), (20, 0), (20, 4), (12, 4), (12, 8), (8, 8),
+/// (8, 4), (0, 4). The tab's far wall ends where the base's back edge
+/// goes on. Its section is 96, its perimeter 56.
+const TEE: [[f64; 2]; 8] = [
+    [0.0, 0.0],
+    [20.0, 0.0],
+    [20.0, 4.0],
+    [12.0, 4.0],
+    [12.0, 8.0],
+    [8.0, 8.0],
+    [8.0, 4.0],
+    [0.0, 4.0],
+];
+
+#[test]
+fn a_tab_blended_by_its_own_width_loses_its_top() {
+    // The top edge of the tab's near side (x = 8, y from 4 to 8), 10 tall,
+    // chamfered 4 along the top by 3 down, or rounded 4: the border lies
+    // on the top edge of the tab's far wall from end to end, and ends in
+    // the corner where the base's back edge goes on (the blend's corner a
+    // second vertex in that place, until the stretch is out). The top is
+    // left the base's 20 × 4. The chamfer takes 6 over 4: V = 960 − 24;
+    // the area 2 × 96 + 560, less the tab's top (16) and 12 of the near
+    // wall, with the chamfer's 20. The round takes 16 − 4 π over 4:
+    // V = 896 + 16 π; less 16 and 16, with 8 π.
+    for k in SCALES {
+        for (index, frame) in frames(k).iter().enumerate() {
+            let what = format!("scale {k}, frame {index}");
+            let body = prism(frame, k, &TEE, 10.0);
+            let edge = edge_at(&body, frame, k, [8.0, 6.0, 10.0]);
+            let end = edge_at(&body, frame, k, [10.0, 8.0, 10.0]);
+            let far = edge_at(&body, frame, k, [12.0, 6.0, 10.0]);
+            let top = shared(&body, edge, end);
+            let far_wall = across(&body, far, top);
+            let made = chamfer(
+                &body,
+                &[ChamferEdge {
+                    edge,
+                    first: top,
+                    size: ChamferSize::Distances {
+                        first: 4.0 * k,
+                        second: 3.0 * k,
+                    },
+                }],
+                &tolerance(k),
+            )
+            .unwrap_or_else(|e| panic!("{what}: chamfer: {e}"));
+            sound(&made.body, k, &what);
+            assert_mass(&made.body, 936.0, 752.0 - 16.0 - 12.0 + 20.0, k, &what);
+            assert_eq!(made.body.faces.len(), 11, "{what}");
+            let flat = made
+                .faces
+                .iter()
+                .position(|f| matches!(f, ChamferFace::Chamfer(_)))
+                .unwrap();
+            let far_now = kept_chamfer(&made.faces, far_wall);
+            assert!(
+                neighbours(&made.body, FaceId(flat as u32), far_now),
+                "{what}"
+            );
+            let made = fillet(
+                &body,
+                &[FilletEdge {
+                    edge,
+                    radius: 4.0 * k,
+                }],
+                &tolerance(k),
+            )
+            .unwrap_or_else(|e| panic!("{what}: round: {e}"));
+            sound(&made.body, k, &what);
+            assert_mass(
+                &made.body,
+                896.0 + 16.0 * PI,
+                752.0 - 32.0 + 8.0 * PI,
+                k,
+                &what,
+            );
+            assert_eq!(made.body.faces.len(), 11, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_blend_whose_border_lies_on_two_edges_in_a_row_takes_the_arm_and_leaves_the_rest() {
+    // The L with a taller box against its front from x = 6 to 10 (y −3 to
+    // 0, 14 tall): the top's front edge is two edges in a row, against
+    // the taller box's back from 6 to 10 and against the front wall from
+    // 0 to 6. The arm's inside wall's top edge (x from 4 to 10) blended by
+    // the arm's width: the border lies on all of the first and on a part
+    // of the second, and the top goes on past it. The chamfer 4 by 3
+    // takes 36: V = 640 + 168 − 36. The round takes 6 (16 − 4 π):
+    // V = 808 − 96 + 24 π.
+    for k in SCALES {
+        for (index, frame) in frames(k).iter().enumerate() {
+            let what = format!("scale {k}, frame {index}");
+            let ell = prism(frame, k, &ELL, 10.0);
+            let tall = block(frame, k, [6.0, -3.0, 0.0], [4.0, 3.0, 14.0]);
+            let body = boolean(&ell, &tall, BooleanOp::Union, &tolerance(k))
+                .unwrap()
+                .body;
+            let edge = edge_at(&body, frame, k, [7.0, 4.0, 10.0]);
+            let front = edge_at(&body, frame, k, [3.0, 0.0, 10.0]);
+            let top = shared(&body, edge, front);
+            let made = chamfer(
+                &body,
+                &[ChamferEdge {
+                    edge,
+                    first: top,
+                    size: ChamferSize::Distances {
+                        first: 4.0 * k,
+                        second: 3.0 * k,
+                    },
+                }],
+                &tolerance(k),
+            )
+            .unwrap_or_else(|e| panic!("{what}: chamfer: {e}"));
+            sound(&made.body, k, &what);
+            assert_close(
+                mass(&made.body).volume,
+                772.0 * k * k * k,
+                &format!("{what}: chamfer volume"),
+            );
+            assert_eq!(made.body.faces.len(), body.faces.len() + 1, "{what}");
+            let made = fillet(
+                &body,
+                &[FilletEdge {
+                    edge,
+                    radius: 4.0 * k,
+                }],
+                &tolerance(k),
+            )
+            .unwrap_or_else(|e| panic!("{what}: round: {e}"));
+            sound(&made.body, k, &what);
+            assert_close(
+                mass(&made.body).volume,
+                (712.0 + 24.0 * PI) * k * k * k,
+                &format!("{what}: round volume"),
+            );
+            assert_eq!(made.body.faces.len(), body.faces.len() + 1, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_small_blend_that_ends_past_a_corner_is_built() {
+    // The L's inside wall's top edge runs into the other arm's wall at
+    // x = 4, where the blend's corner on the top is reached along that
+    // wall's plane carried on. A round of 20, 24 or 30 tolerances, a
+    // chamfer of 20 or 30: the cut on that wall passes within ten
+    // tolerances of the vertex the edge ended in (a round's at 0.41 of
+    // its radius), near because the blend is small, not because it runs
+    // over anything. Built: sound, one blend face of the area its section
+    // gives over the edge's 6 (a quarter circle's 3 π r, a chamfer's
+    // 6 √2 d).
+    const T: f64 = 1e-6;
+    for k in SCALES {
+        for (index, frame) in frames(k).iter().enumerate() {
+            let body = prism(frame, k, &ELL, 10.0);
+            let edge = edge_at(&body, frame, k, [7.0, 4.0, 10.0]);
+            let front = edge_at(&body, frame, k, [5.0, 0.0, 10.0]);
+            let top = shared(&body, edge, front);
+            for n in [20.0, 24.0, 30.0] {
+                let what = format!("scale {k}, frame {index}, a round of {n} tolerances");
+                let made = fillet(
+                    &body,
+                    &[FilletEdge {
+                        edge,
+                        radius: n * T * k,
+                    }],
+                    &tolerance(k),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_eq!(made.body.faces.len(), 9, "{what}");
+                let round = made
+                    .faces
+                    .iter()
+                    .position(|f| matches!(f, FilletFace::Fillet(_)))
+                    .unwrap();
+                let area = *face_areas(&made.body)[round].as_ref().unwrap();
+                let want = 3.0 * PI * n * T * k * k;
+                assert!(
+                    (area - want).abs() <= 1e-3 * want,
+                    "{what}: the round's area {area} is not {want}"
+                );
+            }
+            for n in [20.0, 30.0] {
+                let what = format!("scale {k}, frame {index}, a chamfer of {n} tolerances");
+                let made = chamfer(
+                    &body,
+                    &[ChamferEdge {
+                        edge,
+                        first: top,
+                        size: ChamferSize::Distances {
+                            first: n * T * k,
+                            second: n * T * k,
+                        },
+                    }],
+                    &tolerance(k),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_eq!(made.body.faces.len(), 9, "{what}");
+                let flat = made
+                    .faces
+                    .iter()
+                    .position(|f| matches!(f, ChamferFace::Chamfer(_)))
+                    .unwrap();
+                let area = *face_areas(&made.body)[flat].as_ref().unwrap();
+                let want = 6.0 * 2.0_f64.sqrt() * n * T * k * k;
+                assert!(
+                    (area - want).abs() <= 1e-3 * want,
+                    "{what}: the chamfer's area {area} is not {want}"
+                );
             }
         }
     }

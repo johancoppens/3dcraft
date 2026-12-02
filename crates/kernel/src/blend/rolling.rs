@@ -2618,7 +2618,7 @@ fn stays_on(
     face: FaceId,
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
-    if keeps_clear(body, border, face, tolerance)? {
+    if keeps_clear(body, border, face, &|_| false, tolerance)? {
         Ok(())
     } else {
         Err(refuse(edge, Some(face), Reason::FreeRunsOver))
@@ -2627,19 +2627,56 @@ fn stays_on(
 
 /// Whether `edge`, laid on `face` by a blend (a border, the cut at an end
 /// of the blended edge, an edge that goes on to a corner past a vertex),
-/// keeps ten tolerances clear of every other edge of the face that shares
-/// no vertex with it, proven (`geom::certify::curves_apart`): an edge
-/// that comes nearer runs over it, or would with a little more, and the
-/// face would not be bounded by its loops. One pair is let through: where
-/// a stretch of the face is used up exactly ([`stretch`]) and one of the
-/// two is the longer edge of that stretch, the other ending in the vertex
-/// where the shorter one ends on it. The two meet in that vertex once the
-/// stretch is out of the loop, as edges of a loop do; whether the loop is
-/// then a simple closed curve is the check's, at the end.
+/// keeps clear of the face's other edges ([`clear_of_others`]): as the
+/// face's loops are, or else once the stretches of the face used up
+/// exactly are out of them ([`stretch`]; tried on a copy of the body,
+/// only when an edge comes near). An edge that ends where such a stretch
+/// ends then meets what is left of the stretch's edges in a vertex, and
+/// one that lay along the stretch and is no edge of the face any more
+/// has nothing of the face to keep clear of.
 fn keeps_clear(
     body: &Body,
     edge: EdgeId,
     face: FaceId,
+    made: &dyn Fn(EdgeId) -> bool,
+    tolerance: &Tolerance,
+) -> Result<bool, BlendError> {
+    if clear_of_others(body, edge, face, made, tolerance)? {
+        return Ok(true);
+    }
+    let mut settled = body.clone();
+    if !stretch::cancel_in(&mut settled, face, tolerance) {
+        return Ok(false);
+    }
+    let still = settled.face(face).is_some_and(|f| {
+        f.loops
+            .iter()
+            .filter_map(|l| settled.loop_(*l))
+            .any(|l| l.coedges.iter().any(|c| c.edge == edge))
+    });
+    if !still {
+        return Ok(true);
+    }
+    clear_of_others(&settled, edge, face, made, tolerance)
+}
+
+/// Whether `edge` keeps ten tolerances clear of every other edge of
+/// `face` that shares no vertex with it, proven
+/// (`geom::certify::curves_apart`): an edge that comes nearer runs over
+/// it, or would with a little more, and the face would not be bounded by
+/// its loops. Two edges that share a vertex are not held against each
+/// other, and neither are two that one edge the blend made (`made`) joins:
+/// the cut at an end and the edge of its face that an edge going on to
+/// the cut's corner starts from. Those two are as near as the blend is
+/// small (a round of 20 tolerances that ends past a corner passes 8 from
+/// that vertex), not because one runs over the other; what such a pair
+/// does elsewhere is the check's, at the end, as it is for two edges that
+/// share a vertex.
+fn clear_of_others(
+    body: &Body,
+    edge: EdgeId,
+    face: FaceId,
+    made: &dyn Fn(EdgeId) -> bool,
     tolerance: &Tolerance,
 ) -> Result<bool, BlendError> {
     let tol = tolerance.linear;
@@ -2648,8 +2685,9 @@ fn keeps_clear(
     let mine = CurveBound::new(&data.curve);
     let ends = [data.start, data.end];
     let loops = &body.face(face).ok_or_else(lost)?.loops;
-    // Looked for only once an edge comes near.
-    let mut joints: Option<Vec<(EdgeId, VertexId)>> = None;
+    let meets = |a: &Edge, b: &Edge| {
+        a.start == b.start || a.start == b.end || a.end == b.start || a.end == b.end
+    };
     for l in loops {
         for coedge in &body.loop_(*l).ok_or_else(lost)?.coedges {
             if coedge.edge == edge {
@@ -2671,13 +2709,13 @@ fn keeps_clear(
             if apart == Apart::Yes {
                 continue;
             }
-            let joined = joints
-                .get_or_insert_with(|| stretch::joints(body, face, tolerance))
+            let joined = loops
                 .iter()
-                .any(|(long, at)| {
-                    (*long == edge && (other.start == *at || other.end == *at))
-                        || (*long == coedge.edge && ends.contains(at))
-                });
+                .filter_map(|l| body.loop_(*l))
+                .flat_map(|l| &l.coedges)
+                .filter(|c| c.edge != edge && c.edge != coedge.edge && made(c.edge))
+                .filter_map(|c| body.edge(c.edge))
+                .any(|between| meets(between, data) && meets(between, other));
             if !joined {
                 return Ok(false);
             }
@@ -4102,19 +4140,24 @@ fn settle(
 /// - The body given fails the check itself: the kernel's error, of the
 ///   body given (until 2026-12-01 said of the blend).
 /// - Every defect is a face the body had whose loops no longer bound a
-///   region or are no simple closed curves: the blend cut that face (the
-///   borders, the cuts at the ends of the edge and the edges that go on
-///   to them are the only edges it lays on a face the body had), the face
-///   bounded a region before, and does not with the blend's edges in its
-///   loops: they cross its other edges, lie outside them or run along
-///   them. The blend takes more of that face than there is: refused as
-///   its border running off a face beside the edge
+///   region or are no simple closed curves, and the first of them is a
+///   face beside a requested edge or one with a vertex in which a
+///   requested edge ends: the blend cut that face (the edges it lays on a
+///   face the body had are its borders, the cuts at the ends of an edge,
+///   the edges that go on to them and, where two fillets meet in a
+///   vertex, the cut of the longer arm on the face beyond, `chain::meet`),
+///   the face bounded a region before, and does not with the blend's
+///   edges in its loops: they cross its other edges, lie outside them or
+///   run along them. The blend takes more of that face than there is:
+///   refused as its border running off a face beside the edge
 ///   ([`Reason::FreeRunsOver`]) or as reaching past an edge of a face at
-///   an end of the edge ([`Reason::FreeTooLarge`]), with the face; `fit`
-///   reads both as no room. Until 2026-12-01 handed on as the kernel's
-///   error, *"a blend along a freeform edge produced an invalid body"*.
-/// - Anything else is the construction's own fault, and stays the
-///   kernel's error.
+///   an end of the edge ([`Reason::FreeTooLarge`]), with the face and
+///   that edge; `fit` reads both as no room. Until 2026-12-01 handed on
+///   as the kernel's error, *"a blend along a freeform edge produced an
+///   invalid body"*.
+/// - Anything else (another defect, a face no requested edge is beside
+///   or ends on) is the construction's own fault, and stays the kernel's
+///   error.
 fn unsound(
     body: &Body,
     items: &[Item],
@@ -4126,7 +4169,7 @@ fn unsound(
     if !given.is_empty() {
         given.truncate(crate::MAX_REPORTED);
         return BlendError::Kernel(KernelError::InvalidBody {
-            operation: "the body given to a blend",
+            operation: super::BODY_GIVEN,
             defects: given,
         });
     }
@@ -4163,7 +4206,7 @@ fn unsound(
                 })
             })
         };
-        if let Some(item) = items.iter().find(ends_on).or(items.first()) {
+        if let Some(item) = items.iter().find(ends_on) {
             return refuse(item.request.edge, Some(face), Reason::FreeTooLarge);
         }
     }
