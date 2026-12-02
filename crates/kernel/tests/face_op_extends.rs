@@ -1,7 +1,7 @@
 //! A face moved past where its neighbour once ended, on a body that no
 //! longer has that end: the neighbour goes on (2026-12-02;
-//! `docs/design/face-operations.md` › *A cone carried on past its old
-//! base*). The review of check/face-op-refind took two offsets of cut
+//! `docs/design/face-operations.md` › *Wrong bodies the review found on
+//! main*). The review of check/face-op-refind took two offsets of cut
 //! cones for wrong bodies built on `main` (the random sweep's cuts_b #59
 //! and #15): a cone's tip cut off by a plane that leaves none of its base,
 //! the cut face moved out until the plane runs below where the base was

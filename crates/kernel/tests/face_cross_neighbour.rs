@@ -1,6 +1,6 @@
 //! A face moved into a face it borders, away from where it does
-//! (2026-12-02; `docs/design/face-operations.md` › *A face moved into a
-//! face it borders*). The review of check/face-op-refind found it built on
+//! (2026-12-02; `docs/design/face-operations.md` › *Wrong bodies the
+//! review found on main*). The review of check/face-op-refind found it built on
 //! `main` and in 0.3.1: a ring with a rod across its hole that meets the
 //! ring's tube at one arm and passes the other arm clear of it (the random
 //! sweep's tubes #19, at its own numbers), the rod's wall moved out. Past
