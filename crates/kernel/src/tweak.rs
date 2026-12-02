@@ -2974,6 +2974,20 @@ fn resurface_with(
             reason: CROSSED,
         });
     }
+    // A spline made again that runs back the way it came along the line
+    // its faces meet in: it comes back on itself, and the loops of both
+    // faces cross (`passes::reversed`, 2026-12-02).
+    match passes::reversed(&made, &uses_made, &remade) {
+        Ok(None) => {}
+        Ok(Some((edge, faces))) => {
+            return Err(TweakError::Vanishes {
+                faces: faces.to_vec(),
+                edge: Some(edge),
+                reason: LOST,
+            });
+        }
+        Err(_) => return Err(spent()),
+    }
 
     // A face bounded by an edge the third way made, followed in its
     // surface's parameters (`chart`): its boundary is held to not crossing

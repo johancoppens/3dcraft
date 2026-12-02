@@ -553,6 +553,102 @@ pub(super) fn crossed(
     Ok(None)
 }
 
+/// Places per span of its knots at which a spline made again is asked
+/// which way it runs along where its faces meet ([`reversed`]), at least
+/// and in all.
+const RUN_PLACES: usize = 16;
+const LEAST_RUN_PLACES: usize = 32;
+const MOST_RUN_PLACES: usize = 1024;
+/// How far from square to the line its faces meet along a place of an
+/// edge has to run, as the cosine of the angle, to count as running one
+/// way or the other along it ([`reversed`]): a curve that runs back the
+/// way it came is near the opposite way there; one that only wavers is
+/// not near either.
+const RUNS: f64 = 0.5;
+/// Two faces whose normals are nearer than this sine at a place of their
+/// edge say nothing there of which way the line they meet along runs
+/// ([`reversed`]).
+const MEET_ANGLE: f64 = 1e-6;
+
+/// The first spline of `remade` that runs back the way it came along the
+/// line its two faces meet in: at one place along the direction of
+/// `n_a × n_b` (the faces' outward normals there, in the order `uses`
+/// gives the faces) and at another against it, both nearer to it than
+/// the cosine [`RUNS`]. Such an edge comes back on itself, so the loops of
+/// both its faces cross themselves (random design 20796079 group 7's
+/// shell, 2026-12-02: the curve two cones of the hollow meet in, fitted
+/// near where it is about to part, folded on itself; `topo::check` and the
+/// other checks passed it, and the tessellator could not mesh the face).
+/// A curve that lies on both surfaces runs one way along their
+/// intersection unless it turns back; where the two faces meet tangent
+/// (their normals within [`MEET_ANGLE`]) a place says nothing. Asked of
+/// splines between two faces on closed forms (a line, a circle and an
+/// ellipse made again do not turn back; a freeform face is owed). The
+/// edge and its two faces; each place is counted against the work bound.
+pub(super) fn reversed(
+    made: &Body,
+    uses: &[Vec<FaceId>],
+    remade: &BTreeSet<EdgeId>,
+) -> Result<Option<(EdgeId, [FaceId; 2])>, Spent> {
+    for &id in remade {
+        let Some(edge) = made.edge(id) else {
+            continue;
+        };
+        if !matches!(edge.curve, Curve3::Nurbs(_)) {
+            continue;
+        }
+        let Some([fa, fb]) = uses
+            .get(id.0 as usize)
+            .and_then(|faces| match faces.as_slice() {
+                [a, b] if a != b => Some([*a, *b]),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        let (Some(sa), Some(sb)) = (
+            made.face(fa).map(|f| &f.surface),
+            made.face(fb).map(|f| &f.surface),
+        ) else {
+            continue;
+        };
+        if !(analytic(sa) && analytic(sb)) {
+            continue;
+        }
+        let (t0, t1) = edge.range;
+        if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+            continue;
+        }
+        let places = spans(&edge.curve, edge.range)
+            .saturating_mul(RUN_PLACES)
+            .clamp(LEAST_RUN_PLACES, MOST_RUN_PLACES);
+        craft3d_geom::allowance::charge(places as u64);
+        if craft3d_geom::allowance::exhausted() {
+            return Err(Spent);
+        }
+        let (mut along, mut against) = (false, false);
+        for k in 0..=places {
+            let t = t0 + (t1 - t0) * k as f64 / places as f64;
+            let (p, tangent) = edge.curve.derivatives(t);
+            let (Some((_, na)), Some((_, nb))) = (distance(sa, p), distance(sb, p)) else {
+                continue;
+            };
+            let line = na.cross(nb);
+            let (l, d) = (line.length(), tangent.length());
+            if !(l > MEET_ANGLE && d > 0.0 && l.is_finite() && d.is_finite()) {
+                continue;
+            }
+            let cos = tangent.dot(line) / (l * d);
+            along |= cos > RUNS;
+            against |= cos < -RUNS;
+            if along && against {
+                return Ok(Some((id, [fa, fb])));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// What the faces that moved went through ([`swept`]).
 pub(super) struct Swept {
     /// The edges that end in a vertex a moved face passed with the face

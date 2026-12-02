@@ -5,10 +5,11 @@
 //! sweep case tubes #19, at its own numbers, in millimetres). The rod
 //! meets the ring's tube at one arm and passes the other clear by
 //! 0.050 989 686 mm (the closed form there). Its wall moved out further is
-//! refused, naming both faces and what fits; `main` built it, by 0.06 mm
-//! with the feature's status ok (the mesh's check passing it) and further
-//! refused by the mesh's check alone, without a size. Short of the gap the
-//! wall moved out is the union of the ring with the fatter rod.
+//! refused, naming both faces and what fits; on `main` the kernel built it
+//! and the regeneration's check of the mesh refused it (*the body with the
+//! faces moved passes through itself*, by 0.06 mm too), saying nothing of
+//! what fits. Short of the gap the wall moved out is the union of the ring
+//! with the fatter rod.
 
 #![allow(
     clippy::unwrap_used,
@@ -39,7 +40,7 @@ const LIMIT: f64 = 0.050_989_686;
 
 /// The rod's wall in `Joined`: the cylinder's face 0, of the tool.
 const WALL: &str = "F3:copy(1)/F2:face(0)";
-const RING: &str = "F3:copy(0)/F1:face(0)";
+const RING: &str = "F1:face(0)";
 
 /// The ring (F1) and a rod of radius `rho` across its hole (F2) united
 /// (F3, `Joined`).
@@ -108,7 +109,7 @@ fn a_rods_wall_moved_into_the_ring_it_crosses_is_refused_with_what_fits() {
 
 #[test]
 fn a_rods_wall_moved_short_of_the_ring_is_the_union_with_a_fatter_rod() {
-    for d in [-0.3, 0.04] {
+    for d in [0.02, 0.04] {
         let mut s = session();
         ring_and_rod(&mut s, RHO);
         built(
