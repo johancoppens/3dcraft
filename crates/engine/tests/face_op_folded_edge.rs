@@ -8,10 +8,12 @@
 //! `topo::check` passed it, and the regeneration refused the shell, *the
 //! shell cannot be meshed to see whether it passes through itself (face 8
 //! … the boundary crosses itself in parameter space)*, at the very size
-//! it had said fits. Now the shell is refused there as too far, and the
-//! size it says builds: the shell regenerated, meshed and checked deep.
-//! At the design's own scale, a thousandth of it and ten times it, and
-//! turned.
+//! it had said fits. Now a folded curve is found again the other ways
+//! (`tweak::fitted_way`), and where none finds it unfolded the shell is
+//! refused as too far in words of its own, saying a size that builds:
+//! about the thickness `main` said, every shell is built and checked deep
+//! (meshed), or refused with a size that is. At the design's own scale, a
+//! thousandth of it and ten times it, and turned.
 
 #![allow(
     clippy::unwrap_used,
@@ -127,11 +129,10 @@ fn builds(k: f64, turned: bool, thickness: f64) {
     );
 }
 
-/// At the design's own numbers, `main`'s said size is refused as too far
-/// and what is said instead builds; scaled and turned, every thickness
-/// about it either builds, meshed and checked deep, or is refused as too
-/// far with a size that builds: never a shell the regeneration cannot
-/// mesh.
+/// About the size `main` said (which built a shell the regeneration could
+/// not mesh), at every scale and frame: every thickness either builds,
+/// meshed and checked deep, or is refused as too far with a size that
+/// builds; never a shell the regeneration cannot mesh.
 #[test]
 fn the_cones_shelled_where_their_curve_folds_are_refused_and_what_fits_builds() {
     for (k, turned) in [(1.0, false), (1.0, true), (1e-3, false), (10.0, true)] {
@@ -141,10 +142,6 @@ fn the_cones_shelled_where_their_curve_folds_are_refused_and_what_fits_builds() 
             let (status, error) = shell(&mut s);
             println!("k {k} turned {turned}, {thickness}: {status}: {error}");
             if status == "ok" {
-                assert!(
-                    k != 1.0 || turned || thickness < SAID_ON_MAIN,
-                    "the design's own {thickness} built"
-                );
                 builds(k, turned, thickness);
                 continue;
             }
