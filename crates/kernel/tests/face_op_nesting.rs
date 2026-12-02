@@ -39,8 +39,50 @@ const NESTING: &str = "the outline of the face and a hole in it would change pla
 const NO_COLLAPSE: &str =
     "the faces beside it, continued, do not meet where it was in a line or a circle";
 
+/// What delete face says of faces whose holes, filled, would leave the
+/// faces round them in pieces.
+const APART: &str = "with the holes it leaves filled, the faces round it would fall into pieces";
+
 fn at(k: f64, p: [f64; 3]) -> Vec3 {
     Vec3::new(p[0] * k, p[1] * k, p[2] * k)
+}
+
+/// The same with a square post, its four walls deleted together: bounded
+/// by a hole of either plate, which filled would leave the plates in
+/// pieces. No hole, and no group of blends: refused in delete face's
+/// words.
+#[test]
+fn a_square_post_that_joins_two_plates_is_not_deleted_as_a_hole() {
+    for k in SCALES {
+        let low = boxed(k, [0.0, 0.0, 0.0], [10.0, 10.0, 2.0]);
+        let high = boxed(k, [0.0, 0.0, 6.0], [10.0, 10.0, 8.0]);
+        let post = boxed(k, [4.0, 4.0, 1.0], [6.0, 6.0, 7.0]);
+        let joined = solve(&low, &post, BooleanOp::Union, k).body;
+        let upright = solve(&joined, &high, BooleanOp::Union, k).body;
+        let walls: Vec<FaceId> = [
+            [4.0, 5.0, 4.0],
+            [6.0, 5.0, 4.0],
+            [5.0, 4.0, 4.0],
+            [5.0, 6.0, 4.0],
+        ]
+        .into_iter()
+        .map(|p| face_at(&upright, "plane", at(k, p)))
+        .collect();
+        for (body, frame) in frames(&upright) {
+            let what = format!("the square post at scale {k}, {frame}");
+            match delete_faces(&body, &walls, &tolerance(k)) {
+                Err(KernelError::FaceOp { reason, .. }) => {
+                    println!("{what}: {reason}");
+                    assert!(
+                        reason.starts_with(NO_COLLAPSE) || reason.starts_with(APART),
+                        "{what}: {reason}"
+                    );
+                }
+                Err(other) => panic!("{what}: {other}"),
+                Ok(_) => panic!("{what}: built"),
+            }
+        }
+    }
 }
 
 /// The face on a surface of `kind` nearest `target`.
