@@ -653,8 +653,10 @@ pub(super) fn reversed(
 /// to a stall, [`STALL`], or runs square to the direction) is followed in
 /// [`BACK_STEPS`] steps a place, the distance it travels along the
 /// direction there summed, and how far that falls from the most it had
-/// reached is how far it runs back. The most over the curve; 0 for a curve
-/// that is no spline, on a freeform surface, or that cannot be asked.
+/// reached is how far it runs back; a stretch none of whose places says
+/// which way the faces meet (they are tangent along it) is passed over.
+/// The most over the curve; 0 for a curve that is no spline, on a freeform
+/// surface, or that cannot be asked.
 /// Asked at [`RUN_PLACES`] places a span: a fold between two places that
 /// both run plainly the way the curve runs is not seen. Every evaluation is
 /// counted against the work bound.
@@ -725,6 +727,13 @@ pub(super) fn run_back(
         let first = k;
         while k < places && flagged(k) {
             k += 1;
+        }
+        // A stretch where no place says which way the faces meet (they are
+        // tangent along it) is not followed: its steps would say nothing
+        // either (the review's second round: a whole curve of such faces,
+        // a million evaluations for nothing).
+        if (first..=k).all(|j| runs.get(j).is_none_or(|r| r.0.is_none())) {
+            continue;
         }
         let (lo, hi) = (at(first), at(k));
         let steps = (k - first).saturating_mul(BACK_STEPS);
