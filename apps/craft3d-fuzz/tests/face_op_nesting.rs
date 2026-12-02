@@ -10,7 +10,12 @@
 //! is the one that was refused so: it is refused in the operation's own
 //! words now, with what fits where that is a matter of how far.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use craft3d_fuzz::{Deep, Design, Options, Report, run_design};
 use std::path::PathBuf;
