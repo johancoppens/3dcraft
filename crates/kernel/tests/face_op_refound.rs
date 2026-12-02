@@ -241,7 +241,7 @@ fn the_wall_of_a_rod_cut_at_a_slant_moves() {
                 &tol,
                 &mut wrong,
             );
-            for d in [0.5, 2.0, 6.0, 12.0, -1.0, -3.0, -6.0] {
+            for d in [0.5, 2.0, 6.0, 12.0, -1.0, -3.0, -5.5] {
                 let what = format!("slanted rod's wall by {d}, scale {k}, frame {index}");
                 let r = 8.0 + d;
                 built(

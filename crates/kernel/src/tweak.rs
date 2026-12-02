@@ -1039,10 +1039,22 @@ fn fitted(
     if tangent || craft3d_geom::allowance::exhausted() {
         return first;
     }
-    met_again(
+    match met_again(
         old, range, start, end, closed, was, surfaces, sideways, tolerance,
-    )
-    .unwrap_or(first)
+    ) {
+        Some(found) => found,
+        // A ring has no ends to change places: "turned round" is what the
+        // first try says of one whose points, found in the planes square
+        // to its old curve, step back onto its vertex. Looked for where
+        // its surfaces meet and not found there, it is lost.
+        None if closed
+            && matches!(first, Remade::Gone)
+            && !craft3d_geom::allowance::exhausted() =>
+        {
+            Remade::Lost
+        }
+        None => first,
+    }
 }
 
 /// A curve in which an edge's two surfaces meet now, as the guess of
@@ -1134,8 +1146,8 @@ const MET_SHARES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 const MET_NEAR: f64 = 64.0;
 
 /// How much wider than its first room the room is in which an edge's
-/// surfaces are met once more, where no one curve passed both its ends in
-/// the first ([`met_again`]).
+/// surfaces are met once more, where the first may have cut off the curve
+/// past one of its ends ([`met_again`], [`cut_off`]).
 const MET_ROOMS: [f64; 2] = [1.0, 4.0];
 
 /// The curve of `meeting` that passes nearest `start` and `end`, within
@@ -1171,6 +1183,22 @@ fn passing(
         }
     }
     best.map(|(_, index, t0, t1)| (index, t0, t1))
+}
+
+/// Whether an open curve of `meeting` passes `start` or `end`
+/// ([`MET_NEAR`]): the room may have cut it off, and a wider one give the
+/// whole of it.
+fn cut_off(meeting: &Meeting, start: Vec3, end: Vec3, tol: f64) -> bool {
+    meeting.curves.iter().any(|curve| {
+        !curve.closed
+            && !curve.tangent
+            && [start, end].iter().any(|point| {
+                curve
+                    .curve
+                    .nearest_in(curve.range, *point)
+                    .is_some_and(|(_, off)| off <= MET_NEAR * tol)
+            })
+    })
 }
 
 /// Samples of the stretch found that must lie within the old edge, not
@@ -1256,9 +1284,9 @@ fn turned(surface: &Surface, point_at: &dyn Fn(f64) -> Vec3) -> Option<(f64, f64
 /// (`was` before, `surfaces` now, in the same order) meet now
 /// (`geom::meet_surfaces`, in a box round the old edge and its new ends
 /// that reaches as far again as the edge is wide and four times as far as
-/// its ends moved, and once more in a box four times as wide where no
-/// curve of the first passes both ends): that curve is the guess, and the
-/// edge is fitted along
+/// its ends moved, and once more in a box four times as wide where the
+/// first may have cut off the curve past an end): that curve is the guess,
+/// and the edge is fitted along
 /// it as along the old curve ([`fitted_from`]: the same points where the
 /// surfaces meet, the same share of the tolerance, the same checks at the
 /// end), so its ends are the vertices and its parameters the old ones.
@@ -1367,6 +1395,10 @@ fn met_again(
         };
         if let Some((index, t0, t1)) = passing(&meeting, start, end, closed, tol) {
             chosen = Some((space, meeting, index, t0, t1));
+            break;
+        }
+        // A wider room only where this one may have cut the curve off.
+        if !cut_off(&meeting, start, end, tol) {
             break;
         }
     }
