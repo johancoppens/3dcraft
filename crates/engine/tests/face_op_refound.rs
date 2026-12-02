@@ -56,7 +56,7 @@ fn design(name: &str) -> Vec<Value> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/face_op_refound")
         .join(format!("{name}.json"));
-    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// The feature named `feature` of the session's document.
@@ -217,7 +217,7 @@ fn the_wall_of_a_cone_s_tip_over_a_slanted_cut_moves_in() {
     let mut session = run(name, &design(name));
     let length = 14.0_f64.sqrt();
     // The apex (7500, −10000, 17500) from the plane.
-    let dot = (7500.0 - 9916.136914673523) + (-10000.0 + 13457.38737523991) * 3.0;
+    let dot = (7500.0_f64 - 9916.136914673523) + (-10000.0 + 13457.38737523991) * 3.0;
     let p = (dot + (17500.0 - 12500.0) * 2.0).abs() / length;
     let slant = (2500.0_f64 * 2500.0 + 20000.0 * 20000.0).sqrt();
     let (sine, cosine) = (2500.0 / slant, 20000.0 / slant);
