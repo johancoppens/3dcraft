@@ -160,19 +160,111 @@ fn half_a_ring_whose_side_is_deleted() {
     );
 }
 
+/// The volume, the area and the body of the feature `name` of `runner`'s
+/// document: (volume, area, faces, shells).
+fn measured(runner: &mut craft3d_fuzz::Runner, name: &str) -> (f64, f64, u64, u64) {
+    let measure = runner
+        .query("document.measure", &serde_json::json!({"feature": name}))
+        .unwrap();
+    let inspect = runner
+        .query("document.inspect", &serde_json::json!({}))
+        .unwrap();
+    let body = inspect["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == name)
+        .unwrap()
+        .clone();
+    assert_eq!(body["valid"], true, "{name}: {body}");
+    (
+        measure["volume"].as_f64().unwrap(),
+        measure["area"].as_f64().unwrap(),
+        body["faces"].as_u64().unwrap(),
+        body["shells"].as_u64().unwrap(),
+    )
+}
+
 /// One ring of a chain of four deleted, and a chamfer between two rings:
 /// faces bounded by whole holes of the faces round them, which filled
 /// would leave those faces in pieces that share no edge (two rings, each
-/// whole again). They are no holes: each is a strip between two faces,
-/// which continued do not meet as an edge between them.
+/// whole again). They are no holes: each is a strip between two faces.
+/// The chain's ring is refused: its sides, continued, do not meet as an
+/// edge between them.
+///
+/// The chamfer between two united rings, less the first ring (20806535)
+/// is built, the two rings continued until they meet. **Expectation
+/// changed** (2026-12-02, candidate k; it was refused, *"the edge shrinks
+/// to nothing or turns round"*, the dev log's "Expectation changed"):
+/// 1. the reason, a fact of the solids: the chamfer is a strip between two
+///    rings that cross, and deleted, the rings continued meet along one
+///    closed curve, the edge they had before the chamfer cut it off; that
+///    edge is found now where the two surfaces meet (`tweak::fitted`'s
+///    third way, docs/design/face-operations.md › *An edge found again
+///    where its faces meet now*);
+/// 2. not weaker: every group built and held to the deep check, and the
+///    body held to being the same solid as one made another way;
+/// 3. pinned by another route: the same design without the chamfer and
+///    the deletion, the rings united less the first ring by the booleans
+///    alone, their edge sharp: the same volume within the tolerance over
+///    its area, the same faces and shells (two, and one);
+/// 4. logged in the dev log.
 #[test]
 fn a_face_that_joins_two_parts_is_deleted_as_no_hole() {
     assert_says(
         "20791197-5",
         &["faces: the edge could not be found again where its faces meet"],
     );
-    assert_says(
-        "20806535-10",
-        &["faces: the edge shrinks to nothing or turns round"],
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/face_op_nesting/20806535-10.json");
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let options = || Options {
+        deep: Deep::EveryGroup,
+        identities: false,
+        determinism: false,
+        scratch: PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("face-op-nesting"),
+    };
+    let design = Design::from_json(&value).unwrap();
+    let mut deleted = run_design(&design, options()).unwrap();
+    let report = &deleted.report;
+    assert!(report.finding.is_none(), "{:?}", report.finding);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(report.accepted, design.groups.len());
+    let (volume, area, faces, shells) = measured(&mut deleted, "N10");
+    // Without the chamfer and its deletion: the rings united, less the
+    // first ring.
+    let mut plain = value.clone();
+    let groups: Vec<serde_json::Value> = plain["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["step"] != "blend" && g["step"] != "deleteFace")
+        .cloned()
+        .map(|mut g| {
+            if g["commands"][0]["params"]["target"] == "N8" {
+                g["commands"][0]["params"]["target"] = serde_json::json!("N7");
+            }
+            g
+        })
+        .collect();
+    plain["groups"] = serde_json::Value::Array(groups);
+    let other = Design::from_json(&plain).unwrap();
+    let mut made = run_design(&other, options()).unwrap();
+    assert!(made.report.finding.is_none() && made.report.refused.is_empty());
+    let (want, want_area, want_faces, want_shells) = measured(&mut made, "N9");
+    eprintln!(
+        "20806535-10: built, volume {volume} against {want}, area {area} against {want_area}"
     );
+    // The document's tolerance is 1e-6 of its unit (scale 1).
+    assert!(
+        (volume - want).abs() <= 1e-6 * area,
+        "{volume} against {want}"
+    );
+    assert!(
+        (area - want_area).abs() <= 1e-6 * area,
+        "{area} against {want_area}"
+    );
+    assert_eq!((faces, shells), (want_faces, want_shells));
+    assert_eq!((faces, shells), (2, 1));
 }
