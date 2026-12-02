@@ -116,7 +116,9 @@ fn blends(
 /// refused as the boolean's first operand's invalid body, at three scales,
 /// with no search for what fits; the rod whole is filleted and chamfered.
 /// A cube's top edge (a straight edge between planes, built in place, no
-/// boolean) is refused too, by the construction in place's own check.
+/// boolean) is refused too, by the construction in place's own check:
+/// since 2026-12-01 as the body given (*"the body given to a blend is
+/// invalid"*), until then as the blend's.
 #[test]
 fn a_blend_of_a_body_that_fails_the_check_is_refused_as_its_first_operand() {
     for k in [1e-3, 1.0, 1e6] {
@@ -149,7 +151,17 @@ fn a_blend_of_a_body_that_fails_the_check_is_refused_as_its_first_operand() {
         assert!(!check(&broken, &tol).is_empty(), "k={k}");
         let edge = edge_at(&broken, Vec3::new(5.0 * k, 0.0, 10.0 * k));
         for (what, got) in blends(&broken, edge, 1.0 * k, &tol) {
-            assert!(got.is_err(), "{what} of the cube k={k}: built");
+            match got {
+                Err(error @ KernelError::InvalidBody { operation, .. }) => {
+                    assert_eq!(operation, "the body given to a blend", "{what} k={k}");
+                    let words = error.to_string();
+                    assert!(
+                        words.starts_with("the body given to a blend is invalid:"),
+                        "{what} k={k}: {words}"
+                    );
+                }
+                other => panic!("{what} of the cube k={k}: {other:?}"),
+            }
         }
     }
 }

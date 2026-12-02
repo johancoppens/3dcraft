@@ -96,6 +96,7 @@ pub(crate) mod rebuild;
 mod shown;
 pub(super) use shown::extrusion;
 mod slope;
+mod stretch;
 mod used_up;
 
 /// How many times a step between two sections may be halved to follow
@@ -2617,15 +2618,79 @@ fn stays_on(
     face: FaceId,
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
+    if keeps_clear(body, border, face, &|_| false, tolerance)? {
+        Ok(())
+    } else {
+        Err(refuse(edge, Some(face), Reason::FreeRunsOver))
+    }
+}
+
+/// Whether `edge`, laid on `face` by a blend (a border, the cut at an end
+/// of the blended edge, an edge that goes on to a corner past a vertex),
+/// keeps clear of the face's other edges ([`clear_of_others`]): as the
+/// face's loops are, or else once the stretches of the face used up
+/// exactly are out of them ([`stretch`]; tried on a copy of the body,
+/// only when an edge comes near). An edge that ends where such a stretch
+/// ends then meets what is left of the stretch's edges in a vertex, and
+/// one that lay along the stretch and is no edge of the face any more
+/// has nothing of the face to keep clear of.
+fn keeps_clear(
+    body: &Body,
+    edge: EdgeId,
+    face: FaceId,
+    made: &dyn Fn(EdgeId) -> bool,
+    tolerance: &Tolerance,
+) -> Result<bool, BlendError> {
+    if clear_of_others(body, edge, face, made, tolerance)? {
+        return Ok(true);
+    }
+    let mut settled = body.clone();
+    if !stretch::cancel_in(&mut settled, face, tolerance) {
+        return Ok(false);
+    }
+    let still = settled.face(face).is_some_and(|f| {
+        f.loops
+            .iter()
+            .filter_map(|l| settled.loop_(*l))
+            .any(|l| l.coedges.iter().any(|c| c.edge == edge))
+    });
+    if !still {
+        return Ok(true);
+    }
+    clear_of_others(&settled, edge, face, made, tolerance)
+}
+
+/// Whether `edge` keeps ten tolerances clear of every other edge of
+/// `face` that shares no vertex with it, proven
+/// (`geom::certify::curves_apart`): an edge that comes nearer runs over
+/// it, or would with a little more, and the face would not be bounded by
+/// its loops. Two edges that share a vertex are not held against each
+/// other, and neither are two that one edge the blend made (`made`) joins:
+/// the cut at an end and the edge of its face that an edge going on to
+/// the cut's corner starts from. Those two are as near as the blend is
+/// small (a round of 20 tolerances that ends past a corner passes 8 from
+/// that vertex), not because one runs over the other; what such a pair
+/// does elsewhere is the check's, at the end, as it is for two edges that
+/// share a vertex.
+fn clear_of_others(
+    body: &Body,
+    edge: EdgeId,
+    face: FaceId,
+    made: &dyn Fn(EdgeId) -> bool,
+    tolerance: &Tolerance,
+) -> Result<bool, BlendError> {
     let tol = tolerance.linear;
-    let data = body.edge(border).ok_or_else(lost)?;
+    let data = body.edge(edge).ok_or_else(lost)?;
     let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
     let mine = CurveBound::new(&data.curve);
     let ends = [data.start, data.end];
     let loops = &body.face(face).ok_or_else(lost)?.loops;
+    let meets = |a: &Edge, b: &Edge| {
+        a.start == b.start || a.start == b.end || a.end == b.start || a.end == b.end
+    };
     for l in loops {
         for coedge in &body.loop_(*l).ok_or_else(lost)?.coedges {
-            if coedge.edge == border {
+            if coedge.edge == edge {
                 continue;
             }
             let other = body.edge(coedge.edge).ok_or_else(lost)?;
@@ -2641,12 +2706,22 @@ fn stays_on(
                 10.0 * tol,
                 PROOF_PIECES,
             );
-            if apart != Apart::Yes {
-                return Err(refuse(edge, Some(face), Reason::FreeRunsOver));
+            if apart == Apart::Yes {
+                continue;
+            }
+            let joined = loops
+                .iter()
+                .filter_map(|l| body.loop_(*l))
+                .flat_map(|l| &l.coedges)
+                .filter(|c| c.edge != edge && c.edge != coedge.edge && made(c.edge))
+                .filter_map(|c| body.edge(c.edge))
+                .any(|between| meets(between, data) && meets(between, other));
+            if !joined {
+                return Ok(false);
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The borders `borders` of a blend face, each with the face it lies on:
@@ -4022,6 +4097,126 @@ pub(super) fn blend(
     }
 }
 
+/// [`stretch::cancel_stretches`] between two chains of one blend: of what
+/// the chains built so far (`built`) used up exactly in `out`, all but
+/// the stretches a chain still to build stands on ([`stretch::Hold`]).
+fn settle(
+    out: &mut Body,
+    body: &Body,
+    chains: &[chain::Chain],
+    meets: &[chain::Meet],
+    built: &[bool],
+    tolerance: &Tolerance,
+) -> std::collections::BTreeSet<EdgeId> {
+    let mut hold = stretch::Hold::default();
+    for (chain, done) in chains.iter().zip(built) {
+        if *done {
+            continue;
+        }
+        for piece in &chain.pieces {
+            hold.edges.insert(piece.edge);
+            if let Some(data) = out.edge(piece.edge) {
+                hold.vertices.extend([data.start, data.end]);
+            }
+        }
+        for joint in &chain.joints {
+            hold.vertices.insert(joint.vertex);
+            if let Some(switch) = joint.switch {
+                hold.edges.insert(switch.smooth);
+            }
+        }
+        for meet in chain.meets.iter().flatten().filter_map(|m| meets.get(*m)) {
+            hold.vertices.insert(meet.vertex);
+            hold.edges.insert(meet.third);
+        }
+    }
+    stretch::cancel_stretches(out, body, &hold, tolerance)
+}
+
+/// What the construction in place answers when the body it built fails
+/// the check with `defects` (`face_was`: per face of that body, the index
+/// it had before the faces were renumbered).
+///
+/// - The body given fails the check itself: the kernel's error, of the
+///   body given (until 2026-12-01 said of the blend).
+/// - Every defect is a face the body had whose loops no longer bound a
+///   region or are no simple closed curves, and the first of them is a
+///   face beside a requested edge or one with a vertex in which a
+///   requested edge ends: the blend cut that face (the edges it lays on a
+///   face the body had are its borders, the cuts at the ends of an edge,
+///   the edges that go on to them and, where two fillets meet in a
+///   vertex, the cut of the longer arm on the face beyond, `chain::meet`),
+///   the face bounded a region before, and does not with the blend's
+///   edges in its loops: they cross its other edges, lie outside them or
+///   run along them. The blend takes more of that face than there is:
+///   refused as its border running off a face beside the edge
+///   ([`Reason::FreeRunsOver`]) or as reaching past an edge of a face at
+///   an end of the edge ([`Reason::FreeTooLarge`]), with the face and
+///   that edge; `fit` reads both as no room. Until 2026-12-01 handed on
+///   as the kernel's error, *"a blend along a freeform edge produced an
+///   invalid body"*.
+/// - Anything else (another defect, a face no requested edge is beside
+///   or ends on) is the construction's own fault, and stays the kernel's
+///   error.
+fn unsound(
+    body: &Body,
+    items: &[Item],
+    face_was: &[usize],
+    mut defects: Vec<craft3d_topo::Defect>,
+    tolerance: &Tolerance,
+) -> BlendError {
+    let mut given = craft3d_topo::check_remembered(body, tolerance);
+    if !given.is_empty() {
+        given.truncate(crate::MAX_REPORTED);
+        return BlendError::Kernel(KernelError::InvalidBody {
+            operation: super::BODY_GIVEN,
+            defects: given,
+        });
+    }
+    // The face of the body given whose loops a defect is of.
+    let cut = |defect: &craft3d_topo::Defect| -> Option<FaceId> {
+        let face = match defect {
+            craft3d_topo::Defect::LoopNotSimple { face, .. }
+            | craft3d_topo::Defect::LoopsBoundNoRegion { face, .. } => *face,
+            _ => return None,
+        };
+        let was = face_was.get(face.0 as usize).copied()?;
+        (was < body.faces.len()).then_some(FaceId(u32::try_from(was).ok()?))
+    };
+    let faces: Option<Vec<FaceId>> = defects.iter().map(cut).collect();
+    if let Some(face) = faces.as_ref().and_then(|faces| faces.first().copied()) {
+        // Beside a requested edge: its border. Else at an end of one: the
+        // edge that ends in a vertex of the face.
+        if let Some(item) = items.iter().find(|item| item.faces.contains(&face)) {
+            return refuse(item.request.edge, Some(face), Reason::FreeRunsOver);
+        }
+        let ends_on = |item: &&Item| {
+            body.edge(item.request.edge).is_some_and(|data| {
+                body.face(face).is_some_and(|f| {
+                    f.loops
+                        .iter()
+                        .filter_map(|l| body.loop_(*l))
+                        .flat_map(|l| &l.coedges)
+                        .filter_map(|c| body.edge(c.edge))
+                        .any(|e| {
+                            [e.start, e.end]
+                                .iter()
+                                .any(|v| *v == data.start || *v == data.end)
+                        })
+                })
+            })
+        };
+        if let Some(item) = items.iter().find(ends_on) {
+            return refuse(item.request.edge, Some(face), Reason::FreeTooLarge);
+        }
+    }
+    defects.truncate(crate::MAX_REPORTED);
+    BlendError::Kernel(KernelError::InvalidBody {
+        operation: "a blend along a freeform edge",
+        defects,
+    })
+}
+
 /// Refused where a piece of `chain` is a fillet whose radius varies along
 /// its edge: such a fillet is built along an edge on its own.
 fn alone(chain: &chain::Chain, items: &[Item]) -> Result<(), BlendError> {
@@ -4063,6 +4258,10 @@ fn blend_items(
     let mut out = body.clone();
     let mut blends = Vec::with_capacity(requests.len());
     let mut with_meets = Vec::new();
+    // The edges kept where a stretch or a whole face was used up: between
+    // other faces now.
+    let mut merged = std::collections::BTreeSet::new();
+    let mut built = vec![false; chains.len()];
     for (index, found) in chains.iter().enumerate() {
         if found.meets.iter().any(Option::is_some) {
             with_meets.push(index);
@@ -4084,6 +4283,16 @@ fn blend_items(
             behind_all(body, &out, &made, items, first, tolerance)?;
             blends.extend(made);
         }
+        // A stretch of a face this chain used up exactly goes out of the
+        // face's loop before the next chain is built, so that it is built
+        // on a body whose faces are bounded by their loops (its corner on
+        // what is left of an edge, not on a second vertex in the place of
+        // one the stretch ends in); but a stretch a chain still to build
+        // stands on, which is left for the end.
+        if let Some(flag) = built.get_mut(index) {
+            *flag = true;
+        }
+        merged.extend(settle(&mut out, body, &chains, &meets, &built, tolerance));
         no_stranded_loop(&out, first, tolerance)?;
     }
     if !with_meets.is_empty() {
@@ -4123,18 +4332,22 @@ fn blend_items(
             }
         }
     }
-    // A face the blends used up exactly goes; the edges on its two sides
-    // become one.
-    let merged = used_up::drop_used_up(&mut out, body, tolerance);
+    // A stretch of a face the blends used up exactly (a border come to
+    // lie on another edge of its face from a vertex they share) goes out
+    // of the face's loop, and the faces across it share one edge there; a
+    // face used up whole goes, and the edges on its two sides become one.
+    merged.extend(stretch::cancel_stretches(
+        &mut out,
+        body,
+        &stretch::Hold::default(),
+        tolerance,
+    ));
+    merged.extend(used_up::drop_used_up(&mut out, body, tolerance));
     let (edge_was, vertex_was) = compact(&mut out);
     let face_was = compact_faces(&mut out);
-    let mut defects = craft3d_topo::check_remembered(&out, tolerance);
+    let defects = craft3d_topo::check_remembered(&out, tolerance);
     if !defects.is_empty() {
-        defects.truncate(crate::MAX_REPORTED);
-        return Err(BlendError::Kernel(KernelError::InvalidBody {
-            operation: "a blend along a freeform edge",
-            defects,
-        }));
+        return Err(unsound(body, items, &face_was, defects, tolerance));
     }
     // Where everything came from.
     let mut faces: Vec<Face> = (0..body.faces.len())

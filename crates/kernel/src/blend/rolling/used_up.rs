@@ -103,7 +103,7 @@ pub(super) fn drop_used_up(
 
 /// Whether the loops of `face` in `body` are not the ones it had in
 /// `before` (compared in place, nothing copied).
-fn changed(body: &Body, before: &Body, face: FaceId) -> bool {
+pub(super) fn changed(body: &Body, before: &Body, face: FaceId) -> bool {
     let (Some(now), Some(then)) = (body.face(face), before.face(face)) else {
         return true;
     };
@@ -149,7 +149,7 @@ fn coedges_of(body: &Body, face: FaceId) -> Vec<Coedge> {
 }
 
 /// The faces that use `edge`, once per use.
-fn users(body: &Body, edge: EdgeId) -> Vec<FaceId> {
+pub(super) fn users(body: &Body, edge: EdgeId) -> Vec<FaceId> {
     let mut out = Vec::new();
     for shell in &body.shells {
         for face in &shell.faces {

@@ -622,7 +622,12 @@ impl fmt::Display for KernelError {
                 "{operation} refused: an entity of an operand has a tolerance of {tolerance:e}, above the cap of {cap:e} the document allows any entity; tighten the geometry or raise the cap"
             ),
             KernelError::InvalidBody { operation, defects } => {
-                write!(f, "{operation} produced an invalid body:")?;
+                // A body given produced nothing: it is what is invalid.
+                if *operation == blend::BODY_GIVEN {
+                    write!(f, "{operation} is invalid:")?;
+                } else {
+                    write!(f, "{operation} produced an invalid body:")?;
+                }
                 for defect in defects {
                     write!(f, " {defect};")?;
                 }
