@@ -19,9 +19,9 @@
 
 mod boolean_common;
 
-use boolean_common::{SCALES, boxed, mass, ring, rod, solve, tolerance};
+use boolean_common::{SCALES, ball, boxed, mass, ring, rod, solve, spike, tolerance};
 use craft3d_kernel::KernelError;
-use craft3d_kernel::boolean::BooleanOp;
+use craft3d_kernel::boolean::{BooleanOp, boolean};
 use craft3d_kernel::delete_face::delete_faces;
 use craft3d_kernel::offset_face::{FaceOffset, offset_faces};
 use craft3d_kernel::profile::{Curve2, SketchCurve, detect_profiles};
@@ -118,7 +118,10 @@ fn assert_volume(got: &Body, want: f64, k: f64, what: &str) {
 }
 
 /// Too far for the ring `rim`, with what fits just below `limit` (at
-/// scale 1).
+/// scale 1): not past it, and no more than eight tolerances short of it
+/// (the search closes in on where the two loops come within a few
+/// tolerances of each other; measured 3.05 to 6.68 short over 126
+/// searches by the review of 2026-12-02).
 #[track_caller]
 fn assert_ring_too_far(error: &KernelError, rim: FaceId, limit: f64, k: f64, what: &str) {
     match error {
@@ -132,14 +135,25 @@ fn assert_ring_too_far(error: &KernelError, rim: FaceId, limit: f64, k: f64, wha
             assert_eq!(faces.first(), Some(&rim), "{what}: {error}");
             // The rim and the two faces across its loops.
             assert!(faces.len() >= 3, "{what}: {error}");
+            let short = limit * k - *largest;
             assert!(
-                *largest > 0.999 * limit * k && *largest <= limit * k * (1.0 + 1e-9),
-                "{what}: the largest that fits is {largest}, for {}",
-                limit * k
+                short >= -1e-9 * limit * k && short <= 8.0 * tolerance(k).linear,
+                "{what}: the largest that fits is {largest}, for {} ({} tolerances short)",
+                limit * k,
+                short / tolerance(k).linear
             );
         }
         other => panic!("{what}: {other}"),
     }
+}
+
+/// `a` and `b` joined by `op`, valid.
+fn joined(a: &Body, b: &Body, op: BooleanOp, k: f64) -> Body {
+    let made = boolean(a, b, op, &tolerance(k))
+        .unwrap_or_else(|e| panic!("{op:?} at scale {k}: {e}"))
+        .body;
+    assert_eq!(check(&made, &tolerance(k)), [], "{op:?} at scale {k}");
+    made
 }
 
 /// A block 10 × 8 × 6 shelled 1, open at its top: a cup whose walls and
@@ -205,6 +219,33 @@ fn a_cup_shelled_again_is_too_far_from_half_its_wall() {
                 }
                 Err(other) => panic!("{what}: {other}"),
                 Ok(_) => panic!("{what}: built"),
+            }
+        }
+    }
+}
+
+/// The cup with a block 4 × 4 × 4.5 standing on its floor, shelled again
+/// open at its rim, thicker than half its wall. The block is thick: its
+/// hollow exists (2.5 × 2.5 across at 0.75), and the true shell has it,
+/// ending short of the thin walls. No operation that keeps every face
+/// builds that (*the hollow trimmed against itself*, owed since
+/// 2026-11-14): it is refused whole, with the thin wall's half as what
+/// fits, which is the largest size that builds. Pinned as owed: when the
+/// hollow is trimmed against itself this body builds, and this test goes.
+#[test]
+fn a_cup_with_a_thick_block_in_it_is_refused_whole_which_is_owed() {
+    for k in SCALES {
+        let (plain, _) = cup(k);
+        let block = boxed(k, [3.0, 2.0, 0.5], [7.0, 6.0, 5.0]);
+        let upright = joined(&plain, &block, BooleanOp::Union, k);
+        let rim = face_at(&upright, "plane", at(k, [0.5, 4.0, 6.0]));
+        for (body, frame) in frames(&upright) {
+            for t in [0.75, 1.5] {
+                let what = format!("the cup with a block shelled {t} at scale {k}, {frame}");
+                let error = shell(&body, t * k, &[rim], &tolerance(k))
+                    .err()
+                    .unwrap_or_else(|| panic!("{what}: built"));
+                assert_ring_too_far(&error, rim, 0.5, k, &what);
             }
         }
     }
@@ -448,6 +489,125 @@ fn a_bead_round_an_island_of_a_face_is_still_deleted() {
             sound(&made, k, &what);
             assert_eq!(made.faces.len(), 7, "{what}");
             assert_volume(&made, 24000.0, k, &what);
+        }
+    }
+}
+
+/// Bodies with a groove or a bead round them, each with the volume of the
+/// body without it (at scale 1): a ring taken out of, or united with, a
+/// shaft, a cone, a ball, the wall of a bore, a boss, and a block's top.
+fn ringed(k: f64) -> Vec<(&'static str, Body, f64)> {
+    let shaft = rod(k, [0.0, 0.0, 0.0], 5.0, 20.0);
+    let cone = spike(k, [0.0, 0.0, 0.0], 6.0, 20.0);
+    let globe = ball(k, [0.0, 0.0, 0.0], 8.0);
+    let bored = joined(
+        &boxed(k, [0.0, 0.0, 0.0], [20.0, 20.0, 20.0]),
+        &rod(k, [10.0, 10.0, -1.0], 5.0, 22.0),
+        BooleanOp::Subtract,
+        k,
+    );
+    let bossed = joined(
+        &boxed(k, [0.0, 0.0, 0.0], [40.0, 30.0, 10.0]),
+        &rod(k, [20.0, 15.0, 5.0], 5.0, 15.0),
+        BooleanOp::Union,
+        k,
+    );
+    let slab = boxed(k, [0.0, 0.0, 0.0], [40.0, 30.0, 20.0]);
+    let (cut, add) = (BooleanOp::Subtract, BooleanOp::Union);
+    let rod_volume = PI * 25.0 * 20.0;
+    let bored_volume = 8000.0 - PI * 25.0 * 20.0;
+    let bossed_volume = 12000.0 + PI * 25.0 * 10.0;
+    let round = |centre: [f64; 3], major: f64, minor: f64| ring(k, centre, major, minor);
+    vec![
+        (
+            "a groove round a shaft",
+            joined(&shaft, &round([0.0, 0.0, 10.0], 5.0, 1.0), cut, k),
+            rod_volume,
+        ),
+        (
+            "a bead round a shaft",
+            joined(&shaft, &round([0.0, 0.0, 10.0], 5.0, 1.0), add, k),
+            rod_volume,
+        ),
+        (
+            "a groove round a shaft, the ring's middle outside it",
+            joined(&shaft, &round([0.0, 0.0, 10.0], 5.5, 1.0), cut, k),
+            rod_volume,
+        ),
+        (
+            "a bead round a shaft, the ring's middle inside it",
+            joined(&shaft, &round([0.0, 0.0, 10.0], 4.5, 1.0), add, k),
+            rod_volume,
+        ),
+        (
+            "a groove round a cone",
+            joined(&cone, &round([0.0, 0.0, 8.0], 3.6, 0.8), cut, k),
+            PI * 36.0 * 20.0 / 3.0,
+        ),
+        (
+            "a groove round a ball",
+            joined(&globe, &round([0.0, 0.0, 0.0], 8.0, 1.0), cut, k),
+            4.0 / 3.0 * PI * 512.0,
+        ),
+        (
+            "a groove in a bore",
+            joined(&bored, &round([10.0, 10.0, 10.0], 5.0, 1.0), cut, k),
+            bored_volume,
+        ),
+        (
+            "a bead in a bore",
+            joined(&bored, &round([10.0, 10.0, 10.0], 5.0, 1.0), add, k),
+            bored_volume,
+        ),
+        (
+            "a groove round a boss",
+            joined(&bossed, &round([20.0, 15.0, 15.0], 5.0, 1.0), cut, k),
+            bossed_volume,
+        ),
+        (
+            "a bead round a boss",
+            joined(&bossed, &round([20.0, 15.0, 15.0], 5.0, 1.0), add, k),
+            bossed_volume,
+        ),
+        (
+            "a groove round an island of a block's top",
+            joined(&slab, &round([20.0, 15.0, 20.0], 8.0, 3.0), cut, k),
+            24000.0,
+        ),
+        (
+            "a bead round an island of a block's top",
+            joined(&slab, &round([20.0, 15.0, 20.0], 8.0, 3.0), add, k),
+            24000.0,
+        ),
+    ]
+}
+
+/// A groove or a bead round a surface that closes about an axis. The two
+/// faces beside the ring's face are pieces of one cylinder, cone or
+/// sphere, each with its side of the ring as a rim round the axis,
+/// neither a hole nor an outline of its face: the ring collapses into the
+/// edge between them, as it always did, and the body is the one without
+/// the groove or the bead, to its closed form. (The first form of the
+/// rule that refuses half a ring's side took a rim round the axis for an
+/// outline and refused all ten of these; found by the review of
+/// 2026-12-02, Check 46785195458.) With them the groove and the bead
+/// round an island of a flat face, one face outside its side and one
+/// inside.
+#[test]
+fn a_groove_or_a_bead_round_a_surface_is_still_deleted() {
+    for k in SCALES {
+        for (name, upright, volume) in ringed(k) {
+            let faces = upright.faces.len();
+            let side = face_at(&upright, "torus", at(k, [0.0, 0.0, 0.0]));
+            for (body, frame) in frames(&upright) {
+                let what = format!("{name} at scale {k}, {frame}");
+                let made = delete_faces(&body, &[side], &tolerance(k))
+                    .unwrap_or_else(|e| panic!("{what}: {e}"))
+                    .body;
+                sound(&made, k, &what);
+                assert_eq!(made.faces.len(), faces - 1, "{what}");
+                assert_volume(&made, volume, k, &what);
+            }
         }
     }
 }

@@ -30,6 +30,15 @@ const SCALES: [f64; 3] = [1e-3, 1.0, 1e6];
 /// What the refusal of a ring whose loops changed places says.
 const NESTING: &str = "is too far: the outline of the face and a hole in it would change places";
 
+/// What may lie between the size said to fit and the limit `limit` (at
+/// scale 1): eight tolerances (the search closes in on where the two
+/// loops come within a few tolerances of each other) and half a unit of
+/// the sixth figure, which is where the words stop.
+fn short_of(limit: f64, k: f64) -> f64 {
+    let figure = if limit < 1.0 { 1e-6 } else { 1e-5 };
+    (8e-6 + 0.5 * figure) * k
+}
+
 /// The size the refusal says fits, after `what fits is below` or `above`.
 fn fits(reason: &str, bound: &str) -> f64 {
     let lead = format!("what fits is {bound} ");
@@ -88,7 +97,10 @@ fn a_cup_shelled_again_says_that_half_its_wall_fits() {
             assert!(reason.contains("F2:copy(0)/F1:face("), "{reason}");
             assert!(reason.contains("F2:copy(1)/F1:face("), "{reason}");
             let said = fits(&reason, "below");
-            assert!(said <= 0.5 * k && said > 0.4999 * k, "{reason}");
+            assert!(
+                said <= 0.5 * k && said >= 0.5 * k - short_of(0.5, k),
+                "{reason}"
+            );
         }
         built(
             &mut s,
@@ -155,7 +167,10 @@ fn a_wall_of_a_tube_offset_through_the_other_says_that_the_wall_fits() {
             assert!(reason.contains(outside), "{reason}");
             assert!(reason.contains(hole), "{reason}");
             let said = fits(&reason, "above");
-            assert!(said >= -2.5 * k && said < -2.4997 * k, "{reason}");
+            assert!(
+                said >= -2.5 * k && said <= -2.5 * k + short_of(2.5, k),
+                "{reason}"
+            );
             built(
                 &mut s,
                 "feature.edit",
@@ -188,7 +203,10 @@ fn a_tube_shelled_says_that_half_its_wall_fits() {
         assert!(reason.contains(NESTING), "{reason}");
         assert!(!reason.contains("invalid body"), "{reason}");
         let said = fits(&reason, "below");
-        assert!(said <= 1.25 * k && said > 1.2499 * k, "{reason}");
+        assert!(
+            said <= 1.25 * k && said >= 1.25 * k - short_of(1.25, k),
+            "{reason}"
+        );
         built(
             &mut s,
             "feature.edit",

@@ -106,8 +106,10 @@ pub(crate) const RIMS: &str = "the two rims of the face would change places: the
 /// is about that face's loops alone ([`loops_undone`]): a ring between two
 /// faces that moved past each other (its outline and its hole are nested
 /// the other way round, and nothing crossed on the way that a smaller
-/// move would not also show), or loops that bound no region any more.
-pub(crate) const NESTING: &str = "the outline of the face and a hole in it would change places (the faces across them would pass each other), or its loops no longer bound a region: the face would vanish";
+/// move would not also show), or a hole left outside its face (a tilted
+/// hole a side is offset past: its rim is an ellipse, which the outline's
+/// own check does not read).
+pub(crate) const NESTING: &str = "the outline of the face and a hole in it would change places (the faces across them would pass each other), or a hole of it would be left outside it: its loops would no longer bound a region";
 pub(crate) const THROUGH: &str =
     "the face would pass through another part of the body, or lie in another face of it";
 pub(crate) const THROUGH_UNSAID: &str = "the face would pass through another part of the body, or lie in another face of it (how far it can go before it first does was not found: a face that is not flat towards it lies in its way; try a smaller distance)";
@@ -118,7 +120,7 @@ pub(crate) const TURNED: &str = "the face would be turned inside out: it would v
 pub(crate) const THROUGH_AT_LEAST: &str = "the face would pass through another part of the body, or lie in another face of it (how far it can go before it first does was not found: what is said to fit here does, and more may)";
 pub(crate) const CROSSED_AT_LEAST: &str = "two edges of one face would cross or touch: a face that moves would reach or pass the face that ends its neighbour there (how far it can go before they do was not found: what is said to fit here does, and more may)";
 pub(crate) const OUTLINE_AT_LEAST: &str = "the outline of the face would cross itself, or a hole in it would leave it (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
-pub(crate) const NESTING_AT_LEAST: &str = "the outline of the face and a hole in it would change places (the faces across them would pass each other), or its loops no longer bound a region: the face would vanish (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
+pub(crate) const NESTING_AT_LEAST: &str = "the outline of the face and a hole in it would change places (the faces across them would pass each other), or a hole of it would be left outside it: its loops would no longer bound a region (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
 pub(crate) const RIMS_AT_LEAST: &str = "the two rims of the face would change places: the face would vanish (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
 pub(crate) const NO_MEETING_AT_LEAST: &str = "the faces that meet in a vertex there no longer meet in one point (how far the faces can go before they do not was not found: what is said to fit here does, and more may)";
 pub(crate) const OFF_SURFACE_AT_LEAST: &str = "the edge would no longer be a line or a circle on both its faces: continuing these two surfaces until they meet again is not built (how far the faces can go before it would not was not found: what is said to fit here does, and more may)";

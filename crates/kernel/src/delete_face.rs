@@ -37,10 +37,12 @@
 //! the two edges along which the face is tangent to its neighbours when
 //! there are such (a fillet), else the pair that works, the longer first.
 //! Where the two faces beside a ring lie along each other (in one
-//! plane), the ring collapses only when it divides one face: one of them
-//! outside its side of the ring, the other inside its own (a bead round
-//! an island); two faces each inside its side (the ends of half a ring)
-//! meet in no curve, and are refused before anything is built.
+//! surface), the ring collapses when it divides one face: one of them
+//! outside its side of the ring and the other inside its own (a bead
+//! round an island), or each with its side as a rim round the surface (a
+//! groove round a shaft); two faces each inside its side (the ends of
+//! half a ring, in one plane) meet in no curve, and are refused before
+//! anything is built.
 //! The face at an end may not be tangent to a face beside the strip:
 //! that is another blend going on there (a chain, or a corner where
 //! blends meet), whose own face would have to be continued, which is not
@@ -342,12 +344,31 @@ fn lies_on(body: &Body, face: FaceId, at: Vec3, tol: f64) -> bool {
         .unwrap_or(false)
 }
 
+/// What a loop is to its face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    /// The face lies outside it.
+    Hole,
+    /// The face lies inside it.
+    Outline,
+    /// It goes round a periodic direction of the surface (the axis of a
+    /// cylinder): a rim, with the face on one side of it.
+    Round,
+}
+
 /// Whether the loop `loop_` of `face` is a hole of it: the face lies
-/// outside it. In the face's own parameters (its normal is ∂u × ∂v) an
-/// outer loop turns counter-clockwise seen from outside and a hole
-/// clockwise; a loop that goes round a periodic direction (the axis of a
-/// cylinder) is neither. `None` when it cannot be told.
+/// outside it ([`turn_of`]; a loop that goes round a periodic direction
+/// is none). `None` when it cannot be told.
 fn is_hole(body: &Body, face: FaceId, loop_: LoopId) -> Option<bool> {
+    turn_of(body, face, loop_).map(|turn| turn == Turn::Hole)
+}
+
+/// What the loop `loop_` is to `face`. In the face's own parameters (its
+/// normal is ∂u × ∂v) an outer loop turns counter-clockwise seen from
+/// outside and a hole clockwise; a loop that goes round a periodic
+/// direction (the axis of a cylinder) is neither. `None` when it cannot
+/// be told.
+fn turn_of(body: &Body, face: FaceId, loop_: LoopId) -> Option<Turn> {
     let face = body.face(face)?;
     let surface = &face.surface;
     let points = loop_points(body, loop_);
@@ -374,7 +395,7 @@ fn is_hole(body: &Body, face: FaceId, loop_: LoopId) -> Option<bool> {
     // Round a periodic direction: the loop does not come back where it
     // started in the chart.
     if (last.0 - first.0).abs() > PI || (last.1 - first.1).abs() > PI {
-        return Some(false);
+        return Some(Turn::Round);
     }
     // A pole inside the loop (a sphere) makes the chart useless.
     if matches!(surface, Surface::Sphere(_)) {
@@ -394,7 +415,11 @@ fn is_hole(body: &Body, face: FaceId, loop_: LoopId) -> Option<bool> {
         return None;
     }
     let turning = if face.reversed { -twice } else { twice };
-    Some(turning < 0.0)
+    Some(if turning < 0.0 {
+        Turn::Hole
+    } else {
+        Turn::Outline
+    })
 }
 
 /// The groups of `faces` that hang together by edges, each ascending, in
@@ -698,18 +723,25 @@ fn collapse(
             };
             // Faces beside the ring that lie along each other where it
             // was meet there in no curve. They are one face the ring
-            // divided (a bead or a groove round an island of it) when one
-            // of them lies outside its side of the ring and the other
-            // inside its own: the ring then collapses into the edge
-            // between them. Where both lie inside their sides (the two
-            // ends of half a ring, discs side by side in one plane), or
-            // both outside, one of them would be bounded by the other's
-            // side, turned inside out.
+            // divided when they lie on either side of it: one outside its
+            // side of the ring and the other inside its own (a bead or a
+            // groove round an island of a flat face), or each with its
+            // side as a rim round the surface (a groove or a bead round a
+            // shaft, a cone, a ball, in a bore): the ring then collapses
+            // into the edge between them, and what is made is held as
+            // every collapse is. Where both lie inside their sides (the
+            // two ends of half a ring, discs side by side in one plane),
+            // or both outside, one of them would be bounded by the
+            // other's side, turned inside out: refused before anything is
+            // built.
             if let Some(at) = body.vertex(a).map(|v| v.point)
                 && lies_on(body, n2, at, tolerance.linear)
                 && tangent_at(body, n1, n2, at) == Some(true)
-                && let (Some(hole1), Some(hole2)) = (is_hole(body, n1, l1), is_hole(body, n2, l2))
-                && hole1 == hole2
+                && matches!(
+                    (turn_of(body, n1, l1), turn_of(body, n2, l2)),
+                    (Some(Turn::Hole), Some(Turn::Hole))
+                        | (Some(Turn::Outline), Some(Turn::Outline))
+                )
             {
                 return Err(work.refused(&[face, n1, n2], None, NO_COLLAPSE));
             }
