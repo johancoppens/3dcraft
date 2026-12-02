@@ -420,6 +420,16 @@ fn crossings(steps: &[Step], periods: [Option<f64>; 2], all: bool) -> Option<Vec
 /// must be ([`seam_room`]), along the ring, as a share of the body's size.
 const ROOM: f64 = 1e-2;
 
+/// What a face that [`seam_room`] refuses is refused for: its edges are
+/// found and it is a region, but a hole in it goes so nearly round the
+/// ring that its mesh cannot be opened along a seam (the review's second
+/// round: the edge was said lost, which it is not).
+pub(crate) const SEAM: &str =
+    "the face on the ring would leave too little room for the seam its mesh is opened along";
+/// [`SEAM`], where the search for how far the faces can go stopped at its
+/// work bound with room left.
+pub(crate) const SEAM_AT_LEAST: &str = "the face on the ring would leave too little room for the seam its mesh is opened along (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
+
 /// Whether a face on a ring whose loops all go round nothing leaves room
 /// for the seams it is opened along to be meshed: a circle round the
 /// axis and one round the tube clear of every loop, each in a stretch of

@@ -25,13 +25,12 @@
 //!   half ring less the half ring of a tube 1.25 mm thinner; `main` said
 //!   *below 0.00816822 mm*.
 //! - 20784158 (the review of 2026-12-02): a ring and a rod united, cut by
-//!   a plane, shelled 0.625 mm closed. Too far; the size said builds, the
-//!   body less the ring and the rod each worn by it, cut by the plane
-//!   moved in by it. Without the hollow's faces held to bounding a region
-//!   (`tweak::chart`) it said *below 0.201796 mm*, a size at which the
-//!   kernel built a face of the hollow whose boundary crossed itself in
-//!   its parameters, refused by the regeneration's mesh; `main` said
-//!   *below 0.115634 mm*.
+//!   a plane, shelled 0.625 mm closed. Too far, the face on the ring
+//!   leaving too little room for its mesh's seam; the size said builds,
+//!   the body less the ring and the rod each worn by it, cut by the plane
+//!   moved in by it. Without the hold of a ring's face to room for its
+//!   seams (`tweak::chart::seam_room`) it said *below 0.201796 mm*, a size
+//!   the regeneration's mesh refused; `main` said *below 0.115634 mm*.
 
 #![allow(
     clippy::unwrap_used,
@@ -262,22 +261,42 @@ fn half_a_ring_is_shelled_open_at_its_cut() {
 /// united, cut by the plane x = 5.40359, shelled 0.625 closed: too far.
 /// The hollow is the ring and the rod each worn by the thickness, united,
 /// on the kept side of the plane moved in by it, so the shell at the size
-/// said is the body less that. Short of 0.2018 the third way made a ring
-/// of the hollow whose face crossed itself in its parameters: the size
-/// said is short of that, and builds, the deep check clean.
+/// said is the body less that. The faces meet up to 0.20179728, where the
+/// plane moved in touches the worn ring's inner equator; short of it the
+/// hole the plane cuts in the hollow's ring goes so nearly round the tube
+/// that the mesh cannot open the face along a seam (from 0.20159), and the
+/// refusal says so, in its own words: the size said is short of that, and
+/// builds, the deep check clean.
 #[test]
 fn a_ring_and_a_rod_shelled_say_a_size_that_builds() {
     let name = "s20784158";
+    let seam =
+        "the face on the ring would leave too little room for the seam its mesh is opened along";
     let mut session = run(name, &design(name));
     let reason = refusal(name, &mut session, "N5");
     assert!(
-        reason.starts_with("thickness: 0.625 mm is too far: "),
+        reason.starts_with(&format!("thickness: 0.625 mm is too far: {seam} (")),
         "{reason}"
     );
     let said = fits(&reason, "below");
-    // More than `main` said; short of the band in which the face crossed
-    // itself (0.20159 and up, the review's).
+    // More than `main` said; short of the band the mesh refuses (0.20159
+    // and up, the review's).
     assert!(said > 0.115634 && said < 0.20159, "{reason}");
+    // In the band, where the faces still meet and the body would be
+    // right: the same words, the same size.
+    session
+        .execute(
+            "feature.edit",
+            &json!({"feature": "N5", "thickness": 0.2013924}),
+        )
+        .unwrap();
+    let within = refusal(name, &mut session, "N5");
+    assert!(
+        within.starts_with(&format!("thickness: 0.2013924 mm is too far: {seam} (")),
+        "{within}"
+    );
+    let again = fits(&within, "below");
+    assert!(again > 0.2 && again <= 0.2013924, "{within}");
     let (solid, _) = built(name, &mut session, "N4");
     session
         .execute("feature.edit", &json!({"feature": "N5", "thickness": said}))

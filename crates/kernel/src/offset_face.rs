@@ -1247,6 +1247,7 @@ fn bounded_fitting(
         tweak::NO_MEETING => Some(tweak::NO_MEETING_AT_LEAST),
         tweak::OFF_SURFACE => Some(tweak::OFF_SURFACE_AT_LEAST),
         tweak::LOST => Some(tweak::LOST_AT_LEAST),
+        tweak::SEAM => Some(tweak::SEAM_AT_LEAST),
         tweak::FREEFORM => Some(tweak::FREEFORM_AT_LEAST),
         crate::offset_blend::VANISHES => Some(crate::offset_blend::VANISHES_AT_LEAST),
         // Any other reason (one that does not stop a search for a size

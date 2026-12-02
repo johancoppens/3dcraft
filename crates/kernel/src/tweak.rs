@@ -54,6 +54,7 @@ use crate::profile::{Curve2, SketchCurve, detect_profiles};
 use crate::shared::{curve_through, index_u32};
 
 mod chart;
+pub(crate) use chart::{SEAM, SEAM_AT_LEAST};
 mod passes;
 mod split;
 use craft3d_geom::intersect::{Meeting, SurfaceMeeting, meet_surfaces};
@@ -2906,8 +2907,8 @@ fn resurface_with(
     // the seams the mesh opens it along: near where the meeting changes
     // its kind the hole the edge bounds goes nearly round the tube, and the
     // regeneration's mesh refuses the face (the review of 2026-12-02,
-    // random design 20784158). That edge is lost: the faces are about to
-    // stop meeting along it as they did. Either way the search ends short.
+    // random design 20784158), refused in words of its own: the faces
+    // still meet along the edge. Either way the search ends short.
     let size = made.bbox().map(|b| b.diagonal()).unwrap_or(0.0);
     for face in faces_with(&uses_made, &met_edges) {
         if craft3d_geom::allowance::pass() {
@@ -2932,7 +2933,7 @@ fn resurface_with(
             return Err(TweakError::Vanishes {
                 faces: vec![face],
                 edge,
-                reason: LOST,
+                reason: SEAM,
             });
         }
     }
