@@ -6456,11 +6456,15 @@ fn mesh_face_in(
         let mut measured: Vec<u32> = Vec::new();
         let mut done = false;
         let seeded = work.cdt.triangle_count();
-        let most_facing = (warp.is_some() && boundary.graded.is_none()).then(|| {
-            seeded
-                .saturating_mul(FACING_CUTS_PER_TRIANGLE)
-                .max(FACING_CUTS_AT_LEAST)
-        });
+        let most_facing = if warp.is_some() && boundary.graded.is_none() {
+            Some(
+                seeded
+                    .saturating_mul(FACING_CUTS_PER_TRIANGLE)
+                    .max(FACING_CUTS_AT_LEAST),
+            )
+        } else {
+            None
+        };
         let mut facing = 0_usize;
         for _ in 0..200 {
             let total = work.cdt.triangle_count();
