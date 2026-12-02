@@ -138,13 +138,13 @@ pub(crate) const CROSSED: &str = "two edges of one face would cross or touch: a 
 /// or touch.
 pub(crate) const CROSSES: &str = "the face would pass through another part of the body: two faces that do not border each other would cross";
 pub(crate) const CROSSES_AT_LEAST: &str = "the face would pass through another part of the body: two faces that do not border each other would cross (how far it can go before they do was not found: what is said to fit here does, and more may)";
-/// A face with a new surface crosses a face it borders, away from where
-/// it does (`crate::boolean::changed_faces_meet`, 2026-12-02).
 /// A spline made again runs back on itself along where its faces meet
 /// (`passes::reversed`, 2026-12-02): the faces still meet, the curve found
 /// for the edge folds.
 pub(crate) const FOLDED: &str = "the edge found again where its faces meet would run back on itself: the curve through the places they meet in folds there";
 pub(crate) const FOLDED_AT_LEAST: &str = "the edge found again where its faces meet would run back on itself: the curve through the places they meet in folds there (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
+/// A face with a new surface crosses a face it borders, away from where
+/// it does (`crate::boolean::changed_faces_meet`, 2026-12-02).
 pub(crate) const CROSSES_NEXT: &str = "the face would pass through a face next to it: two faces that border each other would cross away from where they meet";
 pub(crate) const CROSSES_NEXT_AT_LEAST: &str = "the face would pass through a face next to it: two faces that border each other would cross away from where they meet (how far it can go before they do was not found: what is said to fit here does, and more may)";
 pub(crate) const TOUCHES: &str = "the face would touch another part of the body: two faces that do not border each other would meet with no thickness between them";
