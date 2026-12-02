@@ -1216,6 +1216,7 @@ fn bounded_fitting(
         tweak::CROSSED => Some(tweak::CROSSED_AT_LEAST),
         tweak::OUTLINE => Some(tweak::OUTLINE_AT_LEAST),
         tweak::RIMS => Some(tweak::RIMS_AT_LEAST),
+        tweak::NESTING => Some(tweak::NESTING_AT_LEAST),
         tweak::TURNED => Some(tweak::TURNED_AT_LEAST),
         FOLDS => Some(FOLDS_AT_LEAST),
         RADIUS_ZERO => Some(RADIUS_ZERO_AT_LEAST),
