@@ -996,15 +996,10 @@ type Sample = (f64, Vec3, Vec<Option<(f64, f64)>>);
 /// chord to the new one ([`Similarity`]), each point held to the plane
 /// square to the carried curve; every check is the same (in order along
 /// the carried curve, on its surfaces, fitted to a share of the
-/// tolerance). An edge found by the first try is never tried again, but
-/// for a spline that runs back on itself further than the band
-/// (`passes::run_back`, 2026-12-02: the body it makes is refused anyway,
-/// `passes::reversed`), which the third way alone tries again; and an edge
-/// with a freeform face is not tried again here at all (a lost edge there
-/// sends the operation on to continue the freeform faces past their
-/// borders, as before), so what was built before is built the same. Where
-/// the third way finds no unfolded edge, the first way's is taken and
-/// refused by the body's check.
+/// tolerance). An edge found by the first try is never tried again, and
+/// an edge with a freeform face is not tried again here at all (a lost
+/// edge there sends the operation on to continue the freeform faces past
+/// their borders, as before), so what was built before is built the same.
 ///
 /// **And when that loses it too, from where the two surfaces meet**
 /// (2026-12-02, the random designs' lost edges; [`met_again`]): both
@@ -1043,19 +1038,6 @@ fn fitted_way(
     let first = fitted_from(
         old, range, start, end, surfaces, tangent, sideways, None, None, tolerance,
     );
-    // A spline found that runs back on itself, along the direction its
-    // surfaces meet in, further than the band (`passes::run_back`; the
-    // review of 2026-12-02: a fit near where the meeting is about to part
-    // folds): tried again where the two surfaces meet (the third way, whose
-    // faces are charted before the body is taken). Where that does not find
-    // it unfolded, the folded edge is taken, and the body's check refuses it
-    // in its own words (`passes::reversed`).
-    let folds = |found: &Remade| match (found, surfaces) {
-        (Remade::Edge(curve, range), [sa, sb]) => passes::run_back(curve, *range, sa, sb)
-            .is_ok_and(|back| back > passes::FOLD * tolerance.linear),
-        _ => false,
-    };
-    let first_folds = folds(&first);
     // Not with a freeform surface among the edge's: a lost edge there is
     // answered by continuing the freeform faces past their borders and
     // trying again (`offset_face::at`), and a retry here, on the faces not
@@ -1065,16 +1047,12 @@ fn fitted_way(
         .iter()
         .any(|s| matches!(s, Surface::Bezier(_) | Surface::Nurbs(_)));
     if freeform
-        || !(matches!(first, Remade::Gone | Remade::Lost) || first_folds)
+        || !matches!(first, Remade::Gone | Remade::Lost)
         || craft3d_geom::allowance::exhausted()
     {
         return (first, false);
     }
-    // The old curve carried onto the new ends is no guess for an edge whose
-    // first fit folded where the meeting is about to part: only the third
-    // way, whose faces are charted before the body is taken, is tried then.
-    if !first_folds
-        && let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear)
+    if let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear)
         && let found @ Remade::Edge(..) = fitted_from(
             old,
             range,
@@ -1096,10 +1074,7 @@ fn fitted_way(
     match met_again(
         old, range, start, end, closed, was, surfaces, sideways, tolerance,
     ) {
-        // In place of a first way that folds, only an edge that does not.
-        Some(found @ Remade::Edge(..)) if !folds(&found) => (found, true),
-        Some(found) if !first_folds => (found, true),
-        Some(_) => (first, false),
+        Some(found) => (found, true),
         // A ring has no ends to change places: "turned round" is what the
         // first try says of one whose points, found in the planes square
         // to its old curve, step back onto its vertex. Looked for where
