@@ -70,9 +70,14 @@ fn ring_and_rod(s: &mut Session, rho: f64) {
     );
 }
 
+/// Past the gap: refused, what fits said at the gap. By 0.06 mm the
+/// crossing at the far arm is what stops the move, and the words say so;
+/// further out the curve where the two meet at the first arm can no longer
+/// be followed either, and the whole move is refused for that first (the
+/// words of `main` there), what fits still said at the gap.
 #[test]
 fn a_rods_wall_moved_into_the_ring_it_crosses_is_refused_with_what_fits() {
-    for d in [0.06, 0.2, 1.0588471070187309] {
+    for (d, crossing) in [(0.06, true), (0.2, false), (1.0588471070187309, false)] {
         let mut s = session();
         ring_and_rod(&mut s, RHO);
         let reason = failed(
@@ -82,11 +87,14 @@ fn a_rods_wall_moved_into_the_ring_it_crosses_is_refused_with_what_fits() {
         );
         println!("out by {d}: {reason}");
         assert!(reason.contains("is too far"), "{d}: {reason}");
-        assert!(
-            reason
-                .contains("two faces that border each other would cross away from where they meet"),
-            "{d}: {reason}"
-        );
+        if crossing {
+            assert!(
+                reason.contains(
+                    "two faces that border each other would cross away from where they meet"
+                ),
+                "{d}: {reason}"
+            );
+        }
         assert!(
             reason.contains(WALL) && reason.contains(RING),
             "{d}: {reason}"

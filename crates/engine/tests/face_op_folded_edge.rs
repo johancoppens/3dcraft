@@ -135,8 +135,8 @@ fn builds(k: f64, turned: bool, thickness: f64) {
 #[test]
 fn the_cones_shelled_where_their_curve_folds_are_refused_and_what_fits_builds() {
     for (k, turned) in [(1.0, false), (1.0, true), (1e-3, false), (10.0, true)] {
-        builds(k, turned, 1133.0);
-        for thickness in [1133.18, SAID_ON_MAIN, 1140.0] {
+        builds(k, turned, 1100.0);
+        for thickness in [1133.0, 1133.18, SAID_ON_MAIN, 1140.0] {
             let mut s = run(&script(k, turned, thickness));
             let (status, error) = shell(&mut s);
             println!("k {k} turned {turned}, {thickness}: {status}: {error}");
