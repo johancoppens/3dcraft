@@ -1,0 +1,9 @@
+[
+ {"command": "file.new", "params": {"tolerance": 1e-06, "units": "mm"}},
+ {"command": "feature.cylinder", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "height": 2.5, "name": "N0", "position": [2.5, 8.75, 1.25], "radius": 2.5}},
+ {"command": "feature.torus", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "major": 7.5, "minor": 5.0, "name": "N1", "position": [2.5, 12.5, 1.25]}},
+ {"command": "feature.boolean", "params": {"keepTool": true, "name": "N2", "op": "union", "target": "N1", "tool": "N0"}},
+ {"command": "feature.boolean", "params": {"keepTool": false, "name": "N3", "op": "union", "target": "N0", "tool": "N2"}},
+ {"command": "feature.planeCut", "params": {"name": "N4", "planes": [{"normal": [-1.0, 0.0, 0.0], "offset": -1.25, "point": [4.153594569415368, 10.625, 1.25], "side": "above"}], "target": "N3"}},
+ {"command": "feature.shell", "params": {"name": "N5", "open": [], "source": "N4", "thickness": 0.625}}
+]
