@@ -17,7 +17,11 @@
 //! it the offset is built and is the union of the ring with the fatter rod
 //! (an independent construction: the boolean); past it the offset is
 //! refused as too far, in the words for faces that border each other,
-//! and the size said is not past the limit.
+//! and the size said lies within a hundred-thousandth of the limit
+//! below it and eight tolerances above it: a crossing is told from two
+//! tolerances deep (the band within which two places are not told apart),
+//! so what fits is said 1.4 to 1.9 tolerances past the limit (measured
+//! 2026-12-02, Check 46816527233).
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -220,13 +224,15 @@ fn the_rods_wall_moved_into_the_arm_it_passed_is_refused() {
                         said / limit
                     );
                     assert!(reason.contains(WORDS), "{}: {reason}", place.name);
+                    // Eight tolerances (of 1e-6 at scale 1) past it at
+                    // the most, and a hundred-thousandth short at the most.
                     assert!(
                         said <= limit + 8e-6,
                         "{} by {d}: {said} said to fit, past the limit {limit}",
                         place.name
                     );
                     assert!(
-                        said >= 0.5 * limit,
+                        said >= limit * (1.0 - 1e-5),
                         "{} by {d}: {said} said to fit, for the limit {limit}",
                         place.name
                     );
