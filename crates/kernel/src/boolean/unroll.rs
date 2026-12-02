@@ -66,6 +66,7 @@ use std::f64::consts::{PI, TAU};
 
 const UNFOLLOWED: Reason = "a face on a torus whose boundary crosses every circle around its axis and every circle around its tube, with a loop that does not come back to where it started when it is followed around the torus";
 pub(super) const TWO_WAYS: Reason = "a face on a torus whose boundary crosses every circle around its axis and every circle around its tube, with loops that go around the torus in ways that cannot bound a face together";
+const WOUND_UP: Reason = "a face on a torus whose boundary crosses every circle around its axis and every circle around its tube, with a loop that goes around the torus more often than is followed (over 64 turns of one of its angles)";
 const TOO_LONG: Reason = "a face on a torus whose boundary crosses every circle around its axis and every circle around its tube, with a boundary too long for the torus's tube to be followed around it";
 
 /// The most either angle of the torus moves between two stations of a
@@ -185,11 +186,14 @@ fn follow(
     let whole = |turned: f64| -> Result<i32, Reason> {
         let turns = turned / TAU;
         let whole = turns.round();
-        if whole.is_finite() && (turns - whole).abs() < 0.01 && whole.abs() <= MOST_AROUND {
-            Ok(whole as i32)
-        } else {
-            Err(UNFOLLOWED)
+        if !(whole.is_finite() && (turns - whole).abs() < 0.01) {
+            return Err(UNFOLLOWED);
         }
+        // Back where it started, after more turns than are followed.
+        if whole.abs() > MOST_AROUND {
+            return Err(WOUND_UP);
+        }
+        Ok(whole as i32)
     };
     let class = (
         whole(last.u + short_way(last.u, first.u) - first.u)?,
@@ -667,7 +671,11 @@ pub(super) mod drawn {
     /// Whether the point at the angles `(u, v)` is nearer than `width`
     /// (the greater of the two differences of angle) to the path through
     /// `corners`, on the torus; the path closed as [`path`] closes it, or
-    /// left open.
+    /// left open. Each angle of the point is tried up to three turns
+    /// either way, which reaches every step of a path that stays within
+    /// two turns of zero from a point within one turn of it: a path or a
+    /// point beyond that is refused here, not answered wrongly (a class
+    /// that goes around more often needs more turns tried).
     pub fn near(
         corners: &[(f64, f64)],
         closing: Option<(i32, i32)>,
@@ -687,6 +695,14 @@ pub(super) mod drawn {
             };
             let (u0, u1) = (from.0.min(to.0) - width, from.0.max(to.0) + width);
             let (v0, v1) = (from.1.min(to.1) - width, from.1.max(to.1) + width);
+            assert!(
+                u.abs() <= TAU && v.abs() <= TAU,
+                "a point more than a turn from zero: ({u}, {v})"
+            );
+            assert!(
+                u0.min(v0) >= -2.0 * TAU && u1.max(v1) <= 2.0 * TAU,
+                "a step more than two turns from zero: {from:?} to {to:?}"
+            );
             let within = |x: f64, low: f64, high: f64| {
                 (-3..=3).any(|turns: i32| {
                     let lifted = x + TAU * f64::from(turns);
@@ -981,6 +997,32 @@ mod tests {
                 assert_eq!((out - within).abs(), 1, "scale {k}");
             }
         }
+    }
+
+    /// A loop that goes around the tube more often than is followed is
+    /// refused as that, not as a loop that does not close; one within
+    /// the limit that goes around more than once bounds no face.
+    #[test]
+    fn a_loop_that_goes_around_too_often_is_refused_in_its_own_words() {
+        use super::drawn::{hoop, piece};
+        let frame = frames()[1];
+        let (major, minor) = (10.0, 3.0);
+        let wound = |turns: f64| {
+            vec![vec![piece(
+                hoop(&frame, major, minor, 0.7),
+                0.0,
+                TAU * turns,
+            )]]
+        };
+        assert_eq!(
+            Unrolled::new(frame, major, minor, &wound(65.0)).err(),
+            Some(WOUND_UP)
+        );
+        assert_eq!(
+            Unrolled::new(frame, major, minor, &wound(64.0)).err(),
+            Some(TWO_WAYS)
+        );
+        assert!(Unrolled::new(frame, major, minor, &wound(1.0)).is_ok());
     }
 
     /// A loop the chart was not made for is followed when it is asked
