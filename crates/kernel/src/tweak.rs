@@ -999,12 +999,12 @@ type Sample = (f64, Vec3, Vec<Option<(f64, f64)>>);
 /// tolerance). An edge found by the first try is never tried again, but
 /// for a spline that runs back on itself further than the band
 /// (`passes::run_back`, 2026-12-02: the body it makes is refused anyway,
-/// `passes::reversed`), and an edge with a freeform face is not tried
-/// again here at all (a lost edge there sends the operation on to
-/// continue the freeform faces past their borders, as before), so what
-/// was built before is built the same. Where another way finds only a
-/// folded edge too, the first way's is taken and refused by the body's
-/// check.
+/// `passes::reversed`), which the third way alone tries again; and an edge
+/// with a freeform face is not tried again here at all (a lost edge there
+/// sends the operation on to continue the freeform faces past their
+/// borders, as before), so what was built before is built the same. Where
+/// the third way finds no unfolded edge, the first way's is taken and
+/// refused by the body's check.
 ///
 /// **And when that loses it too, from where the two surfaces meet**
 /// (2026-12-02, the random designs' lost edges; [`met_again`]): both
@@ -1046,9 +1046,10 @@ fn fitted_way(
     // A spline found that runs back on itself, along the direction its
     // surfaces meet in, further than the band (`passes::run_back`; the
     // review of 2026-12-02: a fit near where the meeting is about to part
-    // folds): tried again the other ways, as a lost edge is. Where none
-    // finds it unfolded, the folded edge is taken, and the body's check
-    // refuses it in its own words (`passes::reversed`).
+    // folds): tried again where the two surfaces meet (the third way, whose
+    // faces are charted before the body is taken). Where that does not find
+    // it unfolded, the folded edge is taken, and the body's check refuses it
+    // in its own words (`passes::reversed`).
     let folds = |found: &Remade| match (found, surfaces) {
         (Remade::Edge(curve, range), [sa, sb]) => passes::run_back(curve, *range, sa, sb)
             .is_ok_and(|back| back > passes::FOLD * tolerance.linear),
@@ -1069,7 +1070,11 @@ fn fitted_way(
     {
         return (first, false);
     }
-    if let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear)
+    // The old curve carried onto the new ends is no guess for an edge whose
+    // first fit folded where the meeting is about to part: only the third
+    // way, whose faces are charted before the body is taken, is tried then.
+    if !first_folds
+        && let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear)
         && let found @ Remade::Edge(..) = fitted_from(
             old,
             range,
@@ -1082,7 +1087,6 @@ fn fitted_way(
             None,
             tolerance,
         )
-        && !folds(&found)
     {
         return (found, false);
     }
