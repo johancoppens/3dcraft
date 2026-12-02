@@ -2249,7 +2249,10 @@ pub fn meets_itself(
         });
     }
     let all: BTreeSet<usize> = (0..body.faces.len()).collect();
-    match freeform::holding_as(SELF_MEETING, || Ok(faces_meet(body, &all, tolerance)))? {
+    let none = BTreeSet::new();
+    match freeform::holding_as(SELF_MEETING, || {
+        Ok(faces_meet(body, &all, &none, tolerance))
+    })? {
         Ok(found) => Ok(found),
         Err(Halt::Spent) => Err(refused(SELF_SPENT)),
         Err(Halt::Capped) => Err(refused(SELF_CAPPED)),
@@ -2257,19 +2260,26 @@ pub fn meets_itself(
 }
 
 /// [`meets_itself`] asked of the faces `changed` alone, each against
-/// every face it shares no vertex with: for an operation that changed
-/// those faces of a body that did not meet itself (a pair of faces neither
-/// of which changed is the two sets of points it was). `body` passed the
+/// every face it shares no vertex with, and of the faces `moved` (those
+/// of `changed` that got a new surface) whether they cross a face they
+/// share a vertex with away from where they border each other
+/// (`section::itself`, 2026-12-02): for an operation that changed those
+/// faces of a body that did not meet itself (a pair of faces neither of
+/// which changed is the two sets of points it was). `body` passed the
 /// checker. `Err` where the look did not run to its end: at the work
 /// bound in force ([`Halt::Spent`]), or at its caps or what one operation
 /// may hold of freeform faces' indexes ([`Halt::Capped`]).
 pub(crate) fn changed_faces_meet(
     body: &Body,
     changed: &BTreeSet<FaceId>,
+    moved: &BTreeSet<FaceId>,
     tolerance: &Tolerance,
 ) -> Result<Option<MeetsItself>, Halt> {
     let changed: BTreeSet<usize> = changed.iter().map(|face| face.0 as usize).collect();
-    match freeform::holding_as(SELF_MEETING, || Ok(faces_meet(body, &changed, tolerance))) {
+    let moved: BTreeSet<usize> = moved.iter().map(|face| face.0 as usize).collect();
+    match freeform::holding_as(SELF_MEETING, || {
+        Ok(faces_meet(body, &changed, &moved, tolerance))
+    }) {
         Ok(found) => found,
         Err(_) => Err(Halt::Capped),
     }
@@ -2280,11 +2290,20 @@ pub(crate) fn changed_faces_meet(
 fn faces_meet(
     body: &Body,
     changed: &BTreeSet<usize>,
+    moved: &BTreeSet<usize>,
     tolerance: &Tolerance,
 ) -> Result<Option<MeetsItself>, Halt> {
-    // Nothing near any face that changed but its neighbours: no pair to
-    // ask, and the body is not made ready (the hull of every face).
-    if !section::any_near(body, changed, tolerance.linear) {
+    // The faces that moved and the faces they border that may cross them
+    // away from where they do (`section::bordering`: a pair proven to
+    // meet only along the edges it shares is not asked).
+    let bordering = section::bordering(body, moved, tolerance);
+    if craft3d_geom::allowance::exhausted() {
+        return Err(Halt::Spent);
+    }
+    // Nothing near any face that changed but its neighbours, and no
+    // neighbours to ask: no pair to ask, and the body is not made ready
+    // (the hull of every face).
+    if bordering.is_empty() && !section::any_near(body, changed, tolerance.linear) {
         return Ok(None);
     }
     // The vertices are merged with nothing here: a guard of a thousandth
@@ -2296,7 +2315,7 @@ fn faces_meet(
         crate::work::self_meeting_looked(0, 1);
         return Ok(None);
     };
-    let looked = section::look(&solid, changed, tolerance)?;
+    let looked = section::look(&solid, changed, &bordering, tolerance)?;
     crate::work::self_meeting_looked(looked.pairs, looked.untold);
     Ok(looked.met.map(|met| MeetsItself {
         at: met.at,

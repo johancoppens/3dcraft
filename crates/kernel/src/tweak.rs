@@ -48,10 +48,12 @@
 //! every face that changed against every face it shares no vertex with,
 //! by the booleans' intersection (`crate::boolean::changed_faces_meet`,
 //! 2026-11-26); a place inside both is an error that names the two faces.
-//! What that cannot see (faces that share a vertex and cross away from
-//! it, a face through itself, a pair whose surfaces cannot be met) is left
-//! to the caller's check on the whole body (regeneration meshes the result
-//! and looks for places where it passes through itself).
+//! So is a face with a new surface that crosses a face it borders away
+//! from where it does, both on closed forms (2026-12-02). What that
+//! cannot see (freeform faces that border each other and cross, a face
+//! through itself, a pair whose surfaces cannot be met) is left to the
+//! caller's check on the whole body (regeneration meshes the result and
+//! looks for places where it passes through itself).
 
 use crate::KernelError;
 use crate::profile::{Curve2, SketchCurve, detect_profiles};
@@ -136,6 +138,10 @@ pub(crate) const CROSSED: &str = "two edges of one face would cross or touch: a 
 /// or touch.
 pub(crate) const CROSSES: &str = "the face would pass through another part of the body: two faces that do not border each other would cross";
 pub(crate) const CROSSES_AT_LEAST: &str = "the face would pass through another part of the body: two faces that do not border each other would cross (how far it can go before they do was not found: what is said to fit here does, and more may)";
+/// A face with a new surface crosses a face it borders, away from where
+/// it does (`crate::boolean::changed_faces_meet`, 2026-12-02).
+pub(crate) const CROSSES_NEXT: &str = "the face would pass through a face next to it: two faces that border each other would cross away from where they meet";
+pub(crate) const CROSSES_NEXT_AT_LEAST: &str = "the face would pass through a face next to it: two faces that border each other would cross away from where they meet (how far it can go before they do was not found: what is said to fit here does, and more may)";
 pub(crate) const TOUCHES: &str = "the face would touch another part of the body: two faces that do not border each other would meet with no thickness between them";
 pub(crate) const TOUCHES_AT_LEAST: &str = "the face would touch another part of the body: two faces that do not border each other would meet with no thickness between them (how far it can go before they do was not found: what is said to fit here does, and more may)";
 /// The look for such faces did not run to its end.
@@ -3108,15 +3114,19 @@ fn resurface_with(
         // top). The booleans' intersection of two faces, asked of the
         // faces that changed (those with a new surface and those with an
         // edge made again) against every face they share no vertex with
-        // (`boolean::changed_faces_meet`). Too far: the search for the
-        // largest size that fits asks it of every try. Last of the checks:
-        // what any of them refuses is refused in its words, as before.
-        let mut changed: BTreeSet<FaceId> = surfaces.keys().copied().collect();
+        // (`boolean::changed_faces_meet`); and a face with a new surface
+        // against the faces it borders, away from where it does (a rod's
+        // wall moved out into the ring it crosses, at the arm it did not
+        // touch: 2026-12-02). Too far: the search for the largest size
+        // that fits asks it of every try. Last of the checks: what any of
+        // them refuses is refused in its words, as before.
+        let moved: BTreeSet<FaceId> = surfaces.keys().copied().collect();
+        let mut changed = moved.clone();
         changed.extend(faces_with(&uses_made, &remade));
         if craft3d_geom::allowance::pass() {
             return Err(spent());
         }
-        match crate::boolean::changed_faces_meet(&made, &changed, tolerance) {
+        match crate::boolean::changed_faces_meet(&made, &changed, &moved, tolerance) {
             Ok(None) => {}
             Ok(Some(met)) => {
                 return Err(TweakError::Vanishes {
@@ -3124,6 +3134,7 @@ fn resurface_with(
                     edge: None,
                     reason: match met.how {
                         crate::boolean::SelfMeet::Crossing => CROSSES,
+                        crate::boolean::SelfMeet::CrossingNeighbour => CROSSES_NEXT,
                         crate::boolean::SelfMeet::Touching => TOUCHES,
                         crate::boolean::SelfMeet::Lying => THROUGH,
                     },
