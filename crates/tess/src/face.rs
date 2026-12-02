@@ -4012,11 +4012,12 @@ enum Action {
 /// Only there, where another plane follows (`mesh_face_planes`): without
 /// the angle, on a graded grid, and in the plane of the scales, a bound
 /// would refuse a face that is meshed. A refinement there may take many
-/// cuts and end: the face of a union of a cone with a cylinder whose
-/// base circle lies off the wall, meshed without the angle, takes 78,144
-/// cuts for 2,732 triangles to begin with, 28.6 each
-/// (`crates/kernel/tests/boolean_tangent_order.rs`, which the first
-/// bound, applied in every plane, refused; the gate of 2026-12-02).
+/// cuts: the face of a union of a cone with a cylinder whose base
+/// circle lies off the wall, meshed without the angle for the boolean's
+/// look at what it made, took 78,144 cuts for 2,732 triangles to begin
+/// with, 28.6 each, and the first bound, applied in every plane, refused
+/// the union that main builds (`crates/kernel/tests/boolean_tangent_order.rs`;
+/// the gate of 2026-12-02).
 ///
 /// The margin, measured over every body of the published examples, the
 /// showcase, the examples' and the benchmark's models at six settings
@@ -4024,7 +4025,14 @@ enum Action {
 /// triangle it began with (the propeller at the display's tolerance,
 /// 121,998 cuts, more than the least bound: the bound per triangle is what
 /// keeps that mesh), against 87 in the runaway; no other body's
-/// refinement made more than 1,665.
+/// refinement made more than 1,665. Over every test of the kernel, the
+/// engine and this crate that meshes, with no bound (the same day): no
+/// refinement in any plane made 4,096 cuts but the runaway (the One blade
+/// at 1.65 mm and 20°, 540,693 in 135 rounds, past the bound in the 21st)
+/// and the union's face above, whose refinement does not end on its own.
+/// A surface folded sharply enough may take more and end (sheets
+/// with a sharp nose, synthetic: up to 160 per triangle, in 198 rounds);
+/// bounded, such a face is meshed in the plane of the scales.
 const FACING_CUTS_PER_TRIANGLE: usize = 16;
 
 /// The least bound on a face's cuts for facing ([`FACING_CUTS_PER_TRIANGLE`]).

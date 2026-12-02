@@ -271,10 +271,28 @@ fn a_hole_whose_rims_ran_an_even_number_of_turns_is_its_closed_form() {
 /// finds its boundary crossing itself in parameter space, where its
 /// edges' points, projected onto it, make the rectangle `[0, 1]²` of its
 /// parameters. Owed: the tessellator (and, in other such parts, the
-/// measure) on a face whose sides lie closer than its chord. When it is
-/// fixed this test fails: take it off.
+/// measure) on a face whose sides lie closer than its chord.
+///
+/// MESHED since 2026-12-02, outside a bound on the work (the
+/// self-intersection check of the regeneration works under one, where a
+/// face's loops are placed as before: docs/design/tessellator.md › *A
+/// loop's points on their own sheet*). **Expectation changed**
+/// (`check/tess-loop-place`; docs/testing.md › *Changing an
+/// expectation*): until then *"known: it cannot be meshed"*. (1) The fact:
+/// the search put a point of each of the rim's two edges at the bend's
+/// inner skin outside its face's parameters (u -0.062 and 1.062, 1.0e-4
+/// off the surface), so its two sides crossed in parameter space; walked
+/// to from their neighbours they lie on the surface (u 0.0625 and 0.9375,
+/// within 2.3e-16), and the two rim faces that were refused are meshed
+/// (probe Check 46792867221). (2) Not weaker: the claim that it is not
+/// meshed becomes that it is meshed right. (3) Pinned apart from the code:
+/// closed, and the volume the closed form's within area times chord; the
+/// probe's own search found every triangle within the chord of its
+/// surface and facing it, at 1e-3, 1e-4, 1e-5 and 2e-6 of the part's size,
+/// the volume nearing the closed form (0.22, 0.061, 0.010 and 0.0022 short)
+/// (Check 46796876491). (4) Logged in the dev log, 2026-12-02.
 #[test]
-fn a_hole_across_a_tight_bend_cannot_be_meshed() {
+fn a_hole_across_a_tight_bend_is_meshed() {
     use craft3d_kernel::sheetmetal::Cutout;
     let tol = tolerance(1.0);
     let (w, d, t) = (25.866747247304552, 74.25551480120751, 1.120411010680168);
@@ -329,9 +347,12 @@ fn a_hole_across_a_tight_bend_cannot_be_meshed() {
         (v / want - 1.0).abs() < 1e-9,
         "its volume is right: {v} for {want}"
     );
+    let chord = 1e-3 * size_of(b);
+    let meshed = mesh_volume(b, chord).unwrap_or_else(|e| panic!("{e}"));
+    let area = mass_properties(b).unwrap().area;
     assert!(
-        mesh_volume(b, 1e-3 * size_of(b)).is_err(),
-        "known: it cannot be meshed"
+        (meshed - want).abs() <= area * chord,
+        "the mesh's volume {meshed} for {want}"
     );
 }
 
