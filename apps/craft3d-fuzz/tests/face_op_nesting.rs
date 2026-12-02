@@ -49,90 +49,91 @@ fn refusal(name: &str) -> String {
     refused.reason.clone()
 }
 
+/// The design's last group is refused in words that hold every one of
+/// `parts`, and not as an invalid body: the words.
 #[track_caller]
-fn assert_says(name: &str, parts: &[&str]) {
+fn assert_says(name: &str, parts: &[&str]) -> String {
     let reason = refusal(name);
     assert!(!reason.contains("invalid body"), "{name}: {reason}");
     for part in parts {
         assert!(reason.contains(part), "{name}: no `{part}` in: {reason}");
     }
+    reason
 }
 
 /// What the refusal of a ring whose loops changed places says.
 const NESTING: &str = "is too far: the outline of the face and a hole in it would change places";
 
+/// The design's last group is too far for a ring whose loops change
+/// places, and what is said to fit is the closed form `limit` (in mm,
+/// with the sign the size has): not past it, and within a ten-thousandth
+/// of it (the search closes in on it to a few tolerances, and the words
+/// show six digits).
+#[track_caller]
+fn assert_fits(name: &str, size: &str, limit: f64) {
+    let reason = assert_says(name, &[size, NESTING]);
+    let bound = if limit < 0.0 { "above" } else { "below" };
+    let lead = format!("what fits is {bound} ");
+    let said: f64 = reason
+        .split_once(&lead)
+        .and_then(|(_, rest)| rest.split_once(" mm"))
+        .and_then(|(number, _)| number.parse().ok())
+        .unwrap_or_else(|| panic!("{name}: no `{lead}# mm` in: {reason}"));
+    assert!(
+        said.abs() <= limit.abs() && (said - limit).abs() <= 1e-4 * limit.abs(),
+        "{name}: {said} for {limit}: {reason}"
+    );
+}
+
 /// A block shelled 0.3125 open at its top, the cup shelled again 1.25
 /// open at its rim: its walls are 0.3125 thick, and half of that fits.
 #[test]
 fn a_cup_shelled_again_thicker_than_half_its_wall() {
-    assert_says(
-        "20785100-3",
-        &[
-            "thickness: 1.25 mm",
-            NESTING,
-            "what fits is below 0.15625 mm",
-        ],
-    );
+    assert_fits("20785100-3", "thickness: 1.25 mm", 0.15625);
 }
 
 /// A tube from radius 5 to 7.5 (at a thousandth), shelled as thick as its
-/// wall with nothing open.
+/// wall with nothing open: half its wall fits.
 #[test]
 fn a_tube_shelled_as_thick_as_its_wall() {
-    assert_says("20790964-1", &[NESTING, "what fits is below 0.00125 mm"]);
+    assert_fits("20790964-1", "thickness: 0.0025 mm", 0.00125);
 }
 
-/// A tube from radius 5000 to 7500, its outside offset inward to 2500:
-/// through the hole.
+/// A tube from radius 5000 to 7500, its outside offset inward to 2500,
+/// through the hole: its wall fits.
 #[test]
 fn a_tube_whose_outside_is_offset_through_its_hole() {
-    assert_says(
-        "20792318-1",
-        &["distance: -5000 mm", NESTING, "what fits is above -2500 mm"],
-    );
+    assert_fits("20792318-1", "distance: -5000 mm", -2500.0);
 }
 
-/// A rod shelled open at an end: the hollow's wall offset outward past
-/// the outside (20823116's third group), and the cup shelled again as
-/// thick as its wall (its fifth).
+/// A rod shelled 0.3125 open at an end: the hollow's wall offset outward
+/// past the outside (20823116's third group: the wall fits), and the cup
+/// shelled again as thick as its wall (its fifth: half the wall fits).
 #[test]
 fn a_cup_of_a_rod_offset_and_shelled_through_its_wall() {
-    assert_says(
-        "20823116-3",
-        &[
-            "distance: -1.25 mm",
-            NESTING,
-            "what fits is above -0.3125 mm",
-        ],
-    );
-    assert_says(
-        "20823116-5",
-        &[
-            "thickness: 0.3125 mm",
-            NESTING,
-            "what fits is below 0.15625 mm",
-        ],
-    );
+    assert_fits("20823116-3", "distance: -1.25 mm", -0.3125);
+    assert_fits("20823116-5", "thickness: 0.3125 mm", 0.15625);
 }
 
-/// A cup with a chamfer where its hollow's wall meets its floor: the wall
-/// deleted (the chamfer and the rim continued until they meet: the rim's
-/// hole would grow past its outline), and the cup shelled again.
+/// A cup of a rod, its wall 1.25 thick (at a thousandth), with a chamfer
+/// where its hollow's wall meets its floor: the wall deleted (the chamfer
+/// and the rim continued until they meet: the rim's hole would grow past
+/// its outline), and the cup shelled again 2.5: half its wall fits.
 #[test]
 fn a_chamfered_cup_whose_wall_is_deleted_or_shelled() {
     assert_says(
         "20829022-5",
-        &["the outline of the face and a hole in it would change places"],
+        &["faces: the outline of the face and a hole in it would change places"],
     );
-    assert_says("20829022-6", &[NESTING]);
+    assert_fits("20829022-6", "thickness: 0.0025 mm", 0.000625);
 }
 
 /// The same on a face that is not flat: a hole of a cylinder's face that
 /// would grow past its outline (the checker's "loops of face # do not
-/// bound a region").
+/// bound a region"), in a wall 0.625 thick.
 #[test]
 fn a_hole_of_a_round_face_that_would_outgrow_it() {
-    assert_says("20822297-11", &[NESTING]);
+    assert_fits("20822297-11", "thickness: 1.25 mm", 0.3125);
 }
 
 /// Half a ring whose side is deleted: its two ends lie in one plane.
@@ -140,14 +141,23 @@ fn a_hole_of_a_round_face_that_would_outgrow_it() {
 fn half_a_ring_whose_side_is_deleted() {
     assert_says(
         "20789807-1",
-        &["the faces beside it, continued, do not meet where it was in a line or a circle"],
+        &["faces: the faces beside it, continued, do not meet where it was in a line or a circle"],
     );
 }
 
 /// One ring of a chain of four deleted, and a chamfer between two rings:
-/// faces that join parts of the body which would each close on their own.
+/// faces bounded by whole holes of the faces round them, which filled
+/// would leave those faces in pieces that share no edge (two rings, each
+/// whole again). They are no holes: each is a strip between two faces,
+/// which continued do not meet as an edge between them.
 #[test]
 fn a_face_that_joins_two_parts_is_deleted_as_no_hole() {
-    assert_says("20791197-5", &["would fall into pieces that share no edge"]);
-    assert_says("20806535-10", &[]);
+    assert_says(
+        "20791197-5",
+        &["faces: the edge could not be found again where its faces meet"],
+    );
+    assert_says(
+        "20806535-10",
+        &["faces: the edge shrinks to nothing or turns round"],
+    );
 }
