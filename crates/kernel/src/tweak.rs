@@ -1092,7 +1092,9 @@ fn fitted_way(
     match met_again(
         old, range, start, end, closed, was, surfaces, sideways, tolerance,
     ) {
-        Some(found) if !first_folds || !folds(&found) => (found, true),
+        // In place of a first way that folds, only an edge that does not.
+        Some(found @ Remade::Edge(..)) if !folds(&found) => (found, true),
+        Some(found) if !first_folds => (found, true),
         Some(_) => (first, false),
         // A ring has no ends to change places: "turned round" is what the
         // first try says of one whose points, found in the planes square
