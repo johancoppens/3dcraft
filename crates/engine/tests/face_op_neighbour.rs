@@ -101,7 +101,7 @@ fn a_rods_wall_moved_into_the_ring_it_crosses_is_refused_with_what_fits() {
         // tolerances (of 1e-6 mm) past it: a crossing is told from two
         // tolerances deep (`face_cross_neighbour.rs`).
         assert!(
-            said >= LIMIT * (1.0 - 1e-5) && said <= LIMIT + 8e-6,
+            (LIMIT * (1.0 - 1e-5)..=LIMIT + 8e-6).contains(&said),
             "{d}: {said} said for the limit {LIMIT}"
         );
     }
