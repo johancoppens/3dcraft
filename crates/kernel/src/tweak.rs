@@ -28,7 +28,9 @@
 //! faces that the new surfaces no longer meet in one point becomes the
 //! tree of vertices of three faces its moved faces make ([`split`]), the
 //! new vertices and edges after the old ones, the old vertex one of them.
-//! Every other operation refuses such a vertex, as before.
+//! Every other operation refuses such a vertex, as before. A body taken
+//! from another solid (a shell's hollow, thicken's inner body: [`Role`])
+//! is not asked where its faces meet outside that solid.
 //!
 //! **Never a wrong solid.** A vertex whose faces no longer meet in a
 //! point, an edge that would no longer lie on both its faces, an edge
@@ -2129,14 +2131,15 @@ pub(crate) struct Iso {
 /// a vertex or an edge on one is looked for from where its old points
 /// are on the new surface ([`Foreseen`]), not from where they were.
 ///
-/// `corners` says what becomes of a vertex of four or more faces that the
-/// new surfaces no longer meet in ([`Corners`]).
+/// `role` says what becomes of a vertex of four or more faces that the
+/// new surfaces no longer meet in, and whether the body made is the
+/// result or is taken from another solid ([`Role`]).
 pub(crate) fn resurface_along(
     body: &Body,
     surfaces: &BTreeMap<FaceId, Surface>,
     iso: &BTreeMap<EdgeId, Iso>,
     rebuilt: &BTreeSet<FaceId>,
-    corners: Corners,
+    role: Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
 ) -> Result<Body, TweakError> {
@@ -2147,7 +2150,7 @@ pub(crate) fn resurface_along(
         None,
         iso,
         rebuilt,
-        corners,
+        role,
         operation,
         tolerance,
     )
@@ -2389,7 +2392,7 @@ pub(crate) fn resurface_at(
         None,
         &BTreeMap::new(),
         &BTreeSet::new(),
-        Corners::Kept,
+        Role::RESULT,
         operation,
         tolerance,
     )
@@ -2414,7 +2417,7 @@ pub(crate) fn resurface_rigid(
         Some(rigid),
         &BTreeMap::new(),
         &BTreeSet::new(),
-        Corners::Kept,
+        Role::RESULT,
         operation,
         tolerance,
     )
@@ -2433,6 +2436,31 @@ pub(crate) enum Corners {
     Split,
 }
 
+/// What a body of moved faces is made for ([`resurface_along`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Role<'a> {
+    /// What becomes of a vertex of four or more faces that the new
+    /// surfaces no longer meet in one point.
+    pub(crate) corners: Corners,
+    /// The solid the body made is taken from by a boolean, where it is
+    /// not the result itself: a shell's hollow (taken from the solid
+    /// shelled) and thicken's inner body (from its outer one). Where the
+    /// body made meets itself outside that solid, nothing of the meeting
+    /// is in the result, and the look for faces that meet passes the
+    /// place by ([`crate::boolean::Places`]). `None` for a body that is
+    /// the result.
+    pub(crate) taken_from: Option<&'a Body>,
+}
+
+impl Role<'static> {
+    /// A body that is the result itself, its corners kept: what every
+    /// operation but the shell and thicken makes.
+    pub(crate) const RESULT: Self = Self {
+        corners: Corners::Kept,
+        taken_from: None,
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resurface_with(
     body: &Body,
@@ -2441,10 +2469,11 @@ fn resurface_with(
     rigid: Option<&Transform>,
     iso: &BTreeMap<EdgeId, Iso>,
     rebuilt: &BTreeSet<FaceId>,
-    corners: Corners,
+    role: Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
 ) -> Result<Body, TweakError> {
+    let corners = role.corners;
     let tol = tolerance.linear;
     // The first rebuilt face of a set of faces, as where its points go.
     let foreseen = |faces: &[FaceId]| -> Option<Foreseen<'_>> {
@@ -3147,7 +3176,22 @@ fn resurface_with(
         if craft3d_geom::allowance::pass() {
             return Err(spent());
         }
-        match crate::boolean::changed_faces_meet(&made, &changed, &moved, tolerance) {
+        // A body taken from another solid (`Role::taken_from`: a shell's
+        // hollow, thicken's inner body) is not the result: the result is
+        // that solid less it, so where it meets itself outside that solid
+        // nothing of the meeting is in the result. A place found there is
+        // passed by and the look goes on; one inside the solid, on its
+        // boundary, or where that cannot be told counts as before (the
+        // review of candidate l, 2026-12-02: cones patterned about a point
+        // all their rims pass through, shelled open at their bases; the
+        // hollow cannot keep the vertex there and places it beyond the
+        // moved open face, the walls through that face; the shell itself
+        // is right).
+        let source = role
+            .taken_from
+            .map(|solid| crate::boolean::Places::of(solid, tolerance));
+        let keep = |place: Vec3| !source.as_ref().is_some_and(|source| source.outside(place));
+        match crate::boolean::changed_faces_meet(&made, &changed, &moved, &keep, tolerance) {
             Ok(None) => {}
             Ok(Some(met)) => {
                 return Err(TweakError::Vanishes {

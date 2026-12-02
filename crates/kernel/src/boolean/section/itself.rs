@@ -229,11 +229,14 @@ fn most_met() -> usize {
 /// vertex with of the pairs `bordering` ([`bordering`]: each as (lower,
 /// higher)) away from where they border each other (see the module
 /// documentation). `changed` are indices of the body's faces; one that is
-/// not a face of it is passed over.
+/// not a face of it is passed over. A place for which `keep` says `false`
+/// is passed over too, and the look goes on (a body taken from another
+/// solid, meeting itself outside that solid: `tweak::Role`).
 pub(crate) fn look(
     solid: &Solid,
     changed: &BTreeSet<usize>,
     bordering: &BTreeSet<(usize, usize)>,
+    keep: &dyn Fn(Vec3) -> bool,
     tolerance: &Tolerance,
 ) -> Result<Looked, Halt> {
     let tol = tolerance.linear;
@@ -245,6 +248,7 @@ pub(crate) fn look(
         tol,
         corners: &corners,
         contacts: None,
+        keep,
     };
     for &fa in changed {
         let Some(box_a) = solid.boxes.get(fa) else {
@@ -779,6 +783,8 @@ struct Rule<'b> {
     tol: f64,
     corners: &'b [Vec<VertexId>],
     contacts: Option<Contacts<'b>>,
+    /// Whether a place found counts ([`look`]'s `keep`).
+    keep: &'b dyn Fn(Vec3) -> bool,
 }
 
 impl<'b> Rule<'b> {
@@ -933,7 +939,7 @@ impl Two<'_> {
     /// `edge_crossings` and `lying_edges`), or count such a pair as untold
     /// (`docs/design/face-operations.md` › *A face moved into a face it
     /// does not border* › *Owed*).
-    fn lying(&self) -> Result<Option<Met>, Stopped> {
+    fn lying(&self, keep: &dyn Fn(Vec3) -> bool) -> Result<Option<Met>, Stopped> {
         let near = INSIDE * self.tol;
         let mut unsure = false;
         let mut asked = 0_usize;
@@ -955,7 +961,10 @@ impl Two<'_> {
                         continue;
                     }
                     match other.side(p, self.tol) {
-                        Ok(Side::In) => return Ok(Some(self.met(p, SelfMeet::Lying))),
+                        Ok(Side::In) if keep(p) => {
+                            return Ok(Some(self.met(p, SelfMeet::Lying)));
+                        }
+                        Ok(Side::In) => {}
                         Ok(Side::On | Side::Out) => {}
                         Err(_) => unsure = true,
                     }
@@ -1139,7 +1148,7 @@ fn pair(
         match meet_once_then_again((box_a, box_b), near, (&within, room), tol, once, again) {
             Ok(SurfaceMeeting::None) => return Ok(None),
             Ok(SurfaceMeeting::Coincident { .. }) if neighbours => return Ok(None),
-            Ok(SurfaceMeeting::Coincident { .. }) => return two.lying(),
+            Ok(SurfaceMeeting::Coincident { .. }) => return two.lying(rule.keep),
             Ok(SurfaceMeeting::Meets(meeting)) => meeting,
             Err(_) => return Err(Stopped::Untold),
         };
@@ -1161,7 +1170,7 @@ fn pair(
                 // tolerance, apart or through; between that and the
                 // tolerance they are in the band of 2026-10-22.
                 let touch = qa.distance(qb) <= band.same();
-                if !touch || rule.contacts().touch(p, fa, fb) {
+                if (!touch || rule.contacts().touch(p, fa, fb)) && (rule.keep)(p) {
                     return Ok(Some(two.met(p, SelfMeet::Touching)));
                 }
             }
@@ -1241,6 +1250,7 @@ fn pair(
                         // Faces that border each other: a crossing alone.
                         if passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol)
                             == Passage::Crossing
+                            && (rule.keep)(p)
                         {
                             return Ok(Some(two.met(p, SelfMeet::CrossingNeighbour)));
                         }
@@ -1288,6 +1298,9 @@ fn pair(
                                 // nothing along the curve (2026-10-18).
                                 continue;
                             }
+                        }
+                        if !(rule.keep)(p) {
+                            continue;
                         }
                         return Ok(Some(two.met(p, meets)));
                     }
@@ -1406,6 +1419,7 @@ pub(in crate::boolean) mod tests {
             &solid,
             &changed.iter().copied().collect(),
             &BTreeSet::new(),
+            &|_| true,
             &tolerance,
         )
     }

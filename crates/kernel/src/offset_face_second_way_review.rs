@@ -36,7 +36,7 @@ fn reference_offset_for_known(
     offsets: &[FaceOffset],
     blends: &Blends,
     known: Option<BTreeMap<FaceId, Fillet>>,
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
     second: &Cell<Option<bool>>,
@@ -149,11 +149,7 @@ fn reference_offset_for_known(
             })
         };
         fitting_with(
-            |fraction| {
-                at(
-                    body, offsets, fillets, fraction, corners, operation, tolerance,
-                )
-            },
+            |fraction| at(body, offsets, fillets, fraction, role, operation, tolerance),
             Some(&unfolded),
             largest,
             operation,
@@ -311,13 +307,17 @@ fn the_second_way_tried_whole_answers_as_mains_halving_did() {
     let mut differ = Vec::new();
     let mut tried = 0_usize;
     for (name, offsets, corners) in &cases {
+        let role = tweak::Role {
+            corners: *corners,
+            taken_from: None,
+        };
         let (new, new_units) = craft3d_geom::allowance::measured(|| {
             offset_for_known(
                 &body,
                 offsets,
                 &Blends::default(),
                 None,
-                *corners,
+                role,
                 OPERATION,
                 &tolerance,
             )
@@ -329,7 +329,7 @@ fn the_second_way_tried_whole_answers_as_mains_halving_did() {
                 offsets,
                 &Blends::default(),
                 None,
-                *corners,
+                role,
                 OPERATION,
                 &tolerance,
                 &second,
@@ -343,7 +343,7 @@ fn the_second_way_tried_whole_answers_as_mains_halving_did() {
             offsets,
             &Blends::default(),
             None,
-            *corners,
+            role,
             OPERATION,
             &tolerance,
         );

@@ -2251,7 +2251,7 @@ pub fn meets_itself(
     let all: BTreeSet<usize> = (0..body.faces.len()).collect();
     let none = BTreeSet::new();
     match freeform::holding_as(SELF_MEETING, || {
-        Ok(faces_meet(body, &all, &none, tolerance))
+        Ok(faces_meet(body, &all, &none, &|_| true, tolerance))
     })? {
         Ok(found) => Ok(found),
         Err(Halt::Spent) => Err(refused(SELF_SPENT)),
@@ -2266,19 +2266,21 @@ pub fn meets_itself(
 /// (`section::itself`, 2026-12-02): for an operation that changed those
 /// faces of a body that did not meet itself (a pair of faces neither of
 /// which changed is the two sets of points it was). `body` passed the
-/// checker. `Err` where the look did not run to its end: at the work
+/// checker. A place for which `keep` says `false` does not count, and the
+/// look goes on. `Err` where the look did not run to its end: at the work
 /// bound in force ([`Halt::Spent`]), or at its caps or what one operation
 /// may hold of freeform faces' indexes ([`Halt::Capped`]).
 pub(crate) fn changed_faces_meet(
     body: &Body,
     changed: &BTreeSet<FaceId>,
     moved: &BTreeSet<FaceId>,
+    keep: &dyn Fn(Vec3) -> bool,
     tolerance: &Tolerance,
 ) -> Result<Option<MeetsItself>, Halt> {
     let changed: BTreeSet<usize> = changed.iter().map(|face| face.0 as usize).collect();
     let moved: BTreeSet<usize> = moved.iter().map(|face| face.0 as usize).collect();
     match freeform::holding_as(SELF_MEETING, || {
-        Ok(faces_meet(body, &changed, &moved, tolerance))
+        Ok(faces_meet(body, &changed, &moved, keep, tolerance))
     }) {
         Ok(found) => found,
         Err(_) => Err(Halt::Capped),
@@ -2291,6 +2293,7 @@ fn faces_meet(
     body: &Body,
     changed: &BTreeSet<usize>,
     moved: &BTreeSet<usize>,
+    keep: &dyn Fn(Vec3) -> bool,
     tolerance: &Tolerance,
 ) -> Result<Option<MeetsItself>, Halt> {
     // The faces that moved and the faces they border that may cross them
@@ -2315,7 +2318,7 @@ fn faces_meet(
         crate::work::self_meeting_looked(0, 1);
         return Ok(None);
     };
-    let looked = section::look(&solid, changed, &bordering, tolerance)?;
+    let looked = section::look(&solid, changed, &bordering, keep, tolerance)?;
     crate::work::self_meeting_looked(looked.pairs, looked.untold);
     Ok(looked.met.map(|met| MeetsItself {
         at: met.at,
@@ -2757,6 +2760,44 @@ pub fn classify_points(
     freeform::holding_as("point classification", || {
         classify_points_held(body, points, tolerance)
     })
+}
+
+/// Where points lie against one solid, the solid made ready once, at the
+/// first point, for all of them ([`classify_points`] makes it ready on
+/// each call): for a caller that asks about one point at a time, within
+/// an operation that holds its trees to a budget ([`freeform::holding`]).
+pub(crate) struct Places<'a> {
+    body: &'a Body,
+    tolerance: &'a Tolerance,
+    /// The solid made ready; `None` where it could not be.
+    solid: std::cell::OnceCell<Option<Solid<'a>>>,
+}
+
+impl<'a> Places<'a> {
+    pub(crate) fn of(body: &'a Body, tolerance: &'a Tolerance) -> Self {
+        Self {
+            body,
+            tolerance,
+            solid: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Whether `point` lies outside the solid as far as can be told:
+    /// `false` for a point inside it, one within twice the tolerance of
+    /// its boundary, one no ray could place, and for every point where
+    /// the solid could not be made ready.
+    pub(crate) fn outside(&self, point: Vec3) -> bool {
+        let solid = self.solid.get_or_init(|| {
+            if self.body.kind != BodyKind::Solid {
+                return None;
+            }
+            let mut vertices = Vertices::new(0.0, 0.0);
+            section::prepare(self.body, Operand::A, &mut vertices, self.tolerance, false).ok()
+        });
+        solid.as_ref().is_some_and(|solid| {
+            matches!(classify::inside(solid, point, self.tolerance), Ok(false))
+        })
+    }
 }
 
 /// [`classify_points`], its trees held to a budget ([`freeform::holding`]).

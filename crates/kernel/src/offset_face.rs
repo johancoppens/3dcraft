@@ -422,7 +422,7 @@ fn at(
     offsets: &[FaceOffset],
     fillets: &BTreeMap<FaceId, Fillet>,
     fraction: f64,
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
 ) -> Result<Body, TweakError> {
@@ -470,7 +470,7 @@ fn at(
             None => (0.0, [false; 4]),
         };
         let got = surfaced(
-            &wider, offsets, fillets, fraction, &reach_of, corners, &still, operation, tolerance,
+            &wider, offsets, fillets, fraction, &reach_of, role, &still, operation, tolerance,
         );
         match got {
             Err(error @ (TweakError::Unsupported { .. } | TweakError::Vanishes { .. }))
@@ -629,7 +629,7 @@ fn surfaced(
     fillets: &BTreeMap<FaceId, Fillet>,
     fraction: f64,
     reach_of: &dyn Fn(FaceId) -> (f64, Growth),
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     still: &BTreeMap<EdgeId, tweak::Iso>,
     operation: &'static str,
     tolerance: &Tolerance,
@@ -731,9 +731,7 @@ fn surfaced(
     for (edge, along) in still {
         iso.entry(*edge).or_insert(*along);
     }
-    tweak::resurface_along(
-        body, &surfaces, &iso, &rebuilt, corners, operation, tolerance,
-    )
+    tweak::resurface_along(body, &surfaces, &iso, &rebuilt, role, operation, tolerance)
 }
 
 /// [`offset_faces`] in the words of `operation`, for the operations that
@@ -750,7 +748,7 @@ pub(crate) fn offset_for(
         offsets,
         blends,
         None,
-        tweak::Corners::Kept,
+        tweak::Role::RESULT,
         operation,
         tolerance,
     )
@@ -761,15 +759,16 @@ pub(crate) fn offset_for(
 /// `blends`), so a caller that needed them first does not prove them
 /// twice.
 ///
-/// `corners`: what becomes of a vertex of four or more faces that the moved
-/// faces no longer meet in (`tweak::Corners`): split for the shell's hollow
-/// only.
+/// `role`: what becomes of a vertex of four or more faces that the moved
+/// faces no longer meet in (`tweak::Corners`: split for the shell's hollow
+/// only), and the solid the body made is taken from, where it is not the
+/// result (`tweak::Role`).
 pub(crate) fn offset_for_known(
     body: &Body,
     offsets: &[FaceOffset],
     blends: &Blends,
     known: Option<BTreeMap<FaceId, Fillet>>,
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
 ) -> Result<Body, KernelError> {
@@ -885,11 +884,7 @@ pub(crate) fn offset_for_known(
             })
         };
         fitting_with(
-            |fraction| {
-                at(
-                    body, offsets, fillets, fraction, corners, operation, tolerance,
-                )
-            },
+            |fraction| at(body, offsets, fillets, fraction, role, operation, tolerance),
             Some(&unfolded),
             largest,
             operation,
@@ -922,7 +917,7 @@ pub(crate) fn offset_for_known(
                 offsets,
                 &BTreeMap::new(),
                 1.0,
-                corners,
+                role,
                 operation,
                 tolerance,
             );

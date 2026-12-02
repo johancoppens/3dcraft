@@ -30,7 +30,7 @@
 
 use crate::KernelError;
 use crate::boolean::{BooleanOp, BooleanOptions, EdgeSource, VertexSource};
-use crate::offset_face::{Blends, FaceOffset, offset_for, refuse, usable};
+use crate::offset_face::{Blends, FaceOffset, offset_for_known, refuse, usable};
 use crate::shell::{Shelled, Skin};
 use craft3d_math::Tolerance;
 use craft3d_topo::{Body, FaceId};
@@ -49,12 +49,15 @@ pub enum Side {
 }
 
 /// The solid with `faces` moved along their normals by `distance`
-/// (outward positive), or the solid itself for no distance.
+/// (outward positive), or the solid itself for no distance; `taken_from`
+/// the solid it is taken from, where it is the layer's inner body
+/// (`tweak::Role`).
 fn moved(
     body: &Body,
     faces: &[FaceId],
     distance: f64,
     blends: &Blends,
+    taken_from: Option<&Body>,
     tolerance: &Tolerance,
 ) -> Result<Body, KernelError> {
     if distance == 0.0 {
@@ -67,7 +70,18 @@ fn moved(
             distance,
         })
         .collect();
-    offset_for(body, &offsets, blends, OPERATION, tolerance)
+    offset_for_known(
+        body,
+        &offsets,
+        blends,
+        None,
+        crate::tweak::Role {
+            corners: crate::tweak::Corners::Kept,
+            taken_from,
+        },
+        OPERATION,
+        tolerance,
+    )
 }
 
 /// A solid between `faces` of `body` and the same faces moved by
@@ -257,8 +271,12 @@ fn thicken_at(
         },
         (other, _) => other,
     };
-    let outer = moved(body, faces, out, blends, tolerance).map_err(whole)?;
-    let inner = moved(body, faces, -into, blends, tolerance).map_err(whole)?;
+    let outer = moved(body, faces, out, blends, None, tolerance).map_err(whole)?;
+    // The layer is the outer body less the inner one: where the inner one
+    // meets itself outside the outer one, nothing of that is in the layer
+    // (`tweak::Role`). The outer body is the layer's far side, asked
+    // whole.
+    let inner = moved(body, faces, -into, blends, Some(&outer), tolerance).map_err(whole)?;
     // Both passed the checker a moment ago.
     let options = BooleanOptions {
         trust_operands: true,
