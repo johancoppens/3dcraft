@@ -3998,17 +3998,25 @@ enum Action {
 }
 
 /// How many cuts for triangles that face away from the surface
-/// ([`Action::Face`]) a face's refinement makes at most, per triangle it
-/// began with (the grid and the boundary), and at least
-/// [`FACING_CUTS_AT_LEAST`]. Such cuts mend a triangle that stands across
-/// a fold of the face's surface between its corners (a nose, the edge of a
-/// sliver) in a few rounds. Where they do not, as on the warped plane of a
-/// blade lofted through few sections near its tip, they ran on to a
-/// million triangles and more on a face whose even grid makes six
-/// thousand (2026-12-01, *Facing cuts that run away*): past the bound the
-/// face is refused in that plane, the plane of the scales is tried, and
-/// failing that the face is refused, as with any face that cannot be
-/// meshed (a mesh export then meshes its body without the angle).
+/// ([`Action::Face`]) a face's refinement in the warped plane of the
+/// angle makes at most, per triangle it began with (the grid and the
+/// boundary), and at least [`FACING_CUTS_AT_LEAST`]. Such cuts mend a
+/// triangle that stands across a fold of the face's surface between its
+/// corners (a nose, the edge of a sliver) in a few rounds. Where they do
+/// not, as on the warped plane of a blade lofted through few sections
+/// near its tip, they ran on to a million triangles and more on a face
+/// whose even grid makes six thousand (2026-12-01, *Facing cuts that run
+/// away*): past the bound the face is meshed in the plane of the scales,
+/// as where anything else fails in the warped plane.
+///
+/// Only there, where another plane follows (`mesh_face_planes`): without
+/// the angle, on a graded grid, and in the plane of the scales, a bound
+/// would refuse a face that is meshed. A refinement there may take many
+/// cuts and end: the face of a union of a cone with a cylinder whose
+/// base circle lies off the wall, meshed without the angle, takes 78,144
+/// cuts for 2,732 triangles to begin with, 28.6 each
+/// (`crates/kernel/tests/boolean_tangent_order.rs`, which the first
+/// bound, applied in every plane, refused; the gate of 2026-12-02).
 ///
 /// The margin, measured over every body of the published examples, the
 /// showcase, the examples' and the benchmark's models at six settings
@@ -6431,15 +6439,20 @@ fn mesh_face_in(
         }
 
         // Measure every triangle, improve the ones that fail, and again
-        // for the triangles that changed, until none fails; and stop where
-        // the cuts for triangles that face away from the surface outgrow
-        // the face (`FACING_CUTS_PER_TRIANGLE`).
+        // for the triangles that changed, until none fails; and, in the
+        // warped plane of a face whose grid is even, stop where the cuts
+        // for triangles that face away from the surface outgrow the face
+        // (`FACING_CUTS_PER_TRIANGLE`): the plane of the scales is tried
+        // next (`mesh_face_planes`). Nowhere else, where nothing follows:
+        // there the refinement runs as before 2026-12-01.
         let mut measured: Vec<u32> = Vec::new();
         let mut done = false;
         let seeded = work.cdt.triangle_count();
-        let most_facing = seeded
-            .saturating_mul(FACING_CUTS_PER_TRIANGLE)
-            .max(FACING_CUTS_AT_LEAST);
+        let most_facing = (warp.is_some() && boundary.graded.is_none()).then(|| {
+            seeded
+                .saturating_mul(FACING_CUTS_PER_TRIANGLE)
+                .max(FACING_CUTS_AT_LEAST)
+        });
         let mut facing = 0_usize;
         for _ in 0..200 {
             let total = work.cdt.triangle_count();
@@ -6482,18 +6495,15 @@ fn mesh_face_in(
             if let Some(over) = over_budget(work.uv.len() - boundary_vertices) {
                 return Err(over);
             }
-            if facing > most_facing {
-                let what = if params.max_angle.is_some() {
-                    "this tolerance and angle"
-                } else {
-                    "this tolerance"
-                };
+            if most_facing.is_some_and(|most| facing > most) {
+                // (Not the face's last word: the plane of the scales is
+                // tried next.)
                 return fail(
                     index,
                     format!(
                         "its triangles keep facing away from the surface however finely they are \
-                         cut ({facing} cuts for {seeded} triangles to begin with): the surface \
-                         turns within them more sharply than {what} can follow"
+                         cut in the warped plane ({facing} cuts for {seeded} triangles to begin \
+                         with)"
                     ),
                 );
             }
