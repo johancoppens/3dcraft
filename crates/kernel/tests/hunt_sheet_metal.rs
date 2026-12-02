@@ -1102,8 +1102,9 @@ const KNOWN_SEEDED: &[usize] = &[
     // A hole across a bend whose inner radius is about a ten-thousandth
     // of the thickness: the body passes the checker and has its closed-form
     // volume but cannot be measured (525, at 1e-3) or meshed (3150 at 1e6,
-    // 3348 at 1): `hunt_sheet_repro.rs` ›
-    // `a_hole_across_a_tight_bend_cannot_be_meshed`.
+    // 3348 at 1; under the self-intersection check's bound on the work,
+    // meshed outside it since 2026-12-02): `hunt_sheet_repro.rs` ›
+    // `a_hole_across_a_tight_bend_is_meshed`.
     525, 3150, 3348,
 ];
 

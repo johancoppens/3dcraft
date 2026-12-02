@@ -560,46 +560,158 @@ impl CornerPole {
 /// [`follow_along_the_loop`]).
 const FOUND_ON: f64 = 1e-9;
 
-/// The points of a loop on a spline surface that the search over the
-/// whole surface (`Surface::project`) did not find on the surface, found
-/// again by walking from the point before along the loop.
-///
-/// A point of a face's boundary lies on the face's surface, and the search
-/// finds its foot from the samples of a grid nearer to it than their
-/// neighbours. On a surface that folds more finely than that grid (a band
-/// between two spirals of many turns, extruded: its sides wind round five
-/// times and more within the sixteen samples across them) a point may lie
-/// between samples of the turns beside its own, and the search then ends
-/// on one of those, a turn away. Neighbours along the loop are near each
-/// other on the surface, so a walk downhill from where the point before
-/// landed (`Surface::project_from`) ends on the point's own turn. Its
-/// foot is taken when it is less than half as far as the search's and
-/// within `tolerance` of the point (the chordal tolerance: a foot further
-/// off is another dip of the distance, not the point's place, and the
-/// search's stays, so the face fails as before rather than give a wrong
-/// mesh). The walk starts after the point found nearest, and each point
-/// walks from the one before it as found at last.
-///
-/// Only a loop that jumps across its surface as the search placed it
-/// ([`ring_jumps`]) is walked, which a face that was meshed never has:
-/// every other loop is placed as before, bit for bit.
-fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv], tolerance: f64) {
-    let n = raw.len().min(points.len());
+/// How far apart the points of a loop are at most from its first: the
+/// size [`FOUND_ON`] is a part of.
+fn loop_size(points: &[(Vec3, Chord)]) -> f64 {
     let mut size = 0.0_f64;
     if let Some(&(first, _)) = points.first() {
         for &(p, _) in points {
             size = size.max(p.distance(first));
         }
     }
+    size
+}
+
+/// The rounding of the numbers of a spline surface: 16 units in the last
+/// place of the size of its control net, across it and as far as it lies
+/// from the origin (`craft3d_geom::pole::BorderFeet::rounding`; the search
+/// for a foot takes a point within about this of the surface for one on
+/// it). Nothing for the analytic kinds, whose loops are not walked.
+fn net_rounding(surface: &Surface) -> f64 {
+    let points: &[Vec3] = match surface {
+        Surface::Bezier(patch) => patch.control_points(),
+        Surface::Nurbs(spline) => spline.control_points(),
+        _ => return 0.0,
+    };
+    let across = craft3d_math::Bbox3::from_points(points.iter().copied()).diagonal();
+    let far = points.iter().map(|p| p.length()).fold(0.0, f64::max);
+    let size = across.max(far);
+    if size.is_finite() {
+        16.0 * f64::EPSILON * size
+    } else {
+        0.0
+    }
+}
+
+/// Whether a point of a loop of `size` was found on the surface, its
+/// foot `off` from it: within [`FOUND_ON`] of the loop's size, or within
+/// the rounding of the numbers where that is more (`rounding`, the
+/// surface's [`net_rounding`], and 16 units in the last place of the
+/// point's own coordinates): a loop small against its surface or far from
+/// the origin is found to rounding, not to a billionth of its size. Or
+/// within `loose`, how far the body lets the point's edge lie off its
+/// faces (a loose edge's own tolerance, [`loose_by`]): on the surface as
+/// far as the body says. (A distance that is not a number is not within.)
+fn found_on(off: f64, point: Vec3, size: f64, rounding: f64, loose: f64) -> bool {
+    off <= FOUND_ON * size || off <= rounding + 16.0 * f64::EPSILON * point.length() || off <= loose
+}
+
+/// Whether the search found every point of a loop on the surface
+/// ([`found_on`]), the surface's point `at` its foot, `loose` per point
+/// (none given: none).
+fn all_found_on(
+    points: &[(Vec3, Chord)],
+    at: &[(Vec3, [Vec3; 2])],
+    rounding: f64,
+    loose: &[f64],
+) -> bool {
+    let size = loop_size(points);
+    points
+        .iter()
+        .zip(at)
+        .enumerate()
+        .all(|(i, (&(point, _), &(foot, _)))| {
+            let loose = loose.get(i).copied().unwrap_or(0.0);
+            found_on(foot.distance(point), point, size, rounding, loose)
+        })
+}
+
+/// How far each point of a loop may lie off the face's surface by the
+/// body's own word: the tolerance of its edge, or of a vertex of that
+/// edge where that is larger, on a loose body (`craft3d_topo::Tolerances`;
+/// a body read from a STEP or FreeCAD file); nothing on an exact edge.
+fn loose_by(body: &Body, points: &[(Vec3, Chord)]) -> Vec<f64> {
+    if body.tolerances.is_empty() {
+        return Vec::new();
+    }
+    points
+        .iter()
+        .map(|&(_, (edge, _))| {
+            let id = craft3d_topo::EdgeId(edge);
+            let own = body.edge_tolerance(id).unwrap_or(0.0);
+            let ends = body.edge(id).map_or(0.0, |e| {
+                let at = |v| body.vertex_tolerance(v).unwrap_or(0.0);
+                at(e.start).max(at(e.end))
+            });
+            own.max(ends)
+        })
+        .collect()
+}
+
+/// The points of a loop on a spline surface that the search over the
+/// whole surface (`Surface::project`) did not find on the surface, found
+/// again by walking from the point before along the loop.
+///
+/// A point of a face's boundary lies on the face's surface, and the search
+/// finds its foot from the samples of a grid nearer to it than their
+/// neighbours. Where the surface folds more finely than that grid, a
+/// point may lie nearer to samples of another sheet of the surface than
+/// to any of its own, and the search then settles there: on a band
+/// between two spirals of many turns, extruded, whose sides wind round
+/// five times and more within the sixteen samples across them, a turn
+/// away; on the blade of a ship's propeller, whose nose turns some 100°
+/// within 1.5 mm near the tip, across the nose, a millimetre from a point
+/// of the edge along it (2026-12-01). Neighbours along the loop are near
+/// each other on the surface, so a walk downhill from where the point
+/// before landed (`Surface::project_from`) ends on the point's own sheet.
+/// Its foot is taken when it is less than half as far as the search's
+/// and within `tolerance` of the point (the chordal tolerance: a foot
+/// further off is another dip of the distance, not the point's place, and
+/// the search's stays, so the face fails as before rather than give a
+/// wrong mesh). The walk starts after the point found nearest, and each
+/// point walks from the one before it as found at last.
+///
+/// So a foot is replaced only where the search's was not the point's
+/// nearest place on the surface by a factor of two: a point the search
+/// found on the surface ([`found_on`]: within [`FOUND_ON`] of the loop's
+/// size, or the rounding of the numbers), or one of an edge that lies off
+/// the surface (a loose edge) whose foot the search found, keeps it, bit
+/// for bit. Gives how the points that the
+/// search did not find on the surface were placed ([`Placing`]).
+fn follow_along_the_loop(
+    param: &Param,
+    points: &[(Vec3, Chord)],
+    raw: &mut [Uv],
+    tolerance: f64,
+    loose: &[f64],
+) -> Placing {
+    let mut placing = Placing::default();
+    let n = raw.len().min(points.len());
+    let size = loop_size(points);
     let off = |uv: Uv, point: Vec3| param.eval(uv).distance(point);
     let mut away: Vec<f64> = raw
         .iter()
         .zip(points)
         .map(|(&uv, &(point, _))| off(uv, point))
         .collect();
-    let on = |d: f64| d <= FOUND_ON * size;
-    if away.iter().all(|&d| on(d)) || !(size > 0.0 && size.is_finite()) {
-        return;
+    let rounding = net_rounding(param.surface);
+    let on = |i: usize, d: f64, point: Vec3| {
+        found_on(
+            d,
+            point,
+            size,
+            rounding,
+            loose.get(i).copied().unwrap_or(0.0),
+        )
+    };
+    if away
+        .iter()
+        .zip(points)
+        .enumerate()
+        .all(|(i, (&d, &(point, _)))| on(i, d, point))
+        || !(size > 0.0 && size.is_finite())
+    {
+        return placing;
     }
     let Some(nearest) = (0..n).min_by(|&i, &j| {
         let (di, dj) = (away.get(i), away.get(j));
@@ -607,8 +719,16 @@ fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv]
             .map_or(std::cmp::Ordering::Equal, |(x, y)| x.total_cmp(y))
             .then(i.cmp(&j))
     }) else {
-        return;
+        return placing;
     };
+    // (The point found nearest is not walked: it starts the walk.)
+    if away
+        .get(nearest)
+        .zip(points.get(nearest))
+        .is_some_and(|(&d, &(point, _))| !on(nearest, d, point))
+    {
+        placing.searched += 1;
+    }
     for step in 1..n {
         let i = (nearest + step) % n;
         let from = (i + n - 1) % n;
@@ -617,22 +737,96 @@ fn follow_along_the_loop(param: &Param, points: &[(Vec3, Chord)], raw: &mut [Uv]
         else {
             continue;
         };
-        if on(found) {
+        if on(i, found, point) {
             continue;
         }
-        let Ok((u, v)) = param.surface.project_from(point, param.raw(start)) else {
-            continue;
-        };
-        let uv = param.order(u, v);
-        let walked = off(uv, point);
-        if uv.iter().all(|x| x.is_finite())
-            && walked < 0.5 * found
-            && walked <= tolerance
-            && let (Some(slot), Some(d)) = (raw.get_mut(i), away.get_mut(i))
-        {
-            *slot = uv;
-            *d = walked;
+        let walked = param
+            .surface
+            .project_from(point, param.raw(start))
+            .map(|(u, v)| param.order(u, v))
+            .ok()
+            .filter(|uv| uv.iter().all(|x| x.is_finite()))
+            .map(|uv| (uv, off(uv, point)));
+        match walked {
+            Some((uv, walked)) if walked < 0.5 * found && walked <= tolerance => {
+                if let (Some(slot), Some(d)) = (raw.get_mut(i), away.get_mut(i)) {
+                    *slot = uv;
+                    *d = walked;
+                    placing.carried += 1;
+                }
+            }
+            // The search's foot stays, and why.
+            Some((_, walked)) if walked < 0.5 * found => {
+                placing.searched += 1;
+                placing.beyond += 1;
+            }
+            Some(_) => placing.searched += 1,
+            None => {
+                placing.searched += 1;
+                placing.unsettled += 1;
+            }
         }
+    }
+    placing
+}
+
+/// How the points of a loop that the search over the whole surface did
+/// not find on its surface were placed ([`follow_along_the_loop`]): the
+/// reason a point keeps the search's foot, recorded per loop and counted
+/// for the whole process ([`loop_placing`]). Counted each time a loop is
+/// placed: in every round of the body's tessellation, and twice for a
+/// face whose loops are placed with its parameters swapped as well
+/// (`placed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placing {
+    /// Carried from the point before along the loop: the walk from there
+    /// found a foot less than half as far as the search's, within the
+    /// tolerance.
+    pub carried: u64,
+    /// Left at the search's foot: no foot nearer by half was found from
+    /// the point before (the search's is the nearest the walk knows; the
+    /// point lies that far off the surface, as a loose edge's do), or
+    /// the ones below.
+    pub searched: u64,
+    /// Of those, the walk found a foot nearer by half but further than
+    /// the tolerance from the point: another dip of the distance, not
+    /// the point's place.
+    pub beyond: u64,
+    /// Of those, the walk did not settle.
+    pub unsettled: u64,
+}
+
+/// [`Placing`] over every loop the process placed since it started (each
+/// loop each time its face was placed): carried, searched, beyond,
+/// unsettled.
+static PLACING: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+impl Placing {
+    /// Adds this loop's to the process's ([`loop_placing`]).
+    fn count(&self) {
+        let ours = [self.carried, self.searched, self.beyond, self.unsettled];
+        for (total, ours) in PLACING.iter().zip(ours) {
+            if ours > 0 {
+                total.fetch_add(ours, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// What [`follow_along_the_loop`] did over every loop placed in this
+/// process so far: points carried from the point before, and points left
+/// at the search's foot, with why. For the tests' and the probes' looks
+/// at it; a count of the whole process, whatever ran beside.
+pub fn loop_placing() -> Placing {
+    let [carried, searched, beyond, unsettled] = PLACING
+        .each_ref()
+        .map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    Placing {
+        carried,
+        searched,
+        beyond,
+        unsettled,
     }
 }
 
@@ -753,7 +947,9 @@ pub(crate) fn borders_would_move(
 /// tolerance. The test `mesh_face_in` refuses a face's region by, on the
 /// segments of the loop alone (the region's segments are those, moved by
 /// whole periods, and the seams), so a loop that jumps here would have
-/// had its face refused there.
+/// had its face refused there. Under a bound on the work, only such a
+/// loop is walked along ([`follow_along_the_loop`], `placed`), as every
+/// loop was before 2026-12-01.
 fn ring_jumps(param: &Param, ring: &Ring, tolerance: f64) -> bool {
     if param.is_plane() {
         return false;
@@ -777,14 +973,15 @@ fn ring_jumps(param: &Param, ring: &Ring, tolerance: f64) -> bool {
 ///
 /// `sense` is +1 when the loops of this face run counter-clockwise in
 /// `(a, b)` and −1 when clockwise. `walk`: the points the search did not
-/// find on the surface are found again by walking along the loop
-/// ([`follow_along_the_loop`]) within that tolerance; asked for only of
-/// a loop that jumps across its surface as the search placed it
-/// ([`ring_jumps`]).
+/// find on a spline surface are found again by walking along the loop
+/// ([`follow_along_the_loop`]) within that tolerance (`None`: the
+/// search's placing alone); `loose`, per point, how far the body lets it
+/// lie off the surface ([`loose_by`]; empty for none).
 #[allow(clippy::too_many_arguments)]
 fn build_ring(
     param: &Param,
     points: &[(Vec3, Chord)],
+    loose: &[f64],
     sense: f64,
     face: usize,
     number: usize,
@@ -818,11 +1015,24 @@ fn build_ring(
     } else {
         Vec::new()
     };
-    if let Some(tolerance) = walk.filter(|_| param.is_freeform()) {
-        follow_along_the_loop(param, points, &mut raw, tolerance);
+    // The surface at each point as placed, and its derivatives there.
+    let mut placed_at: Vec<(Vec3, [Vec3; 2])> =
+        raw.iter().map(|&uv| param.derivatives(uv)).collect();
+    // Only where the search did not find some point on the surface does
+    // the walk along the loop look at it again: a loop whose every point
+    // it found is placed with no more work than before, bit for bit.
+    if let Some(tolerance) = walk.filter(|_| param.is_freeform())
+        && !all_found_on(points, &placed_at, net_rounding(param.surface), loose)
+    {
+        let searched = raw.clone();
+        follow_along_the_loop(param, points, &mut raw, tolerance, loose).count();
+        for ((slot, &uv), &was) in placed_at.iter_mut().zip(&raw).zip(&searched) {
+            if uv != was {
+                *slot = param.derivatives(uv);
+            }
+        }
     }
-    for &uv in &raw {
-        let (_, [da, db]) = param.derivatives(uv);
+    for &(_, [da, db]) in &placed_at {
         let [la, lb] = &mut largest;
         *la = la.max(da.length());
         *lb = lb.max(db.length());
@@ -3775,12 +3985,58 @@ enum Action {
     Keep,
     SplitEdge(usize),
     SplitTriangle,
+    /// Facing away from the surface (or neither way): the longest free
+    /// side to cut, or the triangle where every side is a chord. Cut as
+    /// `SplitEdge` and `SplitTriangle` are; counted apart, for the bound
+    /// on such cuts ([`FACING_CUTS_PER_TRIANGLE`]).
+    Face(Option<usize>),
     /// Within the tolerance, but the normals at the ends of this free
     /// side, not shorter than the floor, are further apart than the angle
     /// criterion allows: the side to cut. Where no point fits there, the
     /// triangle is kept as it is.
     Turn(usize),
 }
+
+/// How many cuts for triangles that face away from the surface
+/// ([`Action::Face`]) a face's refinement in the warped plane of the
+/// angle makes at most, per triangle it began with (the grid and the
+/// boundary), and at least [`FACING_CUTS_AT_LEAST`]. Such cuts mend a
+/// triangle that stands across a fold of the face's surface between its
+/// corners (a nose, the edge of a sliver) in a few rounds. Where they do
+/// not, as on the warped plane of a blade lofted through few sections
+/// near its tip, they ran on to a million triangles and more on a face
+/// whose even grid makes six thousand (2026-12-01, *Facing cuts that run
+/// away*): past the bound the face is meshed in the plane of the scales,
+/// as where anything else fails in the warped plane.
+///
+/// Only there, where another plane follows (`mesh_face_planes`): without
+/// the angle, on a graded grid, and in the plane of the scales, a bound
+/// would refuse a face that is meshed. A refinement there may take many
+/// cuts: the face of a union of a cone with a cylinder whose base
+/// circle lies off the wall, meshed without the angle for the boolean's
+/// look at what it made, took 78,144 cuts for 2,732 triangles to begin
+/// with, 28.6 each, and the first bound, applied in every plane, refused
+/// the union that main builds (`crates/kernel/tests/boolean_tangent_order.rs`;
+/// the gate of 2026-12-02).
+///
+/// The margin, measured over every body of the published examples, the
+/// showcase, the examples' and the benchmark's models at six settings
+/// (2026-12-02): the most cuts a refinement that ended made were 3.2 per
+/// triangle it began with (the propeller at the display's tolerance,
+/// 121,998 cuts, more than the least bound: the bound per triangle is what
+/// keeps that mesh), against 87 in the runaway; no other body's
+/// refinement made more than 1,665. Over every test of the kernel, the
+/// engine and this crate that meshes, with no bound (the same day): no
+/// refinement in any plane made 4,096 cuts but the runaway (the One blade
+/// at 1.65 mm and 20°, 540,693 in 135 rounds, past the bound in the 21st)
+/// and the union's face above, whose refinement does not end on its own.
+/// A surface folded sharply enough may take more and end (sheets
+/// with a sharp nose, synthetic: up to 160 per triangle, in 198 rounds);
+/// bounded, such a face is meshed in the plane of the scales.
+const FACING_CUTS_PER_TRIANGLE: usize = 16;
+
+/// The least bound on a face's cuts for facing ([`FACING_CUTS_PER_TRIANGLE`]).
+const FACING_CUTS_AT_LEAST: usize = 65_536;
 
 /// The triangulation of one face while it is refined.
 struct Work<'a> {
@@ -4140,10 +4396,7 @@ impl Work<'_> {
                         longest = Some((length, i));
                     }
                 }
-                return match longest {
-                    Some((_, i)) => Action::SplitEdge(i),
-                    None => Action::SplitTriangle,
-                };
+                return Action::Face(longest.map(|(_, i)| i));
             }
         }
         if let Some(angle) = self.angle {
@@ -5236,6 +5489,7 @@ fn placed<'a>(
     starved: &mut bool,
     borders: bool,
     paced: bool,
+    walk_all: bool,
 ) -> Result<(Param<'a>, Region, Uv, Uv, Uv), TessError> {
     let loops = loop_points(body, edges, face, index)?;
     let tolerance = params.chordal_tolerance;
@@ -5255,23 +5509,74 @@ fn placed<'a>(
         let sense = if swapped != face.reversed { -1.0 } else { 1.0 };
         let mut rings = Vec::with_capacity(loops.len());
         for (number, points) in loops.iter().enumerate() {
-            let mut ring = build_ring(&param, points, sense, index, number, None, borders, paced)?;
-            // A loop on a spline surface that the search placed a turn
-            // away in places (a surface that folds more finely than the
-            // search's grid): found again along the loop. Any other loop
-            // is as the search placed it.
-            if param.is_freeform() && ring_jumps(&param, &ring, tolerance) {
-                ring = build_ring(
+            let loose = loose_by(body, points);
+            // The points the search placed on another sheet of a spline
+            // surface than their own (one that folds more finely than the
+            // search's grid: a turn away on a band between spirals, across
+            // the nose of a blade): found again along the loop. Every
+            // point the search found on the surface (or within its edge's
+            // own tolerance of it) is as it placed it. Under a bound on
+            // the work (`walk_all` false: an operation's look at what it
+            // made, as the self-check of an import or a feature), only a
+            // loop that jumps across its surface as the search placed it
+            // is walked, as before 2026-12-01: the work and the outcome of
+            // every bounded check stay as they were.
+            //
+            // A loop that jumps is walked as before 2026-12-01 whatever
+            // the body's tolerances (`loose` left out): a loose edge's
+            // points within its tolerance of the search's foot a turn away
+            // would leave the loop jumping and the face refused, where it
+            // was meshed (a loose band between two spirals, its edges at
+            // 500 times the linear tolerance; the review of 2026-12-02).
+            let walk = Some(tolerance);
+            let ring = if walk_all {
+                let ring = build_ring(
+                    &param, points, &loose, sense, index, number, walk, borders, paced,
+                )?;
+                if !loose.is_empty() && param.is_freeform() && ring_jumps(&param, &ring, tolerance)
+                {
+                    build_ring(
+                        &param,
+                        points,
+                        &[],
+                        sense,
+                        index,
+                        number,
+                        walk,
+                        borders,
+                        paced,
+                    )?
+                } else {
+                    ring
+                }
+            } else {
+                let ring = build_ring(
                     &param,
                     points,
+                    &[],
                     sense,
                     index,
                     number,
-                    Some(tolerance),
+                    None,
                     borders,
                     paced,
                 )?;
-            }
+                if param.is_freeform() && ring_jumps(&param, &ring, tolerance) {
+                    build_ring(
+                        &param,
+                        points,
+                        &[],
+                        sense,
+                        index,
+                        number,
+                        walk,
+                        borders,
+                        paced,
+                    )?
+                } else {
+                    ring
+                }
+            };
             rings.push(ring);
         }
         let around = |k: usize| rings.iter().any(|r| get2(r.winding, k) != 0);
@@ -5360,6 +5665,7 @@ fn placed<'a>(
     Ok((param, region, low, high, span))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn face_boundary<'a>(
     body: &Body,
     edges: &[Vec<Vec3>],
@@ -5368,10 +5674,12 @@ pub(crate) fn face_boundary<'a>(
     params: &TessParams,
     starved: &mut bool,
     borders: bool,
+    walk_all: bool,
 ) -> Result<Boundary<'a>, TessError> {
     let tolerance = params.chordal_tolerance;
-    let (mut param, mut region, mut low, mut high, mut span) =
-        placed(body, edges, face, index, params, starved, borders, false)?;
+    let (mut param, mut region, mut low, mut high, mut span) = placed(
+        body, edges, face, index, params, starved, borders, false, walk_all,
+    )?;
     let mut graded: Option<GradedFace> = None;
     let cells = if param.is_plane() {
         [1, 1]
@@ -5421,6 +5729,7 @@ pub(crate) fn face_boundary<'a>(
                     &mut scratch,
                     borders,
                     true,
+                    walk_all,
                 ) && again.1.doubt.is_none()
                     && let Surface::Nurbs(spline) = &face.surface
                 {
@@ -6138,9 +6447,25 @@ fn mesh_face_in(
         }
 
         // Measure every triangle, improve the ones that fail, and again
-        // for the triangles that changed, until none fails.
+        // for the triangles that changed, until none fails; and, in the
+        // warped plane of a face whose grid is even, stop where the cuts
+        // for triangles that face away from the surface outgrow the face
+        // (`FACING_CUTS_PER_TRIANGLE`): the plane of the scales is tried
+        // next (`mesh_face_planes`). Nowhere else, where nothing follows:
+        // there the refinement runs as before 2026-12-01.
         let mut measured: Vec<u32> = Vec::new();
         let mut done = false;
+        let seeded = work.cdt.triangle_count();
+        let most_facing = if warp.is_some() && boundary.graded.is_none() {
+            Some(
+                seeded
+                    .saturating_mul(FACING_CUTS_PER_TRIANGLE)
+                    .max(FACING_CUTS_AT_LEAST),
+            )
+        } else {
+            None
+        };
+        let mut facing = 0_usize;
         for _ in 0..200 {
             let total = work.cdt.triangle_count();
             measured.resize(total, u32::MAX);
@@ -6182,13 +6507,28 @@ fn mesh_face_in(
             if let Some(over) = over_budget(work.uv.len() - boundary_vertices) {
                 return Err(over);
             }
+            if most_facing.is_some_and(|most| facing > most) {
+                // (Not the face's last word: the plane of the scales is
+                // tried next.)
+                return fail(
+                    index,
+                    format!(
+                        "its triangles keep facing away from the surface however finely they are \
+                         cut in the warped plane ({facing} cuts for {seeded} triangles to begin \
+                         with)"
+                    ),
+                );
+            }
             for (t, generation, action) in failing {
                 // Changed by an earlier split in this round: next round.
                 if work.cdt.triangle(t).map(|view| view.generation) != Some(generation) {
                     continue;
                 }
+                if matches!(action, Action::Face(_)) {
+                    facing = facing.saturating_add(1);
+                }
                 let split = match action {
-                    Action::SplitEdge(i) => match work.split_edge(t, i) {
+                    Action::SplitEdge(i) | Action::Face(Some(i)) => match work.split_edge(t, i) {
                         Err(CdtError::Degenerate) => work.split_triangle(t),
                         other => other,
                     },
@@ -7356,12 +7696,22 @@ mod tests {
         // ring's 8008 points more than 0.04 off, the band's turns 0.05
         // apart, the worst 1.34): the loop jumps across the surface (what
         // refused the field test's band).
-        let searched = build_ring(&param, &points, 1.0, 0, 0, None, false, false).unwrap();
+        let searched = build_ring(&param, &points, &[], 1.0, 0, 0, None, false, false).unwrap();
         assert!(off(&searched) > 0.01, "{}", off(&searched));
         assert!(ring_jumps(&param, &searched, tolerance));
         // Followed along the loop, every point is on the surface.
-        let followed =
-            build_ring(&param, &points, 1.0, 0, 0, Some(tolerance), false, false).unwrap();
+        let followed = build_ring(
+            &param,
+            &points,
+            &[],
+            1.0,
+            0,
+            0,
+            Some(tolerance),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(off(&followed) <= 1e-9, "{}", off(&followed));
         assert!(!ring_jumps(&param, &followed, tolerance));
     }
@@ -7387,10 +7737,10 @@ mod tests {
             .map(|&(p, _)| param.project(p).unwrap())
             .collect();
         let mut walked = searched.clone();
-        follow_along_the_loop(&param, &points, &mut walked, 1e-3);
+        follow_along_the_loop(&param, &points, &mut walked, 1e-3, &[]);
         assert_eq!(walked, searched);
         // Within a looser tolerance the walk's feet are taken.
-        follow_along_the_loop(&param, &points, &mut walked, 0.02);
+        follow_along_the_loop(&param, &points, &mut walked, 0.02, &[]);
         assert_ne!(walked, searched);
         for (&uv, &(p, _)) in walked.iter().zip(&points) {
             let off = param.eval(uv).distance(p);
@@ -7429,7 +7779,7 @@ mod tests {
         }
         let before = raw.clone();
         let tolerance = 1e-3;
-        follow_along_the_loop(&param, &points, &mut raw, tolerance);
+        follow_along_the_loop(&param, &points, &mut raw, tolerance, &[]);
         let off = |raw: &[Uv], k: usize| param.eval(raw[k]).distance(points[k].0);
         for k in 0..raw.len() {
             assert!(
@@ -7776,6 +8126,394 @@ mod tests {
                     narrow > 0.0 && narrow <= 2.0 * wide,
                     "{narrow} against {wide}"
                 );
+            }
+        }
+    }
+
+    /// The section of [`nosed_sheet`] in (x, z), cubic, clamped: from its
+    /// edge at the origin it rises round a nose (2.03 from the edge at
+    /// most, at u ≈ 0.03), swoops down behind it to a dip 1.17 from the
+    /// edge (u ≈ 0.08), and runs on for a chord of 20. The knots put the
+    /// nose and the dip within the first eighth of the parameter.
+    const NOSE_SECTION: [(f64, f64); 9] = [
+        (0.0, 0.0),
+        (0.0, 1.2),
+        (0.6, 2.6),
+        (1.0, 0.2),
+        (1.6, 0.6),
+        (4.0, 1.6),
+        (10.0, 2.0),
+        (16.0, 1.2),
+        (20.0, 0.0),
+    ];
+    const NOSE_KNOTS: [f64; 13] = [
+        0.0, 0.0, 0.0, 0.0, 0.03, 0.06, 0.12, 0.3, 0.6, 1.0, 1.0, 1.0, 1.0,
+    ];
+
+    /// A sheet with a sharp nose along its edge u = 0, `k` times the size
+    /// of the numbers here: the section [`NOSE_SECTION`] swept along y
+    /// over a span of 320, each section 20 further back in y per unit of
+    /// u (`y = 320 v − 20 u`, exactly: the control points stand at their
+    /// Greville abscissae), linear in v. For a point of the edge u = 0
+    /// some way below a row of the search's samples (v from a fortieth
+    /// to a hundredth below a multiple of a sixteenth), the samples of the
+    /// edge are no nearer than their neighbours behind the nose, the
+    /// nearest sample lies an eighth or more of the domain along u, and
+    /// the walk from it ends in the dip behind the nose, 1.17 (times `k`)
+    /// from the point: the search places it across the nose, as it
+    /// placed two points of the published ship propeller's blade edge
+    /// (2026-12-01).
+    fn nosed_sheet(k: f64) -> Surface {
+        let count = NOSE_SECTION.len();
+        let mut ctrl = Vec::new();
+        for (i, &(x, z)) in NOSE_SECTION.iter().enumerate() {
+            let greville = (NOSE_KNOTS[i + 1] + NOSE_KNOTS[i + 2] + NOSE_KNOTS[i + 3]) / 3.0;
+            for v in [0.0, 1.0] {
+                ctrl.push(Vec3::new(x, 320.0 * v - 20.0 * greville, z) * k);
+            }
+        }
+        let weights = vec![1.0; ctrl.len()];
+        Surface::Nurbs(
+            NurbsSurface::new(
+                3,
+                1,
+                NOSE_KNOTS.to_vec(),
+                vec![0.0, 0.0, 1.0, 1.0],
+                count,
+                2,
+                ctrl,
+                weights,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A sheet body of the whole of `surface`, its four borders its
+    /// edges, and the points of each edge from its start to its end:
+    /// `along` points on each section (v = 0 and 1, edges 0 and 2), the
+    /// two ends of the trailing line (u = 1, edge 1), and `nose` chords
+    /// along the nose's edge (u = 0, edge 3).
+    fn sheet_of(surface: &Surface, along: usize, nose: usize) -> (Body, Vec<Vec<Vec3>>) {
+        let at = |u: f64, v: f64| surface.eval(u, v);
+        let mut body = Body::new(craft3d_topo::BodyKind::Sheet);
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .map(|(u, v)| body.add_vertex(at(u, v)));
+        let line = |a: Vec3, b: Vec3| {
+            Curve3::Nurbs(
+                craft3d_geom::NurbsCurve::polynomial(1, vec![0.0, 0.0, 1.0, 1.0], vec![a, b])
+                    .unwrap(),
+            )
+        };
+        let section = |v: f64| -> Vec<Vec3> {
+            (0..=along)
+                .map(|i| at(i as f64 / along as f64, v))
+                .collect()
+        };
+        // (The edges' own curves are not looked at here: the points are.)
+        let bottom = body.add_edge(
+            line(at(0.0, 0.0), at(1.0, 0.0)),
+            (0.0, 1.0),
+            corners[0],
+            corners[1],
+        );
+        let right = body.add_edge(
+            line(at(1.0, 0.0), at(1.0, 1.0)),
+            (0.0, 1.0),
+            corners[1],
+            corners[2],
+        );
+        let top = body.add_edge(
+            line(at(0.0, 1.0), at(1.0, 1.0)),
+            (0.0, 1.0),
+            corners[3],
+            corners[2],
+        );
+        let left = body.add_edge(
+            line(at(0.0, 0.0), at(0.0, 1.0)),
+            (0.0, 1.0),
+            corners[0],
+            corners[3],
+        );
+        let use_ = |edge, reversed| craft3d_topo::Coedge { edge, reversed };
+        let loop_ = body.add_loop(vec![
+            use_(bottom, false),
+            use_(right, false),
+            use_(top, true),
+            use_(left, true),
+        ]);
+        let face = body.add_face(surface.clone(), false, vec![loop_]);
+        body.add_shell(vec![face]);
+        let edges = vec![
+            section(0.0),
+            vec![at(1.0, 0.0), at(1.0, 1.0)],
+            section(1.0),
+            (0..=nose)
+                .map(|j| at(0.0, j as f64 / nose as f64))
+                .collect(),
+        ];
+        (body, edges)
+    }
+
+    #[test]
+    fn points_of_an_edge_along_a_sharp_nose_are_placed_on_it_and_the_face_meshes_with_the_angle() {
+        for k in [1e-3, 1.0, 1e6] {
+            let surface = nosed_sheet(k);
+            let (body, edges) = sheet_of(&surface, 400, 50);
+            let Some(face) = body.faces.first() else {
+                panic!("a face");
+            };
+            let tolerance = 0.3 * k;
+            let params = TessParams {
+                chordal_tolerance: tolerance,
+                max_angle: Some(10f64.to_radians()),
+                ..TessParams::default()
+            };
+            let size = 330.0 * k;
+            let param = param_of(&surface);
+            let loops = loop_points(&body, &edges, face, 0).unwrap();
+            let points = &loops[0];
+            let off = |ring: &Ring| {
+                ring.verts
+                    .iter()
+                    .map(|v| param.eval(v.uv).distance(v.pos))
+                    .fold(0.0_f64, f64::max)
+            };
+            // The search alone puts points of the nose's edge across the
+            // nose, in the dip behind it: 1.17 (times k) off, about four
+            // tolerances. The loop does not jump across the surface by
+            // `ring_jumps`' measure (its chords along the nose are 6.4
+            // long), so before 2026-12-01 it was not walked along.
+            let searched = build_ring(&param, points, &[], 1.0, 0, 0, None, false, false).unwrap();
+            let misplaced = searched
+                .verts
+                .iter()
+                .filter(|v| param.eval(v.uv).distance(v.pos) > 1.0 * k)
+                .count();
+            assert!(misplaced >= 5, "at {k}: {misplaced} points across the nose");
+            assert!(off(&searched) < 1.3 * k, "at {k}: {}", off(&searched));
+            assert!(!ring_jumps(&param, &searched, tolerance), "at {k}");
+            // The face's boundary as the tessellator places it: every
+            // point on its own sheet of the surface.
+            let mut starved = false;
+            let (_, region, ..) = placed(
+                &body,
+                &edges,
+                face,
+                0,
+                &params,
+                &mut starved,
+                false,
+                false,
+                true,
+            )
+            .unwrap();
+            let most = region
+                .verts
+                .iter()
+                .map(|v| param.eval(v.uv).distance(v.pos))
+                .fold(0.0_f64, f64::max);
+            assert!(most <= 1e-9 * size, "at {k}: a point {most:e} off");
+            // And the face meshes with the angle: every triangle within
+            // the tolerance of the surface and facing the way it does, by
+            // a search of the test's own (a corner of the mesh lies on the
+            // surface, and its foot is the walk from the nearest of 201 by
+            // 81 samples that ends on it; the middles are walked to from
+            // the corners' feet).
+            let boundary =
+                face_boundary(&body, &edges, face, 0, &params, &mut starved, false, true)
+                    .unwrap_or_else(|e| panic!("at {k}: {e}"));
+            let mut ask = Vec::new();
+            let mesh = mesh_face(&boundary, face, 0, &params, &[], &mut ask, false)
+                .unwrap_or_else(|e| panic!("at {k}: {e}"));
+            assert!(!mesh.triangles.is_empty());
+            let samples: Vec<((f64, f64), Vec3)> = (0..=200)
+                .flat_map(|i| (0..=80).map(move |j| (i as f64 / 200.0, j as f64 / 80.0)))
+                .map(|(u, v)| ((u, v), surface.eval(u, v)))
+                .collect();
+            let walk = |p: Vec3, start: (f64, f64)| {
+                surface
+                    .project_from(p, start)
+                    .ok()
+                    .map(|(u, v)| ((u, v), surface.eval(u, v).distance(p)))
+            };
+            let nearer = |x: ((f64, f64), f64), y: ((f64, f64), f64)| if y.1 < x.1 { y } else { x };
+            // A corner lies on the surface: its foot is the walk from the
+            // nearest sample that ends on it.
+            let corner = |p: Vec3| -> (f64, f64) {
+                let mut near: Vec<(f64, (f64, f64))> =
+                    samples.iter().map(|&(uv, s)| (s.distance(p), uv)).collect();
+                near.select_nth_unstable_by(63, |a, b| a.0.total_cmp(&b.0));
+                near.truncate(64);
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut best = ((0.0, 0.0), f64::INFINITY);
+                for &(_, start) in &near {
+                    if let Some(found) = walk(p, start) {
+                        best = nearer(best, found);
+                    }
+                    if best.1 <= 1e-9 * size {
+                        break;
+                    }
+                }
+                assert!(best.1 <= 1e-9 * size, "at {k}: a corner {:e} off", best.1);
+                best.0
+            };
+            let feet: Vec<(f64, f64)> = mesh.positions.iter().map(|&p| corner(p)).collect();
+            for (t, tri) in mesh.triangles.iter().enumerate() {
+                let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+                let starts = tri.map(|i| feet[i as usize]);
+                // Between the corners: the nearest of the walks from them.
+                let between = |p: Vec3| {
+                    starts
+                        .iter()
+                        .filter_map(|&start| walk(p, start))
+                        .fold(((0.0, 0.0), f64::INFINITY), nearer)
+                };
+                for p in [a.lerp(b, 0.5), b.lerp(c, 0.5), c.lerp(a, 0.5)] {
+                    let d = between(p).1;
+                    assert!(
+                        d <= tolerance * (1.0 + 1e-9),
+                        "at {k}: triangle {t} {d:e} off"
+                    );
+                }
+                let ((u, v), d) = between((a + b + c) * (1.0 / 3.0));
+                assert!(
+                    d <= tolerance * (1.0 + 1e-9),
+                    "at {k}: triangle {t} {d:e} off"
+                );
+                let facing = (b - a).cross(c - a);
+                let mean = [0, 1].map(|n| starts.iter().map(|s| [s.0, s.1][n]).sum::<f64>() / 3.0);
+                let agrees =
+                    |(u, v): (f64, f64)| surface.normal(u, v).is_some_and(|n| facing.dot(n) > 0.0);
+                assert!(
+                    agrees((u, v)) || agrees((mean[0], mean[1])),
+                    "at {k}: triangle {t} faces away from the surface"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_loop_far_from_the_origin_found_to_rounding_is_not_walked() {
+        // A gently curved patch a ten-thousandth of a unit across, 1e4
+        // from the origin, and a loop round it whose points lie a few
+        // units in the last place of their coordinates off the surface
+        // (1e-11, either side): found by the search to rounding, which is
+        // a hundred times a billionth of the loop's size. No point is
+        // walked, and the ring is the search's, bit for bit.
+        let k = 1e-4;
+        let offset = Vec3::new(1e4, -1e4, 1e4);
+        let mut ctrl = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let (x, y) = (f64::from(i) * 0.5, f64::from(j) * 0.5);
+                let z = 0.3 * (x - 0.5) * (y - 0.5) + 0.2 * x * x;
+                ctrl.push(offset + Vec3::new(x, y, z) * k);
+            }
+        }
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let surface = Surface::Nurbs(
+            NurbsSurface::new(2, 2, knots.clone(), knots, 3, 3, ctrl, vec![1.0; 9]).unwrap(),
+        );
+        let param = param_of(&surface);
+        let points: Vec<(Vec3, Chord)> = round_the_domain(&surface, 40)
+            .into_iter()
+            .enumerate()
+            .map(|(n, (p, chord))| {
+                let (u, v) = surface.project(p).unwrap();
+                let side = if n % 2 == 0 { 1.0 } else { -1.0 };
+                (p + surface.normal(u, v).unwrap() * (side * 1e-11), chord)
+            })
+            .collect();
+        let size = loop_size(&points);
+        let feet: Vec<Uv> = points
+            .iter()
+            .map(|&(p, _)| param.project(p).unwrap())
+            .collect();
+        let at: Vec<(Vec3, [Vec3; 2])> = feet.iter().map(|&uv| param.derivatives(uv)).collect();
+        let most = points
+            .iter()
+            .zip(&at)
+            .map(|(&(p, _), &(foot, _))| foot.distance(p))
+            .fold(0.0_f64, f64::max);
+        assert!(most > 10.0 * FOUND_ON * size, "{most:e} against {size:e}");
+        assert!(all_found_on(&points, &at, net_rounding(&surface), &[]));
+        let tolerance = 1e-3 * k;
+        let mut walked = feet.clone();
+        let placing = follow_along_the_loop(&param, &points, &mut walked, tolerance, &[]);
+        assert_eq!(placing, Placing::default());
+        let bits = |uv: &[Uv]| -> Vec<[u64; 2]> {
+            uv.iter()
+                .map(|p| [p[0].to_bits(), p[1].to_bits()])
+                .collect()
+        };
+        assert_eq!(bits(&walked), bits(&feet));
+        let searched = build_ring(&param, &points, &[], 1.0, 0, 0, None, false, false).unwrap();
+        let placed = build_ring(
+            &param,
+            &points,
+            &[],
+            1.0,
+            0,
+            0,
+            Some(tolerance),
+            false,
+            false,
+        )
+        .unwrap();
+        let uvs = |ring: &Ring| -> Vec<Uv> { ring.verts.iter().map(|v| v.uv).collect() };
+        assert_eq!(bits(&uvs(&placed)), bits(&uvs(&searched)));
+    }
+
+    #[test]
+    fn a_point_of_a_loose_edge_within_its_tolerance_of_the_search_s_foot_is_not_walked() {
+        // The sheet with a sharp nose at 1: the search puts points of the
+        // nose's edge (edge 3) in the dip behind the nose, 1.17 off, and the
+        // loop does not jump. With edge 3's own tolerance at 2 those points
+        // lie on the surface as far as the body says (`loose_by`): they are
+        // not walked and keep the search's feet. At 0.5 they are walked to
+        // the edge.
+        let surface = nosed_sheet(1.0);
+        let param = param_of(&surface);
+        let params = TessParams {
+            chordal_tolerance: 0.3,
+            max_angle: Some(10f64.to_radians()),
+            ..TessParams::default()
+        };
+        for (own, walked) in [(2.0, false), (0.5, true)] {
+            let (mut body, edges) = sheet_of(&surface, 400, 50);
+            body.set_edge_tolerance(craft3d_topo::EdgeId(3), own)
+                .unwrap();
+            let face = body.faces.first().unwrap();
+            let loops = loop_points(&body, &edges, face, 0).unwrap();
+            let loose = loose_by(&body, &loops[0]);
+            assert_eq!(loose.len(), loops[0].len());
+            for (&(_, (edge, _)), &allowed) in loops[0].iter().zip(&loose) {
+                if edge == 3 {
+                    assert_eq!(allowed, own);
+                }
+            }
+            let mut starved = false;
+            let (_, region, ..) = placed(
+                &body,
+                &edges,
+                face,
+                0,
+                &params,
+                &mut starved,
+                false,
+                false,
+                true,
+            )
+            .unwrap();
+            let most = region
+                .verts
+                .iter()
+                .map(|v| param.eval(v.uv).distance(v.pos))
+                .fold(0.0_f64, f64::max);
+            if walked {
+                assert!(most <= 1e-9 * 330.0, "edge 3 at {own}: {most:e}");
+            } else {
+                assert!(most > 1.0 && most < 1.3, "edge 3 at {own}: {most:e}");
             }
         }
     }

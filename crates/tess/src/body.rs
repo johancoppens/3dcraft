@@ -564,6 +564,13 @@ fn tessellate_placed(
     borders: &[bool],
 ) -> Result<(EdgeSamples, Vec<Option<FaceResult>>), TessError> {
     let along_borders = |index: usize| borders.get(index).copied().unwrap_or(false);
+    // Under a bound on the work (`craft3d_geom::allowance::within`: an
+    // operation's own look at what it made), a face's loops are walked
+    // along only where they jump, as before 2026-12-01
+    // (`face::follow_along_the_loop`): every bounded check does the work
+    // it did and comes to what it came to. Asked here, on the thread that
+    // holds the bound, not on the helpers that mesh the faces.
+    let walk_all = craft3d_geom::allowance::scope().is_none();
     let chosen = |index: usize| only.is_none_or(|only| only.get(index).copied().unwrap_or(false));
     let used = only.map(|_| {
         let mut used = vec![false; body.edges.len()];
@@ -619,7 +626,7 @@ fn tessellate_placed(
             // (`remembered`): its mesh, which asked for no finer chords.
             // (Not one placed along its borders: it is kept under no key.)
             let key = (mesh && !along_borders(index))
-                .then(|| crate::remembered::key(body, points, face, params, last))
+                .then(|| crate::remembered::key(body, points, face, params, last, walk_all))
                 .flatten();
             if let Some(found) = key.as_deref().and_then(crate::remembered::find) {
                 return (Wishes::default(), Some(Ok(FaceMesh::clone(&found))));
@@ -627,29 +634,37 @@ fn tessellate_placed(
             let before = craft3d_geom::allowance::spent();
             let mut starved = false;
             let placed = along_borders(index);
-            let boundary =
-                match face_boundary(body, points, face, index, params, &mut starved, placed) {
-                    Ok(boundary) => boundary,
-                    Err(error) => {
-                        // Loops that enclose nothing as polygons: finer chords
-                        // may give them something to enclose. All the face's
-                        // curved chords are asked for; the error stands when
-                        // there are none, and in the last round.
-                        let wanted = if starved && !last {
-                            curved_chords(body, points, face)
-                        } else {
-                            Vec::new()
-                        };
-                        let result = wanted.is_empty().then_some(Err(error));
-                        return (
-                            Wishes {
-                                halve: wanted,
-                                ..Wishes::default()
-                            },
-                            result,
-                        );
-                    }
-                };
+            let boundary = match face_boundary(
+                body,
+                points,
+                face,
+                index,
+                params,
+                &mut starved,
+                placed,
+                walk_all,
+            ) {
+                Ok(boundary) => boundary,
+                Err(error) => {
+                    // Loops that enclose nothing as polygons: finer chords
+                    // may give them something to enclose. All the face's
+                    // curved chords are asked for; the error stands when
+                    // there are none, and in the last round.
+                    let wanted = if starved && !last {
+                        curved_chords(body, points, face)
+                    } else {
+                        Vec::new()
+                    };
+                    let result = wanted.is_empty().then_some(Err(error));
+                    return (
+                        Wishes {
+                            halve: wanted,
+                            ..Wishes::default()
+                        },
+                        result,
+                    );
+                }
+            };
             let refine = boundary.chords_to_refine(body, params, aligning.is_some());
             let wanted = refine.halve;
             let asks = !wanted.is_empty() || !refine.across.is_empty();
@@ -806,7 +821,7 @@ fn tessellate_placed(
         (edges, results) = before;
     }
     if mesh {
-        part_shared_rungs(body, params, &edges.points, &mut results, borders)?;
+        part_shared_rungs(body, params, &edges.points, &mut results, borders, walk_all)?;
     }
     Ok((edges, results))
 }
@@ -943,6 +958,7 @@ fn part_shared_rungs(
     points: &[Vec<Vec3>],
     results: &mut [Option<FaceResult>],
     borders: &[bool],
+    walk_all: bool,
 ) -> Result<(), TessError> {
     let curved = |index: usize| {
         body.faces
@@ -998,20 +1014,29 @@ fn part_shared_rungs(
             let face = body.faces.get(index)?;
             let mut starved = false;
             let placed = borders.get(index).copied().unwrap_or(false);
-            let made = face_boundary(body, points, face, index, params, &mut starved, placed)
-                .and_then(|boundary| {
-                    let made = mesh_face(
-                        &boundary,
-                        face,
-                        index,
-                        &unbounded,
-                        list,
-                        &mut Vec::new(),
-                        false,
-                    )?;
-                    closes_along_edges(body, points, face, index, &made.border)?;
-                    Ok(made)
-                });
+            let made = face_boundary(
+                body,
+                points,
+                face,
+                index,
+                params,
+                &mut starved,
+                placed,
+                walk_all,
+            )
+            .and_then(|boundary| {
+                let made = mesh_face(
+                    &boundary,
+                    face,
+                    index,
+                    &unbounded,
+                    list,
+                    &mut Vec::new(),
+                    false,
+                )?;
+                closes_along_edges(body, points, face, index, &made.border)?;
+                Ok(made)
+            });
             Some(made.map(|mut made| {
                 made.border = Vec::new();
                 made

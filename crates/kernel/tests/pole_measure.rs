@@ -536,10 +536,24 @@ fn a_face_the_search_places_and_meshes_is_meshed_as_before() {
     // by the search, and the face meshes with them (the triangles at the
     // pole happen to stand right). Placed along the borders it is one of
     // the faces the tessellator cannot mesh yet (docs/design/tessellator.md
-    // › *The rails of a squeezed pole*): so a face that meshes as the
-    // search places it is left as the search places it. The triangle
-    // counts are those of the commit before the borders were looked at.
-    for ((fullness, _), triangles) in [(PARABOLA, 3074), (ROUND, 0)] {
+    // › *The rails of a squeezed pole*): so a face that meshes as its
+    // loops are first placed is left so, not placed along the borders.
+    //
+    // **Expectation changed** (2026-12-02, `check/tess-loop-place`;
+    // docs/testing.md › *Changing an expectation*): 3074 triangles, those
+    // of the commit before the borders were looked at, until loops were
+    // first placed by the search and, where it left a point off its
+    // surface, by a walk from the point before (tessellator.md › *A
+    // loop's points on their own sheet*). (1) The fact: one point of a
+    // rail (edge 3, at v 0.969), which the search put on another
+    // meridian (u 0.825 for the rail's 1) 4.6e-4 off the surface, is
+    // walked onto its rail, 0 off; the faces beside it have 680 and 358
+    // triangles for 676 and 356, the rest as before (probe Check
+    // 46792867221). (2) Not weaker: an exact count still, and `meshed`.
+    // (3) Pinned apart from the code: `meshed` above (watertight, the
+    // volume within area times chord of the closed form, the normals at
+    // the tip). (4) Logged in the dev log, 2026-12-02.
+    for ((fullness, _), triangles) in [(PARABOLA, 3080), (ROUND, 0)] {
         let what = format!("the L with its tip 0.03 from the corner, fullness {fullness:.3}");
         let (tip, body) = section_tip(
             &Frame::WORLD,

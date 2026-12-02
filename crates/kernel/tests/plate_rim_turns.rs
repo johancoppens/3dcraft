@@ -928,7 +928,7 @@ fn bends_at_whole_turns_are_their_closed_forms() {
 }
 
 /// Holes across bends. Known (owed, `hunt_sheet_repro.rs` ›
-/// `a_hole_across_a_tight_bend_cannot_be_meshed`): a hole across a bend
+/// `a_hole_across_a_tight_bend_is_meshed`): a hole across a bend
 /// down of a few thousandths of the thickness is meshed to its closed
 /// form, but the measure does not settle on its rim (cases 1, 4, 7, 16,
 /// 19, 22; such bends were refused until 2026-11-15); refused, as before:
