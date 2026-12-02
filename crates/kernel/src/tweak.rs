@@ -1221,6 +1221,11 @@ fn make_up(meeting: &Meeting) -> (usize, usize, usize) {
     )
 }
 
+/// A step of a curve followed round a surface ([`turned`]): where along
+/// the curve it starts and the surface's parameters there, the same where it
+/// ends, and how often it was halved.
+type Stretch = (f64, (f64, f64), f64, (f64, f64), usize);
+
 /// How far round `surface` the curve `point_at` goes from 0 to 1, in each
 /// of the surface's parameters that closes on itself (a cylinder's, a
 /// cone's and a ball's angle about the axis; a ring's about its axis and
@@ -1247,7 +1252,7 @@ fn turned(surface: &Surface, point_at: &dyn Fn(f64) -> Vec3) -> Option<(f64, f64
         None => (0.0, true),
     };
     // The steps still to take, the first on top.
-    let mut ahead: Vec<(f64, (f64, f64), f64, (f64, f64), usize)> = Vec::new();
+    let mut ahead: Vec<Stretch> = Vec::new();
     let mut last = (1.0, at(1.0)?);
     for k in (0..MET_STEPS).rev() {
         let share = k as f64 / MET_STEPS as f64;
