@@ -48,6 +48,23 @@ const RAYS: [(f64, f64, f64); 12] = [
 /// it is.
 const TRIES: usize = 4;
 
+/// How many points of a region are tried when each of the first [`TRIES`]
+/// says nothing because it lies within reach of a face of the other body
+/// ([`ON_A_FACE`]), and none for another reason: the region touches that
+/// face there without crossing it (a curve along which it crossed would
+/// be an arc of the region's boundary, and its points keep the margin
+/// from those), and a touch along a line holds every point stepped in
+/// from the middle of a boundary piece when the line runs through those
+/// middles: two cylinders of a design in round numbers that touch along a
+/// line, the middle of each rim on it. The points beyond the first four
+/// come from other places along each piece
+/// ([`Outline::interior_points`]: two from its middle, one from 0.2764
+/// and one from 0.7236 of it, so at most four a piece: a disc of one
+/// piece gets nothing beyond its first four, a band of two pieces eight);
+/// one that is clear of every face of the other body decides, as any of
+/// the first four does. Chosen: every place of eight pieces.
+const TRIES_AT_A_TOUCH: usize = 32;
+
 /// True when `p`, which is not on its boundary, is inside `solid`: a ray
 /// from it crosses the boundary an odd number of times. A ray that meets
 /// an edge, a vertex, or a face tangentially is abandoned for the next,
@@ -216,7 +233,13 @@ fn classify(
     // when it does not. (The points for a greater number begin with those
     // for a smaller one.)
     let mut tried = 0;
-    'points: for want in [1, TRIES] {
+    // Every point tried so far says nothing because it lies within reach
+    // of a face of the other body, and none for another reason.
+    let mut touching = true;
+    'points: for want in [1, TRIES, TRIES_AT_A_TOUCH] {
+        if want > TRIES && !(touching && failure.is_some()) {
+            break 'points;
+        }
         let candidates = match samples(region, tol, want, crossed) {
             Ok(candidates) => candidates,
             Err(SLIVER) if tried == 0 && crossed => {
@@ -237,13 +260,14 @@ fn classify(
                 Ok(true) => return Ok(Class::In),
                 Ok(false) => return Ok(Class::Out),
                 Err(stop @ Stop::Unsupported { .. }) => {
+                    touching &= matches!(
+                        &stop,
+                        Stop::Unsupported { reason, .. } if *reason == ON_A_FACE
+                    );
                     failure = failure.or(Some(stop));
                 }
                 Err(stop) => return Err(stop),
             }
-        }
-        if want == 1 && TRIES == 1 {
-            break 'points;
         }
     }
     Err(failure.unwrap_or(Stop::of(NO_RAY)))

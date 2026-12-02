@@ -619,6 +619,38 @@ fn split_edges(
     Ok(pieces)
 }
 
+/// Per face of one operand and arc inside it, the faces of the other
+/// operand that pass through the face along the arc, strictly inside
+/// both.
+type Through = BTreeMap<(usize, usize), BTreeSet<usize>>;
+
+/// Per face, the arcs that must divide it: those along which the other
+/// body's boundary passes through the face, so that what is on one side
+/// of the arc is inside that body and what is on the other side is not
+/// (`classify::face_regions` refuses the boolean where the regions leave
+/// such an arc out: a piece of the imprint is missing).
+///
+/// Every face of a solid that passes through the face along an arc,
+/// strictly inside both, turns inside into outside across it, so an arc
+/// that an even number of them pass through along has the same on both
+/// sides and need not divide anything: where a solid touches itself along
+/// a curve (a hole whose wall touches a side along a line, a wall that
+/// thins to nothing, accepted since 2026-10-18), a face through that
+/// curve crosses both walls there, from outside the body into the hole or
+/// from one part of it into the other. An odd number must divide, as one
+/// does. A sheet (`solid` false) has no inside, and each arc one of its
+/// faces crosses along must divide, as before.
+fn must_divide(through: &Through, solid: bool) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut must: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (&(face, arc), others) in through {
+        if solid && others.len() % 2 == 0 {
+            continue;
+        }
+        must.entry(face).or_default().insert(arc);
+    }
+    must
+}
+
 fn run(
     a: &Body,
     b: &Body,
@@ -698,10 +730,11 @@ fn run(
     let (rims_a, rims_b) = (rims(&a, &pieces_a), rims(&b, &pieces_b));
     let mut interior_a: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut interior_b: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    // Per face the arcs along which the other body's face passes through
-    // it, strictly inside both: each of them must divide the face.
-    let mut crossing_a: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    let mut crossing_b: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    // Per face and arc of it, the faces of the other body that pass
+    // through the face along the arc, strictly inside both: what
+    // `must_divide` reads.
+    let mut through_a: Through = BTreeMap::new();
+    let mut through_b: Through = BTreeMap::new();
     // Per arc, the stretches it was made from (where a sheet cuts a
     // sheet, the faces of the tool the arc lies on).
     let mut met: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -768,10 +801,18 @@ fn run(
         stretch.inside_a = inside_a;
         stretch.inside_b = inside_b;
         if stretch.crossing && stretch.inside_a && stretch.inside_b {
-            crossing_a.entry(stretch.fa).or_default().insert(arc);
-            crossing_b.entry(stretch.fb).or_default().insert(arc);
+            through_a
+                .entry((stretch.fa, arc))
+                .or_default()
+                .insert(stretch.fb);
+            through_b
+                .entry((stretch.fb, arc))
+                .or_default()
+                .insert(stretch.fa);
         }
     }
+    let crossing_a = must_divide(&through_a, b.body.kind == BodyKind::Solid);
+    let crossing_b = must_divide(&through_b, a.body.kind == BodyKind::Solid);
 
     let mut kept = Vec::new();
     let table = match mode {
@@ -1509,6 +1550,170 @@ fn walls_apart(f: &outline::Outline, b: Vec3, g: &outline::Outline, near: f64, r
     true
 }
 
+/// How far from tangent two faces must be at a place, as the sine of half
+/// the angle between them (from their outward normals), for an edge of
+/// one lying on the other's inside to be read as the shell meeting itself
+/// ([`edge_across`]): about 1.15°. Two walls that touch tangentially (a
+/// hole's wall along a plate's side, a cone inside a cone along a ruling)
+/// are within it at any place within twice the tolerance of the touch on
+/// a surface whose radius is above a hundred tolerances; those are
+/// `walls_apart`'s.
+const ACROSS: f64 = 0.01;
+
+/// Whether a crack of the shell ends along the inside of face `y` at
+/// `place`: `y`'s foot inside `y` (not on its boundary), face `x`'s
+/// outward normal further from opposite to `y`'s than [`ACROSS`], and an
+/// edge of `x` that `y` does not have passing within twice the tolerance
+/// of `place`, further than four times it from that edge's ends, that
+/// stays on `y` (within twice the tolerance of its surface, not outside
+/// it) half `span` and `span` along it from there to one side, and that
+/// is an edge of zero angle with space between its two faces: the face
+/// across it from `x` tangent to `x` there and each on the outer side of
+/// the other ([`walls_apart`] both ways, `2 span` about the edge's
+/// point). Each face is its index, its outline, its foot at the place
+/// and its edges (ascending).
+///
+/// That is the shell meeting itself along the edge, two parts touching
+/// there (the developer's rule of 2026-10-15), whatever lies beside it: a
+/// box less a block whose hole touches the block's top along a line, the
+/// box's face through that line (2026-12-02): the block's top and the
+/// hole's wall, which become the result's faces over and under the
+/// sliver the block leaves there, end in an edge along the line that the
+/// box's face holds inside it. Each wall bends into the other's material
+/// away from the place (the box's face and each of them make a wedge of
+/// material), so [`walls_apart`], which tells two walls that touch
+/// tangentially, would read material thinning to nothing between them.
+/// Not this: two walls that touch tangentially (their normals opposite at
+/// the touch); faces that meet at a vertex at the place (a cone's apex on
+/// a bore: the edge's ends are left out); an edge that reaches the other
+/// face at the place and leaves it (a rim tangent there to the line in
+/// which a side meets the face, where a wall thins to nothing at a point:
+/// it stays on the face only at the place); an edge on the face's
+/// material side at which its two faces meet at an angle, or tangentially
+/// with material between them (a groove's end wall ending on the line
+/// where its ceiling touches the top, fuzz seed 20811107, accepted and an
+/// open question for the developer, D-open-15: not settled here); faces
+/// an edge or a vertex of both joins there (read before this). A wall
+/// that thins to nothing pressed on the face from its outer side (a part
+/// whose sliver ends on another's face: the union of the holed block and
+/// the box) is two parts that touch, refused by [`walls_apart`], not
+/// here.
+fn edge_across(
+    body: &Body,
+    (x_face, x, x_foot, x_edges): (usize, &outline::Outline, Vec3, &[u32]),
+    (y, y_foot, y_edges): (&outline::Outline, Vec3, &[u32]),
+    place: Vec3,
+    band: Band,
+    span: f64,
+) -> bool {
+    use outline::{Sheet, outward_normal};
+    let tol = band.same() * 2.0;
+    let (near, ends) = (band.apart(), band.joined());
+    if !(span.is_finite() && span > 100.0 * near) {
+        return false;
+    }
+    if !matches!(y.side(y_foot, tol), Ok(outline::Side::In)) {
+        return false;
+    }
+    let normals = outward_normal(Sheet::bare(&x.surface), x.reversed, x_foot).zip(outward_normal(
+        Sheet::bare(&y.surface),
+        y.reversed,
+        y_foot,
+    ));
+    let Some((nx, ny)) = normals else {
+        return false;
+    };
+    let half = (0.5 * (1.0 + nx.dot(ny))).max(0.0).sqrt();
+    if half <= ACROSS {
+        return false;
+    }
+    // The point of `edge` at parameter `t` (kept within its range) lies on
+    // `y`: within twice the tolerance of its surface, not outside it.
+    let on_y = |edge: &craft3d_topo::Edge, t: f64| -> bool {
+        let point = edge.curve.eval(t.max(edge.range.0).min(edge.range.1));
+        let Ok((u, v)) = y.surface.project(point) else {
+            return false;
+        };
+        let foot = y.surface.eval(u, v);
+        foot.distance(point) <= near
+            && matches!(y.side(foot, tol), Ok(outline::Side::In | outline::Side::On))
+    };
+    x_edges
+        .iter()
+        .filter(|&&e| y_edges.binary_search(&e).is_err())
+        .any(|&e| {
+            let Some(edge) = body.edge(EdgeId(e)) else {
+                return false;
+            };
+            let Some((t, d)) = outline::nearest(&edge.curve, edge.range, place) else {
+                return false;
+            };
+            let q = edge.curve.eval(t);
+            let clear_of = |v: VertexId| {
+                body.vertex(v)
+                    .is_some_and(|vertex| vertex.point.distance(q) > ends)
+            };
+            if !(d <= near && clear_of(edge.start) && clear_of(edge.end)) {
+                return false;
+            }
+            let speed = edge.curve.derivatives(t).1.length();
+            if !(speed.is_finite() && speed > 0.0) {
+                return false;
+            }
+            let dt = span / speed;
+            let along = (on_y(edge, t + 0.5 * dt) && on_y(edge, t + dt))
+                || (on_y(edge, t - 0.5 * dt) && on_y(edge, t - dt));
+            along && crack(body, e, x_face, x, q, band, span)
+        })
+}
+
+/// Whether edge `e` of face `x_face` (its outline `x`) is an edge of zero
+/// angle with space between its two faces at its point `q`: the other
+/// face that has it (none where `x` has it twice, a seam) tangent to `x`
+/// there, their outward normals opposite within [`ACROSS`], and each on
+/// the outer side of the other about `q` ([`walls_apart`] both ways, `2
+/// span` off): a crack of the shell that closes up at the edge, the
+/// material on either side of it meeting there.
+fn crack(
+    body: &Body,
+    e: u32,
+    x_face: usize,
+    x: &outline::Outline,
+    q: Vec3,
+    band: Band,
+    span: f64,
+) -> bool {
+    use outline::{Sheet, outward_normal};
+    let tol = band.same() * 2.0;
+    let other = body.faces.iter().enumerate().find_map(|(f, face)| {
+        (f != x_face
+            && face.loops.iter().any(|l| {
+                body.loop_(*l)
+                    .is_some_and(|lp| lp.coedges.iter().any(|c| c.edge.0 == e))
+            }))
+        .then_some(f)
+    });
+    let Some(other) = other else {
+        return false;
+    };
+    let Ok(w) = section::face_outline(body, other, tol) else {
+        return false;
+    };
+    let normals = outward_normal(Sheet::bare(&x.surface), x.reversed, q).zip(outward_normal(
+        Sheet::bare(&w.surface),
+        w.reversed,
+        q,
+    ));
+    let Some((nx, nw)) = normals else {
+        return false;
+    };
+    if (0.5 * (1.0 + nx.dot(nw))).max(0.0).sqrt() > ACROSS {
+        return false;
+    }
+    let (near, reach) = (band.apart(), 2.0 * span);
+    walls_apart(x, q, &w, near, reach) && walls_apart(&w, q, x, near, reach)
+}
+
 /// The second half of [`zero_thickness`]: a shell that touches itself.
 /// Two faces of one shell that are both at a place (within twice the
 /// tolerance, not outside either boundary, their nearest points within
@@ -1658,7 +1863,16 @@ fn within_a_shell(
                     return Err(Stop::of(LOST));
                 };
                 let reach = walls.tenth(f, g);
-                if !(walls_apart(of, b, og, near, reach) && walls_apart(og, a, of, near, reach)) {
+                // The tip of a crack (an edge of zero angle with space
+                // between its faces) lying along the other's inside is the
+                // shell meeting itself, the material on either side of the
+                // crack meeting there: not read as two walls that touch
+                // (`edge_across`).
+                let across = edge_across(body, (f, of, a, fe), (og, b, ge), p, band, 0.5 * reach)
+                    || edge_across(body, (g, og, b, ge), (of, a, fe), p, band, 0.5 * reach);
+                if !across
+                    && !(walls_apart(of, b, og, near, reach) && walls_apart(og, a, of, near, reach))
+                {
                     // Material between them, thinning to nothing: not
                     // two parts that touch (see `walls_apart`).
                     cleared = true;
@@ -2611,5 +2825,31 @@ mod tests {
         assert_eq!(add(1.0 + 1.9e-6), None);
         assert_eq!(add(2.1e-6), Some(2));
         assert_eq!(add(f64::NAN), None);
+    }
+
+    /// Each face of a solid that passes through a face along an arc turns
+    /// inside into outside across it: an arc must divide the face where
+    /// an odd number of them do, and need not where an even number do (a
+    /// plane through the line where a hole's wall touches a side crosses
+    /// the side and the wall there, from outside the body into the hole).
+    /// A sheet has no inside: every arc one of its faces crosses along
+    /// must divide.
+    #[test]
+    fn an_arc_two_walls_of_a_solid_cross_along_need_not_divide() {
+        let mut through: Through = BTreeMap::new();
+        let faces = |of: &[usize]| of.iter().copied().collect::<BTreeSet<usize>>();
+        // Face 0: arc 7 crossed by one face, arc 8 by two, arc 9 by three.
+        through.insert((0, 7), faces(&[4]));
+        through.insert((0, 8), faces(&[1, 6]));
+        through.insert((0, 9), faces(&[1, 2, 6]));
+        // Face 3: its one arc crossed by two.
+        through.insert((3, 8), faces(&[0, 5]));
+        let solid = must_divide(&through, true);
+        assert_eq!(solid.get(&0), Some(&faces(&[7, 9])));
+        assert_eq!(solid.get(&3), None);
+        let sheet = must_divide(&through, false);
+        assert_eq!(sheet.get(&0), Some(&faces(&[7, 8, 9])));
+        assert_eq!(sheet.get(&3), Some(&faces(&[8])));
+        assert!(must_divide(&BTreeMap::new(), true).is_empty());
     }
 }
