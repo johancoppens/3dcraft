@@ -1,0 +1,65 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.block",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       1.0,
+       1.0,
+       0.0
+      ],
+      "name": "N0",
+      "position": [
+       10.0,
+       10.0,
+       -7.5
+      ],
+      "size": [
+       15.0,
+       12.5,
+       10.0
+      ]
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N1",
+      "open": [
+       "{N0}:face(1)"
+      ],
+      "source": "N0",
+      "thickness": 0.3125
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N3",
+      "open": [
+       "{N1}:copy(0)/{N0}:face(1)"
+      ],
+      "source": "N1",
+      "thickness": 1.25
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20785100
+}

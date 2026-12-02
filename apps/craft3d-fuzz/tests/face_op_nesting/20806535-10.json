@@ -1,0 +1,170 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.torus",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "major": 15.0,
+      "minor": 5.0,
+      "name": "N0",
+      "position": [
+       -10.0,
+       10.0,
+       -7.5
+      ]
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.mirror",
+     "params": {
+      "keep": false,
+      "name": "N4",
+      "normal": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "point": [
+       -29.97348179769661,
+       -9.993369350286262,
+       -12.493582535855264
+      ],
+      "source": "N0"
+     }
+    }
+   ],
+   "step": "mirror"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.transform",
+     "params": {
+      "angle": "90 deg",
+      "axis": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "keep": true,
+      "name": "N5",
+      "pivot": [
+       7.5,
+       -2.5,
+       -7.5
+      ],
+      "source": "N4",
+      "translate": [
+       0.0,
+       -40.0,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "transform"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.torus",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "major": 7.5,
+      "minor": 5.0,
+      "name": "N6",
+      "position": [
+       -29.96206657474088,
+       -37.47637929877974,
+       -14.99051439426732
+      ]
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N7",
+      "op": "union",
+      "target": "N6",
+      "tool": "N5"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": false,
+      "distance": 2.5,
+      "edges": [
+       [
+        "{N7}:copy(0)/{N6}:face(0)",
+        "{N7}:copy(1)/{N0}:face(0)"
+       ]
+      ],
+      "name": "N8",
+      "second": 1.25
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": true,
+      "name": "N9",
+      "op": "subtract",
+      "target": "N8",
+      "tool": "N4"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.deleteFace",
+     "params": {
+      "faces": [
+       "{N9}:copy(0)/{N8}:chamfer(0)"
+      ],
+      "name": "N10"
+     }
+    }
+   ],
+   "step": "deleteFace"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20806535
+}

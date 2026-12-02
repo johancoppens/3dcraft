@@ -1,0 +1,68 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.torus",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "major": 12500.0,
+      "minor": 5000.0,
+      "name": "N1",
+      "position": [
+       -2491.3871534086943,
+       -12494.674344437957,
+       5000.0
+      ]
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "angle": "45 deg",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "count": 4,
+      "name": "N2",
+      "point": [
+       -7491.387153408694,
+       5005.325655562043,
+       -12493.79819466042
+      ],
+      "source": "N1"
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.deleteFace",
+     "params": {
+      "faces": [
+       "{N2}:copy(2)/{N1}:face(0)"
+      ],
+      "name": "N5"
+     }
+    }
+   ],
+   "step": "deleteFace"
+  }
+ ],
+ "scale": 1000.0,
+ "seed": 20791197
+}

@@ -1,0 +1,53 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 2.5,
+      "plane": "yz"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       7.5,
+       7.5
+      ],
+      "radius": 5.0,
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "180 deg",
+      "axis": "y",
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.deleteFace",
+     "params": {
+      "faces": [
+       "{N0}:side(e2)"
+      ],
+      "name": "N1"
+     }
+    }
+   ],
+   "step": "deleteFace"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20789807
+}

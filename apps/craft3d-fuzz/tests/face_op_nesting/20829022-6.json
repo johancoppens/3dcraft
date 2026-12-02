@@ -1,0 +1,96 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.cylinder",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "height": 0.01,
+      "name": "N0",
+      "position": [
+       -0.005,
+       0.005,
+       0.0075
+      ],
+      "radius": 0.0075
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N1",
+      "open": [
+       "{N0}:face(1)"
+      ],
+      "source": "N0",
+      "thickness": 0.00125
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": 0.0025,
+      "faces": [
+       "{N1}:copy(0)/{N0}:face(1)"
+      ],
+      "name": "N2"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": true,
+      "distance": 0.0025,
+      "edges": [
+       [
+        "{N2}:copy(0)/{N1}:copy(1)/{N0}:face(0)",
+        "{N2}:copy(0)/{N1}:copy(1)/{N0}:face(2)"
+       ]
+      ],
+      "name": "N3"
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N6",
+      "open": [
+       "{N3}:copy(0)/{N0}:face(1)"
+      ],
+      "source": "N3",
+      "thickness": 0.0025
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 0.001,
+ "seed": 20829022
+}

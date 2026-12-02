@@ -1,0 +1,230 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "zx"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       2.5,
+       -2.5
+      ],
+      "radius": 7.5,
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 15.0,
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "count": "if(3 > 2, 3, 1 / 0)",
+      "name": "N1",
+      "source": "N0",
+      "step": [
+       0.0,
+       7.5,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S2",
+      "offset": 7.5,
+      "plane": "zx"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0,
+        2.5
+       ],
+       [
+        7.5,
+        2.5
+       ],
+       [
+        7.5,
+        10.0
+       ],
+       [
+        0.0,
+        10.0
+       ]
+      ],
+      "sketch": "S2"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "270 deg",
+      "axis": "y",
+      "name": "N2",
+      "sketch": "S2"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.mirror",
+     "params": {
+      "keep": true,
+      "name": "N3",
+      "normal": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "point": [
+       -7.5,
+       2.5,
+       0.0
+      ],
+      "source": "N2"
+     }
+    }
+   ],
+   "step": "mirror"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N4",
+      "op": "subtract",
+      "target": "N2",
+      "tool": "N1"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N6",
+      "open": [
+       "{N3}:copy(0)/{N2}:side(e6)"
+      ],
+      "source": "N3",
+      "thickness": 0.625
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N7",
+      "op": "union",
+      "target": "N6",
+      "tool": "N4"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": 0.625,
+      "faces": [
+       "{N7}:copy(0)/{N6}:copy(1)/{N2}:side(e5)"
+      ],
+      "name": "N8"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.transform",
+     "params": {
+      "angle": "45 deg",
+      "axis": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "keep": true,
+      "name": "N9",
+      "pivot": [
+       10.0,
+       7.5,
+       7.5
+      ],
+      "source": "N8",
+      "translate": [
+       0.0,
+       -7.5,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "transform"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N11",
+      "open": [],
+      "source": "N9",
+      "thickness": 1.25
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20822297
+}
