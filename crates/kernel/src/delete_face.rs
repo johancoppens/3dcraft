@@ -17,7 +17,11 @@
 //! it: it turns against the face's outer loops, measured in the face's
 //! own parameters, and does not go round the axis of a round face), that
 //! the result passes the checker, and that it encloses a volume. A group
-//! that is a whole shell with nothing round it is a cavity, filled.
+//! that is a whole shell with nothing round it is a cavity, filled. A
+//! group whose holes, filled, would leave the faces round it in pieces
+//! that share no edge (a post between two plates, a chamfer between two
+//! rings: each part closed on its own, apart or through the other) is no
+//! hole: it is a strip, (b), or refused (2026-12-02).
 //!
 //! **(b) A strip collapsed.** One face that runs between two faces along
 //! its two sides and ends against a face at each end (a chamfer or a
@@ -32,6 +36,11 @@
 //! is). Of the two ways to pair the four edges of a strip, the sides are
 //! the two edges along which the face is tangent to its neighbours when
 //! there are such (a fillet), else the pair that works, the longer first.
+//! Where the two faces beside a ring lie along each other (in one
+//! plane), the ring collapses only when it divides one face: one of them
+//! outside its side of the ring, the other inside its own (a bead round
+//! an island); two faces each inside its side (the ends of half a ring)
+//! meet in no curve, and are refused before anything is built.
 //! The face at an end may not be tangent to a face beside the strip:
 //! that is another blend going on there (a chain, or a corner where
 //! blends meet), whose own face would have to be continued, which is not

@@ -136,6 +136,21 @@ fn a_hole_of_a_round_face_that_would_outgrow_it() {
     assert_fits("20822297-11", "thickness: 1.25 mm", 0.3125);
 }
 
+/// No wall, but a ledge: a cone of radius 7.5 and height 5 with its copy
+/// 2.5 higher, shelled open at the lower cone's side. The ledge under the
+/// upper cone, a ring from 3.75 to 7.5, lies between a face that keeps a
+/// wall and the open one: its outline comes in by `t (1 + cos a) / sin a`
+/// (the upper cone and its base both move, at the sharp rim between
+/// them, `a` the base angle, `tan a = 5 / 7.5`) and its hole goes out by
+/// `t (1 − cos a) / sin a` (the open cone moves out, the ledge up), so
+/// they meet at `t = 3.75 sin a / 2`. Past that the hollow has no ledge
+/// (its true form has other faces, which is owed): too far, with that.
+#[test]
+fn a_ledge_between_a_wall_and_an_open_face_that_would_vanish() {
+    let sine = 5.0 / (5.0_f64 * 5.0 + 7.5 * 7.5).sqrt();
+    assert_fits("20788393-2", "thickness: 1.25 mm", 3.75 * sine / 2.0);
+}
+
 /// Half a ring whose side is deleted: its two ends lie in one plane.
 #[test]
 fn half_a_ring_whose_side_is_deleted() {

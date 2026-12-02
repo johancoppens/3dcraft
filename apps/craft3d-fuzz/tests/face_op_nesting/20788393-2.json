@@ -1,0 +1,64 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.cone",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "height": 5.0,
+      "name": "N0",
+      "position": [
+       10.0,
+       0.0,
+       0.0
+      ],
+      "radius": 7.5
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "count": 2,
+      "name": "N1",
+      "source": "N0",
+      "step": [
+       0.0,
+       0.0,
+       2.5
+      ]
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N2",
+      "open": [
+       "{N1}:copy(0)/{N0}:face(0)"
+      ],
+      "source": "N1",
+      "thickness": 1.25
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20788393
+}

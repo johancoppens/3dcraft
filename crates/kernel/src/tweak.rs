@@ -38,7 +38,11 @@
 //! error that names the entity; so are two edges of any face that come
 //! to meet where they did not, a vertex a moved face went through and an
 //! edge made again that goes through a face not its own ([`passes`]:
-//! faces moved up to or past what ends their neighbours, 2026-11-14).
+//! faces moved up to or past what ends their neighbours, 2026-11-14),
+//! and a ring whose outline and hole change places: two faces of a wall
+//! moved past each other, which crosses nothing on the way and shows
+//! only in the checker's verdict on the ring's loops ([`loops_undone`],
+//! 2026-12-02).
 //! A moved face running into a smooth face far from it, with no vertex
 //! and no edge in the way, is found where the two faces' surfaces meet:
 //! every face that changed against every face it shares no vertex with,
