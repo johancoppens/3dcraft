@@ -2980,7 +2980,8 @@ fn resurface_with(
         });
     }
     // A spline made again that runs back the way it came, along the
-    // direction its faces meet in, further than the band: it comes back on
+    // direction its faces meet in, further than a quarter of the tolerance
+    // (a fit's own band, `passes::FOLD`): it comes back on
     // itself, and the loops of both faces cross (`passes::reversed`,
     // 2026-12-02).
     match passes::reversed(body, &made, &uses_made, &remade, tolerance) {

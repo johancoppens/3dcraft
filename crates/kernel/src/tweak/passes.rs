@@ -577,12 +577,18 @@ const STALL: f64 = 0.05;
 /// edge say nothing there of which way they meet ([`run_back`]).
 const MEET_ANGLE: f64 = 1e-6;
 /// How far a spline made again may run back the way it came, in
-/// tolerances, and be taken ([`reversed`]): the band within which two
-/// places are not told apart ([`Band::APART`]). Measured (the review of
-/// 2026-12-02): the folds of the fit that nothing else sees run back 0.005
-/// to 0.75 of a tolerance, and the bodies are right to the tolerance; the
-/// folds that make a face's loop cross itself run back 7 to 230.
-pub(super) const FOLD: f64 = Band::APART;
+/// tolerances, and be taken ([`reversed`]): a quarter of the tolerance, the
+/// band a point is placed within ([`Band::PLACED`]) and the share of it a
+/// fit is held to; a curve that runs back further is no curve that runs
+/// one way, placed as a fit is. Not the band within which two places are
+/// not told apart: the tessellator meets the curve's points in the order
+/// it runs, and a boundary that doubles back crosses itself to it however
+/// shallow the fold is where its points fall in it. Measured on the
+/// cones' hollow of random design 20796079 group 7 (2026-12-02): run back
+/// 0.14 and 0.43 of a tolerance (1133 and 1133.05) it meshes, 0.82, 1.66 and
+/// 1.78 (1133.1, 1133.18, 1133.19) it cannot be meshed; the folds the
+/// review found the hunts' searches stopped at run back 0.005 to 0.04.
+pub(super) const FOLD: f64 = Band::PLACED;
 
 /// The first spline of `remade` that runs back the way it came, along the
 /// direction its two faces meet in, further than [`FOLD`] tolerances
@@ -2052,11 +2058,12 @@ mod tests {
     /// A cubic along an edge of a block that runs out past the middle,
     /// back, and out again to the end (every point of it on the edge's
     /// line, so on both faces) is found running back where it runs back
-    /// further than [`FOLD`] tolerances: by 0.19 of the edge, and by 16 to
-    /// 32 tolerances (control points at 0.5 ± 0.0005 of the way); not by
-    /// 0.13 to 0.25 of a tolerance (0.5 ± 0.00002), a fold nothing else
-    /// sees, nor run straight, nor folded where the edge given was folded
-    /// already: not the operation's doing.
+    /// further than [`FOLD`] tolerances: by 0.19 of the edge, by 16 to 32
+    /// tolerances (control points at 0.5 ± 0.0005 of the way) and by 1.4 to
+    /// 2.8 (0.5 ± 0.0001); not by 0.045 to 0.09 of a tolerance
+    /// (0.5 ± 0.00001), a fold within a fit's own band, nor run straight,
+    /// nor folded where the edge given was folded already: not the
+    /// operation's doing.
     #[test]
     fn a_spline_that_runs_back_along_where_its_faces_meet_is_found() {
         use craft3d_geom::NurbsCurve;
@@ -2096,7 +2103,9 @@ mod tests {
             assert_eq!(found(&folded, &folded), None, "scale {k}");
             let deep = with(spline([0.0, 1.0005, -0.0005, 1.0]));
             assert_eq!(found(&block, &deep), Some(id), "scale {k}");
-            let shallow = with(spline([0.0, 1.00002, -0.00002, 1.0]));
+            let middle = with(spline([0.0, 1.0001, -0.0001, 1.0]));
+            assert_eq!(found(&block, &middle), Some(id), "scale {k}");
+            let shallow = with(spline([0.0, 1.00001, -0.00001, 1.0]));
             assert_eq!(found(&block, &shallow), None, "scale {k}");
         }
     }
