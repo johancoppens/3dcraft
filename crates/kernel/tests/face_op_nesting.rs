@@ -24,6 +24,7 @@ use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, boolean};
 use craft3d_kernel::delete_face::delete_faces;
 use craft3d_kernel::offset_face::{FaceOffset, offset_faces};
+use craft3d_kernel::primitives;
 use craft3d_kernel::profile::{Curve2, SketchCurve, detect_profiles};
 use craft3d_kernel::revolve::revolve;
 use craft3d_kernel::shell::shell;
@@ -518,7 +519,36 @@ fn ringed(k: f64) -> Vec<(&'static str, Body, f64)> {
     let bored_volume = 8000.0 - PI * 25.0 * 20.0;
     let bossed_volume = 12000.0 + PI * 25.0 * 10.0;
     let round = |centre: [f64; 3], major: f64, minor: f64| ring(k, centre, major, minor);
+    // A ring of radii 8 and 1 about the origin whose axis is `axis`, not
+    // the ball's own (the vertical): the two caps beside its groove then
+    // hold no pole of the ball, or one each, as the axis lies.
+    let across = |axis: Vec3| {
+        let frame = Frame::new(Vec3::new(0.0, 0.0, 0.0), axis, Vec3::Y).unwrap();
+        primitives::torus(&frame, 8.0 * k, k).unwrap()
+    };
+    let slant = Vec3::new(1.0, 0.0, 1.0);
+    let ball_volume = 4.0 / 3.0 * PI * 512.0;
     vec![
+        (
+            "a groove round a ball, across its axis",
+            joined(&globe, &across(Vec3::X), cut, k),
+            ball_volume,
+        ),
+        (
+            "a bead round a ball, across its axis",
+            joined(&globe, &across(Vec3::X), add, k),
+            ball_volume,
+        ),
+        (
+            "a groove round a ball, at 45 degrees to its axis",
+            joined(&globe, &across(slant), cut, k),
+            ball_volume,
+        ),
+        (
+            "a bead round a ball, at 45 degrees to its axis",
+            joined(&globe, &across(slant), add, k),
+            ball_volume,
+        ),
         (
             "a groove round a shaft",
             joined(&shaft, &round([0.0, 0.0, 10.0], 5.0, 1.0), cut, k),
@@ -592,7 +622,11 @@ fn ringed(k: f64) -> Vec<(&'static str, Body, f64)> {
 /// outline and refused all ten of these; found by the review of
 /// 2026-12-02, Check 46785195458.) With them the groove and the bead
 /// round an island of a flat face, one face outside its side and one
-/// inside.
+/// inside; and a groove and a bead round a ball about an axis that is not
+/// the ball's own, across it and at 45 degrees, where the two caps are
+/// each inside its side in the ball's parameters (no pole in either) or
+/// have it as a rim: one sphere the ring divided either way, which is why
+/// the rule is of planes alone (the review's second round).
 #[test]
 fn a_groove_or_a_bead_round_a_surface_is_still_deleted() {
     for k in SCALES {

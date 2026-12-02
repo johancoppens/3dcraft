@@ -36,13 +36,12 @@
 //! is). Of the two ways to pair the four edges of a strip, the sides are
 //! the two edges along which the face is tangent to its neighbours when
 //! there are such (a fillet), else the pair that works, the longer first.
-//! Where the two faces beside a ring lie along each other (in one
-//! surface), the ring collapses when it divides one face: one of them
-//! outside its side of the ring and the other inside its own (a bead
-//! round an island), or each with its side as a rim round the surface (a
-//! groove round a shaft); two faces each inside its side (the ends of
-//! half a ring, in one plane) meet in no curve, and are refused before
-//! anything is built.
+//! Where the two faces beside a ring lie in one plane, the ring
+//! collapses when it divides one face: one of them outside its side of
+//! the ring and the other inside its own (a bead round an island); two
+//! flat faces each inside its side (the ends of half a ring) meet in no
+//! curve, and are refused before anything is built. On a surface that
+//! closes (a groove round a shaft or a ball) nothing is refused so.
 //! The face at an end may not be tangent to a face beside the strip:
 //! that is another blend going on there (a chain, or a corner where
 //! blends meet), whose own face would have to be continued, which is not
@@ -721,20 +720,27 @@ fn collapse(
             let (Some((a, _)), Some((b, _))) = (ends_of(body, s1), ends_of(body, s2)) else {
                 return Err(work.refused(&[face], None, SIDES));
             };
-            // Faces beside the ring that lie along each other where it
-            // was meet there in no curve. They are one face the ring
-            // divided when they lie on either side of it: one outside its
-            // side of the ring and the other inside its own (a bead or a
-            // groove round an island of a flat face), or each with its
-            // side as a rim round the surface (a groove or a bead round a
-            // shaft, a cone, a ball, in a bore): the ring then collapses
-            // into the edge between them, and what is made is held as
-            // every collapse is. Where both lie inside their sides (the
-            // two ends of half a ring, discs side by side in one plane),
-            // or both outside, one of them would be bounded by the
-            // other's side, turned inside out: refused before anything is
-            // built.
-            if let Some(at) = body.vertex(a).map(|v| v.point)
+            // Two flat faces beside the ring that lie in one plane meet
+            // there in no curve. They are one face the ring divided when
+            // one lies outside its side of the ring and the other inside
+            // its own (a bead or a groove round an island): the ring then
+            // collapses into the edge between them, and what is made is
+            // held as every collapse is. Where both lie inside their
+            // sides (the two ends of half a ring, discs side by side), or
+            // both outside, one of them would be bounded by the other's
+            // side, turned inside out: refused before anything is built.
+            // Only of planes: there a loop has one inside. On a surface
+            // that closes (a ball, a shaft) the two faces beside a groove
+            // are each inside its side, or each has it as a rim, by where
+            // the surface's poles and seam happen to lie, and are one
+            // surface the ring divided all the same.
+            let flat = |face: FaceId| {
+                body.face(face)
+                    .is_some_and(|f| matches!(f.surface, Surface::Plane(_)))
+            };
+            if flat(n1)
+                && flat(n2)
+                && let Some(at) = body.vertex(a).map(|v| v.point)
                 && lies_on(body, n2, at, tolerance.linear)
                 && tangent_at(body, n1, n2, at) == Some(true)
                 && matches!(
