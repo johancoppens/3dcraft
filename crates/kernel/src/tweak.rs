@@ -2977,7 +2977,7 @@ fn resurface_with(
     // A spline made again that runs back the way it came along the line
     // its faces meet in: it comes back on itself, and the loops of both
     // faces cross (`passes::reversed`, 2026-12-02).
-    match passes::reversed(&made, &uses_made, &remade) {
+    match passes::reversed(body, &made, &uses_made, &remade) {
         Ok(None) => {}
         Ok(Some((edge, faces))) => {
             return Err(TweakError::Vanishes {

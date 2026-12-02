@@ -385,12 +385,20 @@ pub(crate) fn bordering(
             at.entry(vertex).or_default().push(face);
         }
     }
-    let edges: Vec<Vec<EdgeId>> = (0..body.faces.len())
-        .map(|face| craft3d_topo::face_edges(body, face_id(face)))
-        .collect();
-    let boxes: Vec<Option<Bbox3>> = (0..body.faces.len())
-        .map(|face| body.face_bbox(face_id(face)).ok())
-        .collect();
+    // Each face's box and edges, made when first asked for: of a plate
+    // with thousands of holes whose top moves, the top and its neighbours.
+    let mut known: BTreeMap<usize, (Option<Bbox3>, Vec<EdgeId>)> = BTreeMap::new();
+    let mut of = |face: usize| {
+        known
+            .entry(face)
+            .or_insert_with(|| {
+                (
+                    body.face_bbox(face_id(face)).ok(),
+                    craft3d_topo::face_edges(body, face_id(face)),
+                )
+            })
+            .clone()
+    };
     let closed = |face: usize| {
         body.faces
             .get(face)
@@ -401,6 +409,7 @@ pub(crate) fn bordering(
         if !closed(fa) {
             continue;
         }
+        let (box_a, edges_a) = of(fa);
         let mut next: BTreeSet<usize> = BTreeSet::new();
         for vertex in corners.get(fa).into_iter().flatten() {
             next.extend(at.get(vertex).into_iter().flatten().copied());
@@ -410,12 +419,16 @@ pub(crate) fn bordering(
             if fb == fa || !closed(fb) || !seen.insert(pair) {
                 continue;
             }
-            let proven = match (boxes.get(fa), boxes.get(fb)) {
-                (Some(Some(box_a)), Some(Some(box_b))) => border_only(
+            let (box_b, edges_b) = of(fb);
+            let (Some(corners_a), Some(corners_b)) = (corners.get(fa), corners.get(fb)) else {
+                pairs.insert(pair);
+                continue;
+            };
+            let proven = match (&box_a, &box_b) {
+                (Some(box_a), Some(box_b)) => border_only(
                     body,
-                    (fa, box_a),
-                    (fb, box_b),
-                    (&corners, &edges),
+                    (fa, box_a, corners_a, &edges_a),
+                    (fb, box_b, corners_b, &edges_b),
                     tolerance,
                 ),
                 _ => false,
@@ -439,13 +452,12 @@ pub(crate) fn bordering(
 /// meet there or are one surface, as [`pair`] passes them for such faces.
 /// A plate's top that moves meets each hole's wall in the circle they
 /// border each other along and each side in the line they do: such pairs
-/// need nothing more. `corners` and `edges` are each face's vertices and
-/// edges, ascending. `false` where it is not proven.
+/// need nothing more. Each face with its box and its vertices and edges,
+/// ascending. `false` where it is not proven.
 fn border_only(
     body: &Body,
-    (a, box_a): (usize, &Bbox3),
-    (b, box_b): (usize, &Bbox3),
-    (corners, edges): (&[Vec<VertexId>], &[Vec<EdgeId>]),
+    (a, box_a, corners_a, edges_a): (usize, &Bbox3, &[VertexId], &[EdgeId]),
+    (b, box_b, corners_b, edges_b): (usize, &Bbox3, &[VertexId], &[EdgeId]),
     tolerance: &Tolerance,
 ) -> bool {
     let tol = tolerance.linear;
@@ -465,12 +477,6 @@ fn border_only(
         Ok(SurfaceMeeting::None | SurfaceMeeting::Coincident { .. }) => return true,
         Ok(SurfaceMeeting::Meets(meeting)) => meeting,
         Err(_) => return false,
-    };
-    let (Some(corners_a), Some(corners_b)) = (corners.get(a), corners.get(b)) else {
-        return false;
-    };
-    let (Some(edges_a), Some(edges_b)) = (edges.get(a), edges.get(b)) else {
-        return false;
     };
     let shared_vertices = craft3d_topo::common(corners_a, corners_b);
     let at_a_vertex = |p: Vec3| {

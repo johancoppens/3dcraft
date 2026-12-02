@@ -555,37 +555,47 @@ pub(super) fn crossed(
 
 /// Places per span of its knots at which a spline made again is asked
 /// which way it runs along where its faces meet ([`reversed`]), at least
-/// and in all.
+/// and in all; and how many more between two places where it slows to a
+/// stall ([`STALL`]) or does not run plainly one way.
 const RUN_PLACES: usize = 16;
 const LEAST_RUN_PLACES: usize = 32;
 const MOST_RUN_PLACES: usize = 1024;
+const RUN_BETWEEN: usize = 16;
 /// How far from square to the line its faces meet along a place of an
 /// edge has to run, as the cosine of the angle, to count as running one
 /// way or the other along it ([`reversed`]): a curve that runs back the
 /// way it came is near the opposite way there; one that only wavers is
 /// not near either.
 const RUNS: f64 = 0.5;
+/// A place where a spline runs slower than this share of its mean speed
+/// is near a stall, where a curve that turns back for a short stretch
+/// does so: the stretches beside it are asked at [`RUN_BETWEEN`] places
+/// more ([`reversed`]).
+const STALL: f64 = 0.05;
 /// Two faces whose normals are nearer than this sine at a place of their
 /// edge say nothing there of which way the line they meet along runs
 /// ([`reversed`]).
 const MEET_ANGLE: f64 = 1e-6;
 
 /// The first spline of `remade` that runs back the way it came along the
-/// line its two faces meet in: at one place along the direction of
-/// `n_a × n_b` (the faces' outward normals there, in the order `uses`
-/// gives the faces) and at another against it, both nearer to it than
-/// the cosine [`RUNS`]. Such an edge comes back on itself, so the loops of
-/// both its faces cross themselves (random design 20796079 group 7's
-/// shell, 2026-12-02: the curve two cones of the hollow meet in, fitted
-/// near where it is about to part, folded on itself; `topo::check` and the
-/// other checks passed it, and the tessellator could not mesh the face).
-/// A curve that lies on both surfaces runs one way along their
+/// line its two faces meet in, where the edge it was in `body` did not:
+/// at one place along the direction of `n_a × n_b` (the normals of the two
+/// faces' surfaces there, in the order `uses` gives the faces) and at
+/// another against it, both nearer to it than the cosine [`RUNS`]. Such an
+/// edge comes back on itself, and the loops of both its faces cross
+/// themselves (random design 20796079 group 7's shell, 2026-12-02: the
+/// curve two cones of the hollow meet in, fitted again near where it is
+/// about to part, stalls and runs back some 30 tolerances; `topo::check`
+/// and the other checks passed it, and the tessellator could not mesh the
+/// face). A curve that lies on both surfaces runs one way along their
 /// intersection unless it turns back; where the two faces meet tangent
 /// (their normals within [`MEET_ANGLE`]) a place says nothing. Asked of
 /// splines between two faces on closed forms (a line, a circle and an
-/// ellipse made again do not turn back; a freeform face is owed). The
-/// edge and its two faces; each place is counted against the work bound.
+/// ellipse made again do not turn back; a freeform face is owed), at
+/// [`RUN_PLACES`] places a span and more beside a stall. The edge and its
+/// two faces; every place is counted against the work bound.
 pub(super) fn reversed(
+    body: &Body,
     made: &Body,
     uses: &[Vec<FaceId>],
     remade: &BTreeSet<EdgeId>,
@@ -594,10 +604,7 @@ pub(super) fn reversed(
         let Some(edge) = made.edge(id) else {
             continue;
         };
-        if !matches!(edge.curve, Curve3::Nurbs(_)) {
-            continue;
-        }
-        let Some([fa, fb]) = uses
+        let Some(faces) = uses
             .get(id.0 as usize)
             .and_then(|faces| match faces.as_slice() {
                 [a, b] if a != b => Some([*a, *b]),
@@ -606,47 +613,104 @@ pub(super) fn reversed(
         else {
             continue;
         };
-        let (Some(sa), Some(sb)) = (
-            made.face(fa).map(|f| &f.surface),
-            made.face(fb).map(|f| &f.surface),
-        ) else {
+        if !runs_both_ways(made, edge, faces)? {
             continue;
+        }
+        // An edge that ran both ways before is not this operation's doing.
+        let was = match body.edge(id) {
+            Some(old) => runs_both_ways(body, old, faces)?,
+            None => false,
         };
-        if !(analytic(sa) && analytic(sb)) {
-            continue;
-        }
-        let (t0, t1) = edge.range;
-        if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
-            continue;
-        }
-        let places = spans(&edge.curve, edge.range)
-            .saturating_mul(RUN_PLACES)
-            .clamp(LEAST_RUN_PLACES, MOST_RUN_PLACES);
-        craft3d_geom::allowance::charge(places as u64);
-        if craft3d_geom::allowance::exhausted() {
-            return Err(Spent);
-        }
-        let (mut along, mut against) = (false, false);
-        for k in 0..=places {
-            let t = t0 + (t1 - t0) * k as f64 / places as f64;
-            let (p, tangent) = edge.curve.derivatives(t);
-            let (Some((_, na)), Some((_, nb))) = (distance(sa, p), distance(sb, p)) else {
-                continue;
-            };
-            let line = na.cross(nb);
-            let (l, d) = (line.length(), tangent.length());
-            if !(l > MEET_ANGLE && d > 0.0 && l.is_finite() && d.is_finite()) {
-                continue;
-            }
-            let cos = tangent.dot(line) / (l * d);
-            along |= cos > RUNS;
-            against |= cos < -RUNS;
-            if along && against {
-                return Ok(Some((id, [fa, fb])));
-            }
+        if !was {
+            return Ok(Some((id, faces)));
         }
     }
     Ok(None)
+}
+
+/// Whether the spline `edge` of `body` between the faces `[fa, fb]`, both
+/// on closed forms, runs both ways along the line their surfaces meet in
+/// ([`reversed`]). `false` for any other edge.
+fn runs_both_ways(body: &Body, edge: &Edge, [fa, fb]: [FaceId; 2]) -> Result<bool, Spent> {
+    if !matches!(edge.curve, Curve3::Nurbs(_)) {
+        return Ok(false);
+    }
+    let (Some(sa), Some(sb)) = (
+        body.face(fa).map(|f| &f.surface),
+        body.face(fb).map(|f| &f.surface),
+    ) else {
+        return Ok(false);
+    };
+    if !(analytic(sa) && analytic(sb)) {
+        return Ok(false);
+    }
+    let (t0, t1) = edge.range;
+    if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+        return Ok(false);
+    }
+    let places = spans(&edge.curve, edge.range)
+        .saturating_mul(RUN_PLACES)
+        .clamp(LEAST_RUN_PLACES, MOST_RUN_PLACES);
+    craft3d_geom::allowance::charge(places as u64);
+    if craft3d_geom::allowance::exhausted() {
+        return Err(Spent);
+    }
+    // Which way the curve runs at `t` along the line the surfaces meet in
+    // (the cosine), and how fast; `None` where that is not told.
+    let run = |t: f64| -> (Option<f64>, f64) {
+        let (p, tangent) = edge.curve.derivatives(t);
+        let speed = tangent.length();
+        let (Some((_, na)), Some((_, nb))) = (distance(sa, p), distance(sb, p)) else {
+            return (None, speed);
+        };
+        let line = na.cross(nb);
+        let l = line.length();
+        if !(l > MEET_ANGLE && speed > 0.0 && l.is_finite() && speed.is_finite()) {
+            return (None, speed);
+        }
+        (Some(tangent.dot(line) / (l * speed)), speed)
+    };
+    let at = |k: usize| t0 + (t1 - t0) * k as f64 / places as f64;
+    let runs: Vec<(Option<f64>, f64)> = (0..=places).map(|k| run(at(k))).collect();
+    let mean = runs.iter().map(|r| r.1).sum::<f64>() / runs.len().max(1) as f64;
+    let (mut along, mut against) = (false, false);
+    let mut note = |cos: Option<f64>| {
+        if let Some(cos) = cos {
+            along |= cos > RUNS;
+            against |= cos < -RUNS;
+        }
+        along && against
+    };
+    for &(cos, _) in &runs {
+        if note(cos) {
+            return Ok(true);
+        }
+    }
+    // Beside a stall, or where a place does not run plainly one way, the
+    // stretch is asked again more closely: a curve that turns back for a
+    // short stretch slows to nothing where it does.
+    let plain =
+        |r: &(Option<f64>, f64)| r.0.is_some_and(|cos| cos.abs() > RUNS) && r.1 >= STALL * mean;
+    for (k, pair) in runs.windows(2).enumerate() {
+        let [a, b] = pair else {
+            continue;
+        };
+        if plain(a) && plain(b) && a.0.map(f64::signum) == b.0.map(f64::signum) {
+            continue;
+        }
+        craft3d_geom::allowance::charge(RUN_BETWEEN as u64);
+        if craft3d_geom::allowance::exhausted() {
+            return Err(Spent);
+        }
+        let (lo, hi) = (at(k), at(k.saturating_add(1)));
+        for j in 1..RUN_BETWEEN {
+            let t = lo + (hi - lo) * j as f64 / RUN_BETWEEN as f64;
+            if note(run(t).0) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// What the faces that moved went through ([`swept`]).
