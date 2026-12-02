@@ -8,12 +8,12 @@
 //! `topo::check` passed it, and the regeneration refused the shell, *the
 //! shell cannot be meshed to see whether it passes through itself (face 8
 //! … the boundary crosses itself in parameter space)*, at the very size
-//! it had said fits. Now a folded curve is found again the other ways
-//! (`tweak::fitted_way`), and where none finds it unfolded the shell is
-//! refused as too far in words of its own, saying a size that builds:
-//! about the thickness `main` said, every shell is built and checked deep
-//! (meshed), or refused with a size that is. At the design's own scale, a
-//! thousandth of it and ten times it, and turned.
+//! it had said fits. Now a curve that runs back further than a quarter of
+//! the tolerance (`tweak::passes::reversed`) is refused as too far in
+//! words of its own, saying a size that builds: about the thickness
+//! `main` said, every shell is built and checked deep (meshed), or refused
+//! with a size that is. At the design's own scale, a thousandth of it and
+//! ten times it, and turned.
 
 #![allow(
     clippy::unwrap_used,
