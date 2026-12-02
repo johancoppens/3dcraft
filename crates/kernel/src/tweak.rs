@@ -55,8 +55,9 @@ use crate::shared::{curve_through, index_u32};
 
 mod passes;
 mod split;
+use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
 use craft3d_geom::{Circle, Curve3, Line, NurbsCurve, Plane, Surface};
-use craft3d_math::{Band, Frame, Tolerance, Transform, Vec3};
+use craft3d_math::{Band, Bbox3, Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId, edge_faces};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
@@ -973,19 +974,37 @@ type Sample = (f64, Vec3, Vec<Option<(f64, f64)>>);
 /// an edge with a freeform face is not tried again here at all (a lost
 /// edge there sends the operation on to continue the freeform faces past
 /// their borders, as before), so what was built before is built the same.
+///
+/// **And when that loses it too, from where the two surfaces meet**
+/// (2026-12-02, the random designs' lost edges; [`met_again`]): both
+/// tries above guess the new edge from the old curve, each point held to
+/// a plane square to it. An edge that moves or changes its size by more
+/// than a little is not near its old curve: the planes miss it or cut it
+/// out of order (an ellipse on a cone whose radius changes, a section of
+/// a ring whose plane moves), and round a closed edge the one vertex,
+/// found nearest where it was, does not lie in the plane square to the
+/// old curve there, so no curve through the points closes on it. The two
+/// surfaces (`was` before, `surfaces` now) are then met as the booleans
+/// meet them, and the curve they meet in through the new ends is the
+/// guess, each point held to the plane square to *it*. `closed` says the
+/// edge is a ring on its one vertex. Only where both tries above lost the
+/// edge, where its faces cross (not tangent ones), and never with a
+/// freeform face.
 #[allow(clippy::too_many_arguments)]
 fn fitted(
     old: &Curve3,
     range: (f64, f64),
     start: Vec3,
     end: Vec3,
+    closed: bool,
+    was: &[&Surface],
     surfaces: &[&Surface],
     tangent: bool,
     sideways: bool,
     tolerance: &Tolerance,
 ) -> Remade {
     let first = fitted_from(
-        old, range, start, end, surfaces, tangent, sideways, None, tolerance,
+        old, range, start, end, surfaces, tangent, sideways, None, None, tolerance,
     );
     // Not with a freeform surface among the edge's: a lost edge there is
     // answered by continuing the freeform faces past their borders and
@@ -1001,22 +1020,301 @@ fn fitted(
     {
         return first;
     }
-    let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear) else {
+    if let Some(carried) = Similarity::onto(old, range, start, end, tolerance.linear)
+        && let found @ Remade::Edge(..) = fitted_from(
+            old,
+            range,
+            start,
+            end,
+            surfaces,
+            tangent,
+            sideways,
+            Some(&carried),
+            None,
+            tolerance,
+        )
+    {
+        return found;
+    }
+    if tangent || craft3d_geom::allowance::exhausted() {
         return first;
+    }
+    met_again(
+        old, range, start, end, closed, was, surfaces, sideways, tolerance,
+    )
+    .unwrap_or(first)
+}
+
+/// A curve in which an edge's two surfaces meet now, as the guess of
+/// [`fitted_from`] in place of the old curve ([`met_again`]).
+struct Met<'a> {
+    curve: &'a Curve3,
+    /// Its parameters at the edge's start and at its end: the second lies
+    /// the way the edge runs from the first (below it, for an edge that
+    /// runs against the curve), a whole turn from it for a ring.
+    span: (f64, f64),
+    /// The parameter range of a curve that closes on itself and is not
+    /// periodic (a spline ring): parameters past it go round.
+    wrap: Option<(f64, f64)>,
+}
+
+impl Met<'_> {
+    /// The point of the curve that stands for the parameter `t` of an
+    /// edge over `range`, and the direction the edge runs in there.
+    fn at(&self, range: (f64, f64), t: f64) -> (Vec3, Vec3) {
+        let share = (t - range.0) / (range.1 - range.0);
+        let mut on = self.span.0 + (self.span.1 - self.span.0) * share;
+        if let Some((lo, hi)) = self.wrap
+            && hi > lo
+        {
+            on = (lo + within_turn(on - lo, hi - lo)).clamp(lo, hi);
+        }
+        let (point, along) = self.curve.derivatives(on);
+        (
+            point,
+            if self.span.1 < self.span.0 {
+                -along
+            } else {
+                along
+            },
+        )
+    }
+}
+
+/// `x` less whole multiples of `period`: in `[0, period)`.
+fn within_turn(x: f64, period: f64) -> f64 {
+    let rest = x - (x / period).floor() * period;
+    if (0.0..period).contains(&rest) {
+        rest
+    } else {
+        0.0
+    }
+}
+
+/// [`within_turn`] the short way round: in `(-period / 2, period / 2]`.
+fn short_way(x: f64, period: f64) -> f64 {
+    let rest = within_turn(x, period);
+    if rest > 0.5 * period {
+        rest - period
+    } else {
+        rest
+    }
+}
+
+/// Which way `along` runs at `point` where the surfaces `a` and `b` cross:
+/// with the cross product of their normals there (true) or against it.
+/// `None` where they do not cross at an angle one can tell by
+/// ([`SHALLOW`]), or `along` does not run along their crossing.
+///
+/// The way does not change while two faces go on crossing along their
+/// edge: the edge runs along the cross product of their normals, which
+/// does not vanish, and each face keeps the side of its surface it looks
+/// out from. An edge found running the other way has turned round.
+fn crossing_way(a: &Surface, b: &Surface, point: Vec3, along: Vec3) -> Option<bool> {
+    let normal = |surface: &Surface| {
+        let (u, v) = surface.project(point).ok()?;
+        surface.normal(u, v)
     };
+    let across = normal(a)?.cross(normal(b)?);
+    let along = along.normalized()?;
+    let (sine, cosine) = (across.length(), across.dot(along));
+    (sine > SHALLOW && cosine.abs() > 0.5 * sine).then_some(cosine > 0.0)
+}
+
+/// Where along an edge the way it runs round its faces' crossing is asked
+/// ([`crossing_way`]), and its old points are held against the curve its
+/// faces meet in now ([`met_again`]): shares of its parameter range.
+const MET_SHARES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
+
+/// How far a vertex of an edge may lie from the curve its faces meet in
+/// now, in tolerances, for that curve to be the edge's: the vertex is
+/// within a tolerance of both surfaces, and the curve, where it is fitted
+/// and not exact, within a tolerance of them too; at the angles asked for
+/// here ([`SHALLOW`]) they are no further apart than this.
+const MET_NEAR: f64 = 64.0;
+
+/// [`fitted`]'s last way: the edge with curve `old` over `range` found
+/// again from `start` to `end` on the curve in which its two surfaces
+/// (`was` before, `surfaces` now, in the same order) meet now
+/// (`geom::meet_surfaces`, in a box round the old edge and its new ends
+/// that reaches as far again as the edge is wide and four times as far as
+/// its ends moved): that curve is the guess, and the edge is fitted along
+/// it as along the old curve ([`fitted_from`]: the same points where the
+/// surfaces meet, the same share of the tolerance, the same checks at the
+/// end), so its ends are the vertices and its parameters the old ones.
+///
+/// **Which curve, and which part of it, is the edge.** One curve of the
+/// meeting that passes both ends ([`MET_NEAR`]; a ring: a closed curve
+/// through its vertex), on which
+/// - the edge runs the way it ran round its faces' crossing
+///   ([`crossing_way`], asked along the old edge and along the new: an
+///   edge between its ends the other way has turned round, and stays
+///   gone);
+/// - the old edge's points, each taken to the nearest point of the curve,
+///   keep their order along it and go round a closed curve no more than
+///   once: the curve is the old edge's own, moved, not another branch of
+///   the meeting (the other of two ovals a plane cuts a ring in);
+/// - on a closed curve, where two stretches join the ends: the one that
+///   is the old edge's own stretch with each end moved the short way
+///   round. Where that is no stretch (the ends passed each other, or the
+///   edge would lap itself) the edge is gone.
+///
+/// `None` where any of this does not hold, or the surfaces cannot be met:
+/// the edge is then lost as it was before.
+#[allow(clippy::too_many_arguments)]
+fn met_again(
+    old: &Curve3,
+    range: (f64, f64),
+    start: Vec3,
+    end: Vec3,
+    closed: bool,
+    was: &[&Surface],
+    surfaces: &[&Surface],
+    sideways: bool,
+    tolerance: &Tolerance,
+) -> Option<Remade> {
+    let tol = tolerance.linear;
+    let ([was_a, was_b], [a, b]) = (was, surfaces) else {
+        return None;
+    };
+    if !more(range.1, range.0) || (!closed && !more(start.distance(end), tol)) {
+        return None;
+    }
+    let at = |share: f64| range.0 + (range.1 - range.0) * share;
+    // The way the old edge ran round its faces' crossing: one way all
+    // along it.
+    let (point, along) = old.derivatives(at(0.5));
+    let way = crossing_way(was_a, was_b, point, along)?;
+    for share in MET_SHARES {
+        let (point, along) = old.derivatives(at(share));
+        if crossing_way(was_a, was_b, point, along)? != way {
+            return None;
+        }
+    }
+    // The room the surfaces are met in.
+    let mut room = Bbox3::from_points(MET_SHARES.iter().map(|share| old.eval(at(*share))));
+    let (first, last) = (old.eval(range.0), old.eval(range.1));
+    for point in [first, last, start, end] {
+        room.add(point);
+    }
+    let reach = start.distance(first).max(end.distance(last));
+    let margin = room.diagonal() + 4.0 * reach + MET_NEAR * tol;
+    let (lo, hi) = room.corners()?;
+    if !(margin.is_finite() && lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let grow = Vec3::new(margin, margin, margin);
+    let room = Bbox3::from_corners(lo - grow, hi + grow);
+    let Ok(SurfaceMeeting::Meets(meeting)) = meet_surfaces(a, b, &room, tolerance) else {
+        return None;
+    };
+    // The curve nearest both ends.
+    let mut best: Option<(f64, &craft3d_geom::intersect::MeetingCurve, f64, f64)> = None;
+    for curve in &meeting.curves {
+        if curve.tangent || !more(curve.range.1, curve.range.0) || (closed && !curve.closed) {
+            continue;
+        }
+        let Some((t0, d0)) = curve.curve.nearest_in(curve.range, start) else {
+            continue;
+        };
+        let (t1, d1) = if closed {
+            (t0, d0)
+        } else {
+            match curve.curve.nearest_in(curve.range, end) {
+                Some(found) => found,
+                None => continue,
+            }
+        };
+        let off = d0.max(d1);
+        if off <= MET_NEAR * tol && best.as_ref().is_none_or(|(least, ..)| off < *least) {
+            best = Some((off, curve, t0, t1));
+        }
+    }
+    let (_, found, t0, t1) = best?;
+    let period = found.range.1 - found.range.0;
+    // The way the curve runs round the crossing, where the edge starts.
+    let (point, along) = found.curve.derivatives(t0);
+    let dir = if crossing_way(a, b, point, along)? == way {
+        1.0
+    } else {
+        -1.0
+    };
+    // Where the old edge's ends and points lie along the curve, from the
+    // old start the way the edge runs: in order, and on a closed curve
+    // within one turn.
+    let onto = |point: Vec3| found.curve.nearest_in(found.range, point).map(|(t, _)| t);
+    let from = onto(first)?;
+    let along_curve = |t: f64| {
+        let gone = dir * (t - from);
+        if found.closed {
+            within_turn(gone, period)
+        } else {
+            gone
+        }
+    };
+    let mut before = 0.0_f64;
+    for share in MET_SHARES {
+        let here = along_curve(onto(old.eval(at(share)))?);
+        if !more(here, before) {
+            return None;
+        }
+        before = here;
+    }
+    // How far along the curve the edge runs now.
+    let run = if closed {
+        period
+    } else if found.closed {
+        let to = onto(last)?;
+        let was_run = along_curve(to);
+        if !more(was_run, before) {
+            return None;
+        }
+        let run =
+            was_run + short_way(dir * (t1 - to), period) - short_way(dir * (t0 - from), period);
+        if !(more(run, 0.0) && more(period, run)) {
+            return None;
+        }
+        run
+    } else {
+        let to = onto(last)?;
+        if !more(along_curve(to), before) {
+            return None;
+        }
+        dir * (t1 - t0)
+    };
+    if !more(run, 0.0) {
+        return None;
+    }
+    let met = Met {
+        curve: &found.curve,
+        span: (t0, t0 + dir * run),
+        wrap: (found.closed && found.curve.period().is_none()).then_some(found.range),
+    };
+    // The same way round the crossing all along it.
+    for share in MET_SHARES {
+        let (point, along) = met.at(range, at(share));
+        if crossing_way(a, b, point, along)? != way {
+            return None;
+        }
+    }
+    // The end of the stretch is the edge's end.
+    if !closed && met.at(range, range.1).0.distance(end) > MET_NEAR * tol {
+        return None;
+    }
     match fitted_from(
         old,
         range,
         start,
         end,
         surfaces,
-        tangent,
+        false,
         sideways,
-        Some(&carried),
+        None,
+        Some(&met),
         tolerance,
     ) {
-        found @ Remade::Edge(..) => found,
-        _ => first,
+        found @ Remade::Edge(..) => Some(found),
+        _ => None,
     }
 }
 
@@ -1071,7 +1369,10 @@ impl Similarity {
 }
 
 /// [`fitted`]'s try: the points guessed from the old curve moved as its
-/// ends moved (`carried` none), or carried by a similarity.
+/// ends moved (`carried` none), or carried by a similarity, or from a
+/// curve in which the surfaces meet now (`met`, which then stands in for
+/// the old curve everywhere: its points are the guesses, and the planes
+/// the points are held to are square to it).
 #[allow(clippy::too_many_arguments)]
 fn fitted_from(
     old: &Curve3,
@@ -1082,6 +1383,7 @@ fn fitted_from(
     tangent: bool,
     sideways: bool,
     carried: Option<&Similarity>,
+    met: Option<&Met<'_>>,
     tolerance: &Tolerance,
 ) -> Remade {
     let tol = tolerance.linear;
@@ -1102,12 +1404,20 @@ fn fitted_from(
     } else {
         (start - old.eval(range.0), end - old.eval(range.1))
     };
-    let moved = |t: f64| match carried {
-        Some(similarity) => similarity.point(old.eval(t)),
-        None => {
+    let moved = |t: f64| match (met, carried) {
+        (Some(met), _) => met.at(range, t).0,
+        (None, Some(similarity)) => similarity.point(old.eval(t)),
+        (None, None) => {
             let share = (t - range.0) / (range.1 - range.0);
             old.eval(t) + from * (1.0 - share) + to * share
         }
+    };
+    // The direction the guess runs in at `t`: the old curve's, carried
+    // with it, or that of the curve the surfaces meet in.
+    let along_at = |t: f64| match (met, carried) {
+        (Some(met), _) => met.at(range, t).1,
+        (None, Some(similarity)) => similarity.turned(old.derivatives(t).1),
+        (None, None) => old.derivatives(t).1,
     };
     // Faces tangent all along the edge (their normals one direction but
     // for what fitting left, [`TANGENT`]) meet in it as one surface: the
@@ -1126,11 +1436,7 @@ fn fitted_from(
     let exact = |t: f64, guesses: &mut Vec<Option<(f64, f64)>>| {
         let count = meeting.len();
         let from = moved(t);
-        let (_, along) = old.derivatives(t);
-        let along = match carried {
-            Some(similarity) => similarity.turned(along),
-            None => along,
-        };
+        let along = along_at(t);
         let across = Surface::Plane(Plane::new(Frame::from_z(from, along)?));
         let mut held: Vec<&Surface> = meeting.to_vec();
         held.push(&across);
@@ -1183,12 +1489,8 @@ fn fitted_from(
         for (pair, t) in points.windows(2).zip(&params) {
             let [a, b] = pair else { continue };
             // In order along the guess the points were held across: the
-            // old curve, or the old curve carried.
-            let (_, along) = old.derivatives(*t);
-            let along = match carried {
-                Some(similarity) => similarity.turned(along),
-                None => along,
-            };
+            // old curve, the old curve carried, or the curve met.
+            let along = along_at(*t);
             if (*b - *a).dot(along) < -tol * along.length() {
                 return Remade::Gone;
             }
@@ -2151,6 +2453,11 @@ fn resurface_with(
                     edge.range,
                     start,
                     end,
+                    closed,
+                    &faces
+                        .iter()
+                        .filter_map(|face| body.face(*face).map(|f| &f.surface))
+                        .collect::<Vec<_>>(),
                     &on,
                     tangent,
                     faces.iter().any(|f| rebuilt.contains(f)),
@@ -2210,7 +2517,18 @@ fn resurface_with(
         let found = if lies_on(&guess, range, &on, tol) {
             Remade::Edge(guess, range)
         } else {
-            fitted(&guess, range, start, end, &on, false, false, tolerance)
+            fitted(
+                &guess,
+                range,
+                start,
+                end,
+                false,
+                &[],
+                &on,
+                false,
+                false,
+                tolerance,
+            )
         };
         match found {
             Remade::Edge(curve, range) => {
@@ -2800,7 +3118,18 @@ mod similarity_tests {
         // Both rounds closed forms: lost by the first try, found by the
         // retry, on both rounds.
         let a = along_x(false);
-        match fitted(&old, range, start, end, &[&a, &along_y], false, false, &tol) {
+        match fitted(
+            &old,
+            range,
+            start,
+            end,
+            false,
+            &[],
+            &[&a, &along_y],
+            false,
+            false,
+            &tol,
+        ) {
             Remade::Edge(curve, (t0, t1)) => {
                 assert!(curve.eval(t0).distance(start) <= 1e-9);
                 assert!(curve.eval(t1).distance(end) <= 1e-9);
@@ -2813,7 +3142,18 @@ mod similarity_tests {
         // With the round along x a spline: what the first try gives.
         let b = along_x(true);
         assert!(matches!(
-            fitted(&old, range, start, end, &[&b, &along_y], false, false, &tol),
+            fitted(
+                &old,
+                range,
+                start,
+                end,
+                false,
+                &[],
+                &[&b, &along_y],
+                false,
+                false,
+                &tol
+            ),
             Remade::Gone | Remade::Lost
         ));
     }
