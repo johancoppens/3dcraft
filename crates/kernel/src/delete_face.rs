@@ -66,6 +66,7 @@ const NO_VOLUME: &str = "what is left encloses no volume: the faces are the outs
 const TANGENT_END: &str = "the face at an end of the strip is tangent to it or to a face beside it: another blend goes on there (a chain, or a corner where blends meet), which would have to be continued too; that is not built";
 const NO_COLLAPSE: &str = "the faces beside it, continued, do not meet where it was in a line or a circle (they are parallel, or meet in another curve): it cannot be collapsed into an edge between them";
 const CROWDED_END: &str = "more than three faces meet where the strip ends (another blend meets it there, or a corner of the part): collapsing it is not built";
+const APART: &str = "with the holes it leaves filled, the faces round it would fall into pieces that share no edge: it joins parts of the body that would each close on their own, through each other or apart, and it is no strip between two faces that can be continued until they meet either";
 const SIDES: &str = "the strip's sides do not run between two different faces that stay (a seam, or a face deleted too)";
 const MERGED_FACE: &str = "the faces beside the strip already meet along another edge at its end, or an end face is one of them: collapsing it is not built";
 
@@ -322,6 +323,16 @@ fn tangent_at(body: &Body, a: FaceId, b: FaceId, at: Vec3) -> Option<bool> {
     Some(na.cross(nb).length() <= TANGENT)
 }
 
+/// Whether `at` lies on the surface of `face`, within `tol`.
+fn lies_on(body: &Body, face: FaceId, at: Vec3, tol: f64) -> bool {
+    body.face(face)
+        .and_then(|f| {
+            let (u, v) = f.surface.project(at).ok()?;
+            Some(f.surface.eval(u, v).distance(at) <= tol)
+        })
+        .unwrap_or(false)
+}
+
 /// Whether the loop `loop_` of `face` is a hole of it: the face lies
 /// outside it. In the face's own parameters (its normal is ∂u × ∂v) an
 /// outer loop turns counter-clockwise seen from outside and a hole
@@ -453,6 +464,20 @@ fn plan_holes(body: &Body, group: &BTreeSet<FaceId>) -> Plan {
         }
     }
     Plan::Holes(change)
+}
+
+/// Whether all the checker has against a body is that faces of a shell
+/// of it share no edge with its other faces (`Defect::ShellApart`).
+fn falls_apart(error: &KernelError) -> bool {
+    match error {
+        KernelError::InvalidBody { defects, .. } => {
+            !defects.is_empty()
+                && defects
+                    .iter()
+                    .all(|d| matches!(d, craft3d_topo::Defect::ShellApart { .. }))
+        }
+        _ => false,
+    }
 }
 
 fn volume_of(body: &Body) -> Option<f64> {
@@ -656,6 +681,16 @@ fn collapse(
             let (Some((a, _)), Some((b, _))) = (ends_of(body, s1), ends_of(body, s2)) else {
                 return Err(work.refused(&[face], None, SIDES));
             };
+            // Faces beside the ring that lie along each other where it
+            // was (the two ends of half a ring, in one plane back to
+            // back) meet there in no curve: with the ring gone they
+            // would bound nothing.
+            if let Some(at) = body.vertex(a).map(|v| v.point)
+                && lies_on(body, n2, at, tolerance.linear)
+                && tangent_at(body, n1, n2, at) == Some(true)
+            {
+                return Err(work.refused(&[face, n1, n2], None, NO_COLLAPSE));
+            }
             change.merged.insert(b, a);
             also.push(a);
         }
@@ -719,13 +754,7 @@ fn collapse(
                 continue;
             };
             // Only where the side face is at that vertex.
-            let on_side = body
-                .face(side)
-                .and_then(|f| {
-                    let (u, v) = f.surface.project(point).ok()?;
-                    Some(f.surface.eval(u, v).distance(point) <= tolerance.linear)
-                })
-                .unwrap_or(false);
+            let on_side = lies_on(body, side, point, tolerance.linear);
             if on_side && tangent_at(body, *e, side, point) == Some(true) {
                 return Err(work.refused(&[face, *e, side], None, TANGENT_END));
             }
@@ -1170,9 +1199,20 @@ fn delete_faces_at(
         let why = match plan_holes(&work.body, &current) {
             Plan::Holes(change) => {
                 let (next, _) = rebuilt(&work, &change);
-                held(&next, &named, tolerance)?;
-                work = next;
-                continue;
+                match held(&next, &named, tolerance) {
+                    Ok(()) => {
+                        work = next;
+                        continue;
+                    }
+                    // The faces left hang together through the group
+                    // alone: with its holes filled they are closed
+                    // surfaces of their own (two balls that were joined,
+                    // each whole again and through the other), which is
+                    // no way to close this body. The group is a strip
+                    // between them, or nothing that is built.
+                    Err(error) if falls_apart(&error) => (APART, current.iter().copied().collect()),
+                    Err(error) => return Err(error),
+                }
             }
             Plan::NotHoles(reason, faces) => (reason, faces),
         };
@@ -1198,7 +1238,11 @@ fn delete_faces_at(
         };
         let tries = pairings(&work.body, face);
         if tries.is_empty() {
-            return Err(refuse(OPERATION, named, None, NOT_HEALABLE));
+            // Bounded by whole holes, which filled would leave the faces
+            // round it in pieces: that is what is said, not that it is
+            // bounded by none.
+            let reason = if why.0 == APART { APART } else { NOT_HEALABLE };
+            return Err(refuse(OPERATION, named, None, reason));
         }
         let mut first_error = None;
         let mut done = None;

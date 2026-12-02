@@ -98,6 +98,12 @@ pub(crate) const FREEFORM: &str = "a freeform face next to a face that moves can
 pub(crate) const OUTLINE: &str =
     "the outline of the face would cross itself, or a hole in it would leave it";
 pub(crate) const RIMS: &str = "the two rims of the face would change places: the face would vanish";
+/// The checker's verdict on a face next to an edge made again, where it
+/// is about that face's loops alone ([`loops_undone`]): a ring between two
+/// faces that moved past each other (its outline and its hole are nested
+/// the other way round, and nothing crossed on the way that a smaller
+/// move would not also show), or loops that bound no region any more.
+pub(crate) const NESTING: &str = "the outline of the face and a hole in it would change places (the faces across them would pass each other), or its loops no longer bound a region: the face would vanish";
 pub(crate) const THROUGH: &str =
     "the face would pass through another part of the body, or lie in another face of it";
 pub(crate) const THROUGH_UNSAID: &str = "the face would pass through another part of the body, or lie in another face of it (how far it can go before it first does was not found: a face that is not flat towards it lies in its way; try a smaller distance)";
@@ -108,6 +114,7 @@ pub(crate) const TURNED: &str = "the face would be turned inside out: it would v
 pub(crate) const THROUGH_AT_LEAST: &str = "the face would pass through another part of the body, or lie in another face of it (how far it can go before it first does was not found: what is said to fit here does, and more may)";
 pub(crate) const CROSSED_AT_LEAST: &str = "two edges of one face would cross or touch: a face that moves would reach or pass the face that ends its neighbour there (how far it can go before they do was not found: what is said to fit here does, and more may)";
 pub(crate) const OUTLINE_AT_LEAST: &str = "the outline of the face would cross itself, or a hole in it would leave it (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
+pub(crate) const NESTING_AT_LEAST: &str = "the outline of the face and a hole in it would change places (the faces across them would pass each other), or its loops no longer bound a region: the face would vanish (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
 pub(crate) const RIMS_AT_LEAST: &str = "the two rims of the face would change places: the face would vanish (how far the faces can go before it does was not found: what is said to fit here does, and more may)";
 pub(crate) const NO_MEETING_AT_LEAST: &str = "the faces that meet in a vertex there no longer meet in one point (how far the faces can go before they do not was not found: what is said to fit here does, and more may)";
 pub(crate) const OFF_SURFACE_AT_LEAST: &str = "the edge would no longer be a line or a circle on both its faces: continuing these two surfaces until they meet again is not built (how far the faces can go before it would not was not found: what is said to fit here does, and more may)";
@@ -1427,6 +1434,59 @@ fn faces_with(uses: &[Vec<FaceId>], edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId
         .collect()
 }
 
+/// The faces to name when all the checker has against the body `made` is
+/// that loops of faces next to an edge made again do not lie inside each
+/// other as the loops of a face do (`Defect::StrandedLoop`) or bound no
+/// region (`Defect::LoopsBoundNoRegion`): the first such face, then the
+/// face across each of its loops (across the first edge of the loop that
+/// was made again, else across its first edge), four at most. `None` for
+/// any other verdict, which is the kernel's own fault and is said as one.
+///
+/// The body the faces moved in passed the checker, so such a face's loops
+/// were sound and the move undid them: a ring between two faces that
+/// moved towards each other by more than the wall between them (the rim
+/// of a tube, of a cup, of a frame), whose outline and hole are parallel
+/// curves that change places without ever crossing; or a hole that left
+/// the outline of a face whose edges the outline's own check cannot read.
+fn loops_undone(
+    made: &Body,
+    defects: &[craft3d_topo::Defect],
+    uses: &[Vec<FaceId>],
+    remade: &BTreeSet<EdgeId>,
+) -> Option<Vec<FaceId>> {
+    let beside = faces_with(uses, remade);
+    let mut first = None;
+    for defect in defects {
+        let face = match defect {
+            craft3d_topo::Defect::StrandedLoop { face, .. }
+            | craft3d_topo::Defect::LoopsBoundNoRegion { face, .. } => *face,
+            _ => return None,
+        };
+        if !beside.contains(&face) {
+            return None;
+        }
+        first.get_or_insert(face);
+    }
+    let face = first?;
+    let mut faces = vec![face];
+    for loop_ in made.face(face).into_iter().flat_map(|f| &f.loops) {
+        let coedges = made.loop_(*loop_).map_or(&[][..], |l| l.coedges.as_slice());
+        let Some(coedge) = coedges
+            .iter()
+            .find(|c| remade.contains(&c.edge))
+            .or(coedges.first())
+        else {
+            continue;
+        };
+        for across in uses.get(coedge.edge.0 as usize).into_iter().flatten() {
+            if faces.len() < 4 && !faces.contains(across) {
+                faces.push(*across);
+            }
+        }
+    }
+    Some(faces)
+}
+
 /// `body` with the surfaces of `surfaces` in the place of those of its
 /// faces, closed again around them (see the module documentation). The
 /// result has the faces, edges and vertices of `body`, each under its
@@ -2287,6 +2347,17 @@ fn resurface_with(
 
     let defects = craft3d_topo::check_remembered(&made, tolerance);
     if !defects.is_empty() {
+        // Loops of a face next to an edge made again that no longer bound
+        // a region: the faces went too far, which is a matter of how far
+        // (a ring whose outline and hole changed places crosses nothing
+        // on the way, so no check before this one sees it).
+        if let Some(faces) = loops_undone(&made, &defects, &uses_made, &remade) {
+            return Err(TweakError::Vanishes {
+                faces,
+                edge: None,
+                reason: NESTING,
+            });
+        }
         return Err(TweakError::Kernel(KernelError::InvalidBody {
             operation,
             defects: defects.into_iter().take(crate::MAX_REPORTED).collect(),
