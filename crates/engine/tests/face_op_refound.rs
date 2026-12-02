@@ -140,7 +140,7 @@ fn the_cut_faces_of_a_ring_move_until_its_two_ovals_meet() {
         "{reason}"
     );
     let said = fits(&reason, "below");
-    assert!(said <= limit && said >= limit - 1e-4, "{reason}");
+    assert!((limit - 1e-4..=limit).contains(&said), "{reason}");
     // Short of it: the ring cut where the plane has moved to, 1 mm out of
     // the half that is kept (the side its normal points to).
     session
@@ -179,7 +179,7 @@ fn the_side_that_ends_a_ring_s_tube_moves_until_the_two_arms_sections_meet() {
         "{reason}"
     );
     let said = fits(&reason, "below");
-    assert!(said <= 0.0025 && said >= 0.0025 - 1e-7, "{reason}");
+    assert!((0.0025 - 1e-7..=0.0025).contains(&said), "{reason}");
     session
         .execute(
             "feature.edit",
@@ -217,11 +217,8 @@ fn the_wall_of_a_cone_s_tip_over_a_slanted_cut_moves_in() {
     let mut session = run(name, &design(name));
     let length = 14.0_f64.sqrt();
     // The apex (7500, −10000, 17500) from the plane.
-    let p = ((7500.0 - 9916.136914673523) * -1.0
-        + (-10000.0 + 13457.38737523991) * -3.0
-        + (17500.0 - 12500.0) * -2.0)
-        / length;
-    let p = p.abs();
+    let dot = (7500.0 - 9916.136914673523) + (-10000.0 + 13457.38737523991) * 3.0;
+    let p = (dot + (17500.0 - 12500.0) * 2.0).abs() / length;
     let slant = (2500.0_f64 * 2500.0 + 20000.0 * 20000.0).sqrt();
     let (sine, cosine) = (2500.0 / slant, 20000.0 / slant);
     let (tilt_cosine, tilt_sine) = (2.0 / length, (10.0_f64 / 14.0).sqrt());

@@ -3590,9 +3590,12 @@ mod met_tests {
         }
     }
 
+    /// A closed curve two surfaces meet in, with its parameter range.
+    type Closed = (Curve3, (f64, f64));
+
     /// The plane x = `x` across a ring of radii 5 and 2.5 about z, and the
     /// closed curves they meet in.
-    fn across_ring(x: f64) -> (Surface, Surface, Vec<(Curve3, (f64, f64))>) {
+    fn across_ring(x: f64) -> (Surface, Surface, Vec<Closed>) {
         let tol = Tolerance::new(1e-6, 1e-9).unwrap();
         let ring = Surface::Torus(Torus::new(Frame::WORLD, 5.0, 2.5).unwrap());
         let frame = Frame::new(Vec3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
