@@ -35,10 +35,13 @@
 //! that it is written with the angle, without a word. (3) Pinned independently of the code: the
 //! dome's files are byte for byte the exports with `"angle": 0`, closed; the propeller's mesh with the
 //! angle is closed, within the tolerance of its surfaces and facing them by a search of its own
-//! (`tess_loop_place.rs`). (4) Logged in the dev log, 2026-12-02. One claim has no body now: a print
-//! whose finer chord refuses the angle (the third and fourth of a print's tries with a chord finer
-//! than the automatic tolerance): the dome holds the angle at every print chord of 0.1 mm and more,
-//! and the propeller at every chord; owed (M3's Open).
+//! (`tess_loop_place.rs`). (4) Logged in the dev log, 2026-12-02. The propeller over a
+//! plate pinned a print's second try (the angle refused at the print's finer chord, held at the
+//! automatic tolerance) and its third (refused at both, the mesh at the chord without it); the dome
+//! 128 times as large pins the second again, and the third has no body now: the dome at its own size
+//! holds the angle at every print chord of 0.1 mm and more, 128 times as large at every automatic
+//! tolerance a plate gave it (1.67 to 3.34 mm), and the propeller at every chord; owed (M3's Open).
+//! The fourth try (the chord refused without the angle too) was never pinned.
 
 #![allow(
     clippy::unwrap_used,
@@ -133,13 +136,18 @@ fn seamed_dome(frame: &Frame, (a, b): (f64, f64), foot: [f64; 2], length: f64) -
 /// the turned frame of `crates/kernel/tests/pole_measure.rs`): its body is
 /// the feature `Dome (F1)`.
 fn dome(dir: &Path) -> Session {
+    dome_at(dir, 1.0)
+}
+
+/// [`dome`] made `k` times as large, its frame's origin too.
+fn dome_at(dir: &Path, k: f64) -> Session {
     let frame = Frame::new(
-        Vec3::new(3.0, -2.0, 5.0),
+        Vec3::new(3.0, -2.0, 5.0) * k,
         Vec3::new(2.0, -3.0, 6.0),
         Vec3::new(1.0, 0.3, 0.0),
     )
     .unwrap();
-    let body = seamed_dome(&frame, (1.0, 0.01), [0.9, 0.0], 0.5);
+    let body = seamed_dome(&frame, (k, 0.01 * k), [0.9 * k, 0.0], 0.5 * k);
     let (bytes, _) = export_step(&[StepBody::new("Dome", &body)], &StepOptions::default()).unwrap();
     std::fs::write(dir.join("dome.step"), bytes).unwrap();
     let mut s = session_in(dir);
@@ -547,10 +555,18 @@ fn a_body_refused_without_the_angle_too_is_refused_as_before() {
 /// (0.82 mm): a session, and that automatic tolerance.
 fn propeller_over_a_plate(dir: &Path, k: f64) -> (Session, f64) {
     let mut s = propeller(dir);
+    let automatic = over_a_plate(&mut s, "Propeller", k, 20_000.0);
+    (s, automatic)
+}
+
+/// Adds to the design of the body `name` alone a plate 1 mm thick, `depth`
+/// below the origin, that makes the automatic tolerance `k` times the
+/// body's own: that automatic tolerance.
+fn over_a_plate(s: &mut Session, name: &str, k: f64, depth: f64) -> f64 {
     let alone = run(
-        &mut s,
+        s,
         "file.export",
-        json!({"path": "alone.glb", "angle": 0, "bodies": ["Propeller"]}),
+        json!({"path": "alone.glb", "angle": 0, "bodies": [name]}),
     )["tolerance"]
         .as_f64()
         .unwrap();
@@ -559,20 +575,20 @@ fn propeller_over_a_plate(dir: &Path, k: f64) -> (Session, f64) {
     let more = (k * k - 1.0) * (alone * 1e3) * (alone * 1e3);
     let side = ((16.0 + 8.0 * more).sqrt() - 4.0) / 4.0;
     run(
-        &mut s,
+        s,
         "feature.block",
         json!({"name": "Plate", "size": [side, side, 1],
-               "position": [-side / 2.0, -side / 2.0, -20000]}),
+               "position": [-side / 2.0, -side / 2.0, -depth]}),
     );
     let automatic = run(
-        &mut s,
+        s,
         "file.export",
-        json!({"path": "automatic.glb", "angle": 0, "bodies": ["Propeller"]}),
+        json!({"path": "automatic.glb", "angle": 0, "bodies": [name]}),
     )["tolerance"]
         .as_f64()
         .unwrap();
     assert!((automatic / alone - k).abs() < 1e-6, "{automatic} {alone}");
-    (s, automatic)
+    automatic
 }
 
 /// STL and 3MF at normal hold a print's finer chord (the automatic tolerance
@@ -582,15 +598,28 @@ fn propeller_over_a_plate(dir: &Path, k: f64) -> (Session, f64) {
 ///
 /// With the automatic tolerance twelve and sixteen times the propeller's own
 /// the print's chord is 0.62 and 0.82 mm, and the propeller holds the angle
-/// there (until 2026-12-01 it refused it, and these were the third and the
-/// second try: the expectation changed, above): it is written at the
+/// there (until 2026-12-01 it refused it there: with twelve at the chord and
+/// at the automatic tolerance, the third try, with sixteen at the chord
+/// alone, the second; the expectation changed, above): it is written at the
 /// print's chord with the angle, without a word, byte for byte the export
 /// of that tolerance with the angle (the first try).
+///
+/// The second try: the dome 128 times as large (128 by 1.28 mm) over a
+/// plate that makes its automatic tolerance eleven times its own, 1.84 mm,
+/// refuses the angle at the print's chord of 0.115 mm and holds it at the
+/// automatic tolerance (measured on `check/tess-loop-place`, probe Check
+/// 46778391293; the window is narrow: from 0.077 to 0.42 mm it refuses the
+/// angle at some tolerances and holds it at others, and at 100 times its
+/// size it holds it at every one): it is written at the automatic tolerance
+/// with the angle, without a word, byte for byte the export of that
+/// tolerance with the angle.
 ///
 /// Where the print's chord is the automatic tolerance (a body under about
 /// 100 mm across: the dome), a body that refuses the angle there is written
 /// without it at that tolerance, byte for byte the export with `"angle": 0`.
-/// A print whose finer chord refuses the angle has no body now (owed).
+/// The third try (the angle refused at the chord and at the automatic
+/// tolerance, a mesh at the chord without it) has no body now, and the
+/// fourth (the chord refused without the angle too) never had one (owed).
 #[test]
 fn a_print_keeps_its_finer_chord_with_the_angle_and_a_body_that_cannot_hold_it_is_written_without_it()
  {
@@ -616,6 +645,35 @@ fn a_print_keeps_its_finer_chord_with_the_angle_and_a_body_that_cannot_hold_it_i
             assert_eq!(print["triangles"], held["triangles"], "{name}");
             assert!(print_file == held_file, "{name}: the files differ");
         }
+    }
+
+    let dir = workdir("export-angle-wish", "print-dome-128");
+    let mut s = dome_at(&dir, 128.0);
+    let automatic = over_a_plate(&mut s, "Dome", 11.0, 20_000.0 * 128.0);
+    let chord = automatic / 16.0;
+    assert!(chord > 0.1, "{chord}");
+    // The chord refuses the angle: asked for it, the dome is written
+    // without it.
+    let at_the_chord = run(
+        &mut s,
+        "file.export",
+        json!({"path": "chord.3mf", "bodies": ["Dome"], "tolerance": chord, "angle": 10}),
+    );
+    says_the_dome_lost_its_angle(&at_the_chord, "10");
+    for name in ["dome.stl", "dome.3mf"] {
+        let ((print, print_file), (held, held_file)) = wish_and_plain(
+            &mut s,
+            &dir,
+            name,
+            json!({"bodies": ["Dome"]}),
+            json!({"bodies": ["Dome"], "tolerance": automatic, "angle": 10}),
+        );
+        assert!(warnings(&print).is_empty(), "{name}: {print}");
+        assert!(warnings(&held).is_empty(), "{name}: {held}");
+        assert_eq!(print["tolerance"], automatic, "{name}: {print}");
+        assert_eq!(print["angle"], 10.0, "{name}: {print}");
+        assert_eq!(print["triangles"], held["triangles"], "{name}");
+        assert!(print_file == held_file, "{name}: the files differ");
     }
 
     let dir = workdir("export-angle-wish", "print-dome");

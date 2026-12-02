@@ -31,6 +31,7 @@ mod common;
 
 use common::plain::run;
 use common::{session_in, workdir};
+use craft3d_engine::Session;
 use craft3d_geom::Surface;
 use craft3d_math::Vec3;
 use craft3d_tess::{Mesh, TessParams};
@@ -362,5 +363,184 @@ fn facing_cuts_do_not_run_away_on_the_propeller_s_blades() {
             mesh.triangles.len()
         );
         assert!(mesh.weld().unwrap().is_closed(), "{what}");
+        // Within the tolerance of its surfaces and facing them, by this
+        // file's own search (the One blade's mesh comes from the plane of
+        // the scales past the bound).
+        if mesh.triangles.len() <= 50_000 {
+            holds(
+                body,
+                &mesh,
+                tolerance,
+                &format!("{what} at {tolerance} mm, {degrees}°"),
+            );
+        }
+    }
+}
+
+/// The automatic tolerance of the propeller's document as `file.export`
+/// works it out (a thousandth of the side of a square with its bodies'
+/// area) and its body named Propeller.
+fn propeller_and_its_tolerance() -> (Arc<Body>, f64) {
+    let doc = craft3d_format::from_bytes(&std::fs::read(root().join(PROPELLER)).unwrap()).unwrap();
+    let regen = craft3d_regen::regenerate(&doc);
+    let area: f64 = regen
+        .bodies()
+        .filter_map(|(_, b)| craft3d_topo::mass_properties(b).ok())
+        .map(|m| m.area)
+        .filter(|a| a.is_finite())
+        .sum();
+    let body = regen
+        .bodies()
+        .find(|(id, _)| doc.feature(*id).is_some_and(|f| f.name == "Propeller"))
+        .map(|(_, body)| body.clone())
+        .unwrap();
+    (body, area.sqrt() * 1e-3)
+}
+
+/// Under a bound on the work (`craft3d_geom::allowance::within`, as the
+/// self-check of an import or a feature) the loops are placed as before
+/// 2026-12-01: the propeller's mesh without the angle at its automatic
+/// tolerance is 31,948 triangles, as main made it (measured, probe Check
+/// 46766869528), with no point carried; free, its two misplaced points per
+/// blade are carried and it is 32,132. The meshes kept for later
+/// (`remembered`) keep the two apart, whichever is made first.
+#[test]
+fn under_a_bound_the_loops_are_placed_as_before_and_kept_apart() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (body, tolerance) = propeller_and_its_tolerance();
+    let params = TessParams {
+        chordal_tolerance: tolerance,
+        ..TessParams::default()
+    };
+    let free = || {
+        let before = craft3d_tess::loop_placing();
+        let mesh = craft3d_tess::tessellate_body(&body, &params).unwrap();
+        let carried = craft3d_tess::loop_placing().carried - before.carried;
+        (mesh, carried)
+    };
+    let bounded = || {
+        let before = craft3d_tess::loop_placing();
+        let mesh = craft3d_geom::allowance::within(craft3d_tess::SELF_CHECK_WORK, || {
+            craft3d_tess::tessellate_body(&body, &params)
+        })
+        .unwrap();
+        let carried = craft3d_tess::loop_placing().carried - before.carried;
+        (mesh, carried)
+    };
+    craft3d_tess::forget_kept_meshes();
+    let (free_first, carried) = free();
+    assert!(carried > 0, "{carried}");
+    assert_eq!(free_first.triangles.len(), 32_132);
+    let (bounded_second, carried) = bounded();
+    assert_eq!(carried, 0);
+    assert_eq!(bounded_second.triangles.len(), 31_948);
+    craft3d_tess::forget_kept_meshes();
+    let (bounded_first, _) = bounded();
+    let (free_second, _) = free();
+    assert!(bounded_first == bounded_second, "the bounded meshes differ");
+    assert!(free_first == free_second, "the free meshes differ");
+    assert!(free_first != bounded_first);
+}
+
+/// The band between two spirals of `spiral_and_thread_faces.rs` (five and
+/// a half turns, `k` times the size there), extruded, in a session.
+fn spiral_band(s: &mut Session, k: f64) {
+    let (a, w, c, h) = (3.0 * k, 0.15 * k, 0.5 * k, 3.3 * k);
+    run(
+        s,
+        "sketch.create",
+        json!({"plane": "xy", "offset": format!("{} mm", 2.0 * k), "name": "Coil"}),
+    );
+    for inner in [a, a + w] {
+        let r = format!("({inner} mm + {c} mm * t / (2 * pi))");
+        run(
+            s,
+            "sketch.curve",
+            json!({"sketch": "Coil", "x": format!("{r} * cos(t)"), "y": format!("{r} * sin(t)"),
+                   "t": ["0", "11 * pi"]}),
+        );
+    }
+    run(
+        s,
+        "sketch.line",
+        json!({"sketch": "Coil", "from": "e1", "to": "e4"}),
+    );
+    run(
+        s,
+        "sketch.line",
+        json!({"sketch": "Coil", "from": "e2", "to": "e5"}),
+    );
+    run(
+        s,
+        "feature.extrude",
+        json!({"sketch": "Coil", "distance": format!("{h} mm"), "name": "Band"}),
+    );
+}
+
+/// A loop that jumps across its surface as the search placed it is walked
+/// whatever the body's tolerances, as before 2026-12-01 (the review of
+/// 2026-12-02): the band between two spirals, whose loops jump, with every
+/// edge given a tolerance of its own (500 and 1,000 times the linear
+/// tolerance at 1e-3, 500 at 1), meshes bit for bit as the exact band,
+/// free and under the self-check's bound. (Refused before the fix: "its
+/// boundary … jumps across the surface", and under the bound out of work.)
+#[test]
+fn a_loose_band_whose_loops_jump_meshes_as_the_exact_band() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (k, loose) in [(1e-3, vec![5e-4, 1e-3]), (1.0, vec![0.5])] {
+        let dir = workdir("tess-loop-place", &format!("band-{k:e}"));
+        let mut s = session_in(&dir);
+        run(
+            &mut s,
+            "file.new",
+            json!({"units": "mm", "tolerance": 1e-6 * f64::max(k, 1.0)}),
+        );
+        spiral_band(&mut s, k);
+        let doc = craft3d_format::from_bytes(&s.document_bytes().unwrap()).unwrap();
+        let regen = craft3d_regen::regenerate(&doc);
+        let band: Body = regen
+            .bodies()
+            .find(|(id, _)| doc.feature(*id).is_some_and(|f| f.name == "Band"))
+            .map(|(_, b)| Body::clone(b))
+            .unwrap();
+        let area = craft3d_topo::mass_properties(&band).unwrap().area;
+        let automatic = area.sqrt() * 1e-3;
+        for angle in [None, Some(10.0)] {
+            let params = TessParams {
+                chordal_tolerance: automatic,
+                max_angle: angle.map(f64::to_radians),
+                ..TessParams::default()
+            };
+            let mesh = |body: &Body, bound: bool| {
+                craft3d_tess::forget_kept_meshes();
+                let made = if bound {
+                    craft3d_geom::allowance::within(craft3d_tess::SELF_CHECK_WORK, || {
+                        craft3d_tess::tessellate_body(body, &params)
+                    })
+                } else {
+                    craft3d_tess::tessellate_body(body, &params)
+                };
+                made.unwrap_or_else(|e| panic!("the band at {k}, {angle:?}, bound {bound}: {e}"))
+            };
+            let exact = mesh(&band, false);
+            assert!(mesh(&band, true) == exact, "{k} {angle:?}: bounded");
+            for &t in &loose {
+                let mut body = band.clone();
+                for e in 0..body.edges.len() {
+                    body.set_edge_tolerance(craft3d_topo::EdgeId(e as u32), t)
+                        .unwrap();
+                }
+                for bound in [false, true] {
+                    assert!(
+                        mesh(&body, bound) == exact,
+                        "the band at {k}, its edges at {t}, {angle:?}, bound {bound}"
+                    );
+                }
+            }
+        }
     }
 }

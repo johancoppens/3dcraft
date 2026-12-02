@@ -4009,6 +4009,14 @@ enum Action {
 /// face is refused in that plane, the plane of the scales is tried, and
 /// failing that the face is refused, as with any face that cannot be
 /// meshed (a mesh export then meshes its body without the angle).
+///
+/// The margin, measured over every body of the published examples, the
+/// showcase, the examples' and the benchmark's models at six settings
+/// (2026-12-02): the most cuts a refinement that ended made were 3.2 per
+/// triangle it began with (the propeller at the display's tolerance,
+/// 121,998 cuts, more than the least bound: the bound per triangle is what
+/// keeps that mesh), against 87 in the runaway; no other body's
+/// refinement made more than 1,665.
 const FACING_CUTS_PER_TRIANGLE: usize = 16;
 
 /// The least bound on a face's cuts for facing ([`FACING_CUTS_PER_TRIANGLE`]).
@@ -5497,18 +5505,57 @@ fn placed<'a>(
             // loop that jumps across its surface as the search placed it
             // is walked, as before 2026-12-01: the work and the outcome of
             // every bounded check stay as they were.
+            //
+            // A loop that jumps is walked as before 2026-12-01 whatever
+            // the body's tolerances (`loose` left out): a loose edge's
+            // points within its tolerance of the search's foot a turn away
+            // would leave the loop jumping and the face refused, where it
+            // was meshed (a loose band between two spirals, its edges at
+            // 500 times the linear tolerance; the review of 2026-12-02).
             let walk = Some(tolerance);
             let ring = if walk_all {
-                build_ring(
+                let ring = build_ring(
                     &param, points, &loose, sense, index, number, walk, borders, paced,
-                )?
+                )?;
+                if !loose.is_empty() && param.is_freeform() && ring_jumps(&param, &ring, tolerance)
+                {
+                    build_ring(
+                        &param,
+                        points,
+                        &[],
+                        sense,
+                        index,
+                        number,
+                        walk,
+                        borders,
+                        paced,
+                    )?
+                } else {
+                    ring
+                }
             } else {
                 let ring = build_ring(
-                    &param, points, &loose, sense, index, number, None, borders, paced,
+                    &param,
+                    points,
+                    &[],
+                    sense,
+                    index,
+                    number,
+                    None,
+                    borders,
+                    paced,
                 )?;
                 if param.is_freeform() && ring_jumps(&param, &ring, tolerance) {
                     build_ring(
-                        &param, points, &loose, sense, index, number, walk, borders, paced,
+                        &param,
+                        points,
+                        &[],
+                        sense,
+                        index,
+                        number,
+                        walk,
+                        borders,
+                        paced,
                     )?
                 } else {
                     ring
@@ -6436,12 +6483,17 @@ fn mesh_face_in(
                 return Err(over);
             }
             if facing > most_facing {
+                let what = if params.max_angle.is_some() {
+                    "this tolerance and angle"
+                } else {
+                    "this tolerance"
+                };
                 return fail(
                     index,
                     format!(
                         "its triangles keep facing away from the surface however finely they are \
                          cut ({facing} cuts for {seeded} triangles to begin with): the surface \
-                         turns within them more sharply than this tolerance and angle can follow"
+                         turns within them more sharply than {what} can follow"
                     ),
                 );
             }
@@ -8388,5 +8440,59 @@ mod tests {
         .unwrap();
         let uvs = |ring: &Ring| -> Vec<Uv> { ring.verts.iter().map(|v| v.uv).collect() };
         assert_eq!(bits(&uvs(&placed)), bits(&uvs(&searched)));
+    }
+
+    #[test]
+    fn a_point_of_a_loose_edge_within_its_tolerance_of_the_search_s_foot_is_not_walked() {
+        // The sheet with a sharp nose at 1: the search puts points of the
+        // nose's edge (edge 3) in the dip behind the nose, 1.17 off, and the
+        // loop does not jump. With edge 3's own tolerance at 2 those points
+        // lie on the surface as far as the body says (`loose_by`): they are
+        // not walked and keep the search's feet. At 0.5 they are walked to
+        // the edge.
+        let surface = nosed_sheet(1.0);
+        let param = param_of(&surface);
+        let params = TessParams {
+            chordal_tolerance: 0.3,
+            max_angle: Some(10f64.to_radians()),
+            ..TessParams::default()
+        };
+        for (own, walked) in [(2.0, false), (0.5, true)] {
+            let (mut body, edges) = sheet_of(&surface, 400, 50);
+            body.set_edge_tolerance(craft3d_topo::EdgeId(3), own)
+                .unwrap();
+            let face = body.faces.first().unwrap();
+            let loops = loop_points(&body, &edges, face, 0).unwrap();
+            let loose = loose_by(&body, &loops[0]);
+            assert_eq!(loose.len(), loops[0].len());
+            for (&(_, (edge, _)), &allowed) in loops[0].iter().zip(&loose) {
+                if edge == 3 {
+                    assert_eq!(allowed, own);
+                }
+            }
+            let mut starved = false;
+            let (_, region, ..) = placed(
+                &body,
+                &edges,
+                face,
+                0,
+                &params,
+                &mut starved,
+                false,
+                false,
+                true,
+            )
+            .unwrap();
+            let most = region
+                .verts
+                .iter()
+                .map(|v| param.eval(v.uv).distance(v.pos))
+                .fold(0.0_f64, f64::max);
+            if walked {
+                assert!(most <= 1e-9 * 330.0, "edge 3 at {own}: {most:e}");
+            } else {
+                assert!(most > 1.0 && most < 1.3, "edge 3 at {own}: {most:e}");
+            }
+        }
     }
 }
