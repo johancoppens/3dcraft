@@ -11,15 +11,15 @@
 //! every axis.
 //!
 //! And what delete face handed on the same way: half a ring whose side is
-//! deleted (its two ends lie in one plane, back to back), and a face that
-//! joins two parts of a body, each of which would close on its own.
+//! deleted (its two ends are discs side by side in one plane), and a face
+//! that joins two parts of a body, each of which would close on its own.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 mod boolean_common;
 
-use boolean_common::{SCALES, boxed, mass, rod, solve, tolerance};
+use boolean_common::{SCALES, boxed, mass, ring, rod, solve, tolerance};
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::BooleanOp;
 use craft3d_kernel::delete_face::delete_faces;
@@ -328,10 +328,10 @@ fn piece_of_a_ring(k: f64, sweep: f64) -> Body {
     .body
 }
 
-/// Half a ring has its two ends in one plane, back to back. With its side
-/// deleted they would be continued until they meet, and they meet in no
-/// curve: refused in delete face's words (it was the checker's "every
-/// loop runs clockwise" of the two discs left on one circle).
+/// Half a ring has its two ends in one plane, discs side by side. With
+/// its side deleted they would be continued until they meet, and they
+/// meet in no curve: refused in delete face's words (it was the checker's
+/// "every loop runs clockwise" of one disc bounded by the other's rim).
 #[test]
 fn the_side_of_half_a_ring_cannot_be_deleted() {
     for k in SCALES {
@@ -388,6 +388,31 @@ fn a_post_that_joins_two_plates_is_not_deleted_as_a_hole() {
                 Err(other) => panic!("{what}: {other}"),
                 Ok(_) => panic!("{what}: built"),
             }
+        }
+    }
+}
+
+/// A bead round an island of a block's top (a ring half sunk into it):
+/// the two faces beside it lie in one plane too, but one outside its side
+/// of the bead and one inside its own. They are the top the bead divided,
+/// and the bead collapses into the edge between them, as it did: the
+/// block, its top in two faces.
+#[test]
+fn a_bead_round_an_island_of_a_face_is_still_deleted() {
+    for k in SCALES {
+        let block = boxed(k, [0.0, 0.0, 0.0], [40.0, 30.0, 20.0]);
+        let bead = ring(k, [20.0, 15.0, 20.0], 8.0, 3.0);
+        let upright = solve(&block, &bead, BooleanOp::Union, k).body;
+        assert_eq!(upright.faces.len(), 8);
+        let side = face_at(&upright, "torus", at(k, [28.0, 15.0, 23.0]));
+        for (body, frame) in frames(&upright) {
+            let what = format!("the bead at scale {k}, {frame}");
+            let made = delete_faces(&body, &[side], &tolerance(k))
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .body;
+            sound(&made, k, &what);
+            assert_eq!(made.faces.len(), 7, "{what}");
+            assert_volume(&made, 24000.0, k, &what);
         }
     }
 }

@@ -687,18 +687,20 @@ fn collapse(
             let (Some((a, _)), Some((b, _))) = (ends_of(body, s1), ends_of(body, s2)) else {
                 return Err(work.refused(&[face], None, SIDES));
             };
-            // Faces beside the ring that lie along each other back to
-            // back where it was (the two ends of half a ring, in one
-            // plane) meet there in no curve: with the ring gone they
-            // would be two sides of one disc, and bound nothing. (Side
-            // by side, facing one way, they are one face the ring's bead
-            // or groove divided, and it collapses into the edge between
-            // them.)
+            // Faces beside the ring that lie along each other where it
+            // was meet there in no curve. They are one face the ring
+            // divided (a bead or a groove round an island of it) when one
+            // of them lies outside its side of the ring and the other
+            // inside its own: the ring then collapses into the edge
+            // between them. Where both lie inside their sides (the two
+            // ends of half a ring, discs side by side in one plane), or
+            // both outside, one of them would be bounded by the other's
+            // side, turned inside out.
             if let Some(at) = body.vertex(a).map(|v| v.point)
                 && lies_on(body, n2, at, tolerance.linear)
-                && let (Some(out1), Some(out2)) = (outward(body, n1, at), outward(body, n2, at))
-                && out1.cross(out2).length() <= TANGENT
-                && out1.dot(out2) < 0.0
+                && tangent_at(body, n1, n2, at) == Some(true)
+                && let (Some(hole1), Some(hole2)) = (is_hole(body, n1, l1), is_hole(body, n2, l2))
+                && hole1 == hole2
             {
                 return Err(work.refused(&[face, n1, n2], None, NO_COLLAPSE));
             }
