@@ -466,18 +466,24 @@ fn plan_holes(body: &Body, group: &BTreeSet<FaceId>) -> Plan {
     Plan::Holes(change)
 }
 
-/// Whether all the checker has against a body is that faces of a shell
-/// of it share no edge with its other faces (`Defect::ShellApart`).
-fn falls_apart(error: &KernelError) -> bool {
-    match error {
-        KernelError::InvalidBody { defects, .. } => {
-            !defects.is_empty()
-                && defects
-                    .iter()
-                    .all(|d| matches!(d, craft3d_topo::Defect::ShellApart { .. }))
+/// Whether the faces of a shell of `body` fall into pieces that share no
+/// edge.
+fn in_pieces(body: &Body) -> bool {
+    // Every face's piece, found once for the whole body.
+    let all: BTreeSet<FaceId> = (0..body.faces.len())
+        .map(|i| FaceId(index_u32(i)))
+        .collect();
+    let mut piece: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for (index, group) in groups(body, &all).iter().enumerate() {
+        for face in group {
+            piece.insert(*face, index);
         }
-        _ => false,
     }
+    body.shells.iter().any(|shell| {
+        let mut pieces = shell.faces.iter().map(|face| piece.get(face));
+        let first = pieces.next();
+        pieces.any(|other| Some(other) != first)
+    })
 }
 
 fn volume_of(body: &Body) -> Option<f64> {
@@ -681,13 +687,18 @@ fn collapse(
             let (Some((a, _)), Some((b, _))) = (ends_of(body, s1), ends_of(body, s2)) else {
                 return Err(work.refused(&[face], None, SIDES));
             };
-            // Faces beside the ring that lie along each other where it
-            // was (the two ends of half a ring, in one plane back to
-            // back) meet there in no curve: with the ring gone they
-            // would bound nothing.
+            // Faces beside the ring that lie along each other back to
+            // back where it was (the two ends of half a ring, in one
+            // plane) meet there in no curve: with the ring gone they
+            // would be two sides of one disc, and bound nothing. (Side
+            // by side, facing one way, they are one face the ring's bead
+            // or groove divided, and it collapses into the edge between
+            // them.)
             if let Some(at) = body.vertex(a).map(|v| v.point)
                 && lies_on(body, n2, at, tolerance.linear)
-                && tangent_at(body, n1, n2, at) == Some(true)
+                && let (Some(out1), Some(out2)) = (outward(body, n1, at), outward(body, n2, at))
+                && out1.cross(out2).length() <= TANGENT
+                && out1.dot(out2) < 0.0
             {
                 return Err(work.refused(&[face, n1, n2], None, NO_COLLAPSE));
             }
@@ -1199,19 +1210,18 @@ fn delete_faces_at(
         let why = match plan_holes(&work.body, &current) {
             Plan::Holes(change) => {
                 let (next, _) = rebuilt(&work, &change);
-                match held(&next, &named, tolerance) {
-                    Ok(()) => {
-                        work = next;
-                        continue;
-                    }
-                    // The faces left hang together through the group
-                    // alone: with its holes filled they are closed
-                    // surfaces of their own (two balls that were joined,
-                    // each whole again and through the other), which is
-                    // no way to close this body. The group is a strip
-                    // between them, or nothing that is built.
-                    Err(error) if falls_apart(&error) => (APART, current.iter().copied().collect()),
-                    Err(error) => return Err(error),
+                // The faces left hang together through the group alone:
+                // with its holes filled they are closed surfaces of their
+                // own (two rings that were joined, each whole again and
+                // through the other; two plates a post joined), which is
+                // no way to close this body. The group is a strip between
+                // them, or nothing that is built.
+                if in_pieces(&next.body) {
+                    (APART, current.iter().copied().collect())
+                } else {
+                    held(&next, &named, tolerance)?;
+                    work = next;
+                    continue;
                 }
             }
             Plan::NotHoles(reason, faces) => (reason, faces),
