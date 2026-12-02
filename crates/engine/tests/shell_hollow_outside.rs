@@ -17,11 +17,12 @@
 //! At the design's scale, a thousandth of it and a thousand times it, on
 //! the world's frame and turned a quarter about x (the cones along −y),
 //! which turns every coordinate exactly. Turned by 0.7 radians about
-//! (1, 2, 3) the design itself is not built: the three cones touch in the
-//! point their rims pass through (their walls come down to the base only
-//! there, the base all round it), and the pattern's union refuses them as
-//! zero thickness there (Check 46887972729, with the seam turned to that
-//! point too; the boolean's answer, which this change does not touch).
+//! (1, 2, 3) the three cones themselves are not built, on `main` too: the
+//! material thins to nothing at the point their rims pass through, between
+//! the air above it and the air below the base, and the pattern's union
+//! refuses that as two parts that touch, where on these two frames it
+//! builds one part (probe 46890580871; the boolean's, owed:
+//! `face-operations.md` › *A body taken from another solid* › *Owed*).
 
 #![allow(
     clippy::unwrap_used,
