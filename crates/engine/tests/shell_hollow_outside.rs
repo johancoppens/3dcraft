@@ -14,7 +14,7 @@
 //! (made another way: the same axis and angle, the apex `t / sin α` nearer
 //! the base, carried on past the base plane), in volume, area and faces.
 //! At the design's scale, a thousandth of it and a thousand times it, and
-//! turned.
+//! turned (the cone's seam turned with it).
 
 #![allow(
     clippy::unwrap_used,
@@ -27,7 +27,7 @@ mod common;
 
 use common::checked::{body, built, deep, new_document, session};
 use craft3d_engine::Session;
-use craft3d_math::Portable;
+use craft3d_math::{Frame, Portable, Vec3};
 use serde_json::json;
 
 /// The cone's base centre, the point it is patterned about (on its rim,
@@ -66,6 +66,28 @@ fn at(p: [f64; 3], k: f64, turned: bool) -> [f64; 3] {
     turn([p[0] * k, p[1] * k, p[2] * k], turned)
 }
 
+/// The cone's `angle`: its seam at 45 degrees round from the world's x
+/// axis, turned with the design (the angle about the turned axis from the
+/// x axis of its frame, `Frame::from_z`'s, as the regeneration places a
+/// primitive), so the seam's vertex lies at the point patterned about. (A
+/// seam elsewhere leaves the three cones touching there in a point, which
+/// the pattern's union refuses as zero thickness.)
+fn seam(turned: bool) -> String {
+    if !turned {
+        return "45 deg".to_string();
+    }
+    let axis = turn([0.0, 0.0, 1.0], true);
+    let upright = Frame::from_z(Vec3::ZERO, Vec3::new(axis[0], axis[1], axis[2])).unwrap();
+    let half = 0.5_f64.sqrt();
+    let d = turn([half, half, 0.0], true);
+    let d = Vec3::new(d[0], d[1], d[2]);
+    let mut degrees = d.dot(upright.y()).patan2(d.dot(upright.x())).to_degrees();
+    if degrees < 0.0 {
+        degrees += 360.0;
+    }
+    format!("{degrees} deg")
+}
+
 /// The three cones (`N1`, the pattern of `N0`), `k` times as large,
 /// turned or not.
 fn cones(s: &mut Session, k: f64, turned: bool) {
@@ -75,7 +97,7 @@ fn cones(s: &mut Session, k: f64, turned: bool) {
         s,
         "feature.cone",
         json!({"name": "N0", "radius": RADIUS * k, "height": HEIGHT * k,
-               "position": at(POSITION, k, turned), "axis": axis, "angle": "45 deg"}),
+               "position": at(POSITION, k, turned), "axis": axis, "angle": seam(turned)}),
     );
     built(
         s,
