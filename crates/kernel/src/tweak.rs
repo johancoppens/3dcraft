@@ -1446,12 +1446,15 @@ fn faces_with(uses: &[Vec<FaceId>], edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId
 /// was made again, else across its first edge), four at most. `None` for
 /// any other verdict, which is the kernel's own fault and is said as one.
 ///
-/// The body the faces moved in passed the checker, so such a face's loops
-/// were sound and the move undid them: a ring between two faces that
-/// moved towards each other by more than the wall between them (the rim
-/// of a tube, of a cup, of a frame), whose outline and hole are parallel
-/// curves that change places without ever crossing; or a hole that left
-/// the outline of a face whose edges the outline's own check cannot read.
+/// The body the faces moved in passed the checker (offset face, shell,
+/// thicken, move face and draft hold it to that first), so such a face's
+/// loops were sound and the move undid them: a ring between two faces
+/// that moved towards each other by more than the wall between them (the
+/// rim of a tube, of a cup, of a frame), whose outline and hole are
+/// parallel curves that change places without ever crossing; or a hole
+/// that left the outline of a face whose edges the outline's own check
+/// cannot read. Delete face hands over the body with its strip taken
+/// out, unchecked: loops its collapse undid are refused the same.
 fn loops_undone(
     made: &Body,
     defects: &[craft3d_topo::Defect],
