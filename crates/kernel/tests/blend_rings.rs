@@ -133,7 +133,7 @@ impl Ring {
 
     /// How far a point (the sketch frame's coordinates) is from the torus's
     /// core circle (radius `a` about the y axis, in the plane y = b).
-    fn from_core(self, p: Vec3) -> f64 {
+    fn distance_to_core(self, p: Vec3) -> f64 {
         (p.x.phypot(p.z) - self.a).phypot(p.y - self.b)
     }
 }
@@ -278,7 +278,7 @@ impl Rolled {
     }
 
     /// How far `p` is from the curve of the centres.
-    fn from_centres(&self, p: Vec3) -> f64 {
+    fn distance_to_centres(&self, p: Vec3) -> f64 {
         let count = 720;
         let mut best = (f64::INFINITY, 0.0);
         for i in 0..count {
@@ -383,12 +383,12 @@ fn a_fillet_round_the_rim_of_a_revolved_circle() {
                         (ends[1], ends[0])
                     };
                     worst[0] = worst[0].max(cap.z.abs());
-                    worst[1] = worst[1].max((ring.from_core(wall) - ring.m).abs());
+                    worst[1] = worst[1].max((ring.distance_to_core(wall) - ring.m).abs());
                     if i % 4 == 0 {
                         for j in 1..4 {
                             let v = v0 + (v1 - v0) * f64::from(j) / 4.0;
                             let q = local(plane, face.eval(u, v));
-                            worst[2] = worst[2].max((rolled.from_centres(q) - r).abs());
+                            worst[2] = worst[2].max((rolled.distance_to_centres(q) - r).abs());
                         }
                     }
                 }
@@ -422,7 +422,7 @@ fn torus_cut(ring: Ring, alpha: f64, d: f64, sigma: f64) -> (f64, f64) {
     };
     let g = |psi: f64| {
         let (rho, z) = at(psi);
-        ring.from_core(in_half_plane(ring, alpha, rho, z)) - ring.m
+        ring.distance_to_core(in_half_plane(ring, alpha, rho, z)) - ring.m
     };
     let count = 2000;
     let mut found = None;
@@ -752,7 +752,7 @@ fn a_chamfer_of_a_rim_whose_cut_has_a_mirror_on_the_torus() {
                 let alpha = (wall.y - ring.b).patan2(wall.x - ring.a);
                 let rim = in_half_plane(ring, alpha, ring.m, 0.0);
                 worst[1] = worst[1]
-                    .max((ring.from_core(wall) - ring.m).abs())
+                    .max((ring.distance_to_core(wall) - ring.m).abs())
                     .max((wall.distance(rim) - d1).abs());
             }
             assert!(
