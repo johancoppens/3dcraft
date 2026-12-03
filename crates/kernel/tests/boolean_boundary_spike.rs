@@ -30,13 +30,15 @@
 //!   meet, where they are d² / 4 apart, within half the tolerance (d of
 //!   2e-4, 5e-4 and 1e-3): the cut's two vertices are one. The corner less
 //!   the block is the corner less its tip, `3 (4 − π − tip(d))`; the union
-//!   and the block less the corner have parts that touch along the line
-//!   where the tip is cut off (zero thickness); the intersection, the tip,
-//!   is thinner than half the tolerance everywhere, a touch by the
-//!   boolean's band as two blocks that overlap by a fifth of the tolerance
-//!   are: empty (`thin.rs`). Until the review of 2026-12-03 this test held
-//!   it built as the corner's two faces along the tip (a correction of
-//!   this branch's own expectation, not of main's).
+//!   has parts that touch along the line where the tip is cut off (zero
+//!   thickness); the tip is thinner than half the tolerance everywhere, a
+//!   touch by the boolean's band as two blocks that overlap by a fifth of
+//!   the tolerance are (`thin.rs`): the intersection is empty and the
+//!   block less the corner is the block. Until the review of 2026-12-03
+//!   this test held the intersection built as the corner's two faces
+//!   along the tip, and the block less the corner zero thickness (the
+//!   tip's two faces a cavity touching the block's face): corrections of
+//!   this branch's own expectations, not of main's (main refused both).
 //!
 //! - **Lobes pinched at a cut.** A face whose two edges, a line and a
 //!   spline, touch at the place a block's face cuts them and at the
@@ -241,7 +243,11 @@ fn a_fillets_corner_cut_across_its_cusp_within_the_tolerance() {
                 assert_eq!(less.faces.len(), 5, "{} at scale {k}", what(how));
                 assert_empty(&corner, &cut, Intersect, k);
                 zero_thickness(&corner, &cut, Union, k, &what(how));
-                zero_thickness(&cut, &corner, Subtract, k, &what(how));
+                // The block less the corner's tip, thinner than half the
+                // tolerance: the block, its six faces.
+                let block = (1.0 + d) * (LONG + 2.0) * (ROUND + 2.0);
+                let left = built(&cut, &corner, Subtract, k, block, &what(how));
+                assert_eq!(left.faces.len(), 6, "{} at scale {k}", what(how));
             }
         }
     }

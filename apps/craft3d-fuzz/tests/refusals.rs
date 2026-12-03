@@ -3,13 +3,13 @@
 //! group (`refusals/<seed>.json`, as `craft3d-fuzz check FILE` takes them)
 //! with every oracle on, as the nightly runs them: each must end without
 //! a finding, the group built or refused in the words that are true of it
-//! (docs/design/booleans.md › *Two faces of one operand joined through a
-//! face of the other*, *Two edges of a face within the tolerance of each
+//! (docs/design/booleans.md › *A vertex of a face out of the other's
+//! reach, taken out by the merge*, *Two edges of a face within the tolerance of each
 //! other from a vertex they leave tangent*).
 //!
-//! - The boolean's own check refused a union the merge had made of two
-//!   faces of one operand and a face of the other, the far face out of
-//!   the other's reach no longer as it was: 20835318, 20811242, 20846790
+//! - The boolean's own check refused a union whose merge took a vertex
+//!   off a face out of the other's reach (two caps of one operand joined
+//!   with a face of the other): 20835318, 20811242, 20846790
 //!   and 20845184 are built now; 20817664's two instances touch (zero
 //!   thickness); 20790545's fillet is built on its first edge and refused
 //!   on its second, where it does not end cleanly.
