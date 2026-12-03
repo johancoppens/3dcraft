@@ -1880,7 +1880,13 @@ fn walk(
             h = (h * 1.5).min(longest);
         }
     }
-    Err(Stop::Unsolvable)
+    // The steps spent short of the end: where it got to, as where a step
+    // could not be taken.
+    Err(if past.is_some() {
+        Stop::PastEnd
+    } else {
+        Stop::Stuck(current)
+    })
 }
 
 /// The path of the balls' centres through `balls` (in order): the cubic
