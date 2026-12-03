@@ -15,7 +15,7 @@ use super::{face_id, geometry};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::{Curve3, GeomError, Line, Surface};
 use craft3d_math::{Band, Tolerance, Vec3};
-use craft3d_topo::Coedge;
+use craft3d_topo::{Coedge, EdgeId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -604,18 +604,71 @@ pub(super) fn boundary(
     let f = solid.body.faces.get(face).ok_or(Stop::of(LOST))?;
     let mut loops = Vec::with_capacity(f.loops.len());
     for loop_ in f.loops.iter().filter_map(|&l| solid.body.loop_(l)) {
-        let mut halves = Vec::new();
+        // Each use with the edge it is a piece of.
+        let mut halves: Vec<(Half, EdgeId)> = Vec::new();
         for &Coedge { edge, reversed } in &loop_.coedges {
             let of_edge = pieces.get(edge.0 as usize).ok_or(Stop::of(LOST))?;
             if reversed {
-                halves.extend(of_edge.iter().rev().map(|&(arc, flipped)| (arc, !flipped)));
+                halves.extend(
+                    of_edge
+                        .iter()
+                        .rev()
+                        .map(|&(arc, flipped)| ((arc, !flipped), edge)),
+                );
             } else {
-                halves.extend(of_edge.iter().copied());
+                halves.extend(of_edge.iter().map(|&half| (half, edge)));
             }
         }
-        loops.push(halves);
+        let spikeless = without_spikes(&halves);
+        let kept = if spikeless.is_empty() {
+            halves
+        } else {
+            spikeless
+        };
+        loops.push(kept.into_iter().map(|(half, _)| half).collect());
     }
     Ok(loops)
+}
+
+/// A loop of a face's boundary without its spikes. Where two edges of a
+/// face leave a vertex tangent to each other, they are within the
+/// tolerance of each other for a while, and a vertex there (a cut across
+/// both, or a touch found a little way along one of them) is on both:
+/// their pieces between it and the vertex they share are one arc, two
+/// arcs between the same vertices along the same curve being one, and the
+/// loop runs along that arc and straight back along it. The face has no
+/// width there (the two edges are within the tolerance of each other all
+/// the way), and both uses are left out: the region is what is left of
+/// the face beside the arc, which the face's two neighbours along those
+/// edges share now. Tracing the regions met the arc's one ray twice and
+/// refused the face as one that could not be divided into regions (random
+/// designs 20798692, 20821972, 20817281 and 26 others, the fillets' own
+/// booleans most of them, 2026-12-03). A seam, one edge the loop uses
+/// both ways, is not a spike; a loop that is nothing but spikes is left as
+/// it is.
+fn without_spikes(halves: &[(Half, EdgeId)]) -> Vec<(Half, EdgeId)> {
+    // The use `q` straight back along the arc of `p`, from another edge.
+    let back =
+        |p: &(Half, EdgeId), q: &(Half, EdgeId)| p.0.0 == q.0.0 && p.0.1 != q.0.1 && p.1 != q.1;
+    let mut out: Vec<(Half, EdgeId)> = Vec::with_capacity(halves.len());
+    for half in halves {
+        if out.last().is_some_and(|last| back(last, half)) {
+            out.pop();
+        } else {
+            out.push(*half);
+        }
+    }
+    // And across the loop's start.
+    while out.len() >= 2 {
+        match (out.first(), out.last()) {
+            (Some(first), Some(last)) if back(last, first) => {
+                out.pop();
+                out.remove(0);
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 /// What a selection keeps of a region of `own` in the place `class`:

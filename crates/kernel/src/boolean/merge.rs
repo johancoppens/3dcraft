@@ -24,6 +24,23 @@
 //! zero-thickness refusal finds, as it does where the faces do not lie on
 //! one surface.
 //!
+//! **Never across an operand's own edge.** Two faces of one operand that
+//! share an edge of it are two faces by that operand's design, whatever
+//! lies on their surface: a group never takes in both, so that edge stays.
+//! Joined directly they never are (they are pieces of two faces, not of
+//! one); joined through a face of the other operand they were: a block
+//! flush with the two caps of a half cylinder (a revolve of 180 degrees,
+//! whose start and end caps lie on one plane either side of the axis)
+//! joined both caps through its top, the axis between them went, and the
+//! vertex where the axis ends on the half cylinder's far end, left with
+//! two edges along one line, went too, so the far end the block never
+//! reaches was no longer as it was, and the boolean's own check refused
+//! the result as not the boolean of its operands (random designs
+//! 20835318, 20811242, 20846790, 20790545, 20817664 and 20845184,
+//! 2026-12-03). The joining that would bring the second face in (the
+//! first such, in the order of the edges) is left out, as for the copies
+//! of an arc below, and the faces stay two.
+//!
 //! **Vertices.** A vertex left with two edge ends, of two edges that
 //! continue each other along one curve, is not needed: the edges become
 //! one, with the lesser of their sources. The exception is a vertex that
@@ -108,6 +125,37 @@ fn on_both_sides(used: &BTreeMap<usize, BTreeMap<usize, usize>>, x: usize, y: us
         .any(|(arc, edge)| there.get(arc).is_some_and(|other| other != edge))
 }
 
+/// Per face, the edges it shares with a piece of another face of its own
+/// operand: an edge the operand has between two of its faces, both of
+/// which the result keeps along it. Faces that share none are left out.
+fn own_edges(work: &Work) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut own: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (edge, sides) in uses(work) {
+        let &[(f, ..), (g, ..)] = sides.as_slice() else {
+            continue;
+        };
+        let (Some(Some(first)), Some(Some(second))) = (work.faces.get(f), work.faces.get(g)) else {
+            continue;
+        };
+        if f != g && first.source.operand == second.source.operand && first.source != second.source
+        {
+            own.entry(f).or_default().insert(edge);
+            own.entry(g).or_default().insert(edge);
+        }
+    }
+    own
+}
+
+/// Whether the groups `x` and `y` (by their roots) hold the two sides of
+/// an operand's own edge ([`own_edges`]): one face made of both would
+/// take out the edge the operand has between two of its faces.
+fn across_own_edge(own: &BTreeMap<usize, BTreeSet<usize>>, x: usize, y: usize) -> bool {
+    let (Some(here), Some(there)) = (own.get(&x), own.get(&y)) else {
+        return false;
+    };
+    !here.is_disjoint(there)
+}
+
 fn merge_faces(
     work: &mut Work,
     coincident: &BTreeMap<usize, Vec<(usize, bool)>>,
@@ -115,6 +163,8 @@ fn merge_faces(
     let mut groups: Vec<usize> = (0..work.faces.len()).collect();
     // Per group, by its root, the copies of arcs its faces use.
     let mut used = copies_used(work);
+    // Per group, by its root, the operands' own edges it has on one side.
+    let mut own = own_edges(work);
     let face = |index: usize| work.faces.get(index).and_then(Option::as_ref);
     for sides in uses(work).values() {
         let &[(f, ..), (g, ..)] = sides.as_slice() else {
@@ -160,15 +210,21 @@ fn merge_faces(
             continue;
         }
         let (x, y) = (root(&mut groups, f), root(&mut groups, g));
-        if x == y || on_both_sides(&used, x, y) {
+        if x == y || on_both_sides(&used, x, y) || across_own_edge(&own, x, y) {
             continue;
         }
         unite(&mut groups, f, g);
-        // The joined group's copies, under its root.
+        let joined = root(&mut groups, f);
+        // The joined group's copies and own edges, under its root.
         let mut both = used.remove(&x).unwrap_or_default();
         both.extend(used.remove(&y).unwrap_or_default());
         if !both.is_empty() {
-            used.insert(root(&mut groups, f), both);
+            used.insert(joined, both);
+        }
+        let mut edges = own.remove(&x).unwrap_or_default();
+        edges.extend(own.remove(&y).unwrap_or_default());
+        if !edges.is_empty() {
+            own.insert(joined, edges);
         }
     }
 
