@@ -472,10 +472,13 @@ impl Solver<'_> {
 
     /// The section at `to`, followed from `near` (the section at `from`):
     /// directly, or where that does not settle (the ball moves a long way
-    /// for the step, under a face that curves tightly) through sections
-    /// in between, halving the step up to `depth` times.
+    /// for the step, under a face that curves tightly) or settles on
+    /// another section than the one `near` goes on into ([`Solver::goes_on`])
+    /// through sections in between, halving the step up to `depth` times.
     fn follow(&self, from: f64, near: &Section, to: f64, depth: u32) -> Option<Section> {
-        if let Some(found) = self.section(to, near) {
+        if let Some(found) = self.section(to, near)
+            && self.goes_on(from, near, to, &found)
+        {
             return Some(found);
         }
         if depth == 0 {
@@ -484,6 +487,36 @@ impl Solver<'_> {
         let middle = 0.5 * (from + to);
         let half = self.follow(from, near, middle, depth - 1)?;
         self.follow(middle, &half, to, depth - 1)
+    }
+
+    /// Whether `found`, the section at `to` found from `near` (the section
+    /// at `from`), is the one `near` goes on into: each of its feet, and a
+    /// ball's centre, on the side of the edge (of the plane's point) it was
+    /// on in `near`, the two offsets from the planes' points less than a
+    /// right angle apart. A step's search settles on the nearest section
+    /// its start lies in the pull of, and where a face's trace across the
+    /// edge holds a second point the distance from the edge (the torus
+    /// beside a revolved circle's rim, on both sides of the cap's plane: a
+    /// chamfer's cut point 0.625 up the torus and its mirror 0.625 down,
+    /// 1.24 apart, with a step of 2.4 along the rim) a long step can settle
+    /// on that one: the sections then jump to a family that is no face of
+    /// the blend. A section drawn into a point, or a point at its plane's
+    /// point (a ball's centre on the path of centres it is followed along),
+    /// says nothing and holds.
+    fn goes_on(&self, from: f64, near: &Section, to: f64, found: &Section) -> bool {
+        let (Some(was), Some(is)) = (self.spine.at(from), self.spine.at(to)) else {
+            return true;
+        };
+        let tiny = 1e-9 * self.scale;
+        let same = |a: Vec3, b: Vec3| {
+            let (x, y) = (a - was.point, b - is.point);
+            x.length() <= tiny || y.length() <= tiny || x.dot(y) > 0.0
+        };
+        near.feet.iter().zip(&found.feet).all(|(a, b)| same(*a, *b))
+            && match (near.centre, found.centre) {
+                (Some(a), Some(b)) => same(a, b),
+                _ => true,
+            }
     }
 
     fn ball(&self, across: Across, near: &Section, radius: f64, convex: bool) -> Option<Section> {
@@ -954,9 +987,10 @@ impl Unfitted {
 /// pieces a step), and a step where it is not is halved. At most
 /// [`PASSES`] passes and [`MAX_SAMPLES`] samples.
 ///
-/// A section at a middle that is not found from the sample before it is
-/// followed to in steps from it, and then from the sample after it
-/// ([`Solver::follow`]); none: [`Unfitted::NoSection`]. Where the passes
+/// A section at a middle that is not found from the sample before it, or
+/// is found but is not the one that sample goes on into
+/// ([`Solver::goes_on`]), is followed to in steps from it, and then from
+/// the sample after it ([`Solver::follow`]); none: [`Unfitted::NoSection`]. Where the passes
 /// end with steps still over their bounds, the section at the middle of
 /// each such step is found again from the step's other end: where the
 /// two differ by more than the tolerance (four times `limit`), the
@@ -1012,15 +1046,18 @@ fn refine(
             let first = sections.get(index).ok_or(not)?;
             // From a section drawn into a point no ball is started: from
             // the one after it.
-            let near = match first.pole {
-                Some(_) => sections.get(index + 1).ok_or(not)?,
-                None => first,
+            let (near, at) = match first.pole {
+                Some(_) => (sections.get(index + 1).ok_or(not)?, b),
+                None => (first, a),
             };
             let s = 0.5 * (a + b);
-            let exact = match solver.section(s, near) {
+            let exact = match solver
+                .section(s, near)
+                .filter(|found| solver.goes_on(at, near, s, found))
+            {
                 Some(found) => found,
                 None => solver
-                    .follow(a, near, s, FOLLOW_DEPTH)
+                    .follow(at, near, s, FOLLOW_DEPTH)
                     .or_else(|| {
                         let next = after(sections, index, closed)?;
                         solver.follow(b, next, s, FOLLOW_DEPTH)
