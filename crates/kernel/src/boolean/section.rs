@@ -2584,9 +2584,10 @@ fn section_with(
             // held to the faces themselves (`coincide_within`, each sample
             // over the other face within half the tolerance of it), and
             // refused where they lie on one another over part of where one
-            // is over the other and apart over the rest. A ridge between
-            // the grid's samples was taken as lying on the other face
-            // (docs/design/booleans.md › *Faces taken as one by samples*).
+            // is over the other and apart over the rest: a ridge between
+            // the grid's samples would be taken as lying on the other face
+            // (docs/design/booleans.md › *A band within the tolerance hid
+            // the crossings beside it*).
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && (is_freeform(&oa.surface) || is_freeform(&ob.surface))
