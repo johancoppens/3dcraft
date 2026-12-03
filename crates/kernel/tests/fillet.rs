@@ -1905,12 +1905,17 @@ fn a_ball_corner_where_the_outline_turns_by_less_than_a_right_angle() {
 /// touches exactly the line where the wall goes over into the round of a
 /// rail below it. The root of the rib, rounded as one chain, would have
 /// to run onto that round; and the wall pinches to nothing between the
-/// rib's foot and the round where they touch. The boolean refuses the
-/// tool ("an imprinted curve that does not fit"), and a quarter of the
-/// radius fails the same way: it is refused with the boolean's reason,
-/// saying that smaller radii fail too (until 2026-10-15 it was called too
-/// large with nothing that fits, which nothing in the result showed).
-/// Moved clear by more than the radius, the same chain is built.
+/// rib's foot and the round where they touch. It is refused, naming an
+/// edge of the chain, in the fillet's words: the fillet reaches a face
+/// that is neither next to the edge nor at one of its ends (the rail's
+/// round). Until 2026-12-03 the boolean refused the tool first (the cap of
+/// the tool's corner has a spike where its arc and its straight edge are
+/// within the tolerance of each other next to the round: *"an imprinted
+/// face could not be divided into regions"*, before that *"an imprinted
+/// curve that does not fit"*), and the refusal was the boolean's, saying
+/// that smaller radii fail too (until 2026-10-15 it was called too large
+/// with nothing that fits, which nothing in the result showed). Moved
+/// clear by more than the radius, the same chain is built.
 #[test]
 fn a_rib_that_touches_the_round_below_it() {
     let r = 0.3;
@@ -1983,13 +1988,30 @@ fn a_rib_that_touches_the_round_below_it() {
                             + SPANDREL * r * r * (2.0 * long + 2.0 * PI * (0.5 + inset));
                         assert_close(mass(&made.body).volume, volume * k * k * k, "volume");
                     }
-                    Err(KernelError::FilletBoolean {
-                        edge,
-                        smaller_fails,
+                    // Changed 2026-12-03 (docs/design/booleans.md › *Two
+                    // edges of a face within the tolerance of each other
+                    // from a vertex they leave tangent*): the tool's
+                    // boolean is built now, and the fillet says what it
+                    // finds in it. The rib's foot (the slot's low end, at
+                    // -2.7 less its half width 0.5) lies on the line
+                    // z = -3.2 where the wall goes over into the rail's
+                    // round, so the root's fillet runs onto that round, a
+                    // face neither next to the edge nor at one of its
+                    // ends, at any radius: a fact of the geometry, not of
+                    // the code. Lifted 0.5, the same chain is built at the
+                    // closed form below, as before.
+                    Err(KernelError::Fillet {
+                        edge: Some(edge),
+                        reason,
                         ..
                     }) if !builds => {
                         assert!(edges.iter().any(|e| e.edge == edge), "{edge:?}");
-                        assert!(smaller_fails, "lift {lift} at scale {k}");
+                        assert!(
+                            reason.starts_with(
+                                "the fillet reaches a face that is neither next to the edge nor at one of its ends"
+                            ),
+                            "lift {lift} at scale {k}: {reason}"
+                        );
                     }
                     other => panic!("lift {lift} at scale {k}: {other:?}"),
                 }
