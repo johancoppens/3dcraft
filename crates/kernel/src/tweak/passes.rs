@@ -17,6 +17,9 @@
 //!    edges they were did not. Only the edges whose hulls reach the edges
 //!    made again are followed, and their steps are swept along one axis,
 //!    so that a step is held only against the steps whose boxes reach it.
+//!    An edge is not held against itself; a spline made again that runs
+//!    back the way it came along where its faces meet is found by which way
+//!    it runs ([`reversed`], 2026-12-02).
 //! 2. **A vertex a moved face went through** ([`swept`]). A vertex that is
 //!    not on a face that moved, and lies on the other side of that face's
 //!    surface than it did (or on it), with the face over it: beside the
@@ -551,6 +554,206 @@ pub(super) fn crossed(
         }
     }
     Ok(None)
+}
+
+/// Places per span of its knots at which a spline made again is asked
+/// which way it runs along the direction its faces meet in ([`run_back`]),
+/// at least and in all; and the steps in which the curve is followed over
+/// a stretch between two places where it does not run plainly the way it
+/// runs, to measure how far it goes back there.
+const RUN_PLACES: usize = 16;
+const LEAST_RUN_PLACES: usize = 32;
+const MOST_RUN_PLACES: usize = 1 << 14;
+const BACK_STEPS: usize = 64;
+/// How far from square to the direction its faces meet in a place of an
+/// edge has to run, as the cosine of the angle, to count as running one
+/// way or the other along it ([`run_back`]).
+const RUNS: f64 = 0.5;
+/// A place where a spline runs slower than this share of its mean speed
+/// is near a stall, where a curve that turns back for a short stretch
+/// does so: the stretches beside it are followed closely ([`run_back`]).
+const STALL: f64 = 0.05;
+/// Two faces whose normals are nearer than this sine at a place of their
+/// edge say nothing there of which way they meet ([`run_back`]).
+const MEET_ANGLE: f64 = 1e-6;
+/// How far a spline made again may run back the way it came, in
+/// tolerances, and be taken ([`reversed`]): a quarter of the tolerance, the
+/// band a point is placed within ([`Band::PLACED`]) and the share of it a
+/// fit is held to; a curve that runs back further is no curve that runs
+/// one way, placed as a fit is. Not the band within which two places are
+/// not told apart: the tessellator meets the curve's points in the order
+/// it runs, and a boundary that doubles back crosses itself to it however
+/// shallow the fold is where its points fall in it. Measured on the
+/// cones' hollow of random design 20796079 group 7 (2026-12-02): run back
+/// 0.14 and 0.43 of a tolerance (1133 and 1133.05) it meshes, 0.82, 1.66 and
+/// 1.78 (1133.1, 1133.18, 1133.19) it cannot be meshed; the folds the
+/// review found the hunts' searches stopped at run back 0.005 to 0.04.
+pub(super) const FOLD: f64 = Band::PLACED;
+
+/// The first spline of `remade` that runs back the way it came, along the
+/// direction its two faces meet in, further than [`FOLD`] tolerances
+/// ([`run_back`]), where the edge it was in `body` did not: such an edge
+/// comes back on itself, and the loops of both its faces cross themselves
+/// (random design 20796079 group 7's shell, 2026-12-02: the curve two
+/// cones of the hollow meet in, fitted again near where it is about to
+/// part, stalls and runs back some 30 tolerances; `topo::check` and the
+/// other checks passed it, and the tessellator could not mesh the face).
+/// Asked of splines between two faces on closed forms (a line, a circle
+/// and an ellipse made again do not turn back; a freeform face is owed).
+/// The edge and its two faces; the work is counted against the bound.
+pub(super) fn reversed(
+    body: &Body,
+    made: &Body,
+    uses: &[Vec<FaceId>],
+    remade: &BTreeSet<EdgeId>,
+    tolerance: &Tolerance,
+) -> Result<Option<(EdgeId, [FaceId; 2])>, Spent> {
+    let most = FOLD * tolerance.linear;
+    let back = |of: &Body, edge: &Edge, [fa, fb]: [FaceId; 2]| -> Result<f64, Spent> {
+        match (of.face(fa), of.face(fb)) {
+            (Some(a), Some(b)) => run_back(&edge.curve, edge.range, &a.surface, &b.surface),
+            _ => Ok(0.0),
+        }
+    };
+    for &id in remade {
+        let Some(edge) = made.edge(id) else {
+            continue;
+        };
+        let Some(faces) = uses
+            .get(id.0 as usize)
+            .and_then(|faces| match faces.as_slice() {
+                [a, b] if a != b => Some([*a, *b]),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        if back(made, edge, faces)? <= most {
+            continue;
+        }
+        // An edge that ran back before is not this operation's doing.
+        let was = match body.edge(id) {
+            Some(old) => back(body, old, faces)? > most,
+            None => false,
+        };
+        if !was {
+            return Ok(Some((id, faces)));
+        }
+    }
+    Ok(None)
+}
+
+/// How far the spline `curve` over `range`, lying on the closed-form
+/// surfaces `sa` and `sb`, runs back the way it came along the direction
+/// they meet in: a curve on both surfaces runs along `n_a × n_b` one way
+/// all along, unless it passes a point where they are tangent (a vertex,
+/// in a valid body) or turns back. The way it runs is the way most of its
+/// places run ([`RUNS`]); a stretch between two places where it does not
+/// run plainly that way at its usual speed (it runs the other way, slows
+/// to a stall, [`STALL`], or runs square to the direction) is followed in
+/// [`BACK_STEPS`] steps a place, the distance it travels along the
+/// direction there summed, and how far that falls from the most it had
+/// reached is how far it runs back; a stretch none of whose places says
+/// which way the faces meet (they are tangent along it) is passed over.
+/// The most over the curve; 0 for a curve that is no spline, on a freeform
+/// surface, or that cannot be asked.
+/// Asked at [`RUN_PLACES`] places a span: a fold between two places that
+/// both run plainly the way the curve runs is not seen. Every evaluation is
+/// counted against the work bound.
+pub(super) fn run_back(
+    curve: &Curve3,
+    range: (f64, f64),
+    sa: &Surface,
+    sb: &Surface,
+) -> Result<f64, Spent> {
+    if !matches!(curve, Curve3::Nurbs(_)) || !(analytic(sa) && analytic(sb)) {
+        return Ok(0.0);
+    }
+    let (t0, t1) = range;
+    if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+        return Ok(0.0);
+    }
+    let places = spans(curve, range)
+        .saturating_mul(RUN_PLACES)
+        .clamp(LEAST_RUN_PLACES, MOST_RUN_PLACES);
+    craft3d_geom::allowance::charge(places as u64);
+    if craft3d_geom::allowance::exhausted() {
+        return Err(Spent);
+    }
+    // The direction the two surfaces meet in at `p`, a unit vector; `None`
+    // where it is not told.
+    let meeting = |p: Vec3| -> Option<Vec3> {
+        let (_, na) = distance(sa, p)?;
+        let (_, nb) = distance(sb, p)?;
+        let line = na.cross(nb);
+        let l = line.length();
+        (l > MEET_ANGLE && l.is_finite()).then_some(line * (1.0 / l))
+    };
+    // The cosine of the way the curve runs at `t` with that direction, and
+    // its speed.
+    let run = |t: f64| -> (Option<f64>, f64) {
+        let (p, tangent) = curve.derivatives(t);
+        let speed = tangent.length();
+        let cos = meeting(p)
+            .filter(|_| speed > 0.0 && speed.is_finite())
+            .map(|w| tangent.dot(w) / speed);
+        (cos, speed)
+    };
+    let at = |k: usize| t0 + (t1 - t0) * k as f64 / places as f64;
+    let runs: Vec<(Option<f64>, f64)> = (0..=places).map(|k| run(at(k))).collect();
+    let along = runs
+        .iter()
+        .filter(|r| r.0.is_some_and(|c| c > RUNS))
+        .count();
+    let against = runs
+        .iter()
+        .filter(|r| r.0.is_some_and(|c| c < -RUNS))
+        .count();
+    let way = if along >= against { 1.0 } else { -1.0 };
+    let mean = runs.iter().map(|r| r.1).sum::<f64>() / runs.len().max(1) as f64;
+    let plain =
+        |r: &(Option<f64>, f64)| r.0.is_some_and(|cos| way * cos > RUNS) && r.1 >= STALL * mean;
+    let mut deepest = 0.0_f64;
+    let mut k = 0_usize;
+    while k < places {
+        // A stretch of intervals with an end that is not plain.
+        let flagged = |k: usize| {
+            !(runs.get(k).is_some_and(plain) && runs.get(k.saturating_add(1)).is_some_and(plain))
+        };
+        if !flagged(k) {
+            k += 1;
+            continue;
+        }
+        let first = k;
+        while k < places && flagged(k) {
+            k += 1;
+        }
+        // A stretch where no place says which way the faces meet (they are
+        // tangent along it) is not followed: its steps would say nothing
+        // either (the review's second round: a whole curve of such faces,
+        // a million evaluations for nothing).
+        if (first..=k).all(|j| runs.get(j).is_none_or(|r| r.0.is_none())) {
+            continue;
+        }
+        let (lo, hi) = (at(first), at(k));
+        let steps = (k - first).saturating_mul(BACK_STEPS);
+        craft3d_geom::allowance::charge(steps as u64);
+        if craft3d_geom::allowance::exhausted() {
+            return Err(Spent);
+        }
+        let (mut gone, mut most) = (0.0_f64, 0.0_f64);
+        let mut before = curve.eval(lo);
+        for j in 1..=steps {
+            let p = curve.eval(lo + (hi - lo) * j as f64 / steps as f64);
+            if let Some(w) = meeting((p + before) * 0.5) {
+                gone += way * (p - before).dot(w);
+                most = most.max(gone);
+                deepest = deepest.max(most - gone);
+            }
+            before = p;
+        }
+    }
+    Ok(deepest)
 }
 
 /// What the faces that moved went through ([`swept`]).
@@ -1859,6 +2062,61 @@ mod tests {
         assert!(!meets(&a, &over, tol));
         assert!(meets(&a, &on, tol));
         assert!(!meets(&a, &next, tol), "a corner is a vertex they share");
+    }
+
+    /// A cubic along an edge of a block that runs out past the middle,
+    /// back, and out again to the end (every point of it on the edge's
+    /// line, so on both faces) is found running back where it runs back
+    /// further than [`FOLD`] tolerances: by 0.19 of the edge, by 16 to 32
+    /// tolerances (control points at 0.5 ± 0.0005 of the way) and by 1.4 to
+    /// 2.8 (0.5 ± 0.0001); not by 0.045 to 0.09 of a tolerance
+    /// (0.5 ± 0.00001), a fold within a fit's own band, nor run straight,
+    /// nor folded where the edge given was folded already: not the
+    /// operation's doing.
+    #[test]
+    fn a_spline_that_runs_back_along_where_its_faces_meet_is_found() {
+        use craft3d_geom::NurbsCurve;
+        for k in [1e-3, 1.0, 1e6] {
+            let block = crate::primitives::block(&Frame::WORLD, 4.0 * k, 3.0 * k, 2.0 * k).unwrap();
+            let uses = craft3d_topo::edge_faces(&block);
+            let id = (0..block.edges.len())
+                .find(|&i| uses[i].len() == 2)
+                .map(|i| EdgeId(i as u32))
+                .unwrap();
+            let edge = block.edge(id).unwrap().clone();
+            let (a, b) = (edge.curve.eval(edge.range.0), edge.curve.eval(edge.range.1));
+            let spline = |s: [f64; 4]| {
+                let ctrl: Vec<Vec3> = s.iter().map(|x| a + (b - a) * *x).collect();
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                Curve3::Nurbs(NurbsCurve::polynomial(3, knots, ctrl).unwrap())
+            };
+            let with = |curve: Curve3| {
+                let mut made = block.clone();
+                made.edges[id.0 as usize].curve = curve;
+                made.edges[id.0 as usize].range = (0.0, 1.0);
+                made
+            };
+            let remade = BTreeSet::from([id]);
+            let straight = with(spline([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]));
+            let tolerance = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+            let found = |given: &Body, made: &Body| {
+                reversed(given, made, &uses, &remade, &tolerance)
+                    .ok()
+                    .flatten()
+                    .map(|(edge, _)| edge)
+            };
+            assert_eq!(found(&block, &straight), None, "scale {k}");
+            // Out to 0.595 of the way, back to 0.405 and on to the end.
+            let folded = with(spline([0.0, 1.5, -0.5, 1.0]));
+            assert_eq!(found(&block, &folded), Some(id), "scale {k}");
+            assert_eq!(found(&folded, &folded), None, "scale {k}");
+            let deep = with(spline([0.0, 1.0005, -0.0005, 1.0]));
+            assert_eq!(found(&block, &deep), Some(id), "scale {k}");
+            let middle = with(spline([0.0, 1.0001, -0.0001, 1.0]));
+            assert_eq!(found(&block, &middle), Some(id), "scale {k}");
+            let shallow = with(spline([0.0, 1.00001, -0.00001, 1.0]));
+            assert_eq!(found(&block, &shallow), None, "scale {k}");
+        }
     }
 }
 

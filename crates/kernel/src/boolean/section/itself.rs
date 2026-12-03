@@ -59,9 +59,28 @@
 //! that gives up), whose outline cannot be made or asked, or whose edges
 //! cannot be cut says nothing, as before this look: it is counted
 //! ([`Looked::untold`]) and the body judged by the checks there were.
-//! Faces that share a vertex are not asked (they meet rightly where they
-//! border each other; a crossing away from there is owed), nor is a face
-//! against itself.
+//! A face is not asked against itself.
+//!
+//! **Faces that border each other** (2026-12-02, the review of
+//! check/face-op-refind: a rod across a ring's hole, its wall moved out
+//! until it runs into the ring's tube at the arm it did not touch, built
+//! through itself). They meet rightly where they border each other, so
+//! what proves a meeting is the same: a place inside both, clear of the
+//! boundary of each (which the edges they share are on) by
+//! [`NEIGHBOUR_INSIDE`] tolerances, more than [`INSIDE`] for the error of
+//! a curve marched beside an edge the two meet along at a shallow angle.
+//! Asked of a face that got a new surface (`moved`) against
+//! each face it shares a vertex with, both on closed forms (a plane, a
+//! cylinder, a cone, a sphere, a torus), and only for a crossing: a curve
+//! the geometry calls tangent, a point of touch, a touch or a lens are
+//! passed over (two faces tangent along the edge they share stay within
+//! the tolerance of each other beside it, which is no meeting), and so are
+//! two such faces on one surface. A pair whose surfaces meet only in
+//! lines and circles that the edges they share cover is not asked further
+//! ([`border_only`], before the body is made ready: a plate's top that
+//! moves and the walls of its holes). Freeform faces that border each
+//! other, two neighbours that both keep their surfaces, a touch or faces
+//! on one surface away from where they border are not asked (owed).
 //!
 //! **Bounded.** Pairs in the order of the faces, on the calling thread;
 //! at most [`MOST_ASKED`] pairs whose boxes meet, [`MOST_MET`] whose
@@ -81,8 +100,8 @@ use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces, meet_surfaces_once}
 use craft3d_geom::support::{Piece, SurfaceNets, surface_piece};
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::{Band, Bbox3, Tolerance, Vec3};
-use craft3d_topo::{Body, VertexId};
-use std::collections::BTreeSet;
+use craft3d_topo::{Body, EdgeId, VertexId};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most pairs of faces whose boxes meet that one look asks.
 pub(crate) const MOST_ASKED: usize = 1 << 18;
@@ -104,6 +123,18 @@ pub(crate) const MOST_PLACES: usize = 1 << 12;
 /// band's [`Band::apart`].
 const INSIDE: f64 = Band::APART;
 
+/// How far inside both of two faces that border each other, in
+/// tolerances, a place of a curve their surfaces meet in has to lie to
+/// count as a crossing away from where they border each other. Where they
+/// border each other at a shallow angle, a curve the march found within a
+/// quarter of the tolerance of both surfaces may lie that quarter over the
+/// sine of the angle from the edge they share: two tolerances at about 7
+/// degrees, sixteen at about 0.9. Nearer the edges than this a place says
+/// nothing of such faces; a crossing that matters lies far from them (the
+/// rod's wall in the ring's other arm, a whole arm away). A number of its
+/// own, chosen with that room, not derived.
+const NEIGHBOUR_INSIDE: f64 = 16.0;
+
 /// The places a curve is asked at where its cuts could not be found: so
 /// many, evenly along it. What they find is a meeting; what they miss is
 /// not told.
@@ -118,13 +149,17 @@ const FLAT_PIECES: u64 = 128;
 /// [`freeform_apart`] looks at.
 const FREE_PAIRS: u64 = 1024;
 
-/// How two faces of one solid that share no vertex meet, inside both
-/// (`craft3d_kernel::boolean::meets_itself`).
+/// How two faces of one solid meet, inside both, where they do not border
+/// each other (`craft3d_kernel::boolean::meets_itself`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelfMeet {
     /// They pass through each other, along a curve inside both, by twice
     /// the tolerance or more.
     Crossing,
+    /// They border each other (share a vertex), and pass through each
+    /// other away from where they do, along a curve inside both, by twice
+    /// the tolerance or more (see the module's documentation).
+    CrossingNeighbour,
     /// They touch inside both: in a point, along a curve, or through each
     /// other by less than twice the tolerance; and the boolean's rule does
     /// not read the touch as a wall of one shell that thins to nothing
@@ -190,12 +225,18 @@ fn most_met() -> usize {
 }
 
 /// The first place where a face of `changed` meets a face of `solid` it
-/// shares no vertex with, inside both (see the module documentation).
-/// `changed` are indices of the body's faces; one that is not a face of
-/// it is passed over.
+/// shares no vertex with, inside both, or crosses a face it shares a
+/// vertex with of the pairs `bordering` ([`bordering`]: each as (lower,
+/// higher)) away from where they border each other (see the module
+/// documentation). `changed` are indices of the body's faces; one that is
+/// not a face of it is passed over. A place for which `keep` says `false`
+/// is passed over too, and the look goes on (a body taken from another
+/// solid, meeting itself outside that solid: `tweak::Role`).
 pub(crate) fn look(
     solid: &Solid,
     changed: &BTreeSet<usize>,
+    bordering: &BTreeSet<(usize, usize)>,
+    keep: &dyn Fn(Vec3) -> bool,
     tolerance: &Tolerance,
 ) -> Result<Looked, Halt> {
     let tol = tolerance.linear;
@@ -207,6 +248,7 @@ pub(crate) fn look(
         tol,
         corners: &corners,
         contacts: None,
+        keep,
     };
     for &fa in changed {
         let Some(box_a) = solid.boxes.get(fa) else {
@@ -220,7 +262,10 @@ pub(crate) fn look(
             let Some(box_b) = solid.boxes.get(fb) else {
                 continue;
             };
-            if !box_a.meets(box_b, tolerance.band().apart()) || share(&corners, fa, fb) {
+            let neighbours = share(&corners, fa, fb);
+            if !box_a.meets(box_b, tolerance.band().apart())
+                || (neighbours && !bordering.contains(&(fa.min(fb), fa.max(fb))))
+            {
                 continue;
             }
             asked = asked.saturating_add(1);
@@ -233,7 +278,7 @@ pub(crate) fn look(
             let found = pair(
                 solid,
                 (fa, box_a),
-                fb,
+                (fb, neighbours),
                 tolerance,
                 &mut looked.pairs,
                 &mut rule,
@@ -306,6 +351,225 @@ fn share(corners: &[Vec<VertexId>], a: usize, b: usize) -> bool {
         return false;
     };
     craft3d_topo::share(a, b)
+}
+
+/// How many tolerances of a line or circle in which two faces that border
+/// each other meet may be left uncovered by the edges they share, and the
+/// pair still be proven to meet only along them ([`border_only`]): what a
+/// curve clipped to the box the two faces share has past the ends of their
+/// edge (the box is grown by twice the tolerance, and a curve slanted
+/// across a corner of it runs further), with room. A crossing that leaves
+/// the shared edges for less than that is not told.
+const BORDER_SLACK: f64 = 4.0 * INSIDE;
+
+/// Whether `surface` is a closed form: a plane, a cylinder, a cone, a
+/// sphere or a torus.
+fn closed_form(surface: &Surface) -> bool {
+    !matches!(surface, Surface::Bezier(_) | Surface::Nurbs(_))
+}
+
+/// The pairs of faces of `body` that border each other that [`look`]
+/// asks, each as (lower, higher): every face of `moved` (it got a new
+/// surface) with every face it shares a vertex with, both on closed forms,
+/// but for those [`border_only`] proves to meet only along the edges they
+/// share. A face without a box is asked against all its neighbours.
+pub(crate) fn bordering(
+    body: &Body,
+    moved: &BTreeSet<usize>,
+    tolerance: &Tolerance,
+) -> BTreeSet<(usize, usize)> {
+    let mut pairs = BTreeSet::new();
+    if moved.is_empty() {
+        return pairs;
+    }
+    let corners = corners(body);
+    let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    for (face, vertices) in corners.iter().enumerate() {
+        for &vertex in vertices {
+            at.entry(vertex).or_default().push(face);
+        }
+    }
+    // Each face's box and edges, made when first asked for: of a plate
+    // with thousands of holes whose top moves, the top and its neighbours.
+    let mut known: BTreeMap<usize, (Option<Bbox3>, Vec<EdgeId>)> = BTreeMap::new();
+    let mut of = |face: usize| {
+        known
+            .entry(face)
+            .or_insert_with(|| {
+                (
+                    body.face_bbox(face_id(face)).ok(),
+                    craft3d_topo::face_edges(body, face_id(face)),
+                )
+            })
+            .clone()
+    };
+    let closed = |face: usize| {
+        body.faces
+            .get(face)
+            .is_some_and(|f| closed_form(&f.surface))
+    };
+    let mut seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &fa in moved {
+        if !closed(fa) {
+            continue;
+        }
+        let (box_a, edges_a) = of(fa);
+        let mut next: BTreeSet<usize> = BTreeSet::new();
+        for vertex in corners.get(fa).into_iter().flatten() {
+            next.extend(at.get(vertex).into_iter().flatten().copied());
+        }
+        for fb in next {
+            let pair = (fa.min(fb), fa.max(fb));
+            if fb == fa || !closed(fb) || !seen.insert(pair) {
+                continue;
+            }
+            let (box_b, edges_b) = of(fb);
+            let (Some(corners_a), Some(corners_b)) = (corners.get(fa), corners.get(fb)) else {
+                pairs.insert(pair);
+                continue;
+            };
+            let proven = match (&box_a, &box_b) {
+                (Some(box_a), Some(box_b)) => border_only(
+                    body,
+                    (fa, box_a, corners_a, &edges_a),
+                    (fb, box_b, corners_b, &edges_b),
+                    tolerance,
+                ),
+                _ => false,
+            };
+            if !proven {
+                pairs.insert(pair);
+            }
+        }
+    }
+    pairs
+}
+
+/// Whether `a` and `b` are surfaces of revolution about one axis (within
+/// `tol` of it): cylinders, cones and tori whose axes are one line, and
+/// spheres whose centres lie on it (two spheres always are). Their meeting
+/// is circles about that axis, in closed form ([`border_only`]).
+fn coaxial(a: &Surface, b: &Surface, tol: f64) -> bool {
+    // A point on the axis and its direction; a sphere has its centre and
+    // any direction.
+    let axis = |s: &Surface| -> Option<(Vec3, Option<Vec3>)> {
+        match s {
+            Surface::Cylinder(c) => Some((c.frame().origin(), Some(c.frame().z()))),
+            Surface::Cone(c) => Some((c.frame().origin(), Some(c.frame().z()))),
+            Surface::Torus(t) => Some((t.frame().origin(), Some(t.frame().z()))),
+            Surface::Sphere(s) => Some((s.frame().origin(), None)),
+            Surface::Plane(_) | Surface::Bezier(_) | Surface::Nurbs(_) => None,
+        }
+    };
+    // How far `p` lies from the line through `q` along the unit `d`.
+    let off = |p: Vec3, q: Vec3, d: Vec3| {
+        let r = p - q;
+        (r - d * r.dot(d)).length()
+    };
+    match (axis(a), axis(b)) {
+        (Some((pa, Some(da))), Some((pb, Some(db)))) => {
+            da.cross(db).length() <= 1e-12 && off(pb, pa, da) <= tol
+        }
+        (Some((pa, Some(da))), Some((pb, None))) | (Some((pb, None)), Some((pa, Some(da)))) => {
+            off(pb, pa, da) <= tol
+        }
+        (Some((_, None)), Some((_, None))) => true,
+        _ => false,
+    }
+}
+
+/// Whether faces `a` and `b` of `body`, which share a vertex, are proven to
+/// meet only where they border each other, before the body is made ready
+/// for a look: one of them flat or the two about one axis ([`coaxial`]: a
+/// round's wall and the face it rounds onto, a boss's wall and its foot's
+/// fillet), their surfaces meet (by the closed form)
+/// in the box their boxes share in lines and circles alone, each covered by
+/// the edges they share that lie along it, their lengths summed (the
+/// edges of a valid body do not overlap), but for [`BORDER_SLACK`]
+/// tolerances; and in no point away from a vertex they share. A curve the
+/// geometry calls tangent is passed over, and so are surfaces that do not
+/// meet there or are one surface, as [`pair`] passes them for such faces.
+/// A plate's top that moves meets each hole's wall in the circle they
+/// border each other along and each side in the line they do: such pairs
+/// need nothing more. Each face with its box and its vertices and edges,
+/// ascending. `false` where it is not proven.
+fn border_only(
+    body: &Body,
+    (a, box_a, corners_a, edges_a): (usize, &Bbox3, &[VertexId], &[EdgeId]),
+    (b, box_b, corners_b, edges_b): (usize, &Bbox3, &[VertexId], &[EdgeId]),
+    tolerance: &Tolerance,
+) -> bool {
+    let tol = tolerance.linear;
+    let band = tolerance.band();
+    let (Some(fa), Some(fb)) = (body.faces.get(a), body.faces.get(b)) else {
+        return false;
+    };
+    if !matches!(fa.surface, Surface::Plane(_))
+        && !matches!(fb.surface, Surface::Plane(_))
+        && !coaxial(&fa.surface, &fb.surface, tol)
+    {
+        return false;
+    }
+    // Boxes further apart than twice the tolerance hold faces that meet
+    // nowhere.
+    let Some(room) = overlap(box_a, box_b, band.apart()) else {
+        return true;
+    };
+    let meeting = match meet_surfaces_once(&fa.surface, &fb.surface, &room, tolerance) {
+        Ok(SurfaceMeeting::None | SurfaceMeeting::Coincident { .. }) => return true,
+        Ok(SurfaceMeeting::Meets(meeting)) => meeting,
+        Err(_) => return false,
+    };
+    let shared_vertices = craft3d_topo::common(corners_a, corners_b);
+    let at_a_vertex = |p: Vec3| {
+        shared_vertices.iter().any(|&id| {
+            body.vertex(id)
+                .is_some_and(|vertex| vertex.point.distance(p) <= band.apart())
+        })
+    };
+    if !meeting.points.iter().all(|&p| at_a_vertex(p)) {
+        return false;
+    }
+    let shared = craft3d_topo::common(edges_a, edges_b);
+    // The length of a line or circle piece; `None` for any other curve.
+    let length = |curve: &Curve3, (t0, t1): (f64, f64)| match curve {
+        Curve3::Circle(circle) => Some(circle.radius() * (t1 - t0).abs()),
+        Curve3::Line(_) => Some(curve.eval(t0).distance(curve.eval(t1))),
+        Curve3::Ellipse(_) | Curve3::Nurbs(_) => None,
+    };
+    for curve in &meeting.curves {
+        if curve.tangent {
+            continue;
+        }
+        let (t0, t1) = curve.range;
+        if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+            return false;
+        }
+        let Some(whole) = length(&curve.curve, curve.range) else {
+            return false;
+        };
+        let mut covered = 0.0;
+        for &id in &shared {
+            let Some(edge) = body.edge(id) else {
+                return false;
+            };
+            let (e0, e1) = edge.range;
+            let Some(along) = length(&edge.curve, edge.range) else {
+                continue;
+            };
+            let on = [e0, 0.5 * (e0 + e1), e1].into_iter().all(|t| {
+                nearest(&curve.curve, curve.range, edge.curve.eval(t))
+                    .is_some_and(|(_, d)| d <= tol)
+            });
+            if on && along.is_finite() {
+                covered += along;
+            }
+        }
+        if !whole.is_finite() || covered < whole - BORDER_SLACK * tol {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether the plane `flat` and the freeform surface `freeform` are proven
@@ -519,6 +783,8 @@ struct Rule<'b> {
     tol: f64,
     corners: &'b [Vec<VertexId>],
     contacts: Option<Contacts<'b>>,
+    /// Whether a place found counts ([`look`]'s `keep`).
+    keep: &'b dyn Fn(Vec3) -> bool,
 }
 
 impl<'b> Rule<'b> {
@@ -544,7 +810,13 @@ impl Two<'_> {
     /// and `pb` lies inside both faces, further than [`INSIDE`] tolerances
     /// from the boundary of each; `None` where a face cannot say.
     fn holds(&self, pa: Vec3, pb: Vec3) -> Option<bool> {
-        let near = INSIDE * self.tol;
+        self.holds_by(pa, pb, INSIDE)
+    }
+
+    /// [`Two::holds`], further than `inside` tolerances from the boundary
+    /// of each face.
+    fn holds_by(&self, pa: Vec3, pb: Vec3, inside: f64) -> Option<bool> {
+        let near = inside * self.tol;
         let each = [
             (self.faces.0, self.outlines.0, self.boxes.0, pa),
             (self.faces.1, self.outlines.1, self.boxes.1, pb),
@@ -667,7 +939,7 @@ impl Two<'_> {
     /// `edge_crossings` and `lying_edges`), or count such a pair as untold
     /// (`docs/design/face-operations.md` › *A face moved into a face it
     /// does not border* › *Owed*).
-    fn lying(&self) -> Result<Option<Met>, Stopped> {
+    fn lying(&self, keep: &dyn Fn(Vec3) -> bool) -> Result<Option<Met>, Stopped> {
         let near = INSIDE * self.tol;
         let mut unsure = false;
         let mut asked = 0_usize;
@@ -689,7 +961,10 @@ impl Two<'_> {
                         continue;
                     }
                     match other.side(p, self.tol) {
-                        Ok(Side::In) => return Ok(Some(self.met(p, SelfMeet::Lying))),
+                        Ok(Side::In) if keep(p) => {
+                            return Ok(Some(self.met(p, SelfMeet::Lying)));
+                        }
+                        Ok(Side::In) => {}
                         Ok(Side::On | Side::Out) => {}
                         Err(_) => unsure = true,
                     }
@@ -819,11 +1094,13 @@ fn meet_along_through(
 }
 
 /// A touch is read by `rule`, the boolean's (see the module's
-/// documentation).
+/// documentation). Faces that border each other (`neighbours`) are asked
+/// for a crossing alone: a point of touch, a curve the geometry calls
+/// tangent, a touch or a lens and faces on one surface say nothing of them.
 fn pair(
     solid: &Solid,
     (fa, box_a): (usize, &Bbox3),
-    fb: usize,
+    (fb, neighbours): (usize, bool),
     tolerance: &Tolerance,
     met: &mut usize,
     rule: &mut Rule<'_>,
@@ -870,7 +1147,8 @@ fn pair(
     let meeting =
         match meet_once_then_again((box_a, box_b), near, (&within, room), tol, once, again) {
             Ok(SurfaceMeeting::None) => return Ok(None),
-            Ok(SurfaceMeeting::Coincident { .. }) => return two.lying(),
+            Ok(SurfaceMeeting::Coincident { .. }) if neighbours => return Ok(None),
+            Ok(SurfaceMeeting::Coincident { .. }) => return two.lying(rule.keep),
             Ok(SurfaceMeeting::Meets(meeting)) => meeting,
             Err(_) => return Err(Stopped::Untold),
         };
@@ -879,8 +1157,9 @@ fn pair(
     // the tolerance of each other: inside both faces, the body has no
     // thickness there; refused unless the boolean's rule reads it as a
     // wall of one shell that thins to nothing there (a point divides
-    // nothing).
-    for &p in &meeting.points {
+    // nothing). Not asked of faces that border each other.
+    let points: &[Vec3] = if neighbours { &[] } else { &meeting.points };
+    for &p in points {
         let (Some(qa), Some(qb)) = (onto(oa.sheet(), p), onto(ob.sheet(), p)) else {
             unsure = true;
             continue;
@@ -891,7 +1170,7 @@ fn pair(
                 // tolerance, apart or through; between that and the
                 // tolerance they are in the band of 2026-10-22.
                 let touch = qa.distance(qb) <= band.same();
-                if !touch || rule.contacts().touch(p, fa, fb) {
+                if (!touch || rule.contacts().touch(p, fa, fb)) && (rule.keep)(p) {
                     return Ok(Some(two.met(p, SelfMeet::Touching)));
                 }
             }
@@ -930,6 +1209,11 @@ fn pair(
             // (The look asks whether the bound was reached, and says so.)
             return Err(Stopped::Untold);
         }
+        // Faces that border each other and touch along a curve (tangent
+        // along the edge they share) do not cross there.
+        if neighbours && curve.tangent {
+            continue;
+        }
         let (first, last) = curve.range;
         if !(first.is_finite() && last.is_finite() && last > first) {
             unsure = true;
@@ -960,7 +1244,17 @@ fn pair(
             let mut free: Option<bool> = None;
             for k in [0.5, 0.25, 0.75] {
                 let (p, tangent) = curve.curve.derivatives(lo + (hi - lo) * k);
-                match two.holds(p, p) {
+                let inside = if neighbours { NEIGHBOUR_INSIDE } else { INSIDE };
+                match two.holds_by(p, p, inside) {
+                    Some(true) if neighbours => {
+                        // Faces that border each other: a crossing alone.
+                        if passage(oa.sheet(), ob.sheet(), p, tangent, reach, tol)
+                            == Passage::Crossing
+                            && (rule.keep)(p)
+                        {
+                            return Ok(Some(two.met(p, SelfMeet::CrossingNeighbour)));
+                        }
+                    }
                     Some(true) => {
                         // A curve geometry calls a touch is one; any other
                         // is read as the section reads it. A touch the
@@ -1004,6 +1298,9 @@ fn pair(
                                 // nothing along the curve (2026-10-18).
                                 continue;
                             }
+                        }
+                        if !(rule.keep)(p) {
+                            continue;
                         }
                         return Ok(Some(two.met(p, meets)));
                     }
@@ -1118,7 +1415,13 @@ pub(in crate::boolean) mod tests {
         let tolerance = Tolerance::default();
         let mut vertices = Vertices::new(0.0, 0.0);
         let solid = prepare(body, Operand::A, &mut vertices, &tolerance, true).unwrap();
-        look(&solid, &changed.iter().copied().collect(), &tolerance)
+        look(
+            &solid,
+            &changed.iter().copied().collect(),
+            &BTreeSet::new(),
+            &|_| true,
+            &tolerance,
+        )
     }
 
     /// The bottom under the dimple, in it, and on it: clear by ten
@@ -1388,5 +1691,64 @@ pub(in crate::boolean) mod tests {
         let (body, _) = dimpled(17.5);
         assert_eq!(looked(&body, &[]).unwrap().met, None);
         assert_eq!(looked(&body, &[usize::MAX, 4096]).unwrap().met, None);
+        let tolerance = Tolerance::default();
+        assert!(bordering(&body, &BTreeSet::from([usize::MAX, 4096]), &tolerance).is_empty());
+    }
+
+    /// A block with a hole through it: its top meets the hole's wall in
+    /// the one circle they border each other along, and each side in the
+    /// line they border each other along within the box the two share, so
+    /// [`border_only`] proves every pair of them and none is asked; nor of
+    /// the wall, whose neighbours are the top and the bottom. The dimpled
+    /// block's top and its dimple (a ball's face) meet in a circle too.
+    #[test]
+    fn neighbours_that_meet_only_where_they_border_are_not_asked() {
+        let tolerance = Tolerance::default();
+        let block = primitives::block(&Frame::WORLD, 40.0, 30.0, 20.0).unwrap();
+        let axis = Frame::WORLD.at(Vec3::new(20.0, 15.0, -5.0)).unwrap();
+        let rod = primitives::cylinder(&axis, 4.0, 30.0).unwrap();
+        let holed = boolean(&block, &rod, BooleanOp::Subtract, &tolerance)
+            .unwrap()
+            .body;
+        let flat_at = |body: &Body, z: f64| {
+            body.faces
+                .iter()
+                .position(|f| {
+                    matches!(&f.surface, Surface::Plane(p)
+                        if (p.frame().origin().z - z).abs() < 1e-9 && p.frame().z().z.abs() > 0.5)
+                })
+                .unwrap()
+        };
+        let top = flat_at(&holed, 20.0);
+        assert!(bordering(&holed, &BTreeSet::from([top]), &tolerance).is_empty());
+        let wall = holed
+            .faces
+            .iter()
+            .position(|f| matches!(f.surface, Surface::Cylinder(_)))
+            .unwrap();
+        assert!(bordering(&holed, &BTreeSet::from([wall]), &tolerance).is_empty());
+        let every: BTreeSet<usize> = (0..holed.faces.len()).collect();
+        assert!(bordering(&holed, &every, &tolerance).is_empty());
+        let (dimple, _) = dimpled(0.0);
+        let top = flat_at(&dimple, 20.0);
+        assert!(bordering(&dimple, &BTreeSet::from([top]), &tolerance).is_empty());
+        // A rod with a cone on its top, about one axis: the two walls meet
+        // in the one circle they border each other along (`coaxial`).
+        let rod = primitives::cylinder(&Frame::WORLD, 5.0, 10.0).unwrap();
+        let at = Frame::WORLD.at(Vec3::new(0.0, 0.0, 10.0)).unwrap();
+        let tip = primitives::cone(&at, 5.0, 6.0).unwrap();
+        let pencil = boolean(&rod, &tip, BooleanOp::Union, &tolerance)
+            .unwrap()
+            .body;
+        let walls: BTreeSet<usize> = (0..pencil.faces.len())
+            .filter(|&f| {
+                matches!(
+                    pencil.faces[f].surface,
+                    Surface::Cylinder(_) | Surface::Cone(_)
+                )
+            })
+            .collect();
+        assert_eq!(walls.len(), 2, "the two walls");
+        assert!(bordering(&pencil, &walls, &tolerance).is_empty());
     }
 }

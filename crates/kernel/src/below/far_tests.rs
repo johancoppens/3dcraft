@@ -376,7 +376,8 @@ fn a_face_with_an_edge_of_wide_spread_keeps_the_strict_answer() {
             ]);
             let frame = Frame::new(c, side.normal, side.x_axis).unwrap();
             body.add_face(Surface::Plane(Plane::new(frame)), false, vec![lp]);
-            let sum = |held: Held| faces_sums(&body, &[0], &side, (c, size), &rule, held);
+            let sum =
+                |held: Held| faces_sums(&body, &[0], &side, (c, size), &rule, held, 1e-6 * size);
             assert_eq!(sum(Held::Rounding).err(), Some(WIDE_SPREAD), "{what}");
             let strict = bits(sum(Held::Strict));
             println!("WIDE FACE {what}: strict {strict:?}");

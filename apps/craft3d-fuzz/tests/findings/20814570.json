@@ -1,0 +1,131 @@
+{
+  "groups": [
+    {
+      "commands": [
+        {
+          "command": "feature.torus",
+          "params": {
+            "angle": "0 deg",
+            "axis": [
+              0.0,
+              10.0,
+              0.0
+            ],
+            "major": 10.0,
+            "minor": 7.5,
+            "name": "N0",
+            "position": [
+              -7.5,
+              5.0,
+              -10.0
+            ]
+          }
+        }
+      ],
+      "step": "primitive"
+    },
+    {
+      "commands": [
+        {
+          "command": "feature.offsetFace",
+          "params": {
+            "distance": -0.625,
+            "faces": [
+              "{N0}:face(0)"
+            ],
+            "name": "N1"
+          }
+        }
+      ],
+      "step": "offsetFace"
+    },
+    {
+      "commands": [
+        {
+          "command": "feature.planeCut",
+          "params": {
+            "name": "N3",
+            "planes": [
+              {
+                "normal": [
+                  0.0,
+                  -5.0,
+                  0.0
+                ],
+                "point": [
+                  -5.0,
+                  0.0,
+                  0.0
+                ],
+                "side": "below"
+              },
+              {
+                "normal": [
+                  10.0,
+                  -0.0,
+                  0.0
+                ],
+                "point": [
+                  -5.0,
+                  0.0,
+                  0.0
+                ],
+                "side": "below"
+              }
+            ],
+            "target": "N1"
+          }
+        }
+      ],
+      "step": "planeCut"
+    },
+    {
+      "commands": [
+        {
+          "command": "feature.planeCut",
+          "params": {
+            "name": "N4",
+            "planes": [
+              {
+                "normal": [
+                  10.0,
+                  0.0,
+                  10.0
+                ],
+                "offset": -5.0,
+                "point": [
+                  -25.0,
+                  5.0,
+                  -10.0
+                ],
+                "side": "above"
+              },
+              {
+                "offset": 11.874987352509102,
+                "plane": "zx",
+                "side": "above"
+              },
+              {
+                "normal": [
+                  -3.0,
+                  -2.0,
+                  0.0
+                ],
+                "point": [
+                  -9.130362333498192,
+                  10.0,
+                  -10.0
+                ],
+                "side": "below"
+              }
+            ],
+            "target": "N3"
+          }
+        }
+      ],
+      "step": "planeCut"
+    }
+  ],
+  "scale": 1.0,
+  "seed": 20814570
+}

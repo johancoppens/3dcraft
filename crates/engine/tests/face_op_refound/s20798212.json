@@ -1,0 +1,8 @@
+[
+ {"command": "file.new", "params": {"tolerance": 1e-09, "units": "mm"}},
+ {"command": "feature.torus", "params": {"angle": "0 deg", "axis": [0.0, 1.0, 0.0], "major": 0.0075, "minor": 0.0025, "name": "N0", "position": [0.0075, 0.0075, 0.005]}},
+ {"command": "sketch.create", "params": {"name": "S2", "offset": 0.0, "plane": "zx"}},
+ {"command": "sketch.polyline", "params": {"closed": true, "points": [[-0.0075, 0.0], [0.0025, 0.0], [0.0025, 0.01], [-0.0075, 0.01]], "sketch": "S2"}},
+ {"command": "feature.extrude", "params": {"distance": 0.02, "intersect": "N0", "name": "N2", "sketch": "S2"}},
+ {"command": "feature.offsetFace", "params": {"distance": 0.005, "faces": ["F4:copy(1)/F3:side(e7)"], "name": "N4"}}
+]

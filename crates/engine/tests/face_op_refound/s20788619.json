@@ -1,0 +1,6 @@
+[
+ {"command": "file.new", "params": {"tolerance": 1e-06, "units": "mm"}},
+ {"command": "feature.torus", "params": {"angle": "0 deg", "axis": [0.0, 1.0, 0.0], "major": 5.0, "minor": 2.5, "name": "N0", "position": [2.5, 10.0, -10.0]}},
+ {"command": "feature.planeCut", "params": {"name": "N1", "planes": [{"normal": [1.0, 1.0, 1.0], "point": [2.5, 10.0, -10.0], "side": "above"}], "target": "N0"}},
+ {"command": "feature.offsetFace", "params": {"distance": 5.0, "faces": ["F2:cut(1)"], "name": "N2"}}
+]

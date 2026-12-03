@@ -469,50 +469,98 @@ fn todays_answers() -> Vec<(String, Result<u64, String>)> {
 /// change (5305636e, printed by the Check run 45024256884 on the probe
 /// commit 31d39767, which is that commit and these tests alone): the hash
 /// of its answer. One not listed was refused there.
+///
+/// The sea kayak's six and the sliver's since 2026-12-02 (random design
+/// 20814570; `craft3d_kernel::below` › `cap_sums`; printed by the Check
+/// run 46799636933 on 0cf2133a). Their sections are bounded by curves the
+/// boolean fitted where the plane meets the hull's spline faces and the
+/// torus, and such a curve ends off its vertex by more than its points'
+/// rounding. Summed along the curves alone, a section's sums took on, at
+/// each such gap, the triangle the gap makes with the point they are
+/// taken about, a number of where that point lies and not of the region;
+/// each gap is now closed by its segment, and the sums are the closed
+/// curve's, the same about any point. What moved (old and new printed side
+/// by side, Checks 46804248033 and 46804251853; corrected after the review
+/// of 2026-12-02, which compared them number by number):
+///
+/// - The kayak's volumes below each plane: not at all (they are the cut
+///   body's). Its sections' areas: by 9.8e-11, 1.5e-11 and 1.1e-11 of
+///   themselves at 30.2, 30.28 and 30.3 mm (5.5e-5 mm² at most), by 6.0e-10
+///   at its level and its floating equilibrium (9.2e-4 mm² of 1.54e6), the
+///   surface below by as much. `ix` and `minor` by 5.8e-12 at most; `iy`
+///   and `major` by 2.7e-11 to 1.6e-10 at 30.2 to 30.3 mm (6 to 36 mm⁴ of
+///   2.3e11) and 7.8e-10 at the level (1200 mm⁴ of 1.54e12); the section's
+///   centroid along x by 1.5e-7 to 3.3e-7 mm, 9.5e-7 mm at the level
+///   (8e-9 of it). The level by 4.4e-13 mm, its residual from 3.6e-7 to
+///   1.0e-6 mm³ of 9.9e7. The floating equilibrium's larger GM from
+///   15617.05683054 to 15617.05681840 mm (7.8e-10), the tilted section's
+///   `ixy` by 1.8 mm⁴ of 9.5e8. `ixy` upright, a rounding about 0 for the
+///   symmetric hull (at most 1e-6 mm⁴ against 2.8e9), from 4.8e-7 to 2.4e-7
+///   at 30.2 mm, from −2.8e-21 to −7.5e-7 at 30.28, from −9.5e-7 to 2.3e-7
+///   at 30.3 and from 9.5e-7 to −6.1e-7 at the level; where it changed
+///   sign with `iy` above `ix`, at 30.3 mm and at the level, `majorAxis`
+///   turned round, the same axis the other way (its sign is the sign of
+///   −ixy there, which rounding decides: owed, sections-and-levels.md ›
+///   *Open*).
+/// - The sliver's volumes: not at all. Its areas: by up to 7.2e-11 (2.7e-5
+///   of them). Their distance from the quadrature: from at most 3.9e-11 to
+///   at most 1.1e-10, 1.1 hundredths of what
+///   [`the_sliver_is_measured_wherever_it_lies`] allows (the tolerance
+///   times the perimeter, 1e-8). The new area less the quadrature's is the
+///   area between the boolean's fitted cubic and the exact section, to
+///   about 1e-14 (the review's probe, Check 46808985287): the sums are the
+///   B-rep's exactly, and the rest is the fit. The old ones were nearer in
+///   93 of 123 rows because the triangles the gaps made with the middle of
+///   the section's box fell the other way; about another point they would
+///   have been anything. (The topology's integrator, `face_areas`, differs
+///   from the new sums by up to 6.6e-11 there, the less exact of the two.)
+///
+/// The notched block's and the barge's, bounded by lines, are as they
+/// were, to the bit.
 const PINS: &[(&str, u64)] = &[
-    ("kayak below 30.2 mm", 0xc497f4d03fe4d877),
-    ("kayak below 30.28 mm", 0x480d69489ed1c0ad),
-    ("kayak below 30.3 mm", 0xa420b4ba6135dc29),
-    ("kayak section 30.28 mm", 0xd46292a7a4df5c60),
-    ("kayak level", 0xd99450e973503dda),
-    ("kayak floating", 0x90beca73ecd4f5a3),
+    ("kayak below 30.2 mm", 0x03656a4a90d1af43),
+    ("kayak below 30.28 mm", 0x018e84491f17854f),
+    ("kayak below 30.3 mm", 0x207c3c35a0f2c7ae),
+    ("kayak section 30.28 mm", 0xd427c91bf89ed390),
+    ("kayak level", 0xd0f1e6859e12e1f6),
+    ("kayak floating", 0x1427f5c25a5cd72d),
     ("notched section", 0x7caaa6ffd54e0ff9),
     ("notched below", 0x48541ab7dcb1bb72),
     ("notched level", 0x299c1e477bfbc74a),
     ("notched floating", 0x92e1aacddaad957d),
     ("barge floating", 0xc2a58231d5e62918),
     ("barge floating trimmed", 0xbc6715354b9c081b),
-    ("sliver -0.002", 0x1ceddf85f7b14465),
-    ("sliver -0.0018", 0x8ce1ce4b47713641),
-    ("sliver -0.0017", 0x32360e2537e4f249),
-    ("sliver -0.0016", 0x81a99dd7894aae80),
-    ("sliver -0.0015", 0x95e01a890de53c3f),
-    ("sliver -0.0014", 0x3a1bbc23ae2c43cf),
-    ("sliver -0.0013", 0x8fbd2bac4091b401),
-    ("sliver -0.0012", 0x61229b52151291ac),
-    ("sliver -0.0009", 0x36585c10ba9a1ea8),
-    ("sliver -0.0008", 0x78cd2476220053a1),
-    ("sliver -0.0007", 0x589ddb80a25a8428),
-    ("sliver -0.0006", 0x46f0eaff6f945dc8),
-    ("sliver -0.0005", 0xe84a7cea043b89e9),
-    ("sliver -0.0004", 0x44c539af0962968a),
-    ("sliver -0.0003", 0xc000321bb3bb0773),
-    ("sliver -0.0002", 0x2e5bb5c171728f0d),
-    ("sliver -0.0001", 0x35f50f9ad9bf8932),
-    ("sliver 0", 0x173b57620e8e93d7),
-    ("sliver 0.0001", 0x2b816e0b284da2e2),
-    ("sliver 0.0002", 0x01f236538249d1ae),
-    ("sliver 0.0003", 0xf6e6ec67d9350c56),
-    ("sliver 0.0006", 0xcb9df3dfa37a79d6),
-    ("sliver 0.0007", 0xeb58d97178ce7946),
-    ("sliver 0.0008", 0x05cde3232712ac89),
-    ("sliver 0.001", 0xd53aa611cedb8755),
-    ("sliver 0.0011", 0x8482b86d57af2a99),
-    ("sliver 0.0014", 0xb2c9a4e0d9c73169),
-    ("sliver 0.0015", 0x371c807f845d537a),
-    ("sliver 0.0017", 0x1229c0f9fc787d06),
-    ("sliver 0.0018", 0x29bc185ad40067e5),
-    ("sliver 0.0019", 0xbdcbb03e2e47c0d8),
+    ("sliver -0.002", 0x440dc6115352a507),
+    ("sliver -0.0018", 0xa2de29c9ca0a5078),
+    ("sliver -0.0017", 0xa81b9a609ff2e43c),
+    ("sliver -0.0016", 0x0b4fafb0f18b371b),
+    ("sliver -0.0015", 0x452c2e2b2b60c8d3),
+    ("sliver -0.0014", 0xd71d2d53305e087c),
+    ("sliver -0.0013", 0x52d718758e820e35),
+    ("sliver -0.0012", 0x15025bc13e08f05c),
+    ("sliver -0.0009", 0xa22e4fd043676cbe),
+    ("sliver -0.0008", 0xc2b8bda01c186e13),
+    ("sliver -0.0007", 0x3e1c545b0cd18c68),
+    ("sliver -0.0006", 0x0608402cab5c6afb),
+    ("sliver -0.0005", 0x1de444fca1c14889),
+    ("sliver -0.0004", 0x2e80195ef16c9662),
+    ("sliver -0.0003", 0xdbf3c6fead4f6f55),
+    ("sliver -0.0002", 0x1597704315f5f07b),
+    ("sliver -0.0001", 0xd8ba751e3b1b2a10),
+    ("sliver 0", 0x246b5d3d8670cb0c),
+    ("sliver 0.0001", 0xc2c42e7857353a71),
+    ("sliver 0.0002", 0xacc5d8e0b41be516),
+    ("sliver 0.0003", 0x181802beda335af5),
+    ("sliver 0.0006", 0x57220f8262a9cd8c),
+    ("sliver 0.0007", 0x57d868eec03e0af8),
+    ("sliver 0.0008", 0x9927f1626bed88e1),
+    ("sliver 0.001", 0xfe0a465bfc520d86),
+    ("sliver 0.0011", 0x3d3cb04b49f56a35),
+    ("sliver 0.0014", 0x25c0ee5237a64e74),
+    ("sliver 0.0015", 0xebb21704310afe83),
+    ("sliver 0.0017", 0x6983ce97a5ea5840),
+    ("sliver 0.0018", 0xb782a2ee62e17952),
+    ("sliver 0.0019", 0xe410b20a444d483b),
 ];
 
 /// Every answer of [`todays_answers`] given before the change is given the

@@ -416,10 +416,12 @@ fn the_oracles_agree_with_the_review_script() {
 /// line: the side's stretch and the hole's run between the same two
 /// vertices (the plate's ends), one arc as before the repair. Also with
 /// the hole's circles starting on the touch line (a stretch along its
-/// seam), and as the boolean with a block standing on the plane.
+/// seam), and as the boolean with a block standing on the plane. Refused
+/// as imprint lost until 2026-12-02 (Checks 45746463963, 45746460198):
+/// the plane crosses the side and the hole's wall along the touch line,
+/// and a curve two walls of one solid cross a face along need not divide
+/// it (`boolean/mod.rs` › `must_divide`; probe Check 46797978180).
 #[test]
-#[ignore = "owed, as on the candidate: refused as imprint lost on the candidate and the branch \
-            (Check 45746463963 on 49310fba, Check 45746460198 on 4967e52e)"]
 fn a_hole_through_a_plate_cut_along_its_touch() {
     let mut found = Vec::new();
     for k in SCALES {
@@ -440,11 +442,12 @@ fn a_hole_through_a_plate_cut_along_its_touch() {
 /// The hole blind at x = 1.5, cut by the plane through the touch line at
 /// angles from 0 to 150 degrees, either side: the hole's stretch ends at
 /// x = 1.5, inside the side's, as the seed's groove's does; with the
-/// circles starting on the touch line; turned out of the axes.
+/// circles starting on the touch line; turned out of the axes. Refused at
+/// every angle and scale until 2026-12-02 (as two curves that leave a
+/// point in the same direction, Check 45746463963, then as imprint lost,
+/// Check 45746460198): built since `must_divide` (probe Check
+/// 46797978180).
 #[test]
-#[ignore = "owed, as on the candidate: refused on the candidate as two curves that leave a point \
-            in the same direction (Check 45746463963 on 49310fba) and on the branch as imprint lost \
-            (Check 45746460198 on 4967e52e), at every angle and scale"]
 fn a_blind_hole_cut_along_its_touch_at_angles() {
     let mut found = Vec::new();
     for k in SCALES {
@@ -502,10 +505,10 @@ fn a_blind_hole_cut_along_its_touch_at_angles() {
 /// other's end). With the split at 1 a quarter point of each lies on the
 /// other; with the split at 0.2 the first lies within the hole's.
 #[test]
-#[ignore = "owed, as on the candidate: with the blind hole the plate is refused as zero thickness \
-            at the split already when the hole is cut; the through hole's cuts are refused (two \
-            curves that leave a point in the same direction on the candidate, imprint lost on the \
-            branch; Check 45746463963 on 49310fba, Check 45746460198 on 4967e52e)"]
+#[ignore = "owed: with the blind hole the plate is refused as zero thickness at the split \
+            already when the hole is cut (Check 45746463963 on 49310fba, and so on 2026-12-02, \
+            probe Check 46797978180); the through hole's cuts, refused as imprint lost until then, \
+            are built"]
 fn a_side_of_two_faces_along_the_hole() {
     let mut found = Vec::new();
     for k in SCALES {

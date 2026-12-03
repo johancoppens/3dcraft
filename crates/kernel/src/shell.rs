@@ -694,7 +694,12 @@ fn shell_at(
         &offsets,
         &inner_blends,
         known,
-        crate::tweak::Corners::Split,
+        // The hollow is taken from `body`: where it meets itself outside
+        // `body`, nothing of that is in the shell (`tweak::Role`).
+        crate::tweak::Role {
+            corners: crate::tweak::Corners::Split,
+            taken_from: Some(body),
+        },
         OPERATION,
         tolerance,
     )?;

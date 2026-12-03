@@ -18,12 +18,17 @@
 //! `∫b² dA = −∮ b³/3 da`, along every coedge of those faces: per edge,
 //! panels between the points where its curve is not smooth (the knots of a
 //! spline), each summed with the 8- and the 16-node Gauss–Legendre rule
-//! and halved until the two agree ([`PANEL_ALLOWANCE`]); no tessellation
-//! is integrated anywhere. A section whose panels cannot agree that
-//! closely because its points are rounded more than that (one small
-//! against its distance from the origin) is summed again with the
-//! rounding of its coordinates allowed for ([`ROUNDING_ULPS`]), unless
-//! an edge of it lies on a rational spline whose weights spread more than
+//! and halved until the two agree ([`PANEL_ALLOWANCE`]); and each loop
+//! closed where one curve ends and the next begins further apart than
+//! the rounding of the two points (a tolerance or less, at their vertex),
+//! by the straight segment between them (exact by Simpson's rule), so
+//! that what is summed is a closed curve and the sums do not depend on
+//! the point they are taken about ([`cap_sums`]). No
+//! tessellation is integrated anywhere. A section whose panels cannot
+//! agree that closely because its points are rounded more than that (one
+//! small against its distance from the origin) is summed again with the
+//! rounding of its coordinates allowed for ([`ROUNDING_ULPS`]), unless an
+//! edge of it lies on a rational spline whose weights spread more than
 //! twofold (`held_sums`).
 //!
 //! The offset for a volume is where the volume below the plane is that
@@ -139,6 +144,10 @@ const ROUNDING_SPREAD: f64 = 2.0;
 /// [`held_sums`] tells them from every other refusal of the section.
 const TOO_MANY_PANELS: &str = "its edges take more panels than a section may";
 const NOT_SETTLED: &str = "an edge along which the section's integrals do not settle";
+/// A section face whose curves end further apart at a vertex than the
+/// vertex's tolerance allows ([`close_gap`]).
+const OPEN_LOOP: &str =
+    "a face in the plane whose loop is open by more than its vertex's tolerance";
 
 /// A section's panels that do not settle even with the rounding of their
 /// coordinates allowed for.
@@ -596,7 +605,7 @@ fn below_parts(
         }
     }
     let centroid = (volume > 0.0).then(|| moment * (1.0 / volume));
-    let section = section_of(bodies, &parts, side, offset, &extent)?;
+    let section = section_of(bodies, &parts, side, offset, &extent, tolerance.linear)?;
     Ok((
         BelowPlane {
             offset,
@@ -622,13 +631,15 @@ enum Held {
 }
 
 /// The section's integrals over every part's section faces about `o`,
-/// held to the section's own size, each body's as [`held_sums`] says.
+/// held to the section's own size, each body's as [`held_sums`] says;
+/// `linear`, the tolerance of a vertex without one of its own.
 fn sums_about(
     bodies: &[Prepared<'_>],
     parts: &[Part],
     side: &CutPlane,
     o: Vec3,
     size: f64,
+    linear: f64,
 ) -> Result<[f64; 6], CutError> {
     let rule = (Rule::new(8), Rule::new(16));
     let mut total = [0.0; 6];
@@ -638,7 +649,7 @@ fn sums_about(
         };
         let one = bodies.get(index);
         let faces = held_sums(
-            |held| faces_sums(body, caps, side, (o, size), &rule, held),
+            |held| faces_sums(body, caps, side, (o, size), &rule, held, linear),
             one.is_none_or(|one| one.may_round),
             one.map(|one| &one.rounded),
         )
@@ -700,7 +711,8 @@ fn held_sums<T>(
 /// The six integrals of each of a body's section faces `caps`, in their
 /// order, all of them taking one budget of panels. Held to the rounding,
 /// a section with an edge on a rational spline of wide spread is
-/// [`WIDE_SPREAD`] before any panel is summed.
+/// [`WIDE_SPREAD`] before any panel is summed. `linear` is the tolerance
+/// of a vertex without one of its own ([`cap_sums`]).
 fn faces_sums(
     body: &Body,
     caps: &[usize],
@@ -708,6 +720,7 @@ fn faces_sums(
     about: (Vec3, f64),
     rule: &(Rule, Rule),
     held: Held,
+    linear: f64,
 ) -> Result<Vec<[f64; 6]>, &'static str> {
     if held == Held::Rounding
         && caps
@@ -723,7 +736,7 @@ fn faces_sums(
     }
     let mut budget = MAX_PANELS;
     caps.iter()
-        .map(|&face| cap_sums(body, face, side, about, rule, &mut budget, held))
+        .map(|&face| cap_sums(body, face, side, about, rule, &mut budget, held, linear))
         .collect()
 }
 
@@ -738,6 +751,7 @@ fn section_of(
     side: &CutPlane,
     offset: f64,
     extent: &Bbox3,
+    linear: f64,
 ) -> Result<Section, CutError> {
     let empty = Section {
         area: 0.0,
@@ -752,12 +766,12 @@ fn section_of(
     let size = (0.5 * extent.diagonal()).max(f64::MIN_POSITIVE);
     let onto = |p: Vec3| p + side.normal * (offset - p.dot(side.normal));
     let o = onto(middle);
-    let [area, sa, sb, ..] = sums_about(bodies, parts, side, o, size)?;
+    let [area, sa, sb, ..] = sums_about(bodies, parts, side, o, size, linear)?;
     if area.is_nan() || area <= 0.0 {
         return Ok(empty);
     }
     let centroid = o + side.x_axis * (sa / area) + side.y_axis() * (sb / area);
-    let [_, sa, sb, iaa, iab, ibb] = sums_about(bodies, parts, side, centroid, size)?;
+    let [_, sa, sb, iaa, iab, ibb] = sums_about(bodies, parts, side, centroid, size, linear)?;
     // What is left of the first moments about the centroid is rounding;
     // the parallel-axis rule takes it out of the second.
     let (ca, cb) = (sa / area, sb / area);
@@ -1339,7 +1353,11 @@ fn part_one(
 
 /// The six plane integrals (area, ∫a, ∫b, ∫a², ∫ab, ∫b², with a along
 /// `side.x_axis` and b along `side.y_axis()` from `o`) of a flat face of
-/// `body` in the plane whose outward normal is `side.normal`.
+/// `body` in the plane whose outward normal is `side.normal`. `linear` is
+/// the tolerance of a vertex without one of its own: a loop whose curves
+/// lie further apart at a vertex than twice its tolerance is refused
+/// ([`close_gap`]).
+#[allow(clippy::too_many_arguments)]
 fn cap_sums(
     body: &Body,
     face: usize,
@@ -1348,6 +1366,7 @@ fn cap_sums(
     rule: &(Rule, Rule),
     budget: &mut usize,
     held: Held,
+    linear: f64,
 ) -> Result<[f64; 6], &'static str> {
     let face = body
         .faces
@@ -1372,11 +1391,33 @@ fn cap_sums(
     if outward.is_nan() || outward <= 0.5 {
         return Err("a face in the plane that does not face away from what is below");
     }
+    // Green's theorem holds for a closed curve, and a loop's curves are
+    // not one: each ends within its edge's tolerance of its vertex, not at
+    // it (an intersection curve where the boolean's fit ends, 0.05 to 0.08
+    // tolerances off in random design 20814570). Along a chain open at
+    // its vertices the sums are the region's less what they would be
+    // along the gaps, `a Δb` and the moments' kin at each, which grows
+    // with the distance from `o`: there two lenses of 2.8e-7 cut 19.2
+    // apart, `o` between them, 9.6 from each, each bounded by a line and
+    // a cubic whose ends lie 4.5e-8 and 8.0e-8 off the line's: one lens
+    // summed to −5.2e-8, the other to twice its area. So each gap is
+    // closed by the straight segment across it, from where one curve ends
+    // to where the next begins, and the sums are the closed curve's, the
+    // same about any point: the region the curves bound, within the gaps
+    // times the face's size. Curves that meet to the rounding of their
+    // points leave no gap to close ([`close_gap`]): such a loop is summed
+    // as before, to the bit.
     let mut sums = [0.0; 6];
     for &loop_id in &face.loops {
         let lp = body
             .loop_(loop_id)
             .ok_or("a loop that is not in the body")?;
+        // Where the loop's first curve begins, and where the last one so
+        // far ends, in the loop's direction, each with its rounding.
+        let mut first: Option<(Vec3, f64)> = None;
+        // The last one's end, its rounding, and how far apart two curves
+        // may end at its vertex: twice the vertex's tolerance.
+        let mut last: Option<((Vec3, f64), f64)> = None;
         for coedge in &lp.coedges {
             let edge = body
                 .edge(coedge.edge)
@@ -1386,6 +1427,22 @@ fn cap_sums(
             for (sum, part) in sums.iter_mut().zip(along) {
                 *sum += sign * part;
             }
+            let (from, to, at) = if coedge.reversed {
+                (edge.range.1, edge.range.0, edge.start)
+            } else {
+                (edge.range.0, edge.range.1, edge.end)
+            };
+            let far = Reach::of(&edge.curve).map_or(0.0, |reach| reach.far);
+            let begins = end_of(&edge.curve, from, far);
+            if let Some((ended, apart)) = last {
+                close_gap(&mut sums, ended, begins, apart, side, o)?;
+            }
+            first.get_or_insert(begins);
+            let apart = 2.0 * body.vertex_tolerance_at(at, linear);
+            last = Some((end_of(&edge.curve, to, far), apart));
+        }
+        if let (Some((ended, apart)), Some(begun)) = (last, first) {
+            close_gap(&mut sums, ended, begun, apart, side, o)?;
         }
     }
     let [area, ..] = sums;
@@ -1393,6 +1450,87 @@ fn cap_sums(
         return Err("a face in the plane whose loops enclose no area");
     }
     Ok(sums)
+}
+
+/// The six integrands of [`cap_sums`] at a point `(a, b)` of a curve whose
+/// derivative there is `(da, db)`: `A = ∮ a db`, `∫a dA = ∮ a²/2 db`,
+/// `∫b dA = −∮ b²/2 da`, `∫a² dA = ∮ a³/3 db`, `∫ab dA = ∮ a²b/2 db`,
+/// `∫b² dA = −∮ b³/3 da`.
+fn integrands(a: f64, b: f64, da: f64, db: f64) -> [f64; 6] {
+    [
+        a * db,
+        0.5 * a * a * db,
+        -0.5 * b * b * da,
+        a * a * a / 3.0 * db,
+        0.5 * a * a * b * db,
+        -b * b * b / 3.0 * da,
+    ]
+}
+
+/// The point of `curve` at `t`, where a loop's curve begins or ends, and
+/// the rounding it carries: [`ROUNDING_ULPS`] units in the last place of
+/// what it is made from, `far` (`Reach::far`, 0 where that is not known: a
+/// rational spline of wide spread), and of itself.
+fn end_of(curve: &Curve3, t: f64, far: f64) -> (Vec3, f64) {
+    let p = curve.eval(t);
+    (p, ROUNDING_ULPS * f64::EPSILON * (far + p.length()))
+}
+
+/// Adds to `sums` the straight segment from `ended`, where one curve of a
+/// loop ends, to `begins`, where the next begins ([`segment_sums`]), when
+/// the two points are further apart than both their roundings together:
+/// a gap their vertex's tolerance allows, closed. Two curves that meet to
+/// the rounding of their points (lines, arcs, every curve whose ends are
+/// its vertices) leave nothing to close, and their loop is summed as it
+/// was before such gaps were closed (2026-12-02), to the bit. Two that
+/// lie further apart than `apart` (twice the vertex's tolerance: each
+/// curve's end may be that far from the vertex, `craft3d_topo`'s
+/// `VertexOffEdge`) and their roundings are not a loop with a gap but an
+/// open one, which is refused rather than closed by a chord across it:
+/// a body the boolean made and checked has none.
+fn close_gap(
+    sums: &mut [f64; 6],
+    (ended, rounded): (Vec3, f64),
+    (begins, rounding): (Vec3, f64),
+    apart: f64,
+    side: &CutPlane,
+    o: Vec3,
+) -> Result<(), &'static str> {
+    let gap = ended.distance(begins);
+    if gap.is_nan() || gap <= rounded + rounding {
+        return Ok(());
+    }
+    if gap > apart + rounded + rounding {
+        return Err(OPEN_LOOP);
+    }
+    for (sum, part) in sums.iter_mut().zip(segment_sums(ended, begins, side, o)) {
+        *sum += part;
+    }
+    Ok(())
+}
+
+/// The six line integrals of [`cap_sums`] along the straight segment from
+/// `from` to `to`, with `a` along `side.x_axis` and `b` along
+/// `side.y_axis()` from `o`: exactly, by Simpson's rule, since along a
+/// segment every integrand is a polynomial of degree three at most in its
+/// parameter. Nothing where the two points are one.
+fn segment_sums(from: Vec3, to: Vec3, side: &CutPlane, o: Vec3) -> [f64; 6] {
+    if from == to {
+        return [0.0; 6];
+    }
+    let across = side.y_axis();
+    let d = to - from;
+    let (da, db) = (d.dot(side.x_axis), d.dot(across));
+    let at = |p: Vec3| {
+        let r = p - o;
+        integrands(r.dot(side.x_axis), r.dot(across), da, db)
+    };
+    let (start, middle, end) = (at(from), at(from + d * 0.5), at(to));
+    let mut sums = [0.0; 6];
+    for (((sum, s), m), e) in sums.iter_mut().zip(start).zip(middle).zip(end) {
+        *sum = (s + 4.0 * m + e) / 6.0;
+    }
+    sums
 }
 
 /// The powers of the length in each plane integral.
@@ -1565,18 +1703,7 @@ fn edge_sums(
         let carried = reach.map_or([0.0; 6], |reach| {
             reach.carried(t, speed, span, (a, b, da, db))
         });
-        (
-            [
-                a * db,
-                0.5 * a * a * db,
-                -0.5 * b * b * da,
-                a * a * a / 3.0 * db,
-                0.5 * a * a * b * db,
-                -b * b * b / 3.0 * da,
-            ],
-            speed,
-            carried,
-        )
+        (integrands(a, b, da, db), speed, carried)
     };
     type Summed = ([f64; 6], [f64; 6], f64, [f64; 6]);
     let sum_on = |rule: &Rule, a: f64, b: f64, span: f64| -> Summed {
@@ -1941,3 +2068,6 @@ mod tests;
 
 #[cfg(test)]
 mod far_tests;
+
+#[cfg(test)]
+mod gap_tests;

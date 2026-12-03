@@ -427,7 +427,7 @@ fn at(
     offsets: &[FaceOffset],
     fillets: &BTreeMap<FaceId, Fillet>,
     fraction: f64,
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
 ) -> Result<Body, TweakError> {
@@ -475,7 +475,7 @@ fn at(
             None => (0.0, [false; 4]),
         };
         let got = surfaced(
-            &wider, offsets, fillets, fraction, &reach_of, corners, &still, operation, tolerance,
+            &wider, offsets, fillets, fraction, &reach_of, role, &still, operation, tolerance,
         );
         match got {
             Err(error @ (TweakError::Unsupported { .. } | TweakError::Vanishes { .. }))
@@ -634,7 +634,7 @@ fn surfaced(
     fillets: &BTreeMap<FaceId, Fillet>,
     fraction: f64,
     reach_of: &dyn Fn(FaceId) -> (f64, Growth),
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     still: &BTreeMap<EdgeId, tweak::Iso>,
     operation: &'static str,
     tolerance: &Tolerance,
@@ -736,9 +736,7 @@ fn surfaced(
     for (edge, along) in still {
         iso.entry(*edge).or_insert(*along);
     }
-    tweak::resurface_along(
-        body, &surfaces, &iso, &rebuilt, corners, operation, tolerance,
-    )
+    tweak::resurface_along(body, &surfaces, &iso, &rebuilt, role, operation, tolerance)
 }
 
 /// [`offset_faces`] in the words of `operation`, for the operations that
@@ -755,7 +753,7 @@ pub(crate) fn offset_for(
         offsets,
         blends,
         None,
-        tweak::Corners::Kept,
+        tweak::Role::RESULT,
         operation,
         tolerance,
     )
@@ -766,15 +764,16 @@ pub(crate) fn offset_for(
 /// `blends`), so a caller that needed them first does not prove them
 /// twice.
 ///
-/// `corners`: what becomes of a vertex of four or more faces that the moved
-/// faces no longer meet in (`tweak::Corners`): split for the shell's hollow
-/// only.
+/// `role`: what becomes of a vertex of four or more faces that the moved
+/// faces no longer meet in (`tweak::Corners`: split for the shell's hollow
+/// only), and the solid the body made is taken from, where it is not the
+/// result (`tweak::Role`).
 pub(crate) fn offset_for_known(
     body: &Body,
     offsets: &[FaceOffset],
     blends: &Blends,
     known: Option<BTreeMap<FaceId, Fillet>>,
-    corners: tweak::Corners,
+    role: tweak::Role<'_>,
     operation: &'static str,
     tolerance: &Tolerance,
 ) -> Result<Body, KernelError> {
@@ -890,11 +889,7 @@ pub(crate) fn offset_for_known(
             })
         };
         fitting_with(
-            |fraction| {
-                at(
-                    body, offsets, fillets, fraction, corners, operation, tolerance,
-                )
-            },
+            |fraction| at(body, offsets, fillets, fraction, role, operation, tolerance),
             Some(&unfolded),
             largest,
             operation,
@@ -927,7 +922,7 @@ pub(crate) fn offset_for_known(
                 offsets,
                 &BTreeMap::new(),
                 1.0,
-                corners,
+                role,
                 operation,
                 tolerance,
             );
@@ -1099,6 +1094,9 @@ fn bounded_fitting(
     // face that vanishes): for the limit's own check, below.
     let mut built: Vec<(f64, Body)> = Vec::new();
     let mut stopped = (edge, reason);
+    // What the smallest part that failed was refused for, with its faces
+    // and its edge, where it was refused as going too far.
+    let mut nearest: Option<(Vec<FaceId>, Option<EdgeId>, &'static str)> = None;
     let halving_from = craft3d_geom::allowance::spent();
     // Whether the halving stopped at its work bound.
     let mut cut_short = false;
@@ -1144,11 +1142,19 @@ fn bounded_fitting(
                     built.push((middle, made));
                     true
                 }
-                Some(Err(TweakError::Vanishes { edge, reason, .. })) => {
+                Some(Err(TweakError::Vanishes {
+                    faces,
+                    edge,
+                    reason,
+                })) => {
                     stopped = (edge, reason);
+                    nearest = Some((faces, edge, reason));
                     false
                 }
-                Some(Err(_)) => false,
+                Some(Err(_)) => {
+                    nearest = None;
+                    false
+                }
             },
         };
         dearest = dearest.max(craft3d_geom::allowance::spent().saturating_sub(before));
@@ -1166,6 +1172,19 @@ fn bounded_fitting(
         // halving's work: the reason the whole does not.
         return Err(refuse(operation, faces, edge, reason));
     }
+    // The whole is refused for an edge that was not found again where its
+    // faces meet: somewhere on the way they stopped meeting along it as
+    // they did. That says nothing of what stops the faces first, which the
+    // size said to fit is about: where the smallest part that failed was
+    // stopped by something else (two edges that cross, a face gone
+    // through, an edge that shrinks to nothing), that is what is said,
+    // with its faces and its edge (2026-12-02: a ring's cut faces moved 5
+    // said the edge was not found again, with the 1.58 at which the two
+    // ovals of the cut first touch).
+    let (faces, edge, reason) = match nearest {
+        Some(first) if reason == tweak::LOST && first.2 != tweak::LOST => first,
+        _ => (faces, edge, reason),
+    };
     // The lower bound: what was found to fit, said as a distance that
     // fits and that more may.
     let at_least = |faces: Vec<FaceId>| KernelError::FaceOpTooFar {
@@ -1239,6 +1258,8 @@ fn bounded_fitting(
         tweak::EDGE_GONE => Some(tweak::EDGE_GONE_AT_LEAST),
         tweak::THROUGH => Some(tweak::THROUGH_AT_LEAST),
         tweak::CROSSES => Some(tweak::CROSSES_AT_LEAST),
+        tweak::CROSSES_NEXT => Some(tweak::CROSSES_NEXT_AT_LEAST),
+        tweak::FOLDED => Some(tweak::FOLDED_AT_LEAST),
         tweak::TOUCHES => Some(tweak::TOUCHES_AT_LEAST),
         tweak::CROSSED => Some(tweak::CROSSED_AT_LEAST),
         tweak::OUTLINE => Some(tweak::OUTLINE_AT_LEAST),
@@ -1251,6 +1272,7 @@ fn bounded_fitting(
         tweak::NO_MEETING => Some(tweak::NO_MEETING_AT_LEAST),
         tweak::OFF_SURFACE => Some(tweak::OFF_SURFACE_AT_LEAST),
         tweak::LOST => Some(tweak::LOST_AT_LEAST),
+        tweak::SEAM => Some(tweak::SEAM_AT_LEAST),
         tweak::FREEFORM => Some(tweak::FREEFORM_AT_LEAST),
         crate::offset_blend::VANISHES => Some(crate::offset_blend::VANISHES_AT_LEAST),
         // Any other reason (one that does not stop a search for a size
@@ -1498,6 +1520,67 @@ mod tests {
         };
         let got = fitting_with(attempt, None, 1.0, "test", &tolerance, u64::MAX);
         (got, tries.get())
+    }
+
+    /// A search whose whole fails for an edge not found again, whose
+    /// parts above `other` of it fail for that too, those down to
+    /// `limit` for two edges that cross, and those below fit.
+    fn lost_search(other: f64, limit: f64) -> Result<Body, KernelError> {
+        let tolerance = Tolerance::new(1e-6, 1e-9).unwrap();
+        let attempt = |fraction: f64| {
+            if fraction <= limit {
+                Ok(Body::new(BodyKind::Solid))
+            } else if fraction <= other {
+                Err(TweakError::Vanishes {
+                    faces: vec![FaceId(3), FaceId(4)],
+                    edge: Some(EdgeId(7)),
+                    reason: tweak::CROSSED,
+                })
+            } else {
+                Err(TweakError::Vanishes {
+                    faces: vec![FaceId(0)],
+                    edge: Some(EdgeId(1)),
+                    reason: tweak::LOST,
+                })
+            }
+        };
+        fitting_with(attempt, None, 1.0, "test", &tolerance, u64::MAX)
+    }
+
+    /// The whole refused for an edge that was not found again: what is
+    /// said with the size that fits is what stops the faces there, with
+    /// its own faces and edge; where that is the lost edge itself, the
+    /// lost edge.
+    #[test]
+    fn a_lost_edge_gives_way_to_what_stops_the_faces_first() {
+        match lost_search(0.7, 0.3) {
+            Err(KernelError::FaceOpTooFar {
+                faces,
+                edge,
+                reason,
+                largest,
+                ..
+            }) => {
+                assert_eq!(reason, tweak::CROSSED);
+                assert_eq!((faces, edge), (vec![FaceId(3), FaceId(4)], Some(EdgeId(7))));
+                assert!(largest <= 0.3 && largest > 0.3 - 2e-6, "{largest}");
+            }
+            other => panic!("{other:?}"),
+        }
+        match lost_search(0.3, 0.3) {
+            Err(KernelError::FaceOpTooFar {
+                faces,
+                edge,
+                reason,
+                largest,
+                ..
+            }) => {
+                assert_eq!(reason, tweak::LOST);
+                assert_eq!((faces, edge), (vec![FaceId(0)], Some(EdgeId(1))));
+                assert!(largest <= 0.3 && largest > 0.3 - 2e-6, "{largest}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Tries that cost nothing (analytic faces count no work) halve to the
