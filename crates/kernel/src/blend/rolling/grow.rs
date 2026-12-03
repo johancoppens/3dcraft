@@ -8,9 +8,9 @@
 //! first order in the size only: where the faces curve on the scale of
 //! the size, or meet at a sharp angle (a ball between them then sits
 //! many radii from the edge), the settling starts too far off and does
-//! not settle, though the section is there. In 496 of the 620 designs of
-//! the family measured (the nightly run of 2026-12-03), the blend stopped
-//! there.
+//! not settle, though the section may be there. In 496 of the 621 refused
+//! groups measured (the nightly run of 2026-12-03, docs/design/blends.md ›
+//! *A ball the flat estimate does not settle*), the blend stopped there.
 //!
 //! **Grown from the edge.** Where it does not settle, the section is
 //! followed from a small share of the size up: started from the flat
@@ -37,9 +37,14 @@
 //!   curve's tangent has no component along the share: found by halving
 //!   the step between the last point before the turn and the first after
 //!   it. No blend of a larger size has a section there: too large, shown
-//!   by the faces in that plane.
-//! - **Lost**: neither, in the steps allowed (the solver's limit, as a
-//!   foot that jumps on a face): the refusal as it was.
+//!   by the faces in that plane. So too where the steps stop because the
+//!   ball's foot stops being one smooth point of a face (its centre at the
+//!   face's centre of curvature, the foot jumping there; the foot at a
+//!   cone's tip: [`Ball::ends_on_a_face`]), and where the size asked is
+//!   reached at the turning point itself, which the construction's own
+//!   solver cannot settle ([`FOLDED`]).
+//! - **Lost**: neither, in the steps allowed (the solver's limit): the
+//!   refusal as it was.
 
 use super::{Across, Section, Shape, Side, Solver};
 use craft3d_geom::Surface;
@@ -82,8 +87,15 @@ pub(super) enum Grown {
     Reached(Section),
     /// The curve of sections from the edge turns back at this share of
     /// the size (of the side `side` of a chamfer; 0 for a fillet): no
-    /// larger share has a section on it.
-    Turns { share: f64, side: usize },
+    /// larger share has a section on it. `feet`: where the section there
+    /// touches the faces (a fillet's two feet; a chamfer's cut point on
+    /// the side that turns), which have to lie on the faces themselves,
+    /// not on their surfaces past them, for the faces to show it.
+    Turns {
+        share: f64,
+        side: usize,
+        feet: [Option<Vec3>; 2],
+    },
     /// Neither, in the steps allowed.
     Lost,
 }
@@ -117,7 +129,8 @@ struct OnCurve<H> {
 /// What following a curve came to.
 enum Followed<H> {
     Reached(Vec3, H),
-    Turns(f64),
+    /// The largest share, at the point of the curve where it turns.
+    Turns(Vec3, H),
     /// Not followed further than this point on it, if any.
     Lost(Option<(Vec3, H)>),
 }
@@ -233,8 +246,8 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
             };
         }
         if !(t.z > 0.0) || y.z < here.x.z {
-            return match turn(equations, &here, step, y.z) {
-                Peak::Below(largest) => Followed::Turns(largest),
+            return match turn(equations, &here, step, (y, point.hint)) {
+                Peak::Below(largest, hint) => Followed::Turns(largest, hint),
                 // The curve rises past a share of one before it turns:
                 // the section of the size is on its rising side.
                 Peak::Over(rising) => {
@@ -258,21 +271,30 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
 
 /// Where the curve turns between `here` and the point `step` further
 /// along it.
-enum Peak {
-    /// The largest share there, below one.
-    Below(f64),
+enum Peak<H> {
+    /// The point of the largest share there, below one.
+    Below(Vec3, H),
     /// The curve still rising, a share of one or more is this far along
     /// it from `here`.
     Over(f64),
 }
 
-/// The largest share on the curve between `here` (its share growing) and
-/// the point `step` further along it (its share shrinking, `beyond`): by
-/// halving the step to where the tangent has no part along the share.
+/// The point of the largest share on the curve between `here` (its share
+/// growing) and `beyond`, `step` further along it (its share shrinking):
+/// by halving the step to where the tangent has no part along the share.
 /// Where the curve, still rising, reaches a share of one on the way, the
 /// size asked lies on its rising side ([`Peak::Over`]).
-fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond: f64) -> Peak {
-    let mut largest = here.x.z.max(beyond);
+fn turn<E: Equations>(
+    equations: &E,
+    here: &OnCurve<E::Hint>,
+    step: f64,
+    beyond: (Vec3, E::Hint),
+) -> Peak<E::Hint> {
+    let mut largest = if beyond.0.z > here.x.z {
+        beyond
+    } else {
+        (here.x, here.hint)
+    };
     let (mut lo, mut hi) = (0.0, step);
     for _ in 0..HALVINGS {
         let middle = 0.5 * (lo + hi);
@@ -280,7 +302,9 @@ fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond:
         let Some((y, point)) = correct(equations, predicted, here.tangent, None, here.hint) else {
             break;
         };
-        largest = largest.max(y.z);
+        if y.z > largest.0.z {
+            largest = (y, point.hint);
+        }
         let Some(t) = tangent(point.rows) else { break };
         let t = if t.dot(here.tangent) < 0.0 { -t } else { t };
         if t.z > 0.0 {
@@ -292,7 +316,7 @@ fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond:
             hi = middle;
         }
     }
-    Peak::Below(largest)
+    Peak::Below(largest.0, largest.1)
 }
 
 /// A fillet's ball in the plane `across`: its centre `e + R (p e1 + q
@@ -312,6 +336,20 @@ impl Ball<'_> {
     fn centre(&self, x: [f64; 3]) -> Vec3 {
         let [e1, e2] = self.axes;
         self.across.point + (e1 * x[0] + e2 * x[1]) * self.radius
+    }
+
+    /// The ball at `x` turning back there: its share and its two feet.
+    fn turns(&self, x: Vec3, hint: [(f64, f64); 2]) -> Grown {
+        let c = self.centre(arr(x));
+        let mut feet = [None; 2];
+        for ((side, start), foot) in self.sides.iter().zip(hint).zip(feet.iter_mut()) {
+            *foot = side.foot(c, start).map(|(_, p)| p);
+        }
+        Grown::Turns {
+            share: x.z.min(1.0),
+            side: 0,
+            feet,
+        }
     }
 
     /// Whether the ball at `x` has come to where the faces' traces, each
@@ -534,23 +572,17 @@ fn ball(
                 Some(section) => Grown::Reached(section),
                 // At the size asked the curve turns, to the solver's
                 // precision: the size asked is the largest there.
-                None if equations.folded(at, params) => Grown::Turns {
-                    share: 1.0,
-                    side: 0,
-                },
+                None if equations.folded(at, params) => equations.turns(at, params),
                 None => Grown::Lost,
             }
         }
-        Followed::Turns(share) => Grown::Turns { share, side: 0 },
+        Followed::Turns(at, params) => equations.turns(at, params),
         // Stopped where the ball's foot on a face stops being one smooth
         // point of it: the curve ends there.
         Followed::Lost(Some((at, params)))
             if equations.ends_on_a_face(at, params) || equations.folded(at, params) =>
         {
-            Grown::Turns {
-                share: at.z.min(1.0),
-                side: 0,
-            }
+            equations.turns(at, params)
         }
         Followed::Lost(_) => Grown::Lost,
     }
@@ -566,7 +598,13 @@ fn cut(
     start: &Section,
 ) -> Grown {
     let mut params = start.params;
-    let mut turns: Option<(f64, usize)> = None;
+    // The side whose curve turns first: its share and its cut point there.
+    let mut turns: Option<(f64, usize, Vec3)> = None;
+    let mut turn_at = |share: f64, k: usize, foot: Vec3| {
+        if turns.is_none_or(|(least, _, _)| share < least) {
+            turns = Some((share, k, foot));
+        }
+    };
     for (k, ((side, distance), uv)) in solver
         .sides
         .iter()
@@ -586,26 +624,34 @@ fn cut(
             scale,
         };
         let x = [uv.0 * scale[0], uv.1 * scale[1], share];
+        let foot = |at: Vec3| {
+            let (u, v) = equations.uv(arr(at));
+            side.surface.eval(u, v)
+        };
         match follow(&equations, x, ()) {
             Followed::Reached(at, ()) => *uv = equations.uv(arr(at)),
-            Followed::Turns(share) => {
-                if turns.is_none_or(|(least, _)| share < least) {
-                    turns = Some((share, k));
-                }
-            }
+            Followed::Turns(at, ()) => turn_at(at.z, k, foot(at)),
             // Stopped where the face's trace is at its farthest from the
             // edge: the curve turns there.
             Followed::Lost(Some((at, ()))) if farthest(*side, across, equations.uv(arr(at))) => {
-                let share = at.z.min(1.0);
-                if turns.is_none_or(|(least, _)| share < least) {
-                    turns = Some((share, k));
-                }
+                turn_at(at.z.min(1.0), k, foot(at));
             }
             Followed::Lost(_) => return Grown::Lost,
         }
     }
-    if let Some((share, side)) = turns {
-        return Grown::Turns { share, side };
+    let one = |side: usize, foot: Vec3| {
+        let mut feet = [None; 2];
+        if let Some(slot) = feet.get_mut(side) {
+            *slot = Some(foot);
+        }
+        feet
+    };
+    if let Some((share, side, foot)) = turns {
+        return Grown::Turns {
+            share,
+            side,
+            feet: one(side, foot),
+        };
     }
     let guess = Section { params, ..*start };
     if let Some(section) = solver.cut(across, &guess, distances) {
@@ -618,9 +664,14 @@ fn cut(
         .sides
         .iter()
         .zip(params)
-        .position(|(side, uv)| farthest(*side, across, uv))
+        .enumerate()
+        .find(|(_, (side, uv))| farthest(**side, across, *uv))
     {
-        Some(side) => Grown::Turns { share: 1.0, side },
+        Some((side, (face, (u, v)))) => Grown::Turns {
+            share: 1.0,
+            side,
+            feet: one(side, face.surface.eval(u, v)),
+        },
         None => Grown::Lost,
     }
 }
@@ -759,7 +810,7 @@ mod tests {
                     };
                     let solver = solver(&rim, shape, scale);
                     let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
-                    let Grown::Turns { share, side: 0 } = grown else {
+                    let Grown::Turns { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     assert!(
@@ -815,7 +866,7 @@ mod tests {
                     };
                     let solver = solver(&rim, shape, scale);
                     let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
-                    let Grown::Turns { share, side: 0 } = grown else {
+                    let Grown::Turns { share, side: 0, .. } = grown else {
                         panic!("{d} at {scale}: {grown:?}");
                     };
                     assert!(
@@ -899,7 +950,7 @@ mod tests {
                 }
                 for radius in [6.0, 8.0] {
                     let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
-                    let Grown::Turns { share, side: 0 } = grown else {
+                    let Grown::Turns { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     assert!(
@@ -991,7 +1042,7 @@ mod tests {
                 }
                 for radius in [3.0, 4.0] {
                     let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
-                    let Grown::Turns { share, side: 0 } = grown else {
+                    let Grown::Turns { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     assert!(

@@ -1120,7 +1120,7 @@ fn compute(
     // March along the chain from the middle of the first piece.
     let solver0 = solvers.first().ok_or_else(lost)?;
     let into = items.get(first.item).ok_or_else(lost)?.into;
-    let seed = first_section(solver0, 0.5, into, edge, first.faces)?;
+    let seed = first_section(solver0, 0.5, into, edge, (first.faces, body), tolerance)?;
     let mut solved: Vec<Vec<(f64, Section)>> = vec![Vec::new(); n];
     let mut joint_sections: Vec<Section> = Vec::with_capacity(chain.joints.len());
     let mut reach = [0.0_f64; 2];
@@ -2178,12 +2178,18 @@ fn along_spine(
             return None;
         };
         let (solver, piece) = (edge_solvers.get(i)?, pieces.get(i)?);
-        Some(super::stuck_at(solver, &ball, piece.edge, piece.faces))
+        Some(super::stuck_at(
+            solver,
+            &ball,
+            piece.edge,
+            (piece.faces, body),
+            tolerance,
+        ))
     };
     // The seed, in the middle of the first edge.
     let solver0 = edge_solvers.first().ok_or_else(lost)?;
     let into = items.get(first.item).ok_or_else(lost)?.into;
-    let seed = first_section(solver0, 0.5, into, edge, first.faces)?;
+    let seed = first_section(solver0, 0.5, into, edge, (first.faces, body), tolerance)?;
     let forward0 = solver0.spine.at(0.5).ok_or_else(unsolvable)?.normal;
     let t0 = spine_tangent(solver0.sides, &seed, forward0).ok_or_else(unsolvable)?;
     // Per piece, its balls in order along the chain; per joint, its ball

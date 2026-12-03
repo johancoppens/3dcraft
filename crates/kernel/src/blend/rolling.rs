@@ -1332,7 +1332,14 @@ fn blend_one(
         }
         None => 0.5,
     };
-    let seed = first_section(&solver, middle, into, edge, [first, second])?;
+    let seed = first_section(
+        &solver,
+        middle,
+        into,
+        edge,
+        ([first, second], body),
+        tolerance,
+    )?;
     if closed {
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
             .ok_or_else(|| refuse(edge, None, Reason::FreeApproximation))?;
@@ -1584,7 +1591,8 @@ fn blend_open(
             centre,
             into,
             edge,
-            faces,
+            (faces, body),
+            tolerance,
         )
         .map_err(|error| match error {
             BlendError::TooLarge {
@@ -1741,9 +1749,14 @@ fn blend_open(
                 Stop::PastEnd => refuse(edge, Some(end_data.third), Reason::FreePastEnd),
                 // On the edge's own faces alone: across a smooth edge the
                 // loss is the carry's limit, said so by the caller.
-                Stop::Lost { from, near, at } if crossings.is_empty() => {
-                    lost_at(solver, (from, &near), at, edge, faces, end_data.third)
-                }
+                Stop::Lost { from, near, at } if crossings.is_empty() => lost_at(
+                    solver,
+                    (from, &near),
+                    at,
+                    edge,
+                    (faces, end_data.third, body),
+                    tolerance,
+                ),
                 Stop::Lost { .. } => unsolvable(),
                 Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
             })?;
@@ -2280,30 +2293,37 @@ fn first_section(
     s: f64,
     into: [Vec3; 2],
     edge: EdgeId,
-    faces: [FaceId; 2],
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
 ) -> Result<Section, BlendError> {
     let seed = flat_seed(solver, s, into, edge)?;
     if let Some(section) = solver.section(s, &seed) {
         return Ok(section);
     }
-    grown_answer(solver, grow::grown(solver, s, into, edge), edge, faces)
+    let grown = grow::grown(solver, s, into, edge);
+    grown_answer(solver, grown, edge, (faces, body), tolerance)
 }
 
 /// What a section grown from the edge ([`grow`]) answers for the blend of
-/// `edge` between `faces`: the section of the size; too large where the
-/// sections grown from the edge turn back short of it, shown by the faces
-/// in that plane ([`crate::Shown::Across`]); not followed otherwise (and
-/// for a fillet whose radius varies, whose size there is not the one
-/// asked).
+/// `edge` between `faces` of `body`: the section of the size; too large
+/// where the sections grown from the edge turn back short of it, shown by
+/// the faces in that plane ([`crate::Shown::Across`]), where the section
+/// there touches the faces themselves (its feet on them, within the
+/// tolerance: a turn of their surfaces past them, where the face beyond
+/// may leave room, shows nothing); not followed otherwise (and for a
+/// fillet whose radius varies, whose size there is not the one asked).
 fn grown_answer(
     solver: &Solver<'_>,
     grown: grow::Grown,
     edge: EdgeId,
-    faces: [FaceId; 2],
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
 ) -> Result<Section, BlendError> {
     match grown {
         grow::Grown::Reached(section) => Ok(section),
-        grow::Grown::Turns { share, side } if solver.law.is_none() && share <= 1.0 => {
+        grow::Grown::Turns { share, side, feet }
+            if solver.law.is_none() && share <= 1.0 && on_faces(body, faces, feet, tolerance) =>
+        {
             let size = match solver.shape {
                 Shape::Ball { radius, .. } => radius,
                 Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
@@ -2322,6 +2342,27 @@ fn grown_answer(
     }
 }
 
+/// Whether each of `feet` given lies on the face of its side of `faces`,
+/// within the tolerance (inside its loops or on them).
+fn on_faces(
+    body: &Body,
+    faces: [FaceId; 2],
+    feet: [Option<Vec3>; 2],
+    tolerance: &Tolerance,
+) -> bool {
+    use crate::boolean::probe::{OnFace, Probe};
+    let Ok(probe) = Probe::new(body, tolerance) else {
+        return false;
+    };
+    faces.iter().zip(feet).all(|(face, foot)| match foot {
+        None => true,
+        Some(p) => matches!(
+            probe.on_face(face.0 as usize, p),
+            Ok(OnFace::In | OnFace::Boundary)
+        ),
+    })
+}
+
 /// Why the march of the blend of `edge` between `faces` lost it in the
 /// plane at `at`, followed from `near` (the section at `from`): past the
 /// end of the edge, short of being cut by its face there (`third`), not
@@ -2333,8 +2374,8 @@ fn lost_at(
     (from, near): (f64, &Section),
     at: f64,
     edge: EdgeId,
-    faces: [FaceId; 2],
-    third: FaceId,
+    (faces, third, body): ([FaceId; 2], FaceId, &Body),
+    tolerance: &Tolerance,
 ) -> BlendError {
     let unsolvable = || refuse(edge, None, Reason::FreeSurface);
     if !(-1e-9..=1.0 + 1e-9).contains(&at) {
@@ -2346,7 +2387,8 @@ fn lost_at(
     let Some(into) = grow::into_at(solver, at, from, near) else {
         return unsolvable();
     };
-    match grown_answer(solver, grow::grown(solver, at, into, edge), edge, faces) {
+    let grown = grow::grown(solver, at, into, edge);
+    match grown_answer(solver, grown, edge, (faces, body), tolerance) {
         Err(error) => error,
         // A section there that the march did not come to: not followed.
         Ok(_) => unsolvable(),
@@ -2358,7 +2400,13 @@ fn lost_at(
 /// section grown from the edge in the plane across it where `ball` lies
 /// (by the point of the edge nearest the middle of its feet) answers as
 /// where a march loses it ([`lost_at`]); not followed otherwise.
-fn stuck_at(solver: &Solver<'_>, ball: &Section, edge: EdgeId, faces: [FaceId; 2]) -> BlendError {
+fn stuck_at(
+    solver: &Solver<'_>,
+    ball: &Section,
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> BlendError {
     let unsolvable = || refuse(edge, None, Reason::FreeSurface);
     let [a, b] = ball.feet;
     let (t0, t1) = solver.spine.range;
@@ -2376,7 +2424,8 @@ fn stuck_at(solver: &Solver<'_>, ball: &Section, edge: EdgeId, faces: [FaceId; 2
     let Some(into) = grow::into_at(solver, s, s, ball) else {
         return unsolvable();
     };
-    match grown_answer(solver, grow::grown(solver, s, into, edge), edge, faces) {
+    let grown = grow::grown(solver, s, into, edge);
+    match grown_answer(solver, grown, edge, (faces, body), tolerance) {
         Err(error) => error,
         Ok(_) => unsolvable(),
     }

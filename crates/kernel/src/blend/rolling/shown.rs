@@ -179,7 +179,8 @@ pub(super) fn shown_wrong(
     };
     // A section the construction cannot find leaves nothing to look at
     // here; it says so itself.
-    let Ok(seed) = first_section(&solver, 0.5, item.into, edge, item.faces) else {
+    let Ok(seed) = first_section(&solver, 0.5, item.into, edge, (item.faces, body), tolerance)
+    else {
         return Ok(());
     };
     // Where a point of a face's surface lies against the face: asked of
@@ -203,8 +204,9 @@ pub(super) fn shown_wrong(
             let found = if j == 0 {
                 Some(seed)
             } else {
-                follow(&solver, at.0, &at.1, s, FOLLOW, [first, second])
-                    .or_else(|| first_section(&solver, s, item.into, edge, item.faces).ok())
+                follow(&solver, at.0, &at.1, s, FOLLOW, [first, second]).or_else(|| {
+                    first_section(&solver, s, item.into, edge, (item.faces, body), tolerance).ok()
+                })
             };
             // Passed over: no section found in this plane.
             let Some(section) = found else {
