@@ -657,10 +657,7 @@ pub(super) fn build_with(
                         end,
                         piece,
                         surface: &m.surface,
-                        side: Side {
-                            surface,
-                            reversed: oriented(m),
-                        },
+                        side: Side::on(surface, oriented(m)),
                         faces: p.faces,
                         shared,
                         far,

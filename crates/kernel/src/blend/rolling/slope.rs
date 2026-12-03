@@ -356,16 +356,7 @@ mod tests {
         let wall = Surface::Cylinder(Cylinder::new(Frame::WORLD, 10.0).unwrap());
         let rim = Curve3::Circle(Circle::new(Frame::WORLD, 10.0).unwrap());
         let range = (0.3, 1.5);
-        let sides = [
-            Side {
-                surface: &top,
-                reversed: false,
-            },
-            Side {
-                surface: &wall,
-                reversed: false,
-            },
-        ];
+        let sides = [Side::on(&top, false), Side::on(&wall, false)];
         let seed = |r: f64| {
             let (sin, cos) = 0.9_f64.psin_cos();
             let centre = Vec3::new((10.0 - r) * cos, (10.0 - r) * sin, -r);
@@ -462,16 +453,7 @@ mod tests {
             .unwrap(),
         );
         let range = (0.0, 1.0);
-        let sides = [
-            Side {
-                surface: &top,
-                reversed: false,
-            },
-            Side {
-                surface: &wall,
-                reversed: true,
-            },
-        ];
+        let sides = [Side::on(&top, false), Side::on(&wall, true)];
         let seed = |r: f64| {
             let p = edge.eval(0.5);
             let feet = [p + Vec3::new(0.0, r, 0.0), p + Vec3::new(0.0, 0.0, -r)];
