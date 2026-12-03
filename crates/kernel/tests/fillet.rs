@@ -1908,7 +1908,8 @@ fn a_ball_corner_where_the_outline_turns_by_less_than_a_right_angle() {
 /// rib's foot and the round where they touch. It is refused, naming an
 /// edge of the chain, in the fillet's words: the fillet reaches a face
 /// that is neither next to the edge nor at one of its ends (the rail's
-/// round). Until 2026-12-03 the boolean refused the tool first (the cap of
+/// round), and no smaller radius tried builds either (0.3 down to a
+/// thousandth of it). Until 2026-12-03 the boolean refused the tool first (the cap of
 /// the tool's corner has a spike where its arc and its straight edge are
 /// within the tolerance of each other next to the round: *"an imprinted
 /// face could not be divided into regions"*, before that *"an imprinted
@@ -1998,19 +1999,20 @@ fn a_rib_that_touches_the_round_below_it() {
                     // round, so the root's fillet runs onto that round, a
                     // face neither next to the edge nor at one of its
                     // ends, at any radius: a fact of the geometry, not of
-                    // the code. Lifted 0.5, the same chain is built at the
-                    // closed form below, as before.
+                    // the code, and the words say that no smaller radius
+                    // tried builds (as the boolean's refusal said that
+                    // smaller radii fail). Lifted 0.5, the same chain is
+                    // built at the closed form below, as before.
                     Err(KernelError::Fillet {
                         edge: Some(edge),
                         reason,
                         ..
                     }) if !builds => {
                         assert!(edges.iter().any(|e| e.edge == edge), "{edge:?}");
-                        assert!(
-                            reason.starts_with(
-                                "the fillet reaches a face that is neither next to the edge nor at one of its ends"
-                            ),
-                            "lift {lift} at scale {k}: {reason}"
+                        assert_eq!(
+                            reason,
+                            "the fillet reaches a face that is neither next to the edge nor at one of its ends, and no smaller radius tried builds either",
+                            "lift {lift} at scale {k}"
                         );
                     }
                     other => panic!("lift {lift} at scale {k}: {other:?}"),

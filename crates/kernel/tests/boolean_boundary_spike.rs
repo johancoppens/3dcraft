@@ -27,14 +27,30 @@
 //!   thickness, the intersection empty, each difference its first body.
 //! - **A corner cut across its cusp.** The same corner less a block whose
 //!   face x = 2 − d cuts the arc and the straight edge `d` from where they
-//!   meet, where they are d² / 4 apart, within the tolerance (d of 2e-4,
-//!   5e-4 and 1e-3): the cut's two vertices are one. The corner less the
-//!   block is the corner less its tip, `3 (4 − π − tip(d))`; the union
+//!   meet, where they are d² / 4 apart, within half the tolerance (d of
+//!   2e-4, 5e-4 and 1e-3): the cut's two vertices are one. The corner less
+//!   the block is the corner less its tip, `3 (4 − π − tip(d))`; the union
 //!   and the block less the corner have parts that touch along the line
-//!   where the tip is cut off (zero thickness); the intersection is the
-//!   tip, a sliver thinner than the tolerance, as the two faces of the
-//!   corner along it, each held to the checks and to its volume within
-//!   the band.
+//!   where the tip is cut off (zero thickness); the intersection, the tip,
+//!   is thinner than half the tolerance everywhere, a touch by the
+//!   boolean's band as two blocks that overlap by a fifth of the tolerance
+//!   are: empty (`thin.rs`). Until the review of 2026-12-03 this test held
+//!   it built as the corner's two faces along the tip (a correction of
+//!   this branch's own expectation, not of main's).
+//!
+//! - **Lobes pinched at a cut.** A face whose two edges, a line and a
+//!   spline, touch at the place a block's face cuts them and at the
+//!   vertex they end at, with lobes between (the spline's height is
+//!   `(x − 2)² (x − 3)² (4 − x) / 144` over the line y = 0, x from 0 to 4,
+//!   a profile no sketch takes and an import could carry): the cut's two
+//!   vertices are one, and the two pieces up to the far vertex are one arc
+//!   by their middles (x = 3, where they touch again) though they are up
+//!   to 650 tolerances apart between. They are not taken for a spike
+//!   (`classify.rs` › `apart_nowhere`, every eighth of each piece), and the
+//!   boolean is refused as main refuses it, or built at its closed form;
+//!   taken for one on the middle alone (the branch head of 2026-12-03,
+//!   1156750e), the intersection lost its lobes and was refused as an
+//!   invalid body (probe Check 47196853052).
 //!
 //! Every body is held to `topo::check` and the boolean's own check in
 //! full (volumes and 256 seeded points), its volume in closed form within
@@ -62,10 +78,10 @@ use craft3d_kernel::boolean::BooleanOp::{self, Intersect, Subtract, Union};
 use craft3d_kernel::boolean::{VerifyOptions, boolean, verify};
 use craft3d_kernel::extrude::extrude;
 use craft3d_kernel::primitives;
-use craft3d_kernel::profile::detect_profiles;
+use craft3d_kernel::profile::{Loop2, Profile, Segment, Shape, Spline2, detect_profiles};
 use craft3d_math::Portable;
-use craft3d_math::{Frame, Transform, Vec3};
-use craft3d_topo::{Body, mass_properties};
+use craft3d_math::{Frame, Tolerance, Transform, Vec3};
+use craft3d_topo::{Body, check, mass_properties};
 use std::f64::consts::PI;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
@@ -223,12 +239,158 @@ fn a_fillets_corner_cut_across_its_cusp_within_the_tolerance() {
                 // The corner's faces less the tip: the two caps, the two
                 // flat sides and the round one.
                 assert_eq!(less.faces.len(), 5, "{} at scale {k}", what(how));
-                let sliver = built(&corner, &cut, Intersect, k, tip(d) * LONG, &what(how));
-                // The tip as the corner's flat side and round side along
-                // it, its caps thinner than the tolerance.
-                assert_eq!(sliver.faces.len(), 2, "{} at scale {k}", what(how));
+                assert_empty(&corner, &cut, Intersect, k);
                 zero_thickness(&corner, &cut, Union, k, &what(how));
                 zero_thickness(&cut, &corner, Subtract, k, &what(how));
+            }
+        }
+    }
+}
+
+/// y(s) = (2 − 4s)² (1 − 4s)² 4s / 144: the lobed spline's height over
+/// its line, at x = 4 − 4s, as a polynomial in s (lowest power first).
+fn lobed_power() -> Vec<f64> {
+    let mut y = vec![1.0 / 144.0];
+    for factor in [
+        [2.0, -4.0],
+        [2.0, -4.0],
+        [1.0, -4.0],
+        [1.0, -4.0],
+        [0.0, 4.0],
+    ] {
+        let mut next = vec![0.0; y.len() + 1];
+        for (i, a) in y.iter().enumerate() {
+            next[i] += a * factor[0];
+            next[i + 1] += a * factor[1];
+        }
+        y = next;
+    }
+    y
+}
+
+fn binomial(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
+}
+
+/// The area under the lobed spline between s0 and s1 (x = 4 − 4s).
+fn lobed_area(s0: f64, s1: f64) -> f64 {
+    let a = lobed_power();
+    let integral = |s: f64| -> f64 {
+        let mut power = s;
+        let mut sum = 0.0;
+        for (j, c) in a.iter().enumerate() {
+            sum += c * power / (j + 1) as f64;
+            power *= s;
+        }
+        sum
+    };
+    4.0 * (integral(s1) - integral(s0))
+}
+
+/// The prism of height 1 over the region between the line y = 0 and the
+/// lobed spline, x from 0 to 4, closed by x = 0 (times `k`), made from its
+/// profile directly.
+fn lobed_prism(k: f64) -> Body {
+    let tol = tolerance(k);
+    let a = lobed_power();
+    let n = 5;
+    let control = (0..=n)
+        .map(|i| {
+            let y: f64 = (0..=i)
+                .map(|j| binomial(i, j) / binomial(n, j) * a[j])
+                .sum();
+            [(4.0 - 4.0 * i as f64 / n as f64) * k, y * k]
+        })
+        .collect();
+    let spline = Spline2 {
+        degree: n,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        control,
+    };
+    let p = |x: f64, y: f64| [x * k, y * k];
+    let segment = |source, start, end, shape| Segment {
+        source,
+        piece: 0,
+        reversed: false,
+        start,
+        end,
+        shape,
+    };
+    let profile = Profile {
+        outer: Loop2 {
+            segments: vec![
+                segment(1, p(0.0, 0.0), p(4.0, 0.0), Shape::Line),
+                segment(2, p(4.0, 0.0), p(0.0, 1.0), Shape::Spline(spline)),
+                segment(3, p(0.0, 1.0), p(0.0, 0.0), Shape::Line),
+            ],
+        },
+        holes: Vec::new(),
+    };
+    extrude(&[profile], &Frame::WORLD, 0.0, k, &tol)
+        .unwrap()
+        .body
+}
+
+/// The box from `lo` to `hi`, times `k`.
+fn boxed(k: f64, lo: [f64; 3], hi: [f64; 3]) -> Body {
+    let frame = Frame::WORLD.at(at(k, lo)).unwrap();
+    primitives::block(
+        &frame,
+        (hi[0] - lo[0]) * k,
+        (hi[1] - lo[1]) * k,
+        (hi[2] - lo[2]) * k,
+    )
+    .unwrap()
+}
+
+/// Refused as main refuses it (the face cannot be divided into regions;
+/// for the union, parts that touch), or built at its closed form (at
+/// scale 1), held to the checks.
+#[track_caller]
+fn refused_or_right(
+    a: &Body,
+    b: &Body,
+    op: BooleanOp,
+    tol: &Tolerance,
+    k: f64,
+    exact: f64,
+    what: &str,
+) {
+    match boolean(a, b, op, tol) {
+        Err(KernelError::Unsupported { reason, .. })
+            if reason.starts_with("an imprinted face could not be divided into regions") => {}
+        Err(KernelError::ZeroThickness { .. }) if op == Union => {}
+        Ok(result) => {
+            assert_eq!(check(&result.body, tol), [], "{what}, {op:?}");
+            let v = mass_properties(&result.body).unwrap().volume;
+            let band = 2.0 * tol.linear * (area(a) + area(b));
+            assert!(
+                (v - exact * k * k * k).abs() <= band,
+                "{what}, {op:?}: volume {v}, not {} within {band}",
+                exact * k * k * k
+            );
+        }
+        Err(e) => panic!("{what}, {op:?}: {e}"),
+    }
+}
+
+#[test]
+fn lobes_pinched_at_a_cut_are_not_taken_for_a_spike() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        let prism = lobed_prism(k);
+        let whole = lobed_area(0.0, 1.0);
+        let (rest, lobes) = (lobed_area(0.5, 1.0), lobed_area(0.0, 0.5));
+        // A block over the lobes, from x = 2 on, and one over the rest, up
+        // to x = 2; each 3 × 3 × 3.
+        let over_lobes = boxed(k, [2.0, -1.0, -1.0], [5.0, 2.0, 2.0]);
+        let over_rest = boxed(k, [-1.0, -1.0, -1.0], [2.0, 2.0, 2.0]);
+        for (block, inside) in [(over_lobes, lobes), (over_rest, rest)] {
+            for (a, b, how) in placed(&prism, &block, k) {
+                let what = format!("lobes at scale {k}, {how}");
+                refused_or_right(&a, &b, Subtract, &tol, k, whole - inside, &what);
+                refused_or_right(&a, &b, Intersect, &tol, k, inside, &what);
+                refused_or_right(&a, &b, Union, &tol, k, 27.0 + whole - inside, &what);
             }
         }
     }
