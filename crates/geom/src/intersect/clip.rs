@@ -291,7 +291,15 @@ impl Shape {
         tol: &Tolerance,
     ) -> Result<(NurbsCurve, f64, f64), GeomError> {
         let degenerate = || GeomError::InvalidParameter("an intersection has no finite position");
-        let target = 0.25 * tol.linear;
+        // A rooted curve is held to half of a lobe's mark, and said to be
+        // within the lobe's: held at a quarter of the tolerance, its first
+        // fits were further off a ring between the seven places a span
+        // measured than any of them said (the test of 2026-12-03, Check
+        // 47177915732: 1.98e-10 at a tolerance of 1e-9).
+        let target = match self {
+            Shape::Rooted { .. } => 0.125 * tol.linear,
+            _ => 0.25 * tol.linear,
+        };
         let mut spans = 4_usize;
         loop {
             let mut nodes = Vec::with_capacity(spans + 1);
@@ -518,6 +526,10 @@ pub(super) fn clip(
             }
             Shape::Lobe { slack, .. } | Shape::Rooted { slack, .. } => {
                 let (fitted, length, deviation) = shape.lobe_arc(a, b, tol)?;
+                let deviation = match shape {
+                    Shape::Rooted { .. } => 0.25 * tol.linear,
+                    _ => deviation,
+                };
                 out.push(MeetingCurve {
                     curve: Curve3::Nurbs(fitted),
                     range: (0.0, length),

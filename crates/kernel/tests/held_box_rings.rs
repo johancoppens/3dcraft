@@ -16,15 +16,14 @@
 //! Held here: each box holds the face's mesh (the tessellator, which does
 //! not use the box), and the evaluations of curves it counts
 //! (`craft3d_geom::allowance`, the same on every machine) are held to a
-//! bound; at three scales and in a turned frame.
+//! fifth of what they were; at three scales and in a turned frame.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing,
-    clippy::print_stdout
+    clippy::indexing_slicing
 )]
 
 use craft3d_kernel::boolean::{BooleanOp, boolean};
@@ -38,8 +37,11 @@ const MINOR: f64 = 5.0;
 /// How far from the ring's centre the mirror plane lies, along x.
 const MIRROR_AT: f64 = -0.008_782_305_448_308_492;
 
-/// The most units of work the boxes of all the union's faces may count.
-const MOST_WORK: u64 = u64::MAX;
+/// The most units of work the boxes of all the union's faces may count: a
+/// fifth of the least the walks counted when each sampled the edges anew
+/// (101 032 to 105 218 at the six placings; 9 415 to 10 237 once per face:
+/// Checks 47178269938 and 47178276702, 2026-12-03).
+const MOST_WORK: u64 = 20_000;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
 
@@ -74,7 +76,6 @@ fn the_boxes_of_joined_rings_sample_each_edge_once_and_hold_their_faces() {
                     .map(|f| union.held_face_bbox(FaceId(f as u32)).unwrap())
                     .collect::<Vec<_>>()
             });
-            println!("{what}: {} faces, {work} units", union.faces.len());
             assert!(
                 work <= MOST_WORK,
                 "{what}: the boxes counted {work} units of work, more than {MOST_WORK}"
