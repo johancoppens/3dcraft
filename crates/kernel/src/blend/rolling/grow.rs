@@ -350,15 +350,22 @@ impl Ball<'_> {
             {
                 return true;
             }
-            let Some(along) = side
-                .normal(uv)
-                .and_then(|n| self.across.normal.cross(n).normalized())
-            else {
+            let Some(n) = side.normal(uv) else {
                 return true;
             };
-            // Both ways along the trace: the foot jumps only where the
-            // centre crosses the face's axis (a cone's), which one way does.
-            [along, -along].iter().any(|way| {
+            let a = self.across.normal;
+            let (Some(along), Some(square)) =
+                (a.cross(n).normalized(), (n - a * n.dot(a)).normalized())
+            else {
+                return false;
+            };
+            // Both ways along the trace and both ways square to it, in the
+            // plane: where the face's centres of curvature lie on a line in
+            // the plane (the axis of a torus's tube running in it), only a
+            // step across that line makes the foot jump; where they are one
+            // point (a sphere's centre, a cone's axis crossing the plane),
+            // a step along the trace makes it move far or jump.
+            [along, -along, square, -square].iter().any(|way| {
                 side.foot(c + *way * step, uv)
                     .is_some_and(|(moved_uv, moved)| {
                         moved.distance(foot) > FOCAL * step || side.normal(moved_uv).is_none()
@@ -637,7 +644,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::super::Spine;
     use super::*;
-    use craft3d_geom::{Circle, Cone, Curve3, Plane, Sphere};
+    use craft3d_geom::{Circle, Cone, Curve3, Plane, Sphere, Torus};
     use craft3d_math::{Frame, Portable, Transform};
     use std::f64::consts::PI;
 
@@ -897,6 +904,98 @@ mod tests {
                     };
                     assert!(
                         (share * radius - inscribed).abs() <= 1e-7 * inscribed,
+                        "{radius} at {scale}: ends at {}",
+                        share * radius
+                    );
+                }
+            }
+        }
+    }
+
+    /// The rim of a torus's cap: a ring of major radius 10 and tube 2.5
+    /// cut by the plane `y = 0` through its axis, the tube kept on the
+    /// side `y > 0`; the rim is the tube's section there, a circle of
+    /// radius 2.5 about (10, 0, 0). In the plane across the rim at its
+    /// point (12.5, 0, 0), the plane `z = 0`, the tube's walls are the
+    /// circles of radius 12.5 and 7.5 about the axis, and the fillet's
+    /// ball touches the cap's line `y = 0` and the outer circle from
+    /// inside: its centre `r` from the line and `12.5 − r` from the axis,
+    /// until at `r = 2.5` it lies on the tube's own axis (the circle of
+    /// radius 10, which lies in that plane) and touches the inner wall
+    /// too; past it the ball would cross that wall. The curve ends there
+    /// (a step across the tube's axis makes the ball's foot jump to the
+    /// other wall), and above that radius the section is too large, with
+    /// the tube's radius. Three scales, turned.
+    #[test]
+    fn the_ball_in_a_tube_grows_to_the_tube() {
+        let (major, minor): (f64, f64) = (10.0, 2.5);
+        for scale in [1e-3, 1.0, 1e3] {
+            for turn in &turns() {
+                let frame = |origin: Vec3, z: Vec3| {
+                    Frame::new(
+                        turn.point(origin * scale),
+                        turn.vector(z),
+                        turn.vector(Vec3::X),
+                    )
+                    .unwrap()
+                };
+                let torus = Surface::Torus(
+                    Torus::new(frame(Vec3::ZERO, Vec3::Z), major * scale, minor * scale).unwrap(),
+                );
+                let cap = Surface::Plane(Plane::new(frame(Vec3::ZERO, -Vec3::Y)));
+                let circle = Curve3::Circle(
+                    Circle::new(frame(Vec3::new(major, 0.0, 0.0), Vec3::Y), minor * scale).unwrap(),
+                );
+                let into = [turn.vector(Vec3::Y), turn.vector(-Vec3::X)];
+                let solver = |radius: f64| Solver {
+                    spine: Spine {
+                        curve: &circle,
+                        range: (0.0, 2.0 * PI),
+                        closed: true,
+                        joints: [None, None],
+                        turn: 0.0,
+                    },
+                    sides: [
+                        Side {
+                            surface: &torus,
+                            reversed: false,
+                        },
+                        Side {
+                            surface: &cap,
+                            reversed: false,
+                        },
+                    ],
+                    shape: Shape::Ball {
+                        radius: radius * scale,
+                        convex: true,
+                    },
+                    scale: 20.0 * scale,
+                    moved: None,
+                    settle: 0.0,
+                    law: None,
+                };
+                for radius in [1.0, 2.0, 2.4] {
+                    let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
+                    let Grown::Reached(section) = grown else {
+                        panic!("{radius} at {scale}: {grown:?}");
+                    };
+                    let out = major + minor - radius;
+                    let centre = turn.point(
+                        Vec3::new((out * out - radius * radius).sqrt(), radius, 0.0) * scale,
+                    );
+                    let got = section.centre.unwrap();
+                    assert!(
+                        got.distance(centre) <= 1e-9 * scale,
+                        "{radius} at {scale}: {got:?} against {centre:?}"
+                    );
+                }
+                for radius in [3.0, 4.0] {
+                    let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
+                    let Grown::Turns { share, side: 0 } = grown else {
+                        panic!("{radius} at {scale}: {grown:?}");
+                    };
+                    assert!(
+                        (share * radius - minor).abs() <= 1e-7 * minor,
                         "{radius} at {scale}: ends at {}",
                         share * radius
                     );
