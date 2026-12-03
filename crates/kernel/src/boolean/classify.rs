@@ -732,11 +732,22 @@ fn apart_nowhere(
     else {
         return false;
     };
+    // The arc's middle, on both pieces: which way round a closed edge's
+    // piece goes from one end to the other.
+    let middle = arc.curve.eval(0.5 * (arc.range.0 + arc.range.1));
     let piece = |id: EdgeId| -> Option<(&Curve3, (f64, f64))> {
         let edge = solid.body.edge(id)?;
         let s = locate(&edge.curve, edge.range, from, tol)?;
         let t = locate(&edge.curve, edge.range, to, tol)?;
-        (s != t).then_some((&edge.curve, (s.min(t), s.max(t))))
+        let m = locate(&edge.curve, edge.range, middle, tol)?;
+        let (lo, hi) = (s.min(t), s.max(t));
+        if lo < m && m < hi {
+            return Some((&edge.curve, (lo, hi)));
+        }
+        // Across the seam of a closed curve (a rim whose one vertex is an
+        // end of the piece): from the higher end on, a turn round.
+        let period = edge.curve.period()?;
+        (hi < lo + period).then_some((&edge.curve, (hi, lo + period)))
     };
     let (Some((first, on_first)), Some((second, on_second))) = (piece(x), piece(y)) else {
         return false;
