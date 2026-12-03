@@ -442,7 +442,11 @@ fn held(case: &str, a: &Body, b: &Body, ops: &[(BooleanOp, bool, Expect)], k: f6
                 if swapped { " (b, a)" } else { "" }
             );
             let got = boolean(x, y, op, &tol);
-            let unit = tol.linear * (area(x) + area(y));
+            // What lies within the tolerance of either operand's boundary,
+            // `2 t (S(A) + S(B))`: the most a boolean that decides what is
+            // that near may differ from the exact set by (`verify.rs`,
+            // rule 1). A region of the result misplaced is far more.
+            let allowance = 2.0 * tol.linear * (area(x) + area(y));
             let full = VerifyOptions {
                 volumes: true,
                 points: 256,
@@ -467,7 +471,7 @@ fn held(case: &str, a: &Body, b: &Body, ops: &[(BooleanOp, bool, Expect)], k: f6
                     check(&r.body, &tol).is_empty()
                         && verify(x, y, op, &r.body, &tol, &full)
                             .is_ok_and(|v| v.violations.is_empty())
-                        && (volume(&r.body) - v * k * k * k).abs() <= 4.0 * unit
+                        && (volume(&r.body) - v * k * k * k).abs() <= allowance
                 }
                 Err(_) => false,
             };
