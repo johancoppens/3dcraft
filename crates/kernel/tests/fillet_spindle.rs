@@ -169,7 +169,13 @@ fn crease_where(made: &FilletResult, beside: &dyn Fn(&Surface) -> bool) -> (f64,
                 .curve
                 .eval(edge.range.0 + s * (edge.range.1 - edge.range.0));
             let (n, m) = (normal(*a, p), normal(*b, p));
-            assert!(n.dot(m) > 0.0, "the faces fold back on each other");
+            assert!(
+                n.dot(m) > 0.0,
+                "the faces fold back on each other, or meet square: a {} and a {} whose normals' dot is {}",
+                body.faces[*a].surface.kind(),
+                body.faces[*b].surface.kind(),
+                n.dot(m)
+            );
             worst = worst.max(n.cross(m).length());
         }
     }
@@ -190,14 +196,30 @@ fn fillet_faces(made: &FilletResult) -> Vec<&Surface> {
 /// and its fillet faces run into their neighbours without a crease.
 #[track_caller]
 fn held(made: &FilletResult, k: f64, volume: f64, area: f64, what: &str) {
+    let seams = held_beside(made, k, volume, area, what, &|_| true);
+    assert!(seams > 0, "{what}: no seam");
+}
+
+/// [`held`], the fillet faces held tangent only to the faces `beside`
+/// takes (the faces their edges lie between; not a face a round ends
+/// in square). How many such seams there are.
+#[track_caller]
+fn held_beside(
+    made: &FilletResult,
+    k: f64,
+    volume: f64,
+    area: f64,
+    what: &str,
+    beside: &dyn Fn(&Surface) -> bool,
+) -> usize {
     let tol = tolerance(k);
     assert_eq!(check(&made.body, &tol), [], "{what}");
     let m = mass(&made.body);
     assert_close(m.volume, volume * k * k * k, &format!("{what}: volume"));
     assert_close(m.area, area * k * k, &format!("{what}: area"));
-    let (worst, seams) = crease(made);
-    assert!(seams > 0, "{what}: no seam");
+    let (worst, seams) = crease_where(made, beside);
     assert!(worst <= 1e-9, "{what}: a crease of {worst}");
+    seams
 }
 
 /// Every point of a grid over `surface` lies on the torus of the ball of
@@ -820,7 +842,9 @@ fn the_rim_of_a_stadium_as_a_chain_of_lines_and_arcs() {
 /// its top along the two sides and round the end, which ends square in
 /// the flat end at both ends. Half a rim of a rod and two straight rounds
 /// of length 2; the flat end loses the two corners between the round's
-/// section and the block's.
+/// section and the block's. The rounds are tangent to the top, to the
+/// two long sides and to the rod's wall (six seams); in the flat end,
+/// across x, they end square, which is no seam of tangency.
 #[test]
 fn the_rim_of_a_tongue_as_an_open_chain() {
     for k in SCALES {
@@ -835,14 +859,20 @@ fn the_rim_of_a_tongue_as_an_open_chain() {
             assert_eq!(rim.len(), 3, "{what}: two lines and an arc");
             let made = fillet(&tongue, &rim, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
             let (taken, area) = ring_of([1.0, 1.0], [-1.0, 0.0], [0.0, -1.0], r);
-            held(
+            let seams = held_beside(
                 &made,
                 k,
                 before.volume / (k * k * k) - (1.0 - PI / 4.0) * r * r * 4.0 - taken / 2.0,
                 before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * 4.0 + area / 2.0
                     - 2.0 * r * r * (1.0 - PI / 4.0),
                 &what,
+                &|surface| match surface {
+                    Surface::Plane(plane) => plane.frame().z().cross(Vec3::X).length() > 0.5,
+                    _ => true,
+                },
             );
+            // Six seams, or more where a border is in two edges.
+            assert!(seams >= 6, "{what}: {seams} seams");
         }
     }
 }

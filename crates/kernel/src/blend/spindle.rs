@@ -381,10 +381,12 @@ mod tests {
                     let (x, y, z) = about.local(surface.eval(u, v));
                     let rho = x.phypot(y);
                     // On the ball about the centre circle's point in its
-                    // own half-plane, between the feet.
+                    // own half-plane, between the feet: to rounding (a
+                    // dozen operations on coordinates up to 6 in a turned
+                    // frame, some 1e-14; a decade and more to spare).
                     let off = (rho - section.centre[0]).phypot(z - section.centre[1]) - r;
-                    assert!(off.abs() <= 1e-14, "{r}: {off:e} off the torus");
-                    assert!(rho >= 1.0 - r - 1e-14 && z >= 3.0 - r - 1e-14, "{r}");
+                    assert!(off.abs() <= 1e-12, "{r}: {off:e} off the torus");
+                    assert!(rho >= 1.0 - r - 1e-12 && z >= 3.0 - r - 1e-12, "{r}");
                 }
             }
             assert_eq!(closes(&Surface::Nurbs(surface)), [true, false], "{r}");
