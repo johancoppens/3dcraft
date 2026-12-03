@@ -105,11 +105,11 @@ pub enum Shown {
     /// would pass the axis of the rim it runs round.
     Itself,
     /// The faces, worked out in a plane across the edge: the section there
-    /// grown from the edge (a fillet's ball touching both faces; a
-    /// chamfer's cut point on the face, at its distance from the edge)
-    /// grows no larger than that size, the curve of the sections of every
-    /// size turning back there. No larger size has a section in that
-    /// plane, so none fits.
+    /// grown from the edge (a fillet's ball touching both faces, or the
+    /// surfaces they lie on; a chamfer's cut point on the face, or its
+    /// surface, at its distance from the edge) grows no larger than that
+    /// size, the curve of the sections of every size turning back there.
+    /// No larger size has a section in that plane, so none fits.
     Across,
 }
 
@@ -768,8 +768,8 @@ impl fmt::Display for KernelError {
             } => write!(
                 f,
                 "the chamfer of edge {} is too large for face {}: in a plane across the edge the \
-                 face reaches no farther from the edge than {}, so its cut line {} from the edge \
-                 does not fit; the distance has to stay below {}",
+                 face, or the surface it lies on, reaches no farther from the edge than {}, so its \
+                 cut line {} from the edge does not fit; the distance has to stay below {}",
                 edge.0,
                 face.0,
                 fits_number(*largest),
@@ -863,8 +863,8 @@ impl fmt::Display for KernelError {
             } => write!(
                 f,
                 "the fillet of edge {} is too large: in a plane across the edge a ball touching \
-                 both faces grows from the edge to {} and no larger, so no fillet of radius {} \
-                 fits there; the radius has to stay below {}",
+                 both faces, or the surfaces they lie on, grows from the edge to {} and no larger, \
+                 so no fillet of radius {} fits there; the radius has to stay below {}",
                 edge.0,
                 fits_number(*largest),
                 short(*radius),

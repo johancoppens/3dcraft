@@ -106,7 +106,7 @@ fn explain(
         } => {
             let below = craft3d_kernel::fits_number(largest);
             format!(
-                "radius: too large for {}: in a plane across the edge a ball touching both faces grows from the edge to {below} {unit} and no larger, so no fillet of {} {unit} fits there; the largest radius that fits is below {below} {unit}",
+                "radius: too large for {}: in a plane across the edge a ball touching both faces, or the surfaces they lie on, grows from the edge to {below} {unit} and no larger, so no fillet of {} {unit} fits there; the largest radius that fits is below {below} {unit}",
                 role(edge),
                 craft3d_kernel::short_number(radius),
             )

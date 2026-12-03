@@ -1839,7 +1839,7 @@ fn walk(
                 return Err(if past.is_some() {
                     Stop::PastEnd
                 } else {
-                    Stop::Stuck(current)
+                    Stop::Stuck(Box::new(current))
                 });
             }
             continue;
@@ -1885,7 +1885,7 @@ fn walk(
     Err(if past.is_some() {
         Stop::PastEnd
     } else {
-        Stop::Stuck(current)
+        Stop::Stuck(Box::new(current))
     })
 }
 
@@ -2173,14 +2173,14 @@ fn along_spine(
     // Where a walk stopped short of its end: the section grown from the
     // edge of piece `i` there says whether the blend is too large there
     // (since 2026-12-03; until then said as not followed).
-    let stuck = |stop: Stop, i: usize| -> Option<BlendError> {
+    let stuck = |stop: &Stop, i: usize| -> Option<BlendError> {
         let Stop::Stuck(ball) = stop else {
             return None;
         };
         let (solver, piece) = (edge_solvers.get(i)?, pieces.get(i)?);
         Some(super::stuck_at(
             solver,
-            &ball,
+            ball,
             piece.edge,
             (piece.faces, body),
             tolerance,
@@ -2223,7 +2223,7 @@ fn along_spine(
                 end.most_out(most_out),
                 tol,
             )
-            .map_err(|s| stuck(s, i).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
+            .map_err(|s| stuck(&s, i).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
             list.extend(walked.balls);
             break;
         }
@@ -2238,7 +2238,7 @@ fn along_spine(
             most_out,
             tol,
         )
-        .map_err(|s| stuck(s, i).unwrap_or_else(unsolvable))?;
+        .map_err(|s| stuck(&s, i).unwrap_or_else(unsolvable))?;
         list.extend(walked.balls);
         let (mine, next) = match switched.get(i).ok_or_else(lost)? {
             Some((before, later, _)) => (*before, *later),
@@ -2317,7 +2317,7 @@ fn along_spine(
             end.most_out(most_out),
             tol,
         )
-        .map_err(|s| stuck(s, 0).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
+        .map_err(|s| stuck(&s, 0).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
         walked.balls
     };
     {

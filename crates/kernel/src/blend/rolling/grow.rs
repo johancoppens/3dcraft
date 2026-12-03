@@ -185,7 +185,7 @@ fn correct<E: Equations>(
             None => (along, along.dot(x - predicted)),
         };
         let delta = solve([r0, r1, third], [-f0, -f1, -g])?;
-        x = x + delta;
+        x += delta;
         if !x.is_finite() {
             return None;
         }

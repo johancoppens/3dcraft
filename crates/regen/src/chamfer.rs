@@ -88,7 +88,7 @@ fn explain(
                 // The face's trace in a plane across the edge comes no
                 // farther from the edge (worked out from the face there).
                 Shown::Across => format!(
-                    "{parameter}: too large for {}: in a plane across the edge the face {} reaches no farther from the edge than {below} {unit}, so a cut line {} {unit} from the edge on it does not fit there; the largest distance that fits is below {below} {unit}",
+                    "{parameter}: too large for {}: in a plane across the edge the face {}, or the surface it lies on, reaches no farther from the edge than {below} {unit}, so a cut line {} {unit} from the edge on it does not fit there; the largest distance that fits is below {below} {unit}",
                     role(edge),
                     face_name(face),
                     craft3d_kernel::short_number(distance),

@@ -1751,7 +1751,7 @@ fn blend_open(
                 // loss is the carry's limit, said so by the caller.
                 Stop::Lost { from, near, at } if crossings.is_empty() => lost_at(
                     solver,
-                    (from, &near),
+                    (from, near.as_ref()),
                     at,
                     edge,
                     (faces, end_data.third, body),
@@ -2309,9 +2309,13 @@ fn first_section(
 /// where the sections grown from the edge turn back short of it, shown by
 /// the faces in that plane ([`crate::Shown::Across`]), where the section
 /// there touches the faces themselves (its feet on them, within the
-/// tolerance: a turn of their surfaces past them, where the face beyond
-/// may leave room, shows nothing); not followed otherwise (and for a
-/// fillet whose radius varies, whose size there is not the one asked).
+/// tolerance), or the surfaces they lie on past faces that meet every
+/// neighbour at an angle (a blend cannot go on past such a face, so a
+/// turn of its surface past it still bounds what fits); where a face meets
+/// a neighbour smoothly, a turn of its surface past it shows nothing (the
+/// face beyond may leave room, as at a chain's joint where the next face
+/// takes over); not followed otherwise (and for a fillet whose radius
+/// varies, whose size there is not the one asked).
 fn grown_answer(
     solver: &Solver<'_>,
     grown: grow::Grown,
@@ -2322,7 +2326,10 @@ fn grown_answer(
     match grown {
         grow::Grown::Reached(section) => Ok(section),
         grow::Grown::Turns { share, side, feet }
-            if solver.law.is_none() && share <= 1.0 && on_faces(body, faces, feet, tolerance) =>
+            if solver.law.is_none()
+                && share <= 1.0
+                && (on_faces(body, faces, feet, tolerance)
+                    || !smooth_beside(body, faces, edge)) =>
         {
             let size = match solver.shape {
                 Shape::Ball { radius, .. } => radius,
@@ -2360,6 +2367,33 @@ fn on_faces(
             probe.on_face(face.0 as usize, p),
             Ok(OnFace::In | OnFace::Boundary)
         ),
+    })
+}
+
+/// Whether a face of `faces` meets a neighbour smoothly along an edge of
+/// it other than `edge` (a seam, where a face meets itself, aside): across
+/// such an edge a ball's foot goes on onto the neighbour, whose surface is
+/// not the face's own continued. Where that cannot be told, so.
+fn smooth_beside(body: &Body, faces: [FaceId; 2], edge: EdgeId) -> bool {
+    let uses = super::edge_uses(body);
+    faces.iter().any(|face| {
+        let Some(found) = body.face(*face) else {
+            return true;
+        };
+        found
+            .loops
+            .iter()
+            .filter_map(|l| body.loop_(*l))
+            .flat_map(|l| &l.coedges)
+            .filter(|c| c.edge != edge)
+            .any(|c| match super::across(body, &uses, c.edge) {
+                Ok(Some(seen)) => {
+                    let [a, b] = seen.faces;
+                    a != b && matches!(seen.turn, super::Turn::Smooth)
+                }
+                Ok(None) => false,
+                Err(_) => true,
+            })
     })
 }
 
@@ -2511,20 +2545,24 @@ fn flat_seed_at(
 }
 
 /// Why a march past the end of an edge stopped.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Stop {
     /// A section could not be found.
     Unsolvable,
     /// The section in the plane at `at` could not be followed from
     /// `near`, the one at `from` ([`march_out`]).
-    Lost { from: f64, near: Section, at: f64 },
+    Lost {
+        from: f64,
+        near: Box<Section>,
+        at: f64,
+    },
     /// A ball past the end of the edge could not be followed on (`walk`
     /// of [`chain`]).
     PastEnd,
     /// The ball ahead of this one, the last a walk along the balls' path
     /// came to short of the end, could not be found (`walk` of
     /// [`chain`]).
-    Stuck(Section),
+    Stuck(Box<Section>),
     /// The blend went too far past the end without leaving the third
     /// face.
     TooFar,
@@ -2577,9 +2615,9 @@ fn march_out(
         // not followed where that did not settle).
         last = solver
             .follow(s, &last, next, FOLLOW_DEPTH)
-            .ok_or(Stop::Lost {
+            .ok_or_else(|| Stop::Lost {
                 from: s,
-                near: last,
+                near: Box::new(last),
                 at: next,
             })?;
         s = next;
