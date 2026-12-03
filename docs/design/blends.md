@@ -732,9 +732,9 @@ What the face operations ask of the rolling ball to rebuild a fillet between off
 
 **Method.** Where nothing tried builds, down to the smallest size the search tries, a refusal of those three kinds says so instead: *"the fillet reaches a face that is neither next to the edge nor at one of its ends, and no smaller radius tried builds either"*, and likewise for a neighbour taken away and a face in pieces, and for a chamfer's distance. Their first words are the refusal's own, so what reads them reads the same cause. Where a smaller size builds, the search says what fits, as before; where every smaller size fails the same way at the boolean, the boolean's refusal says that smaller sizes fail the same way, as before.
 
-**Measured** (probe Check 47196045893, the review's probe, both ways): the rib at radii 0.3, 0.1 and 0.03 says it in those words at scales 1 and 1e-3; at 0.01 and 0.003 the refusal is the boolean's, as before; lifted clear, the same chain builds at every radius as before.
+**Measured** (probe Check 47196045893, the review's probe, both ways): the rib at radii 0.3, 0.1 and 0.03 says it in those words at scales 1 and 1e-3; at 0.01 and 0.003 the refusal is the boolean's, as before; lifted clear, the same chain builds at every radius as before. The random design 109228 (a chamfer of a rim whose other end, against a cone, does not end cleanly at any distance) said *"the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge"*, and says now that no smaller distance tried builds either (probe Check 47202779790).
 
-**Tests.** `crates/kernel/tests/fillet.rs` › `a_rib_that_touches_the_round_below_it` holds the words at every scale and frame.
+**Tests.** `crates/kernel/tests/fillet.rs` › `a_rib_that_touches_the_round_below_it` holds the words at every scale and frame; `crates/engine/tests/chamfer.rs` › `a_chamfer_never_loses_track_of_an_entity` holds 109228's, and that a smaller distance is refused for the edge's other end (both expectations changed: they said the size was too large).
 
 ## History
 
