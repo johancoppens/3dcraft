@@ -199,8 +199,8 @@ const DISC_MODEL: f64 = 0.25;
 /// it to be more than rounding ([`Marcher::resolved`]). Chosen, not
 /// derived: rounding grows as the step shrinks, so where it rules the
 /// three differ by about the Hessian itself; a Hessian of a smooth `f`
-/// changes by the square of the step, a millionth of the box, between
-/// them.
+/// changes between them by the square of the step (about 1e-5 of the
+/// box).
 const RESOLVED: f64 = 0.25;
 /// Deepest subdivision: the finest cell is `2^-MAX_LEVELS` of a base cell.
 const MAX_LEVELS: u32 = 40;
