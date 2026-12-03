@@ -1161,11 +1161,18 @@ fn refine(
                 let Some(next) = after(sections, index, closed) else {
                     continue;
                 };
+                // One search from the step's other end (a step this far
+                // halved is short): a section it goes on into, other than
+                // the one found from the step's first end, is the jump; a
+                // search that finds none, or one on the other side of the
+                // edge, says nothing.
                 let b = params.get(index + 1).copied().unwrap_or(first + 1.0);
                 let again = solver
-                    .follow(b, next, m.1, FOLLOW_DEPTH)
-                    .ok_or(Unfitted::NoSection)?;
-                if !apart_within(&again, &m.2, 4.0 * limit).ok_or(not)? {
+                    .section(m.1, next)
+                    .filter(|found| solver.goes_on(b, next, m.1, found));
+                if let Some(again) = again
+                    && !apart_within(&again, &m.2, 4.0 * limit).ok_or(not)?
+                {
                     return Err(Unfitted::NoSection);
                 }
             }
