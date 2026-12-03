@@ -15,7 +15,6 @@
     clippy::indexing_slicing
 )]
 
-use craft3d_math::Portable;
 mod common;
 
 use common::plain::run;

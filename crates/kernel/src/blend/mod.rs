@@ -110,6 +110,7 @@ use std::f64::consts::{PI, TAU};
 mod along;
 mod carried;
 mod fit;
+mod join;
 pub(crate) mod law;
 mod rolling;
 pub(crate) use rolling::rebuild;
@@ -1612,18 +1613,27 @@ fn trim(
             other => BlendError::Kernel(other),
         })?;
     let mut slope = None;
+    let mut caps = Vec::new();
     for (index, source) in result.faces.iter().enumerate() {
-        if source.operand != Operand::A || source.face != tool.slope {
+        if source.operand != Operand::A {
+            continue;
+        }
+        let id = FaceId(index_u32(index));
+        if tool.caps.contains(&source.face) {
+            caps.push(id);
+        }
+        if source.face != tool.slope {
             continue;
         }
         if slope.is_some() {
             return Err(refused(edge, Reason::InPieces));
         }
-        slope = Some(FaceId(index_u32(index)));
+        slope = Some(id);
     }
     Ok(Tool {
         body: result.body,
         slope: slope.ok_or_else(|| refused(edge, Reason::InPieces))?,
+        caps,
     })
 }
 
@@ -1631,6 +1641,9 @@ fn trim(
 struct Tool {
     body: Body,
     slope: FaceId,
+    /// The faces at its two ends, when it has ends: what [`join`] takes
+    /// out where two tools continue each other.
+    caps: Vec<FaceId>,
 }
 
 fn line(id: u64, start: [f64; 2], end: [f64; 2]) -> SketchCurve {
@@ -1648,9 +1661,18 @@ fn slope_of(result: crate::extrude::OpResult) -> Result<Tool, BlendError> {
         .iter()
         .position(|o| o.role == Role::Side && o.sources == [1])
         .ok_or_else(lost)?;
+    let caps = result
+        .origins
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| matches!(o.role, Role::StartCap | Role::EndCap))
+        .map(|(index, _)| FaceId(index_u32(index)))
+        .collect();
     Ok(Tool {
         body: result.body,
         slope: FaceId(index_u32(slope)),
+        caps,
     })
 }
 
@@ -2115,6 +2137,7 @@ fn corner_tool(
     Ok(Tool {
         body: block,
         slope: FaceId(0),
+        caps: Vec::new(),
     })
 }
 
@@ -2293,6 +2316,7 @@ fn ball_tool(
     Ok(Tool {
         body: cut.body,
         slope: FaceId(index_u32(*slope)),
+        caps: Vec::new(),
     })
 }
 
@@ -3335,9 +3359,7 @@ fn on_axis(
                 .feet()
                 .iter()
                 .map(|foot| -foot.dot(*radial) / asked)
-                .fold(None, |most: Option<f64>, nearer| {
-                    Some(most.map_or(nearer, |m| m.max(nearer)))
-                })
+                .reduce(f64::max)
                 .and_then(|nearer| spindle::band_radius(*rim, nearer, tolerance.linear)),
             Path::Line { .. } => None,
         };
@@ -3436,23 +3458,112 @@ fn build(
     };
     // One tool per edge, combined one by one: where two blends continue
     // each other (a cylinder that goes on in a torus along the rim of a
-    // slot) the boolean takes the contact of their tools.
+    // slot) the boolean takes the contact of their tools. But for a
+    // chain with a fillet in it whose torus reaches its own axis: its
+    // face is a spline, whose contact with the fillet that continues it
+    // has no closed form, so that chain's tools are joined into one
+    // first (`join`). `group[i]` is the least plan that plan `i` is
+    // joined to, through any number of joints.
+    let reaches: Vec<bool> = plans
+        .iter()
+        .map(|plan| {
+            plan.meridian()
+                .ok()
+                .flatten()
+                .is_some_and(|section| section.reaches_axis(tol))
+        })
+        .collect();
+    let mut group: Vec<usize> = (0..plans.len()).collect();
+    let mut joined = Vec::new();
+    if reaches.contains(&true) {
+        joined = join::joints(body, uses, at, &plans)?;
+        for _ in 0..plans.len() {
+            let mut changed = false;
+            for joint in &joined {
+                let [a, b] = joint.plans;
+                let least = group
+                    .get(a)
+                    .copied()
+                    .unwrap_or(a)
+                    .min(group.get(b).copied().unwrap_or(b));
+                for index in [a, b] {
+                    if let Some(slot) = group.get_mut(index)
+                        && *slot != least
+                    {
+                        *slot = least;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Only the chains with such a fillet in them: every other plan
+        // is its own group.
+        let with: BTreeSet<usize> = group
+            .iter()
+            .zip(&reaches)
+            .filter(|(_, reaches)| **reaches)
+            .map(|(least, _)| *least)
+            .collect();
+        for (index, slot) in group.iter_mut().enumerate() {
+            if !with.contains(slot) {
+                *slot = index;
+            }
+        }
+    }
+    let blend_of = |index: usize| Made {
+        blends: BTreeSet::from([index]),
+        ..Made::default()
+    };
     let mut first = true;
     for (index, plan) in plans.iter().enumerate() {
-        let made = tool(plan, tolerance).map_err(at_edge(plan.edge))?;
-        let marked = Made {
-            blends: BTreeSet::from([index]),
-            ..Made::default()
-        };
-        combine(
-            &mut state,
-            &made.body,
-            !plan.convex,
-            &BTreeMap::from([(made.slope, marked)]),
-            first,
-            (index, plan.edge),
-            tolerance,
-        )?;
+        if group.get(index) != Some(&index) {
+            // Made with the least of its group.
+            continue;
+        }
+        let members: Vec<usize> = (index..plans.len())
+            .filter(|i| group.get(*i) == Some(&index))
+            .collect();
+        if let [_] = members.as_slice() {
+            let made = tool(plan, tolerance).map_err(at_edge(plan.edge))?;
+            combine(
+                &mut state,
+                &made.body,
+                !plan.convex,
+                &BTreeMap::from([(made.slope, blend_of(index))]),
+                first,
+                (index, plan.edge),
+                tolerance,
+            )?;
+        } else {
+            let mut tools = Vec::with_capacity(members.len());
+            for member in &members {
+                let plan = plans.get(*member).ok_or_else(lost)?;
+                tools.push((*member, tool(plan, tolerance).map_err(at_edge(plan.edge))?));
+            }
+            let between: Vec<&join::Joint> = joined
+                .iter()
+                .filter(|j| j.plans.iter().any(|p| members.contains(p)))
+                .collect();
+            let made = join::join(body, &tools, &between, tolerance).map_err(at_edge(plan.edge))?;
+            let marks: BTreeMap<FaceId, Made> = made
+                .blends
+                .iter()
+                .enumerate()
+                .filter_map(|(face, plan)| Some((FaceId(index_u32(face)), blend_of((*plan)?))))
+                .collect();
+            combine(
+                &mut state,
+                &made.body,
+                !plan.convex,
+                &marks,
+                first,
+                (index, plan.edge),
+                tolerance,
+            )?;
+        }
         first = false;
     }
     for corner in &found {

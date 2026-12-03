@@ -275,9 +275,11 @@ pub(super) fn no_room<'a, 'p>(
     let sections: Vec<Option<Meridian>> = plans
         .iter()
         .map(|plan| {
-            whole(plan)
-                .then(|| plan.meridian().ok().flatten())
-                .flatten()
+            if whole(plan) {
+                plan.meridian().ok().flatten()
+            } else {
+                None
+            }
         })
         .collect();
     let reaches = |index: usize| {
