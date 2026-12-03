@@ -24,12 +24,15 @@
 //! arc sweeps, which closes on itself round the axis
 //! (`craft3d_geom::closure`) between the same two circles.
 
-use super::{BlendError, Tool, line, lost, slope_of};
+use super::carried::LazyProbe;
+use super::{BlendError, Path, Plan, Reason, Tool, fit, line, lost, slope_of};
+use crate::boolean::probe::{OnFace, Probe};
 use crate::profile::detect_profiles;
 use crate::revolve::{arcs_about, revolve};
 use craft3d_geom::{NurbsSurface, Surface};
 use craft3d_math::Portable;
-use craft3d_math::{Frame, Tolerance};
+use craft3d_math::{Frame, Tolerance, Vec3};
+use craft3d_topo::{Body, FaceId};
 use std::f64::consts::{PI, TAU};
 
 /// How many tolerances what a border leaves inside it has to stand clear
@@ -208,4 +211,119 @@ pub(super) fn ring_tool(
     face.surface = Surface::Nurbs(surface);
     face.reversed = turned < 0.0;
     Ok(made)
+}
+
+/// Places round a whole circle at which a border is looked at before
+/// anything is built ([`no_room`]).
+const AROUND: u32 = 32;
+
+/// A whole circle's plan whose section is `section`: where its border on
+/// the face on `side` passes, at [`AROUND`] places evenly round the axis.
+fn border(plan: &Plan, section: &Meridian, side: usize) -> Vec<Vec3> {
+    let (
+        Path::Circle {
+            centre,
+            axis,
+            radial,
+            arc: None,
+            ..
+        },
+        Some([rho, z]),
+    ) = (&plan.path, section.feet.get(side))
+    else {
+        return Vec::new();
+    };
+    let onward = axis.cross(*radial);
+    (0..AROUND)
+        .map(|k| {
+            let (sin, cos) = (TAU * f64::from(k) / f64::from(AROUND)).psin_cos();
+            *centre + (*radial * cos + onward * sin) * *rho + *axis * *z
+        })
+        .collect()
+}
+
+/// What shows, before a tool is made, that a fillet round a whole circle
+/// whose ball's torus reaches its own axis has no room: the plan, the
+/// face and the refusal. Two things, each looked at in [`AROUND`] places
+/// round the axis:
+///
+/// - a border that leaves its face (`Reason::FreeRunsOver`): the rim is
+///   closed, so its face lies along it all round, and a border off the
+///   face somewhere has crossed another edge of it, where the fillet
+///   would have to run on over what lies beyond: a fillet face that
+///   borders more than the two faces of its edge, which the check at the
+///   end refuses;
+/// - a border inside what another blend round a whole circle takes of a
+///   face the two share (`Reason::Reaches`: two fillets that meet in the
+///   middle of a face), nearer that blend's rim across the face than its
+///   own border by more than the tolerance.
+///
+/// Both are necessary for a fillet and neither is sufficient: what
+/// passes here is built and held to what a blend is as every blend is
+/// (a border may leave its face between two of the places). It is here
+/// for the cost of a refusal: the search for what fits builds a size
+/// many times, and the boolean that would find the same costs a
+/// thousand times this where its tool's face is a spline.
+pub(super) fn no_room<'a, 'p>(
+    body: &'a Body,
+    plans: &'p [Plan],
+    probe: &LazyProbe<'a>,
+    tolerance: &Tolerance,
+) -> Option<(&'p Plan, FaceId, Reason)> {
+    let tol = tolerance.linear;
+    let whole = |plan: &Plan| matches!(plan.path, Path::Circle { arc: None, .. });
+    let sections: Vec<Option<Meridian>> = plans
+        .iter()
+        .map(|plan| {
+            whole(plan)
+                .then(|| plan.meridian().ok().flatten())
+                .flatten()
+        })
+        .collect();
+    let reaches = |index: usize| {
+        sections
+            .get(index)
+            .copied()
+            .flatten()
+            .is_some_and(|section| section.reaches_axis(tol))
+    };
+    if !(0..plans.len()).any(reaches) {
+        return None;
+    }
+    let probe: &Probe<'a> = probe
+        .get_or_init(|| Probe::new(body, tolerance).ok())
+        .as_ref()?;
+    for (index, plan) in plans.iter().enumerate() {
+        let Some(section) = sections.get(index).copied().flatten() else {
+            continue;
+        };
+        for (side, face) in plan.faces.into_iter().enumerate() {
+            let places = border(plan, &section, side);
+            if reaches(index)
+                && places
+                    .iter()
+                    .any(|p| matches!(probe.on_face(face.0 as usize, *p), Ok(OnFace::Out)))
+            {
+                return Some((plan, face, Reason::FreeRunsOver));
+            }
+            for (other, there) in plans.iter().enumerate() {
+                if other == index || !whole(there) || !(reaches(index) || reaches(other)) {
+                    continue;
+                }
+                let Some(taken) = there.distance_on(face) else {
+                    continue;
+                };
+                let Some(across) = there.faces.iter().position(|f| *f == face) else {
+                    continue;
+                };
+                if places
+                    .iter()
+                    .any(|p| fit::across(body, there, across, *p) < taken - tol)
+                {
+                    return Some((plan, face, Reason::Reaches));
+                }
+            }
+        }
+    }
+    None
 }

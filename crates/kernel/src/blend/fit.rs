@@ -339,7 +339,7 @@ fn too_large(plan: &Plan, side: usize, largest: f64) -> BlendError {
 /// How far across the edge of `plan` a point is, along the face on
 /// `side`: for a straight edge measured along the face square to it, for
 /// a circular one in the plane through the axis.
-fn across(body: &Body, plan: &Plan, side: usize, point: Vec3) -> f64 {
+pub(super) fn across(body: &Body, plan: &Plan, side: usize, point: Vec3) -> f64 {
     match plan.path {
         Path::Line { start, .. } => plan.coordinate(side, point - start),
         Path::Circle { centre, axis, .. } => {

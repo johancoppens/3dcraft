@@ -994,6 +994,37 @@ impl Plan {
     fn between_planes(&self) -> bool {
         matches!(self.path, Path::Line { .. }) && self.section.is_none()
     }
+
+    /// The section of a fillet along a circle in the half-plane through
+    /// its axis (`[away from the axis, along it]`, from the circle's
+    /// centre): `None` for a chamfer and along a line.
+    fn meridian(&self) -> Result<Option<spindle::Meridian>, BlendError> {
+        let (
+            Some(ball),
+            Path::Circle {
+                axis,
+                radial,
+                radius,
+                ..
+            },
+        ) = (self.round, &self.path)
+        else {
+            return Ok(None);
+        };
+        let flat = |v: Vec3| [v.dot(*radial), v.dot(*axis)];
+        let [d1, d2] = self.distances;
+        let [b1, b2] = self.into;
+        let rim = [*radius, 0.0];
+        let [x1, y1] = flat(b1 * d1);
+        let [x2, y2] = flat(b2 * d2);
+        let [cx, cy] = flat(ball_of(self)?);
+        Ok(Some(spindle::Meridian {
+            rim,
+            centre: [rim[0] + cx, rim[1] + cy],
+            radius: ball,
+            feet: [[rim[0] + x1, rim[1] + y1], [rim[0] + x2, rim[1] + y2]],
+        }))
+    }
 }
 
 /// Per edge planned, the index of its plan.
@@ -1763,27 +1794,20 @@ fn tool(plan: &Plan, tolerance: &Tolerance) -> Result<Tool, BlendError> {
             let p2 = [rim[0] + x2, rim[1] + y2];
             // A ball whose torus reaches its own axis: the face is the
             // piece of it the arc between the feet sweeps (`spindle`).
-            if let Some(ball) = plan.round {
-                let [cx, cy] = flat(ball_of(plan)?);
-                let section = spindle::Meridian {
-                    rim,
-                    centre: [rim[0] + cx, rim[1] + cy],
-                    radius: ball,
-                    feet: [p1, p2],
-                };
-                if section.reaches_axis(tolerance.linear) {
-                    if !section.clear_of_axis(tolerance.linear) {
-                        let side = usize::from(p2[0] < p1[0]);
-                        return Err(BlendError::Refused {
-                            edge: Some(plan.edge),
-                            face: plan.faces.get(side).copied(),
-                            reason: Reason::LostNeighbour,
-                        });
-                    }
-                    if arc.is_none() {
-                        let about = Frame::new(centre, axis, radial).ok_or_else(lost)?;
-                        return spindle::ring_tool(&frame, &about, &section, tolerance);
-                    }
+            if let Some(section) = plan.meridian()?
+                && section.reaches_axis(tolerance.linear)
+            {
+                if !section.clear_of_axis(tolerance.linear) {
+                    let side = usize::from(p2[0] < p1[0]);
+                    return Err(BlendError::Refused {
+                        edge: Some(plan.edge),
+                        face: plan.faces.get(side).copied(),
+                        reason: Reason::LostNeighbour,
+                    });
+                }
+                if arc.is_none() {
+                    let about = Frame::new(centre, axis, radial).ok_or_else(lost)?;
+                    return spindle::ring_tool(&frame, &about, &section, tolerance);
                 }
             }
             let curves = [
@@ -3041,6 +3065,19 @@ fn construct(
                 edge: Some(plan.edge),
                 face: plan.faces.get(side).copied(),
                 reason: Reason::Through,
+            },
+        });
+    }
+    // A fillet round a whole circle whose ball's torus reaches its own
+    // axis: its borders are looked at before a tool is made of it
+    // (`spindle::no_room`).
+    if let Some((plan, face, reason)) = spindle::no_room(body, &plans, &probe, tolerance) {
+        return Err(Failure {
+            edge: Some(plan.edge),
+            error: BlendError::Refused {
+                edge: Some(plan.edge),
+                face: Some(face),
+                reason,
             },
         });
     }
