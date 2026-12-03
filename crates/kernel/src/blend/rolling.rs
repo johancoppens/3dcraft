@@ -500,17 +500,26 @@ impl Solver<'_> {
     /// chamfer's cut point 0.625 up the torus and its mirror 0.625 down,
     /// 1.24 apart, with a step of 2.4 along the rim) a long step can settle
     /// on that one: the sections then jump to a family that is no face of
-    /// the blend. A section drawn into a point, or a point at its plane's
-    /// point (a ball's centre on the path of centres it is followed along),
-    /// says nothing and holds.
+    /// the blend. An offset shorter than a quarter of the blend's least
+    /// size there (a ball's radius, a chamfer's smaller distance) says
+    /// nothing and holds: a section drawn into a point, and a ball's
+    /// centre in the planes square to the path of the centres it is
+    /// followed along, which lies off that path's point only by how far
+    /// the path's cubic is from the centres between those it went through.
     fn goes_on(&self, from: f64, near: &Section, to: f64, found: &Section) -> bool {
         let (Some(was), Some(is)) = (self.spine.at(from), self.spine.at(to)) else {
             return true;
         };
-        let tiny = 1e-9 * self.scale;
+        let least = match self.shape {
+            Shape::Ball { .. } => self.size_at(to).unwrap_or(0.0),
+            Shape::Cut {
+                distances: [first, second],
+            } => first.min(second),
+        };
+        let short = 0.25 * least;
         let same = |a: Vec3, b: Vec3| {
             let (x, y) = (a - was.point, b - is.point);
-            x.length() <= tiny || y.length() <= tiny || x.dot(y) > 0.0
+            !(x.length() > short && y.length() > short) || x.dot(y) > 0.0
         };
         near.feet.iter().zip(&found.feet).all(|(a, b)| same(*a, *b))
             && match (near.centre, found.centre) {
