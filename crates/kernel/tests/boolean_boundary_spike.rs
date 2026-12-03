@@ -399,9 +399,15 @@ fn refused_or_right(
 ) {
     match boolean(a, b, op, tol) {
         Err(KernelError::Unsupported { reason, .. })
-            if reason.starts_with("an imprinted face could not be divided into regions") => {}
-        Err(KernelError::ZeroThickness { .. }) if op == Union => {}
+            if reason.starts_with("an imprinted face could not be divided into regions") =>
+        {
+            println!("{what}, {op:?}: refused, as main");
+        }
+        Err(KernelError::ZeroThickness { .. }) if op == Union => {
+            println!("{what}, {op:?}: zero thickness");
+        }
         Ok(result) => {
+            println!("{what}, {op:?}: built");
             assert_eq!(check(&result.body, tol), [], "{what}, {op:?}");
             let full = VerifyOptions {
                 volumes: true,

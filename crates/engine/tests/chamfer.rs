@@ -1288,7 +1288,7 @@ fn a_chamfer_never_loses_track_of_an_entity() {
         // `blend/fit.rs` › `explain`; it says so only where it tried at
         // least one). There are some, and each, asked for, is refused.
         if let Some(asked) = searched {
-            let floor = (64.0 * tolerance / asked).max(1.0 / 1024.0);
+            let floor = f64::max(64.0 * tolerance / asked, 1.0 / 1024.0);
             let tried: Vec<f64> = std::iter::successors(Some(0.25), |scale| Some(scale * 0.25))
                 .take_while(|&scale| scale >= floor)
                 .map(|scale| asked * scale)
