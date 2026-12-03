@@ -128,6 +128,7 @@ fn sized(error: &BlendError) -> bool {
                 | Reason::FreeFolds
                 | Reason::Through
                 | Reason::Unmeasured
+                | Reason::PastAxis
         ),
     }
 }

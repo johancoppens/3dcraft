@@ -31,6 +31,7 @@ use craft3d_geom::closure::closes;
 use craft3d_geom::{Curve3, Surface};
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, boolean};
+use craft3d_kernel::chamfer::{ChamferEdge, ChamferSize, chamfer};
 use craft3d_kernel::fillet::{FilletEdge, FilletFace, FilletResult, fillet, tangent_chain};
 use craft3d_kernel::primitives;
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
@@ -1148,6 +1149,55 @@ fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
                 }
                 other => panic!("{r} at scale {k}: expected too large, got {other:?}"),
             }
+        }
+    }
+}
+
+/// A blend along a rim whose section reaches past the rim's axis (a
+/// fillet's ball twice the rod's radius, a chamfer's cut twice as far as
+/// the axis) is refused in its own words. Until 2026-12-03 the tool's
+/// `revolve` said it, as a profile that crosses the axis of revolution
+/// (eight of the random designs, 20805194 and 20794433 among them, once
+/// a fillet before it was built instead of refused). On a rod so small
+/// that no smaller size is tried (its radius a hundred tolerances: a
+/// quarter of the size asked is below what the search for what fits
+/// builds), so that the refusal of the size asked is what is said.
+#[test]
+fn a_blend_past_the_rims_axis_is_refused_in_its_own_words() {
+    for k in [1.0, 1e3, 1e6] {
+        let tol = tolerance(k);
+        let part = rod(k, [0.0; 3], 1e-4, 1e-3);
+        let edge = edge_at(&part, k, [-1e-4, 0.0, 1e-3]);
+        let top = plane_at(&part, k, [0.0, 0.0, 1e-3]);
+        let size = 2e-4 * k;
+        let round = fillet(&part, &[FilletEdge { edge, radius: size }], &tol)
+            .expect_err("a ball twice the rod's radius");
+        let cut = chamfer(
+            &part,
+            &[ChamferEdge {
+                edge,
+                first: top,
+                size: ChamferSize::Distances {
+                    first: size,
+                    second: size,
+                },
+            }],
+            &tol,
+        )
+        .expect_err("a cut twice as far as the axis");
+        for (said, words) in [
+            (
+                round.to_string(),
+                "the radius is too large for this rim: a ball of it that touches one of the two faces would lie past the rim's axis and not touch the other",
+            ),
+            (
+                cut.to_string(),
+                "the distance is too large for this rim: the chamfer's cut would pass the rim's axis",
+            ),
+        ] {
+            assert!(said.contains(words), "at scale {k}: {said}");
+            assert!(!said.contains("revolution"), "at scale {k}: {said}");
+            assert!(!said.contains("profile"), "at scale {k}: {said}");
         }
     }
 }

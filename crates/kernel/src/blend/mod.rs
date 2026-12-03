@@ -214,6 +214,14 @@ pub(crate) enum Reason {
     /// axis, and what is left of the face there the measure does not
     /// take. Not handed on.
     Unmeasured,
+    /// The section of a blend along a rim reaches past the rim's axis: a
+    /// fillet's ball that touches the face on one side of the rim does
+    /// not touch the face across it, a chamfer's cut passes the axis. No
+    /// tool is made of it (`revolve` would refuse the section as a
+    /// profile that crosses its axis, in its own words, which is how
+    /// this was said until 2026-12-03). A smaller size may fit; that the
+    /// faces leave no room is not shown by it.
+    PastAxis,
     EndsBadly,
     Reaches,
     LostNeighbour,
@@ -359,6 +367,9 @@ impl Reason {
             Reason::Reaches => {
                 "the chamfer reaches a face that is neither next to the edge nor at one of its ends: the distance is too large, or two chamfers meet in the middle of a face"
             }
+            Reason::PastAxis => {
+                "the distance is too large for this rim: the chamfer's cut would pass the rim's axis, and take away the whole of the face it runs over"
+            }
             Reason::LostNeighbour => {
                 "the chamfer takes away the whole of a face next to the edge, or does not reach it: the distance is too large"
             }
@@ -501,6 +512,9 @@ impl Reason {
             }
             Reason::Reaches => {
                 "the fillet reaches a face that is neither next to the edge nor at one of its ends: the radius is too large, or two fillets meet in the middle of a face"
+            }
+            Reason::PastAxis => {
+                "the radius is too large for this rim: a ball of it that touches one of the two faces would lie past the rim's axis and not touch the other"
             }
             Reason::LostNeighbour => {
                 "the fillet takes away the whole of a face next to the edge, or does not reach it: the radius is too large"
@@ -1887,6 +1901,16 @@ fn tool(plan: &Plan, tolerance: &Tolerance) -> Result<Tool, BlendError> {
                     let about = Frame::new(centre, axis, radial).ok_or_else(lost)?;
                     return spindle::ring_tool(&frame, &about, &section, tolerance);
                 }
+            }
+            // A foot past the axis: the section reaches across it, and
+            // there is no tool (`Reason::PastAxis`). On the axis, within
+            // the tolerance, it is the ball's piece or a cone's tip.
+            if let Some(side) = [p1, p2].iter().position(|p| p[0] < -tolerance.linear) {
+                return Err(BlendError::Refused {
+                    edge: Some(plan.edge),
+                    face: plan.faces.get(side).copied(),
+                    reason: Reason::PastAxis,
+                });
             }
             let curves = [
                 line(0, rim, p1),
