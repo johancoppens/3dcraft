@@ -114,6 +114,7 @@ pub(crate) mod law;
 mod rolling;
 pub(crate) use rolling::rebuild;
 mod section;
+mod spindle;
 #[cfg(test)]
 mod tests;
 use section::{Section, Trace};
@@ -1270,9 +1271,6 @@ fn plan(body: &Body, uses: &[Vec<Use>], request: &Request, tol: f64) -> Result<P
         // On the axis (within the tolerance, as `revolve` takes it) the
         // fillet face is a piece of the ball about that centre: the rim
         // of an earlier round of the same radius (2026-10-21).
-        if from_axis > tol && from_axis - radius <= 2.0 * tol {
-            return Err(spindle(edge, radius, *rim, rim - from_axis));
-        }
         // Past the axis no ball of this size touches the face across
         // the rim; the radius that puts its centre on the axis may fit
         // (`blend_inner` tries it, to say so). Within the tolerance of
@@ -1642,9 +1640,20 @@ fn across_curve(
     if plan.round.is_none() {
         return Ok(line(1, p1, p2));
     }
+    let [cx, cy] = flat(ball_of(plan)?);
+    let center = [rim[0] + cx, rim[1] + cy];
+    Ok(SketchCurve {
+        id: 1,
+        curve: short_arc(center, p1, p2),
+    })
+}
+
+/// The centre of a fillet's ball in the plane across the edge, from the
+/// edge's point there.
+fn ball_of(plan: &Plan) -> Result<Vec3, BlendError> {
     let [b1, b2] = plan.into;
     let [d1, _] = plan.distances;
-    let ball = match plan.section.as_ref().and_then(|s| s.centre) {
+    Ok(match plan.section.as_ref().and_then(|s| s.centre) {
         Some(centre) => centre,
         None => {
             // The ball's centre lies on the bisector, where the
@@ -1655,12 +1664,6 @@ fn across_curve(
             }
             (b1 + b2) * (d1 / spread)
         }
-    };
-    let [cx, cy] = flat(ball);
-    let center = [rim[0] + cx, rim[1] + cy];
-    Ok(SketchCurve {
-        id: 1,
-        curve: short_arc(center, p1, p2),
     })
 }
 
@@ -1733,6 +1736,31 @@ fn tool(plan: &Plan, tolerance: &Tolerance) -> Result<Tool, BlendError> {
             let [x2, y2] = flat(b2 * d2);
             let p1 = [rim[0] + x1, rim[1] + y1];
             let p2 = [rim[0] + x2, rim[1] + y2];
+            // A ball whose torus reaches its own axis: the face is the
+            // piece of it the arc between the feet sweeps (`spindle`).
+            if let Some(ball) = plan.round {
+                let [cx, cy] = flat(ball_of(plan)?);
+                let section = spindle::Meridian {
+                    rim,
+                    centre: [rim[0] + cx, rim[1] + cy],
+                    radius: ball,
+                    feet: [p1, p2],
+                };
+                if section.reaches_axis(tolerance.linear) {
+                    if !section.clear_of_axis(tolerance.linear) {
+                        let side = usize::from(p2[0] < p1[0]);
+                        return Err(BlendError::Refused {
+                            edge: Some(plan.edge),
+                            face: plan.faces.get(side).copied(),
+                            reason: Reason::LostNeighbour,
+                        });
+                    }
+                    if arc.is_none() {
+                        let about = Frame::new(centre, axis, radial).ok_or_else(lost)?;
+                        return spindle::ring_tool(&frame, &about, &section, tolerance);
+                    }
+                }
+            }
             let curves = [
                 line(0, rim, p1),
                 across_curve(plan, rim, p1, p2, flat)?,

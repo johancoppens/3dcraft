@@ -1,0 +1,173 @@
+//! A fillet whose ball comes nearer to the axis of its circular edge than
+//! its radius: the face lies on a torus that reaches its own axis (a
+//! spindle torus; a horn torus where the two are equal).
+//!
+//! `craft3d-geom`'s torus is a ring torus, and stays one: the whole
+//! spindle surface passes through itself on its axis. The fillet face is
+//! only the piece of it that the arc between the ball's two feet sweeps,
+//! and that piece keeps clear of the axis (the feet lie on the faces
+//! beside the rim, and the arc between them comes nearest the axis at a
+//! foot: the point of the ball's circle nearest the axis lies in the arc
+//! only where the rim itself would lie past the axis). So the face is
+//! made as `kernel::revolve` makes an arc whose circle reaches the axis
+//! and `craft3d-stepread` reads a spindle torus: the arc as an exact
+//! rational quadratic B-spline, turned about the axis into an exact
+//! rational B-spline surface of revolution (*The NURBS Book* §7.3, §8.1).
+//! Its borders are circles about the axis, as a ring torus's are.
+//!
+//! Along an arc of a circle the tool is `revolve`'s, which makes that
+//! surface for the part of a turn it sweeps. Round a whole circle
+//! `revolve` would make the face in two halves; a blend face is one face,
+//! so there the tool is made here: the section with the chord in place of
+//! the arc, revolved (a cone, a plane or a cylinder between the two
+//! circles the feet sweep), and the chord's face given the surface the
+//! arc sweeps, which closes on itself round the axis
+//! (`craft3d_geom::closure`) between the same two circles.
+
+use super::{BlendError, Tool, line, lost, slope_of};
+use crate::profile::detect_profiles;
+use crate::revolve::{arcs_about, revolve};
+use craft3d_geom::{NurbsSurface, Surface};
+use craft3d_math::Portable;
+use craft3d_math::{Frame, Tolerance};
+use std::f64::consts::{PI, TAU};
+
+/// The section of a fillet along a circle, in the half-plane through the
+/// axis: `[away from the axis, along it]`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Meridian {
+    /// The point of the rim.
+    pub rim: [f64; 2],
+    /// The ball's centre.
+    pub centre: [f64; 2],
+    /// The ball's radius.
+    pub radius: f64,
+    /// Where the ball touches the first and the second face.
+    pub feet: [[f64; 2]; 2],
+}
+
+impl Meridian {
+    /// Whether the ball's torus reaches its own axis while its centre
+    /// lies off the axis, as `revolve` tells a ring torus from the
+    /// surfaces it has no closed form for (`linear` clear of the axis),
+    /// with half a tolerance to spare: a section this takes is never
+    /// given to `revolve` as an arc, and one it leaves is a ring torus
+    /// there whatever rounding does.
+    pub(super) fn reaches_axis(&self, linear: f64) -> bool {
+        self.centre[0] > linear && self.centre[0] - self.radius <= 1.5 * linear
+    }
+
+    /// Whether both feet keep clear of the axis by more than `linear`:
+    /// the arc between them then does (module documentation).
+    pub(super) fn clear_of_axis(&self, linear: f64) -> bool {
+        self.feet.iter().all(|foot| foot[0] > linear)
+    }
+}
+
+/// The surface the arc of `section` between its feet sweeps in a whole
+/// turn about the z axis of `about` (whose x axis is where the turn
+/// starts and ends): u round the axis in four rational quadratic quarter
+/// turns, the last row of control points the first again, v along the
+/// arc the short way round from one foot to the other.
+pub(super) fn ring_surface(about: &Frame, section: &Meridian) -> Option<NurbsSurface> {
+    let Meridian {
+        centre,
+        radius,
+        feet,
+        ..
+    } = *section;
+    let angle = |p: [f64; 2]| (p[1] - centre[1]).patan2(p[0] - centre[0]);
+    let (a0, a1) = (angle(feet[0]), angle(feet[1]));
+    let turn = (a1 - a0).rem_euclid(TAU);
+    // Counter-clockwise from `first`, the short way round.
+    let (begin, sweep, first, last) = if turn <= PI {
+        (a0, turn, feet[0], feet[1])
+    } else {
+        (a1, TAU - turn, feet[1], feet[0])
+    };
+    // Not `<=`: a NaN sweeps nothing.
+    if !(sweep > 0.0 && sweep < PI && radius > 0.0) {
+        return None;
+    }
+    let arc = arcs_about(begin, sweep);
+    let mut net: Vec<(f64, f64)> = arc
+        .points
+        .iter()
+        .map(|&(x, y, _)| (centre[0] + radius * x, centre[1] + radius * y))
+        .collect();
+    *net.first_mut()? = (first[0], first[1]);
+    *net.last_mut()? = (last[0], last[1]);
+    let around = arcs_about(0.0, TAU);
+    let mut ring = around.points;
+    let start = *ring.first()?;
+    *ring.last_mut()? = start;
+    let mut control = Vec::with_capacity(ring.len() * net.len());
+    let mut weights = Vec::with_capacity(ring.len() * net.len());
+    for &(x, y, weight) in &ring {
+        for (&(rho, z), own) in net.iter().zip(arc.points.iter().map(|p| p.2)) {
+            control.push(about.point(rho * x, rho * y, z));
+            weights.push(weight * own);
+        }
+    }
+    if !control.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    NurbsSurface::new(
+        2,
+        2,
+        around.knots,
+        arc.knots,
+        ring.len(),
+        net.len(),
+        control,
+        weights,
+    )
+    .ok()
+}
+
+/// The tool of a fillet round a whole circle whose ball's torus reaches
+/// its own axis (module documentation): `sketch` is the plane the section
+/// is drawn in (x away from the axis, y along it, as `revolve` takes it),
+/// `about` the frame about the axis whose x axis lies in that plane.
+pub(super) fn ring_tool(
+    sketch: &Frame,
+    about: &Frame,
+    section: &Meridian,
+    tolerance: &Tolerance,
+) -> Result<Tool, BlendError> {
+    let Meridian {
+        rim,
+        centre,
+        feet: [p1, p2],
+        ..
+    } = *section;
+    let chord = [line(0, rim, p1), line(1, p1, p2), line(2, p2, rim)];
+    let profiles = detect_profiles(&chord, tolerance)?;
+    let mut made = slope_of(revolve(
+        &profiles,
+        sketch,
+        [0.0, 0.0],
+        [0.0, 1.0],
+        0.0,
+        TAU,
+        tolerance,
+    )?)?;
+    let surface = ring_surface(about, section).ok_or_else(lost)?;
+    // Out of the tool is towards the ball's centre: the tool is what the
+    // ball leaves of the corner.
+    let ((u0, _), (v0, v1)) = surface.domain();
+    let (point, du, dv) = surface.derivatives(u0, 0.5 * (v0 + v1));
+    let towards = about.point(centre[0], 0.0, centre[1]) - point;
+    let turned = du.cross(dv).dot(towards);
+    if !(turned.is_finite() && turned != 0.0) {
+        return Err(lost());
+    }
+    let face = made
+        .body
+        .faces
+        .get_mut(made.slope.0 as usize)
+        .ok_or_else(lost)?;
+    face.surface = Surface::Nurbs(surface);
+    face.reversed = turned < 0.0;
+    Ok(made)
+}
