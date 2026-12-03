@@ -105,7 +105,10 @@ pub(super) fn closed_form(
         },
         (Surface::Torus(t), Surface::Torus(u)) => match coaxial(a, b, tol)? {
             Some(found) => Ok(Some(found)),
-            None => continued_tori(t, u, tol),
+            None => match continued_tori(t, u, tol)? {
+                Some(found) => Ok(Some(found)),
+                None => translated_tori(t, u, tol),
+            },
         },
         _ => coaxial(a, b, tol),
     }
@@ -282,6 +285,136 @@ fn continued_tori(t: &Torus, u: &Torus, tol: &Tolerance) -> Result<Option<Closed
         ],
         Vec::new(),
     )))
+}
+
+/// How far, as a share of the tube's radius, a position of two
+/// translated rings has to be from one where their curves change (the
+/// half-distance `c` between the axes against `R − r`, where the curve in
+/// the plane between the axes reaches them, and against `r`, where the
+/// other two curves touch) for the closed form to be taken; nearer, they
+/// are left to the marcher. Chosen, not derived: the fitted pieces stay
+/// regular well inside it.
+const TRANSLATED_ROOM: f64 = 0.05;
+/// How many tolerances apart the axes of two translated rings must be:
+/// nearer, they are one ring for `coaxial`, or so nearly one that their
+/// surfaces cross at angles the fit is not held to.
+const TRANSLATED_APART: f64 = 64.0;
+
+/// Two equal rings (one major radius `R`, one tube radius `r`) whose axes
+/// are parallel and whose centres lie in one plane square to them, `2c`
+/// apart: the second is the first moved, as a ring patterned about a line
+/// along its axis, or mirrored in a plane along it, is. `None` for any
+/// other position, for `c` within [`TRANSLATED_ROOM`] of `R − r` or of `r`,
+/// and for axes fewer than [`TRANSLATED_APART`] tolerances apart.
+///
+/// With `ρᵢ` the distances to the axes and `z` the height above the
+/// centres' plane, a point is on both where `(ρ₁ − R)² = (ρ₂ − R)²` and
+/// `z² = r² − (ρ₁ − R)²`, and the first factors as
+/// `(ρ₁ − ρ₂)(ρ₁ + ρ₂ − 2R) = 0`:
+///
+/// - `ρ₁ = ρ₂` is the plane midway between the axes; with `M` the
+///   midpoint of the centres, `e` from the first centre to the second, `w`
+///   across `e` and the axis `n`: `ρ₁ = R + r cos φ` and
+///   `M + n r sin φ ± w √((R + r cos φ)² − c²)`, two closed curves where
+///   `c < R − r`;
+/// - `ρ₁ + ρ₂ = 2R` is the elliptic cylinder with the axes as foci, semi
+///   axes `R` along `e` and `b = √(R² − c²)`; on it `ρ₁ − R = c X / R` at
+///   `X` along `e` from `M`, and `Y² = b² (1 − (ρ₁ − R)² / c²)`: with
+///   `ρ₁ − R = c cos θ` where `c < r`,
+///   `M + e R cos θ + w b sin θ ± n √(r² − c² cos² θ)`, and with
+///   `ρ₁ − R = r cos θ` where `c > r`,
+///   `M + e (R r / c) cos θ + n r sin θ ± w b √(1 − (r / c)² cos² θ)`.
+///
+/// Each is a [`Shape::Rooted`], its radicand at least `(R − r)² − c²`,
+/// `r² − c²` or `1 − r² / c²` all round. The four curves pass through the
+/// four points `M ± w b ± n r`, where the rings' top and bottom circles
+/// cross and their surfaces are tangent; each is given as its two halves
+/// between them, as the curves of [`continued_tori`] are.
+fn translated_tori(t: &Torus, u: &Torus, tol: &Tolerance) -> Result<Option<Closed>, GeomError> {
+    let (tf, uf) = (t.frame(), u.frame());
+    let ((major, minor), (major2, minor2)) = (t.radii(), u.radii());
+    let n = tf.z();
+    let tilt = across(uf.z(), n).length();
+    if !(tilt <= tol.angular) {
+        return Ok(None);
+    }
+    let between = uf.origin() - tf.origin();
+    let lift = between.dot(n);
+    let planar = across(between, n);
+    let apart = planar.length();
+    let c = 0.5 * apart;
+    // How far the second ring is from the translate the formulas are for:
+    // with the fit it stays within the tolerance.
+    let slack = (major - major2).abs()
+        + (minor - minor2).abs()
+        + lift.abs()
+        + tilt * (major + minor + apart);
+    let room = TRANSLATED_ROOM * minor;
+    if !(slack <= 0.5 * tol.linear)
+        || !(apart >= TRANSLATED_APART * tol.linear)
+        || !(major - minor - c >= room)
+        || !((c - minor).abs() >= room)
+    {
+        return Ok(None);
+    }
+    let e = planar * (1.0 / apart);
+    let w = n.cross(e).normalized().ok_or_else(degenerate)?;
+    let o = tf.origin() + planar * 0.5;
+    let b = ((major - c) * (major + c)).sqrt();
+    let mut shapes = Vec::with_capacity(4);
+    for side in [1.0, -1.0] {
+        // In the plane midway between the axes.
+        shapes.push(Shape::Rooted {
+            o,
+            a: Vec3::ZERO,
+            b: n * minor,
+            c: w * side,
+            p: (major - c) * (major + c),
+            q: 2.0 * major * minor,
+            s: minor * minor,
+            slack,
+        });
+        // On the elliptic cylinder.
+        shapes.push(if c < minor {
+            Shape::Rooted {
+                o,
+                a: e * major,
+                b: w * b,
+                c: n * side,
+                p: minor * minor,
+                q: 0.0,
+                s: -(c * c),
+                slack,
+            }
+        } else {
+            let share = minor / c;
+            Shape::Rooted {
+                o,
+                a: e * (major * share),
+                b: n * minor,
+                c: w * (side * b),
+                p: 1.0,
+                q: 0.0,
+                s: -(share * share),
+                slack,
+            }
+        });
+    }
+    let half = std::f64::consts::FRAC_PI_2;
+    let mut curves = Vec::with_capacity(8);
+    for shape in shapes {
+        if !(shape.eval(0.0).is_finite() && shape.eval(half).is_finite()) {
+            return Err(degenerate());
+        }
+        for range in [(-half, half), (half, 3.0 * half)] {
+            curves.push(ExactCurve {
+                shape: shape.clone(),
+                range,
+                tangent: false,
+            });
+        }
+    }
+    Ok(Some(meets(curves, Vec::new())))
 }
 
 fn plane_sphere(p: &Plane, s: &Sphere, tol: &Tolerance) -> Result<Closed, GeomError> {
@@ -761,7 +894,7 @@ fn parameter_at(shape: &Shape, p: Vec3, tol: f64) -> Option<f64> {
         }
         Shape::Parabola { o, d1, .. } => (p - *o).dot(*d1) / d1.length_squared(),
         Shape::Hyperbola { c, e2, .. } => ((p - *c).dot(*e2) / e2.length_squared()).pasinh(),
-        Shape::Lobe { .. } => return None,
+        Shape::Lobe { .. } | Shape::Rooted { .. } => return None,
     };
     (t.is_finite() && shape.eval(t).distance(p) <= tol).then_some(t)
 }

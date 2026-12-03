@@ -13,7 +13,7 @@ use craft3d_math::Portable;
 mod common;
 
 use common::*;
-use craft3d_geom::intersect::{Meeting, SurfaceMeeting, meet_surfaces};
+use craft3d_geom::intersect::{Meeting, SurfaceMeeting, meet_surfaces, meet_surfaces_numeric};
 use craft3d_geom::{Curve3, Surface};
 use craft3d_math::{Bbox3, Frame, Tolerance, Vec3};
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -817,6 +817,128 @@ fn a_torus_that_goes_on_in_a_torus() {
         }
     }
     assert!(crossings >= 500, "the scan found {crossings} crossings");
+}
+
+/// Two equal rings, the second the first moved square to their parallel
+/// axes (a ring patterned about a line along its axis, or mirrored in a
+/// plane along it): random designs 20820198 (rings 5000 and 2500 moved
+/// about 17), 20799495 and 20828049, whose patterns of such rings were
+/// marched pair by pair. Closed form (`exact::translated_tori`): two
+/// curves in the plane midway between the axes and two on the elliptic
+/// cylinder with the axes as foci, each in two halves between the four
+/// points where the rings' top and bottom circles cross. Held: every
+/// curve on both rings (`check_meeting`), its ends at those points, a scan
+/// of the first ring finding no crossing off the curves, and the marcher's
+/// own curves (`meet_surfaces_numeric`) within the tolerance of them and
+/// they of the marcher's; at three scales, in a turned frame, closer and
+/// further apart than the tube's radius, and nearly one ring.
+#[test]
+fn equal_rings_moved_across_their_axes_meet_in_curves_of_closed_form() {
+    let mut crossings = 0;
+    for setup in setups() {
+        let (s, f) = (setup.s, &setup.f);
+        // (R, r, half the distance between the axes, direction, flip,
+        // whether the marcher is asked too)
+        for (major, minor, half_apart, turn, flip, marched) in [
+            (10.0, 5.0, 1.4, 0.4_f64, false, true),
+            (15.0, 5.0, 8.6, 2.0, true, true),
+            (12.0, 2.0, 3.5, -2.6, false, true),
+            (10.0, 3.0, 0.02, -1.0, false, false),
+        ] {
+            let what = format!("scale {s}: R {major}, r {minor}, c {half_apart}");
+            let (major, minor, c) = (major * s, minor * s, half_apart * s);
+            let first = torus(*f, major, minor);
+            let toward = f.vector(turn.pcos(), turn.psin(), 0.0);
+            let centre2 = f.origin() + toward * (2.0 * c);
+            let axis2 = if flip { f.z() * -1.0 } else { f.z() };
+            let second = torus(Frame::new(centre2, axis2, f.x()).unwrap(), major, minor);
+            let m = meeting(setup.meet(&first, &second));
+            assert!(m.points.is_empty(), "{what}");
+            assert_eq!(m.curves.len(), 8, "{what}: {m:?}");
+            let middle = f.origin() + toward * c;
+            let across = f.z().cross(toward);
+            let b = ((major - c) * (major + c)).sqrt();
+            let tangent_points: Vec<Vec3> = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+                .iter()
+                .map(|(sw, sn)| middle + across * (sw * b) + f.z() * (sn * minor))
+                .collect();
+            let nearest_end = |p: Vec3| {
+                tangent_points
+                    .iter()
+                    .map(|q| q.distance(p))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            for curve in &m.curves {
+                assert!(!curve.exact && !curve.tangent, "{what}: {curve:?}");
+                assert!(
+                    nearest_end(start(curve)) <= 1e-9 * s && nearest_end(end(curve)) <= 1e-9 * s,
+                    "{what}: a curve that does not end where the top and bottom circles cross"
+                );
+                assert!(start(curve).distance(end(curve)) > minor, "{what}");
+            }
+            // Nothing missing: circles around the first ring's tube, each
+            // crossing of the second ring found by halving and held to lie
+            // on a curve.
+            let lines = Lines::of(&m, 4000);
+            let value = |p: Vec3| {
+                let q = p - centre2;
+                let h = q.dot(f.z());
+                let rho = (q - f.z() * h).length();
+                (rho - major).phypot(h) - minor
+            };
+            let point = |angle: f64, around: f64| {
+                let dir = f.vector(angle.pcos(), angle.psin(), 0.0);
+                f.origin() + dir * (major + minor * around.pcos()) + f.z() * (minor * around.psin())
+            };
+            for i in 0..=96 {
+                let around = TAU * (f64::from(i) + 0.37) / 97.0;
+                for k in 0..400 {
+                    let (mut lo, mut hi) =
+                        (TAU * f64::from(k) / 400.0, TAU * f64::from(k + 1) / 400.0);
+                    let (below, above) = (value(point(lo, around)), value(point(hi, around)));
+                    if (below < 0.0) == (above < 0.0) {
+                        continue;
+                    }
+                    for _ in 0..60 {
+                        let mid = 0.5 * (lo + hi);
+                        if (value(point(mid, around)) < 0.0) == (below < 0.0) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    let p = point(lo, around);
+                    assert!(
+                        lines.distance(p) <= 1e-3 * s,
+                        "{what}: a crossing off every curve: {p:?}"
+                    );
+                    crossings += 1;
+                }
+            }
+            // The marcher's curves, where it is asked, and these are the
+            // same curves within the tolerance.
+            if marched {
+                let numeric = meeting(
+                    meet_surfaces_numeric(&first, &second, &setup.within, &setup.t).unwrap(),
+                );
+                let reach = 4.0 * setup.t.linear;
+                let theirs = Lines::of(&numeric, 2000);
+                for curve in &m.curves {
+                    for p in samples(curve, 200) {
+                        let d = theirs.distance(p);
+                        assert!(d <= reach, "{what}: {d} from the marcher's curves");
+                    }
+                }
+                for curve in &numeric.curves {
+                    for p in samples(curve, 200) {
+                        let d = lines.distance(p);
+                        assert!(d <= reach, "{what}: the marcher's curve {d} from these");
+                    }
+                }
+            }
+        }
+    }
+    assert!(crossings >= 2000, "the scan found {crossings} crossings");
 }
 
 /// The value at `p` of a function that is zero on the own nappe of the
