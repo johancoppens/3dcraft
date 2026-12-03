@@ -35,6 +35,16 @@ use craft3d_math::{Frame, Tolerance, Vec3};
 use craft3d_topo::{Body, FaceId};
 use std::f64::consts::{PI, TAU};
 
+/// The share of its radius within which a ball's centre is near the axis
+/// for the tools of a chain ([`super::build`]): nearer, the cylinder of
+/// the fillet that continues the arc's, carried on, crosses the arc's
+/// face beside its border on the flat at so shallow an angle (along
+/// `cos v = (c / ρ) tan²(u / 2)`) that the boolean of the two as
+/// separate tools spends its whole allowance and fails. Measured
+/// 2026-12-03 on a box rounded 2 and then on top: 0.9 s at a share of
+/// 0.18, 3.7 s at 0.11, refused after 34 s at 0.053.
+const SHALLOW: f64 = 0.1;
+
 /// How many tolerances what a border leaves inside it has to stand clear
 /// of the ball ([`near_axis`]). Within one tolerance the flat left is a
 /// face in name only. The margin above that is for the boolean that cuts
@@ -102,6 +112,12 @@ impl Meridian {
     /// the arc between them then does (module documentation).
     pub(super) fn clear_of_axis(&self, linear: f64) -> bool {
         self.feet.iter().all(|foot| foot[0] > linear)
+    }
+
+    /// Whether the ball's centre lies within [`SHALLOW`] of its radius
+    /// from the axis.
+    pub(super) fn shallow(&self) -> bool {
+        !(self.centre[0] >= SHALLOW * self.radius)
     }
 }
 

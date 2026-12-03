@@ -21,8 +21,13 @@
 //! the edge, which the boolean treats as coincident faces; the third is
 //! the blend face: a plane or a cone for a chamfer, a cylinder or a torus
 //! for a fillet, which is tangent to both neighbours along the lines
-//! where it ends. Every tool is made from the body as it was given, so
-//! the order of the edges does not change the solid.
+//! where it ends. (Where the ball of a fillet along a circle comes nearer
+//! the circle's axis than its radius, its torus would pass through itself
+//! on that axis; the face is then the piece of it between the ball's
+//! feet, an exact spline surface of revolution: [`spindle`]. The tools
+//! of a chain with such a fillet in it are joined into one before the
+//! boolean: [`join`].) Every tool is made from the body as it was given,
+//! so the order of the edges does not change the solid.
 //!
 //! **Where an edge ends** the blend face has to stop against whatever is
 //! at the vertex:
@@ -204,6 +209,11 @@ pub(crate) enum Reason {
     /// times the tolerance of the ball ([`BlendError::NearAxis`] without
     /// its numbers).
     NearAxis,
+    /// A fillet whose torus reaches its own axis was built, and the body
+    /// cannot be measured: its face's rows draw together towards the
+    /// axis, and what is left of the face there the measure does not
+    /// take. Not handed on.
+    Unmeasured,
     EndsBadly,
     Reaches,
     LostNeighbour,
@@ -325,7 +335,7 @@ impl Reason {
             Reason::Angle => {
                 "the angle has to be more than zero and less than what is left of half a turn by the angle between the faces"
             }
-            Reason::Kind | Reason::NearAxis => {
+            Reason::Kind | Reason::NearAxis | Reason::Unmeasured => {
                 "this kind of edge is not built yet: a chamfer takes a straight edge between planes and cylinders along it and a circular edge between a plane, a cylinder or a cone about its axis"
             }
             Reason::KindLine => {
@@ -479,6 +489,9 @@ impl Reason {
             }
             Reason::LawTooLong => {
                 "the lengths over which the fillet's radius changes are together longer than the edge: give shorter ones"
+            }
+            Reason::Unmeasured => {
+                "the fillet runs so close round the rim's axis that the body it leaves cannot be measured, and such a body is not handed on: give a smaller radius"
             }
             Reason::NearAxis => {
                 "the fillet's border on the face across the rim would be a circle so close round the rim's axis that all it leaves inside lies within sixteen times the tolerance of the ball itself, which is not built; a smaller radius keeps the border clear of the axis, and the radius that puts the ball's centre on the axis makes the fillet a piece of a ball"
@@ -1906,6 +1919,7 @@ struct Made {
 }
 
 /// The body so far and where its entities came from.
+#[derive(Clone)]
 struct State {
     body: Body,
     faces: Vec<Made>,
@@ -3505,17 +3519,19 @@ fn build(
     // chain with a fillet in it whose torus reaches its own axis: its
     // face is a spline, whose contact with the fillet that continues it
     // has no closed form, so that chain's tools are joined into one
-    // first (`join`). `group[i]` is the least plan that plan `i` is
+    // first (`join`), and go one by one only where the boolean refuses
+    // the joined tool. `group[i]` is the least plan that plan `i` is
     // joined to, through any number of joints.
-    let reaches: Vec<bool> = plans
+    let sections: Vec<Option<spindle::Meridian>> = plans
         .iter()
         .map(|plan| {
             plan.meridian()
                 .ok()
                 .flatten()
-                .is_some_and(|section| section.reaches_axis(tol))
+                .filter(|section| section.reaches_axis(tol))
         })
         .collect();
+    let reaches: Vec<bool> = sections.iter().map(Option::is_some).collect();
     let mut group: Vec<usize> = (0..plans.len()).collect();
     let mut joined = Vec::new();
     if reaches.contains(&true) {
@@ -3597,7 +3613,8 @@ fn build(
                 .enumerate()
                 .filter_map(|(face, plan)| Some((FaceId(index_u32(face)), blend_of((*plan)?))))
                 .collect();
-            combine(
+            let before = state.clone();
+            let as_one = combine(
                 &mut state,
                 &made.body,
                 !plan.convex,
@@ -3605,7 +3622,44 @@ fn build(
                 first,
                 (index, plan.edge),
                 tolerance,
-            )?;
+            );
+            // Where the boolean refuses the joined tool (at the edge of
+            // tolerance, where the chain's borders end on smooth edges
+            // of the body), the tools one by one, as every other chain's
+            // go; the refusal said is the joined tool's. Not where a
+            // ball's centre is within `spindle::SHALLOW` of its radius
+            // from the axis: there the boolean of two separate tools
+            // spends its whole allowance on their contact and fails.
+            if let Err(refusal) = as_one {
+                let shallow = members.iter().any(|member| {
+                    sections
+                        .get(*member)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|section| section.shallow())
+                });
+                if shallow {
+                    return Err(refusal.into());
+                }
+                state = before;
+                let mut each_first = first;
+                for (member, made) in &tools {
+                    let plan = plans.get(*member).ok_or_else(lost)?;
+                    let cut = combine(
+                        &mut state,
+                        &made.body,
+                        !plan.convex,
+                        &BTreeMap::from([(made.slope, blend_of(*member))]),
+                        each_first,
+                        (*member, plan.edge),
+                        tolerance,
+                    );
+                    if cut.is_err() {
+                        return Err(refusal.into());
+                    }
+                    each_first = false;
+                }
+            }
         }
         first = false;
     }
@@ -3628,7 +3682,16 @@ fn build(
         )?;
         first = false;
     }
-    Ok(finish(at, uses, &plans, state, tolerance)?)
+    let blended = finish(at, uses, &plans, state, tolerance)?;
+    // A face on a torus that reaches its own axis is a spline whose rows
+    // draw together towards the axis. What the measure cannot take is
+    // not handed on (`Reason::Unmeasured`).
+    if let Some(plan) = plans.iter().zip(&reaches).find_map(|(p, r)| r.then_some(p))
+        && craft3d_topo::mass_properties(&blended.body).is_err()
+    {
+        return Err(refused(plan.edge, Reason::Unmeasured).into());
+    }
+    Ok(blended)
 }
 
 /// The edges that continue `edge` smoothly, with it: at each end the one

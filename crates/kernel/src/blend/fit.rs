@@ -127,6 +127,7 @@ fn sized(error: &BlendError) -> bool {
                 | Reason::FreeCarry
                 | Reason::FreeFolds
                 | Reason::Through
+                | Reason::Unmeasured
         ),
     }
 }
