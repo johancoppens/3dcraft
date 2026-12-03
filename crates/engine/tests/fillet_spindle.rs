@@ -6,7 +6,8 @@
 //! and searched for self-crossings), named, followed through an edit
 //! upstream, saved and reopened, exported as STEP and as a mesh and read
 //! back, and what comes after it built on it: a second round, a boolean
-//! whose pieces add up, a shell.
+//! whose pieces add up, a shell, and planes through the special points
+//! of the round: cut by them, sectioned and measured below them.
 
 #![allow(
     clippy::unwrap_used,
@@ -447,5 +448,140 @@ fn a_box_rounded_in_two_steps_with_a_smaller_radius_on_top() {
             1e-9,
             "a smaller round on top",
         );
+    }
+}
+
+/// The point where the edge of `feature` between the round's face and
+/// the face `other` starts: the one vertex of that border of the round.
+fn border_vertex(s: &mut Session, other: &str) -> [f64; 3] {
+    let edges = run(s, "document.edges", json!({"feature": "Dome"}));
+    let edge = edges["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            let faces = e["faces"].as_array().unwrap();
+            faces.iter().any(|f| f == other) && faces.iter().any(|f| f == "F2:fillet(0)")
+        })
+        .unwrap_or_else(|| panic!("no edge between the round and {other}: {edges}"));
+    let start = edge["start"].as_array().unwrap();
+    [0, 1, 2].map(|i| start[i].as_f64().unwrap())
+}
+
+/// A plane cut, a section and the volume below a plane after a domed pin
+/// (random design 20791229, 2026-12-03, cut such a round by a plane
+/// through the one vertex of its border and was told of a bug in
+/// 3DCraft): through the vertex of each border of the round, leaning; all
+/// along the meridian through both vertices, where the round's surface
+/// closes on itself (the plane through the axis: half the pin, and the
+/// section the pin's own outline); and all along the border on the wall
+/// (the plane across the axis: the rod below the dome, the section its
+/// disc). The two sides of every plane add up to the pin, and
+/// `measure.below` says of each plane what the cut leaves.
+#[test]
+fn a_domed_pin_is_cut_sectioned_and_measured_below_a_plane() {
+    for k in [1e-3, 1.0, 1e3] {
+        let r = 7.5;
+        let (volume, _) = pin(10.0, 30.0, r);
+        let (volume, cube, square) = (volume * k * k * k, k * k * k, k * k);
+        let dir = workdir("fillet-spindle", &format!("cut-{k}"));
+        let mut s = domed(&dir, k, r);
+        // A cylinder's faces: 0 the wall, 2 the top.
+        let wall = border_vertex(&mut s, "F2:copy(0)/F1:face(0)");
+        let top = border_vertex(&mut s, "F2:copy(0)/F1:face(2)");
+        // Both on one meridian: the direction from the axis to it.
+        let from_axis = (wall[0] * wall[0] + wall[1] * wall[1]).sqrt();
+        let (ex, ey) = (wall[0] / from_axis, wall[1] / from_axis);
+        close(from_axis, 10.0 * k, 1e-12, "the wall's vertex");
+        close(wall[2], (30.0 - r) * k, 1e-12, "the wall's vertex, up");
+        close(top[2], 30.0 * k, 1e-12, "the top's vertex, up");
+        assert!(
+            (top[0] - (10.0 - r) * k * ex).abs() <= 1e-9 * k
+                && (top[1] - (10.0 - r) * k * ey).abs() <= 1e-9 * k,
+            "the two vertices lie on one meridian: {wall:?}, {top:?}"
+        );
+        let mut planes = vec![
+            // Through the axis and both vertices: along the whole seam.
+            (
+                "through the axis along the seam",
+                [0.0, 0.0, 10.0 * k],
+                [-ey, ex, 0.0],
+                Some((
+                    volume / 2.0,
+                    2.0 * (300.0 - (r * r - PI * r * r / 4.0)) * square,
+                )),
+            ),
+            // Across the axis, along the whole border on the wall.
+            (
+                "across the axis along the border on the wall",
+                wall,
+                [0.0, 0.0, 1.0],
+                Some((PI * 100.0 * (30.0 - r) * cube, PI * 100.0 * square)),
+            ),
+        ];
+        // Leaning through each vertex: along the rim both ways, towards
+        // the axis and away from it.
+        for (name, vertex) in [("the wall's vertex", wall), ("the top's vertex", top)] {
+            for (out, along, up) in [
+                (1.0, 3.0, 1.0),
+                (1.0, -3.0, 1.0),
+                (-1.0, 3.0, 1.0),
+                (-1.0, -3.0, -1.0),
+            ] {
+                planes.push((
+                    name,
+                    vertex,
+                    [out * ex - along * ey, out * ey + along * ex, up],
+                    None,
+                ));
+            }
+        }
+        for (name, point, normal, expected) in planes {
+            let what = format!("{name} at scale {k}, normal {normal:?}");
+            let plane = json!({"point": point, "normal": normal});
+            let below = run(&mut s, "measure.below", json!({"plane": plane}));
+            let section = run(
+                &mut s,
+                "measure.section",
+                json!({"plane": plane, "torsion": false}),
+            );
+            let under = below["volume"].as_f64().unwrap();
+            let cut_area = below["section"]["area"].as_f64().unwrap();
+            close(
+                section["area"].as_f64().unwrap(),
+                cut_area,
+                1e-9,
+                &format!("{what}: the section, measured twice"),
+            );
+            if let Some((half, area)) = expected {
+                close(under, half, 1e-6, &format!("{what}: below"));
+                close(cut_area, area, 1e-6, &format!("{what}: the section"));
+            }
+            // The cut itself, each side, in a document of its own.
+            let mut sides = 0.0;
+            for side in ["below", "above"] {
+                let dir = workdir("fillet-spindle", &format!("cut-{k}-{side}"));
+                let mut s = domed(&dir, k, r);
+                let cut = run(
+                    &mut s,
+                    "feature.planeCut",
+                    json!({"target": "Dome", "name": "Cut",
+                           "planes": [{"point": point, "normal": normal, "side": side}]}),
+                );
+                assert_eq!(cut["status"], "ok", "{what}, {side}: {cut}");
+                deep_ok(&mut s, &format!("{what}, {side}"));
+                let part = only_body(&mut s)["volume"].as_f64().unwrap();
+                if side == "below" {
+                    close(
+                        part,
+                        under,
+                        1e-6,
+                        &format!("{what}: the cut against measure.below"),
+                    );
+                }
+                sides += part;
+            }
+            close(sides, volume, 1e-6, &format!("{what}: the two sides"));
+        }
     }
 }
