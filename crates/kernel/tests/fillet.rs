@@ -893,12 +893,11 @@ fn rod(frame: &Frame, k: f64, radius: f64, height: f64) -> Body {
 /// flat across it, whose border on the flat keeps clear of the axis: the
 /// border is a circle `rim - r` from the axis, and the ball stands
 /// `(rim - r)² / 2 r` off the flat on the axis (its sagitta over that
-/// circle). Where that is within the tolerance, the flat left inside the
-/// border is a face in name only, and the kernel builds no such fillet
-/// (docs/design/blends.md › *A fillet whose torus reaches its own
-/// axis*): the smaller root of `(rim - r)² = 2 r tol`.
+/// circle). Where that is within sixteen times the tolerance the kernel
+/// builds no such fillet (docs/design/blends.md › *A fillet whose torus
+/// reaches its own axis*): the smaller root of `(rim - r)² = 32 r tol`.
 fn clear_of_axis(rim: f64) -> f64 {
-    let q = 2.0 * 1e-6;
+    let q = 32.0 * 1e-6;
     (2.0 * rim + q - (q * (4.0 * rim + q)).sqrt()) / 2.0
 }
 

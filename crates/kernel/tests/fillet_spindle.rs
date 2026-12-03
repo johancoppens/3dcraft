@@ -977,17 +977,18 @@ fn the_same_round_twice_is_the_same_body() {
 /// The largest radius whose border on the flat across a rim of radius
 /// `rim` keeps clear of the axis, at scale 1 (the tolerance 1e-6): the
 /// border is a circle `rim − r` from the axis, and the ball stands
-/// `(rim − r)² / 2r` off the flat on the axis; where that is within the
-/// tolerance the flat left inside the border is a face in name only. The
-/// smaller root of `(rim − r)² = 2 r tol`.
+/// `(rim − r)² / 2r` off the flat on the axis; where that is within
+/// sixteen times the tolerance no such fillet is built. The smaller root
+/// of `(rim − r)² = 32 r tol`.
 fn clear_of_axis(rim: f64) -> f64 {
-    let q = 2.0 * 1e-6;
+    let q = 32.0 * 1e-6;
     (2.0 * rim + q - (q * (4.0 * rim + q)).sqrt()) / 2.0
 }
 
 /// What is refused, in words that are true. A round so near the rod's
-/// own radius that the flat it leaves lies within the tolerance of the
-/// ball: not built, with the radius up to which the border is clear
+/// own radius that the flat it leaves lies within sixteen times the
+/// tolerance of the ball: not built, with the radius up to which the
+/// border is clear
 /// (which builds) and the rod's own radius. The rod's own radius and
 /// more: too large (the flat end would go), with that same radius as
 /// what was found to fit.
@@ -1012,7 +1013,7 @@ fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
             }
         }
         // Just clear of it: built, to the closed form.
-        let r = limit - 1e-5;
+        let r = limit - 1e-6;
         let what = format!("the largest round, {r}, at scale {k}");
         let made = domed(k, r, None).unwrap_or_else(|e| panic!("{what}: {e}"));
         let (volume, area) = domed_mass(r);

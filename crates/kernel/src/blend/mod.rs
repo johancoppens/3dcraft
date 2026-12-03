@@ -199,9 +199,9 @@ pub(crate) enum Reason {
     /// The fades of a fillet's radius are together longer than its edge.
     LawTooLong,
     /// A fillet's radius whose border across its rim would lie so close
-    /// round the rim's axis that all it leaves inside is within the
-    /// tolerance of the ball ([`BlendError::NearAxis`] without its
-    /// numbers).
+    /// round the rim's axis that all it leaves inside is within sixteen
+    /// times the tolerance of the ball ([`BlendError::NearAxis`] without
+    /// its numbers).
     NearAxis,
     EndsBadly,
     Reaches,
@@ -480,7 +480,7 @@ impl Reason {
                 "the lengths over which the fillet's radius changes are together longer than the edge: give shorter ones"
             }
             Reason::NearAxis => {
-                "the fillet's border on the face across the rim would be a circle so close round the rim's axis that all it leaves inside lies within the tolerance of the ball itself, which is not built; a smaller radius keeps the border clear of the axis, and the radius that puts the ball's centre on the axis makes the fillet a piece of a ball"
+                "the fillet's border on the face across the rim would be a circle so close round the rim's axis that all it leaves inside lies within sixteen times the tolerance of the ball itself, which is not built; a smaller radius keeps the border clear of the axis, and the radius that puts the ball's centre on the axis makes the fillet a piece of a ball"
             }
             Reason::EndsBadly => {
                 "the fillet does not end cleanly: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; fillet the edges it continues in as well, or leave this one out"
@@ -616,7 +616,8 @@ pub(crate) enum BlendError {
     },
     /// A fillet of `radius` along a rim whose border on the face across
     /// the rim would lie so close round the rim's axis that all it leaves
-    /// inside is within the tolerance of the ball ([`spindle::near_axis`]),
+    /// inside is within sixteen times the tolerance of the ball
+    /// ([`spindle::near_axis`]),
     /// or whose ball's centre lies within the tolerance of the axis
     /// without lying on it ([`on_axis`]). Radii up to `below` keep the
     /// border clear, and `own` puts the centre on the axis (the fillet a
@@ -1279,8 +1280,8 @@ fn plan(body: &Body, uses: &[Vec<Use>], request: &Request, tol: f64) -> Result<P
         let from_axis = rim + centre.dot(*radial);
         // A torus that reaches its own axis (as `spindle::Meridian` tells
         // it) whose border on a face lies so close round the axis that
-        // all it leaves inside is within the tolerance of the ball: not
-        // built, and said before anything is.
+        // all it leaves inside is within sixteen times the tolerance of
+        // the ball: not built, and said before anything is.
         if from_axis > tol && from_axis - radius <= 1.5 * tol {
             let nearest = [into_first * distances[0], into_second * distances[1]]
                 .iter()

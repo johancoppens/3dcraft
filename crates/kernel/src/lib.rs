@@ -337,9 +337,10 @@ pub enum KernelError {
     },
     /// A fillet `radius` along a rim whose border on the face across the
     /// rim would be a circle so close round the rim's axis that all it
-    /// leaves inside lies within the tolerance of the ball itself (or the
-    /// ball's centre within the tolerance of the axis without lying on
-    /// it): radii up to `below` keep the border clear, and `own` puts
+    /// leaves inside lies within sixteen times the tolerance of the ball
+    /// itself (or the ball's centre within the tolerance of the axis
+    /// without lying on it): radii up to `below` keep the border clear,
+    /// and `own` puts
     /// the ball's centre on the axis, where the fillet is a piece of a
     /// ball. Until 2026-12-03 `FilletSpindle`, which was every radius
     /// whose torus reaches its own axis; those are built.
@@ -1029,11 +1030,11 @@ pub fn fits_number(largest: f64) -> String {
 pub fn near_axis_text(radius: f64, below: f64, own: f64, unit: &str) -> String {
     format!(
         "with a radius of {}{unit} the fillet's border on the face across the rim would be a \
-         circle so close round the rim's axis that all it leaves inside lies within the \
-         tolerance of the ball itself, which is not built; a radius up to {below}{unit} \
-         keeps the border clear of the axis, and exactly {own}{unit} puts the ball's centre \
-         on the axis (the fillet is then a piece of a ball, as along an earlier round of \
-         that radius)",
+         circle so close round the rim's axis that all it leaves inside lies within sixteen \
+         times the tolerance of the ball itself, which is not built; a radius up to \
+         {below}{unit} keeps the border clear of the axis, and exactly {own}{unit} puts the \
+         ball's centre on the axis (the fillet is then a piece of a ball, as along an earlier \
+         round of that radius)",
         short(radius),
         below = fits_number(below),
         own = short(own)

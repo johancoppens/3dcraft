@@ -33,17 +33,24 @@ use craft3d_math::{Frame, Tolerance};
 use std::f64::consts::{PI, TAU};
 
 /// How many tolerances what a border leaves inside it has to stand clear
-/// of the ball ([`near_axis`]).
-const NEAR_AXIS: f64 = 1.0;
+/// of the ball ([`near_axis`]). Within one tolerance the flat left is a
+/// face in name only. The margin above that is for the boolean that cuts
+/// the tool in, which has to tell that flat from the round face tangent
+/// to it all round: measured on a rod's rim (2026-12-03, at three
+/// scales), the fillet is built right from one tolerance on, in 5 s
+/// there, 1 s at four tolerances, 0.4 s at eight, 0.2 s at sixteen and
+/// 0.1 s at sixty-four (0.04 s far from the axis); and the search for
+/// what fits builds just outside this band whenever a radius is too
+/// large for a rim.
+const NEAR_AXIS: f64 = 16.0;
 
 /// Whether the border of a fillet of `radius` on a face across its rim, a
 /// circle `from_axis` from the rim's axis, lies so close round the axis
-/// that all it leaves of the face inside it is within the tolerance
-/// `linear` of the ball itself: a ball of radius `r` tangent to a face
-/// along a circle of radius `f` stands `f² / 2r` off the face's flat on
-/// the axis (the sagitta; a cone's tip stands off further). Such a
-/// piece is a face in name only, and the faces that would bound it are
-/// not told apart: not built ([`super::BlendError::NearAxis`]).
+/// that all it leaves of the face inside it is within [`NEAR_AXIS`] times
+/// the tolerance `linear` of the ball itself: a ball of radius `r`
+/// tangent to a face along a circle of radius `f` stands `f² / 2r` off
+/// the face's flat on the axis (the sagitta; a cone's tip stands off
+/// further). Not built ([`super::BlendError::NearAxis`]).
 pub(super) fn near_axis(from_axis: f64, radius: f64, linear: f64) -> bool {
     // Not `<=` the other way: a NaN is near.
     !(from_axis * from_axis > NEAR_AXIS * 2.0 * radius * linear)

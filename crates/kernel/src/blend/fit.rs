@@ -536,9 +536,9 @@ fn events(
                 // event since 2026-12-03: the face is built there
                 // (`super::spindle`), and nothing of a face is reached.
                 // What is one: such a fillet's border come so close round
-                // the axis that all it leaves inside is within the
-                // tolerance of the ball (`spindle::near_axis`), which
-                // `plan` refuses from there on.
+                // the axis that all it leaves inside is within sixteen
+                // times the tolerance of the ball (`spindle::near_axis`),
+                // which `plan` refuses from there on.
                 if let (Some(round), Ok(ball)) = (plan.round, ball_of(plan))
                     && inward > 1e-9
                     && round > 0.0

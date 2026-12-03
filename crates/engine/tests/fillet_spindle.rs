@@ -309,8 +309,8 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
         json!({"radius": 10.0, "height": 30.0, "name": "Pin"}),
     );
     // So near the pin's own radius that the flat left of its end lies
-    // within the tolerance of the ball: `(10 − r)² ≤ 2 r tol`, from
-    // 9.99553 on (the smaller root).
+    // within sixteen times the tolerance of the ball: `(10 − r)² ≤ 32 r
+    // tol`, from 9.98212 on (the smaller root, 9.982127449).
     let round = run(
         &mut s,
         "feature.fillet",
@@ -322,7 +322,7 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
         "radius: not built for edges.0 (between F1:face(0) and F1:face(2))",
         "with a radius of 9.999 mm",
         "so close round the rim's axis",
-        "a radius up to 9.99552 mm keeps the border clear of the axis",
+        "a radius up to 9.98212 mm keeps the border clear of the axis",
         "exactly 10 mm puts the ball's centre on the axis",
     ] {
         assert!(reason.contains(words), "{words}: {reason}");
@@ -331,10 +331,10 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
     let fits = run(
         &mut s,
         "feature.edit",
-        json!({"feature": "Dome", "radius": 9.9955}),
+        json!({"feature": "Dome", "radius": 9.9821}),
     );
     assert_eq!(fits["status"], "ok", "{fits}");
-    let (volume, _) = pin(10.0, 30.0, 9.9955);
+    let (volume, _) = pin(10.0, 30.0, 9.9821);
     close(
         only_body(&mut s)["volume"].as_f64().unwrap(),
         volume,
@@ -352,7 +352,7 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
         );
         assert_eq!(large["status"], "failed", "{large}");
         let reason = large["error"].as_str().unwrap();
-        for words in ["radius: too large for edges.0", "just below 9.99552 mm"] {
+        for words in ["radius: too large for edges.0", "just below 9.98212 mm"] {
             assert!(reason.contains(words), "{radius}: {words}: {reason}");
         }
     }
