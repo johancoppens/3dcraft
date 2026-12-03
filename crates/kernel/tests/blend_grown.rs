@@ -169,7 +169,7 @@ fn a_fillet_in_a_cap_fits_up_to_half_its_height() {
                     &tol,
                 )
                 .unwrap_or_else(|e| panic!("{r} at {k}: {e}"));
-                assert!(check(&made.body).is_ok(), "{r} at {k}");
+                assert_eq!(check(&made.body, &tol), [], "{r} at {k}");
                 let after = mass(&made.body).volume;
                 let expected = before - taken(big, height, r) * k.ppowi(3);
                 // The face within a quarter of the tolerance of the true
