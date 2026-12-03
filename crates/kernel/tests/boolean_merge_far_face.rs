@@ -60,6 +60,21 @@ use std::f64::consts::PI;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
 
+/// A block against the half cylinder: its name, its lowest and highest
+/// corners before scaling, and the union's faces as main counts them, the
+/// half cylinder first and the block first.
+type Block = (&'static str, [f64; 3], [f64; 3], [usize; 2]);
+
+/// A pair of bodies: its name, the two bodies, the union's faces both ways
+/// round, the closed forms ([`half_and_block`]'s order, the union's
+/// first), and what the two differences and the intersection give.
+type Pair = (&'static str, Body, Body, [usize; 2], [f64; 4], [Want; 3]);
+
+/// A union and what is made of it: its name, the two bodies, a point on
+/// the face the shell opens and one on the edge filleted, and the closed
+/// forms of the shell, the fillet and the union.
+type Downstream = (&'static str, Body, Body, Vec3, Vec3, f64, f64, f64);
+
 const LENGTH: f64 = 10.0;
 const RADIUS: f64 = 7.5;
 
@@ -238,7 +253,7 @@ fn a_half_cylinder_against_blocks_on_its_caps_plane() {
     // built the union (as given it refused the first four, the end disc
     // out of the block's reach losing its vertex; main's counts here are
     // its turned ones).
-    let blocks: [(&str, [f64; 3], [f64; 3], [usize; 2]); 8] = [
+    let blocks: [Block; 8] = [
         ("beside-end", [10.0, -10.0, 0.0], [20.0, 10.0, 10.0], [8, 8]),
         (
             "rod-out-of-plate",
@@ -320,7 +335,7 @@ fn half_cylinders_extruded_sides_an_l_and_a_step() {
             .transformed(&Transform::translation(at(k, [0.0, 2.0 * RADIUS, 0.0])))
             .unwrap();
         let split = split_side(k);
-        let cases: [(&str, Body, Body, [usize; 2], [f64; 4], [Want; 3]); 5] = [
+        let cases: [Pair; 5] = [
             (
                 "half cylinders end to end",
                 half.clone(),
@@ -424,7 +439,7 @@ fn edge_at(body: &Body, p: Vec3, tol: &Tolerance) -> EdgeId {
 fn a_shell_and_a_fillet_of_the_joined_face() {
     for k in SCALES {
         let tol = tolerance(k);
-        let cases: [(&str, Body, Body, Vec3, Vec3, f64, f64, f64); 2] = [
+        let cases: [Downstream; 2] = [
             (
                 // The half cylinder inside a plate, its caps on the
                 // plate's bottom: the union is the plate.
