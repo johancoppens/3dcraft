@@ -108,12 +108,12 @@ impl Spline {
         let p = self.at(t);
         let d = self.deriv(t);
         let l = d[0].phypot(d[1]);
-        if !(l > 0.0) {
+        if l.is_nan() || l <= 0.0 {
             return None;
         }
         let n = [d[1] / l, -d[0] / l];
         let den = 1.0 - n[1];
-        if !(den > 1e-12) {
+        if den.is_nan() || den <= 1e-12 {
             return None;
         }
         let r = p[1] / den;
@@ -371,7 +371,7 @@ fn outcome(
             let want = sign * LENGTH * expected;
             let rel = (dv - want).abs() / want.abs();
             println!("BOTTLE {what} {size}: built, dV {dv:.9} against {want:.9}, off {rel:.1e}");
-            if !defects.is_empty() || !(rel <= 1e-6) {
+            if !defects.is_empty() || rel.is_nan() || rel > 1e-6 {
                 wrong.push(format!(
                     "{what} {size}: built, dV {dv:.9} against {want:.9} (off {rel:.1e}), defects {defects:?}"
                 ));
