@@ -1,0 +1,628 @@
+//! Blends round the rim of a revolved circle's cap (docs/design/blends.md ›
+//! *Rings refused as not approximated*): the random designs' most common
+//! refusal "could not be approximated within the tolerance" (Heavy
+//! 47002440004: 299 of its 319 such refusals were rings, 255 of them
+//! beside a torus).
+//!
+//! A circle of radius `m` about `(a, b)` in a sketch plane, revolved about
+//! the sketch's y axis through less than a turn: a torus (major `a`, minor
+//! `m`) between two caps, the start cap in the sketch plane. The start
+//! cap's rim is the circle itself, a closed edge between the cap and the
+//! torus at a right angle all round.
+//!
+//! The oracles are worked out here, not by the kernel:
+//!
+//! - *A fillet of the rim* is the part of the pipe of radius `r` about the
+//!   curve `C` of the balls' centres between the feet: `C` is where the
+//!   plane `r` inside the cap meets the torus `r` inside the torus, in
+//!   closed form by the tube's angle `θ` (`ρ = a + (m − r) cos θ`, the
+//!   sweep `φ = asin(r / ρ)`). What the fillet takes away is bounded by
+//!   the cap (nothing to `∮ X · n` from a point of its plane), the strip
+//!   of the torus from the rim to the feet (`X · n = a cos θ + m + b sin θ`
+//!   at every point of the tube's circle at `θ`, the strip `φ(θ)` wide)
+//!   and the pipe; its volume is a third of `∮ X · n dA` (the divergence
+//!   theorem), the trapezoidal rule round `θ` (periodic: exact to rounding
+//!   for this smooth an integrand) and Gauss-Legendre across the pipe.
+//!   The body's volume before is Pappus's, `turn · a · π m²`. Every point
+//!   of the fillet face lies `r` from `C`, its borders on the cap's plane
+//!   and on the torus.
+//! - *A chamfer of the border of a chamfer of the rim*: every plane across
+//!   the rim (and across the first chamfer's border on the cap, a circle
+//!   about the same axis) holds the axis of the sketch's circle, so both
+//!   chamfers are triangles in the half-planes about that axis, and what
+//!   the second takes away is `∫ A(α) ρ̄(α) dα` (the triangle's area times
+//!   its centroid's distance from the axis). The torus's point the first
+//!   distance from the rim in each half-plane is found by bisection on the
+//!   torus's own equation.
+//!
+//! At the scales 1e-3, 1 and 1e3, in the world's frame and in a frame far
+//! off and tilted.
+
+// Test code: a failure in a helper is a failed test.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use craft3d_geom::Surface;
+use craft3d_kernel::boolean::{Place, classify_points};
+use craft3d_kernel::chamfer::{ChamferEdge, ChamferSize, chamfer};
+use craft3d_kernel::fillet::{FilletEdge, fillet};
+use craft3d_kernel::profile::{Curve2, SketchCurve, detect_profiles};
+use craft3d_kernel::revolve::revolve;
+use craft3d_math::{Frame, Portable, Tolerance, Vec3};
+use craft3d_topo::{Body, EdgeId, FaceId, check, mass_properties};
+use std::f64::consts::{PI, TAU};
+
+const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
+
+fn tolerance(k: f64) -> Tolerance {
+    Tolerance::new(1e-6 * k, 1e-9).unwrap()
+}
+
+/// The world's frame, or one far off and tilted, at scale `k`.
+fn frames(k: f64) -> [Frame; 2] {
+    [
+        Frame::WORLD,
+        Frame::new(
+            Vec3::new(3.0, -2.0, 1.0) * (10.0 * k),
+            Vec3::new(0.3, 0.2, 1.0).normalized().unwrap(),
+            Vec3::X,
+        )
+        .unwrap(),
+    ]
+}
+
+/// The sketch's circle and how far it is turned.
+#[derive(Clone, Copy, Debug)]
+struct Ring {
+    a: f64,
+    b: f64,
+    m: f64,
+    turn: f64,
+}
+
+impl Ring {
+    fn scaled(self, k: f64) -> Ring {
+        Ring {
+            a: self.a * k,
+            b: self.b * k,
+            m: self.m * k,
+            turn: self.turn,
+        }
+    }
+
+    /// The revolved body in the sketch plane `plane`.
+    fn body(self, plane: &Frame, tol: &Tolerance) -> Body {
+        let curves = vec![SketchCurve {
+            id: 2,
+            curve: Curve2::Circle {
+                center: [self.a, self.b],
+                radius: self.m,
+            },
+        }];
+        let profiles = detect_profiles(&curves, tol).unwrap();
+        let body = revolve(
+            &profiles,
+            plane,
+            [0.0, 0.0],
+            [0.0, 1.0],
+            0.0,
+            self.turn,
+            tol,
+        )
+        .unwrap()
+        .body;
+        assert_eq!(check(&body, tol), []);
+        body
+    }
+
+    /// The side of the sketch plane the body is on: `1` or `-1` along the
+    /// frame's z (a point a little into the sweep is inside it).
+    fn side(self, body: &Body, plane: &Frame, tol: &Tolerance) -> f64 {
+        let probe = |s: f64| plane.point(self.a, self.b, s * 0.5 * self.m);
+        let places = classify_points(body, &[probe(1.0), probe(-1.0)], tol).unwrap();
+        match (places[0], places[1]) {
+            (Place::Inside, Place::Outside) => 1.0,
+            (Place::Outside, Place::Inside) => -1.0,
+            other => panic!("which side the body is on: {other:?}"),
+        }
+    }
+
+    /// How far a point (the sketch frame's coordinates) is from the torus's
+    /// core circle (radius `a` about the y axis, in the plane y = b).
+    fn from_core(self, p: Vec3) -> f64 {
+        (p.x.phypot(p.z) - self.a).phypot(p.y - self.b)
+    }
+}
+
+/// The closed edges of `body` in its start cap (the sketch plane), with
+/// their curve's kind.
+fn cap_rings(body: &Body, plane: &Frame, k: f64) -> Vec<(EdgeId, &'static str)> {
+    let mut out = Vec::new();
+    for (i, e) in body.edges.iter().enumerate() {
+        if e.start != e.end {
+            continue;
+        }
+        let (t0, t1) = e.range;
+        let flat = (0..=32).all(|j| {
+            let (_, _, z) = plane.local(e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 32.0));
+            z.abs() <= 1e-6 * k
+        });
+        if flat {
+            out.push((EdgeId(i as u32), e.curve.kind()));
+        }
+    }
+    out
+}
+
+/// The faces of `edge`.
+fn faces_of(body: &Body, edge: EdgeId) -> Vec<FaceId> {
+    let mut out = Vec::new();
+    for (i, f) in body.faces.iter().enumerate() {
+        if f.loops.iter().any(|l| {
+            body.loops[l.0 as usize]
+                .coedges
+                .iter()
+                .any(|c| c.edge == edge)
+        }) {
+            out.push(FaceId(i as u32));
+        }
+    }
+    out
+}
+
+fn local(plane: &Frame, p: Vec3) -> Vec3 {
+    let (x, y, z) = plane.local(p);
+    Vec3::new(x, y, z)
+}
+
+/// Nodes and weights of Gauss-Legendre on [0, 1].
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for i in 1..=n {
+        let mut x = (PI * (i as f64 - 0.25) / (n as f64 + 0.5)).pcos();
+        let mut dp = 0.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for j in 2..=n {
+                let p2 = ((2 * j - 1) as f64 * x * p1 - (j - 1) as f64 * p0) / j as f64;
+                p0 = p1;
+                p1 = p2;
+            }
+            dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+            let dx = p1 / dp;
+            x -= dx;
+            if dx.abs() < 1e-16 {
+                break;
+            }
+        }
+        let w = 2.0 / ((1.0 - x * x) * dp * dp);
+        out.push((0.5 * (1.0 - x), 0.5 * w));
+    }
+    out
+}
+
+/// The fillet of radius `r` round the start cap's rim, in the sketch
+/// frame's coordinates, the body on the side `sigma` of the sketch plane.
+struct Rolled {
+    ring: Ring,
+    r: f64,
+    sigma: f64,
+}
+
+impl Rolled {
+    /// The ball's centre at the tube's angle `theta`, and the core's point
+    /// in its plane through the axis.
+    fn centre(&self, theta: f64) -> (Vec3, Vec3) {
+        let Ring { a, b, m, .. } = self.ring;
+        let (st, ct) = theta.psin_cos();
+        let rho = a + (m - self.r) * ct;
+        let s = self.r / rho;
+        let c = (1.0 - s * s).sqrt();
+        (
+            Vec3::new(rho * c, b + (m - self.r) * st, self.sigma * self.r),
+            Vec3::new(a * c, b, self.sigma * a * s),
+        )
+    }
+
+    /// The point of the fillet face at `theta`, `tau` of the way across
+    /// from the cap to the torus.
+    fn point(&self, theta: f64, tau: f64) -> (Vec3, Vec3, Vec3, f64) {
+        let (c, core) = self.centre(theta);
+        let e1 = Vec3::new(0.0, 0.0, -self.sigma);
+        let w = (c - core).normalized().unwrap();
+        let across = w - e1 * w.dot(e1);
+        let e2 = across.normalized().unwrap();
+        let big = across.length().patan2(w.dot(e1));
+        let (s, co) = (big * tau).psin_cos();
+        let u = e1 * co + e2 * s;
+        let du = (e2 * co - e1 * s) * big;
+        (c + u * self.r, u, du * self.r, big)
+    }
+
+    /// What the fillet takes away, and the fillet face's area.
+    fn taken(&self) -> (f64, f64) {
+        let Ring { a, b, m, .. } = self.ring;
+        let n = 4096;
+        let nodes = gauss(12);
+        let h = 1e-6;
+        let (mut volume, mut area) = (0.0, 0.0);
+        for i in 0..n {
+            let theta = TAU * i as f64 / n as f64;
+            let (st, ct) = theta.psin_cos();
+            // The strip of the torus.
+            let rho = a + (m - self.r) * ct;
+            let phi = (self.r / rho).pasin();
+            let strip = (a * ct + m + b * st) * m * (a + m * ct) * phi;
+            // The pipe.
+            let mut pipe = 0.0;
+            let mut patch = 0.0;
+            for &(tau, weight) in &nodes {
+                let (q, u, dq_tau, _) = self.point(theta, tau);
+                let (qa, ..) = self.point(theta + h, tau);
+                let (qb, ..) = self.point(theta - h, tau);
+                let dq_theta = (qa - qb) * (0.5 / h);
+                let da = dq_theta.cross(dq_tau).length();
+                pipe += weight * (-u).dot(q) * da;
+                patch += weight * da;
+            }
+            volume += (strip + pipe) * TAU / n as f64;
+            area += patch * TAU / n as f64;
+        }
+        (volume / 3.0, area)
+    }
+
+    /// How far `p` is from the curve of the centres.
+    fn from_centres(&self, p: Vec3) -> f64 {
+        let count = 720;
+        let mut best = (f64::INFINITY, 0.0);
+        for i in 0..count {
+            let t = TAU * i as f64 / count as f64;
+            let d = p.distance(self.centre(t).0);
+            if d < best.0 {
+                best = (d, t);
+            }
+        }
+        let (mut lo, mut hi) = (best.1 - TAU / count as f64, best.1 + TAU / count as f64);
+        for _ in 0..200 {
+            let (x1, x2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if p.distance(self.centre(x1).0) < p.distance(self.centre(x2).0) {
+                hi = x2;
+            } else {
+                lo = x1;
+            }
+        }
+        p.distance(self.centre(0.5 * (lo + hi)).0)
+    }
+}
+
+/// The fuzzer's revolved circle (random designs 20794011 and 20812848, at
+/// scale 1): a circle of radius 5 about (7.5, -5), a quarter turn short of
+/// a whole one and half a turn; the rim of the start cap filleted 0.625.
+/// It was refused as not approximated: the samples sat evenly round the
+/// ring a little within their bound (0.875 of it), and each pass halved
+/// the step over it and pushed the one beside it over, one step a pass,
+/// until the 16 passes were spent.
+#[test]
+fn a_fillet_round_the_rim_of_a_revolved_circle() {
+    for turn in [1.5 * PI, PI] {
+        for k in SCALES {
+            for (f, plane) in frames(k).iter().enumerate() {
+                let ring = Ring {
+                    a: 7.5,
+                    b: -5.0,
+                    m: 5.0,
+                    turn,
+                }
+                .scaled(k);
+                let tol = tolerance(k);
+                let what = format!("turn {turn}, scale {k}, frame {f}");
+                let body = ring.body(plane, &tol);
+                let sigma = ring.side(&body, plane, &tol);
+                let rims = cap_rings(&body, plane, k);
+                let [(rim, "circle")] = rims.as_slice() else {
+                    panic!("{what}: rims {rims:?}");
+                };
+                let r = 0.625 * k;
+                let done = fillet(
+                    &body,
+                    &[FilletEdge {
+                        edge: *rim,
+                        radius: r,
+                    }],
+                    &tol,
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(check(&done.body, &tol), [], "{what}");
+                let rolled = Rolled { ring, r, sigma };
+                let (taken, area) = rolled.taken();
+                let before = turn * ring.a * PI * ring.m * ring.m;
+                let had = mass_properties(&body).unwrap().volume;
+                assert!(
+                    (had - before).abs() <= 1e-9 * before,
+                    "{what}: {had} against Pappus's {before}"
+                );
+                let now = mass_properties(&done.body).unwrap().volume;
+                let off = (now - (before - taken)).abs();
+                eprintln!(
+                    "{what}: taken {taken:.12e}, off {off:.3e} = {:.3} tol x area",
+                    off / (tol.linear * area)
+                );
+                assert!(
+                    off <= 0.5 * tol.linear * area,
+                    "{what}: {now} against {} ({off:e} off, the face {area})",
+                    before - taken
+                );
+                // The fillet face: the one spline face; its borders on the
+                // cap's plane and on the torus, every point of it the
+                // radius from the centres.
+                let blends: Vec<&Surface> = done
+                    .body
+                    .faces
+                    .iter()
+                    .map(|f| &f.surface)
+                    .filter(|s| matches!(s, Surface::Nurbs(_)))
+                    .collect();
+                let [Surface::Nurbs(face)] = blends.as_slice() else {
+                    panic!("{what}: {} spline faces", blends.len());
+                };
+                let ((u0, u1), (v0, v1)) = face.domain();
+                let mut worst = [0.0_f64; 3];
+                for i in 0..400 {
+                    let u = u0 + (u1 - u0) * f64::from(i) / 400.0;
+                    let ends = [face.eval(u, v0), face.eval(u, v1)].map(|p| local(plane, p));
+                    // Which end is on the cap: the one nearer its plane.
+                    let (cap, wall) = if ends[0].z.abs() < ends[1].z.abs() {
+                        (ends[0], ends[1])
+                    } else {
+                        (ends[1], ends[0])
+                    };
+                    worst[0] = worst[0].max(cap.z.abs());
+                    worst[1] = worst[1].max((ring.from_core(wall) - ring.m).abs());
+                    if i % 4 == 0 {
+                        for j in 1..4 {
+                            let v = v0 + (v1 - v0) * f64::from(j) / 4.0;
+                            let q = local(plane, face.eval(u, v));
+                            worst[2] = worst[2].max((rolled.from_centres(q) - r).abs());
+                        }
+                    }
+                }
+                assert!(
+                    worst.iter().all(|w| *w <= tol.linear),
+                    "{what}: off the cap {:e}, off the torus {:e}, off the pipe {:e}",
+                    worst[0],
+                    worst[1],
+                    worst[2]
+                );
+            }
+        }
+    }
+}
+
+/// The half-plane at `alpha` about the axis of the sketch's circle: its
+/// point at `rho` from the axis and `z` off the sketch plane.
+fn in_half_plane(ring: Ring, alpha: f64, rho: f64, z: f64) -> Vec3 {
+    let (s, c) = alpha.psin_cos();
+    Vec3::new(ring.a + rho * c, ring.b + rho * s, z)
+}
+
+/// The torus's point `d` from the rim in the half-plane at `alpha`, on the
+/// body's side `sigma` (as `(rho, z)`): where `(m + d cos ψ, σ d sin ψ)`
+/// meets the torus, ψ between a tenth and nine tenths of a half turn,
+/// bracketed from a scan and bisected.
+fn torus_cut(ring: Ring, alpha: f64, d: f64, sigma: f64) -> (f64, f64) {
+    let at = |psi: f64| {
+        let (s, c) = psi.psin_cos();
+        (ring.m + d * c, sigma * d * s)
+    };
+    let g = |psi: f64| {
+        let (rho, z) = at(psi);
+        ring.from_core(in_half_plane(ring, alpha, rho, z)) - ring.m
+    };
+    let count = 2000;
+    let mut found = None;
+    for i in 0..count {
+        let (x, y) = (
+            0.1 * PI + 0.8 * PI * i as f64 / count as f64,
+            0.1 * PI + 0.8 * PI * (i + 1) as f64 / count as f64,
+        );
+        if g(x) * g(y) <= 0.0 {
+            found = Some((x, y));
+            break;
+        }
+    }
+    let (mut lo, mut hi) = found.unwrap_or_else(|| panic!("no cut on the torus at {alpha}"));
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if g(lo) * g(mid) <= 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    at(0.5 * (lo + hi))
+}
+
+/// The first chamfer's border on the cap, a circle, and the second
+/// chamfer's three corners in the half-plane at `alpha` (as `(rho, z)`).
+fn second_triangle(ring: Ring, alpha: f64, d1: f64, d2: f64, sigma: f64) -> [(f64, f64); 3] {
+    let p1 = (ring.m - d1, 0.0);
+    let q = (ring.m - d1 - d2, 0.0);
+    let t = torus_cut(ring, alpha, d1, sigma);
+    let (dx, dz) = (t.0 - p1.0, t.1 - p1.1);
+    let len = dx.phypot(dz);
+    [p1, q, (p1.0 + d2 * dx / len, p1.1 + d2 * dz / len)]
+}
+
+/// Random design 20793564: a circle of radius 5 about (10, 7.5) turned a
+/// quarter turn, the rim of the start cap chamfered 1.25, then the border
+/// of that chamfer on the cap chamfered 0.625 (both distances alike). The
+/// second ran round the first chamfer's face, a spline that closes on
+/// itself along the border with no seam edge: its feet walked past the
+/// face's seam onto its end span continued as a polynomial and were lost
+/// a few steps on, refused as not approximated.
+#[test]
+fn a_chamfer_of_the_border_of_a_chamfered_rim() {
+    let (d1, d2) = (1.25, 0.625);
+    for k in SCALES {
+        for (f, plane) in frames(k).iter().enumerate() {
+            let ring = Ring {
+                a: 10.0,
+                b: 7.5,
+                m: 5.0,
+                turn: 0.5 * PI,
+            }
+            .scaled(k);
+            let (d1, d2) = (d1 * k, d2 * k);
+            let tol = tolerance(k);
+            let what = format!("scale {k}, frame {f}");
+            let body = ring.body(plane, &tol);
+            let sigma = ring.side(&body, plane, &tol);
+            let rims = cap_rings(&body, plane, k);
+            let [(rim, "circle")] = rims.as_slice() else {
+                panic!("{what}: rims {rims:?}");
+            };
+            let both = |first: FaceId, d: f64, edge: EdgeId| ChamferEdge {
+                edge,
+                first,
+                size: ChamferSize::Distances {
+                    first: d,
+                    second: d,
+                },
+            };
+            let first = faces_of(&body, *rim)[0];
+            let once = chamfer(&body, &[both(first, d1, *rim)], &tol)
+                .unwrap_or_else(|e| panic!("{what}: the first chamfer: {e}"))
+                .body;
+            let borders: Vec<EdgeId> = cap_rings(&once, plane, k)
+                .into_iter()
+                .filter(|(_, kind)| *kind == "nurbs curve")
+                .map(|(e, _)| e)
+                .collect();
+            let [border] = borders.as_slice() else {
+                panic!("{what}: borders {borders:?}");
+            };
+            let first = faces_of(&once, *border)[0];
+            let twice = chamfer(&once, &[both(first, d2, *border)], &tol)
+                .unwrap_or_else(|e| panic!("{what}: the second chamfer: {e}"))
+                .body;
+            assert_eq!(check(&twice, &tol), [], "{what}");
+            // What the second took: the triangles about the axis.
+            // What the second took (the triangles about the axis), and its
+            // face's area (the line between the cuts about the axis).
+            let n = 2048;
+            let (mut taken, mut area) = (0.0, 0.0);
+            for i in 0..n {
+                let alpha = TAU * i as f64 / n as f64;
+                let [p, q, r] = second_triangle(ring, alpha, d1, d2, sigma);
+                let triangle = 0.5 * ((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)).abs();
+                taken += triangle * (p.0 + q.0 + r.0) / 3.0 * TAU / n as f64;
+                area += (r.0 - q.0).phypot(r.1 - q.1) * 0.5 * (q.0 + r.0) * TAU / n as f64;
+            }
+            let (had, now) = (
+                mass_properties(&once).unwrap().volume,
+                mass_properties(&twice).unwrap().volume,
+            );
+            let off = ((had - now) - taken).abs();
+            eprintln!(
+                "{what}: taken {taken:.12e}, off {off:.3e} = {:.3} tol x area",
+                off / (tol.linear * area)
+            );
+            assert!(
+                off <= 0.5 * tol.linear * area,
+                "{what}: took {} against {taken} ({off:e} off)",
+                had - now
+            );
+            // The second chamfer's border on the cap: the circle d1 + d2
+            // in from the rim, in the cap's plane.
+            let inner = cap_rings(&twice, plane, k);
+            let on_circle = inner.iter().any(|(e, _)| {
+                let data = &twice.edges[e.0 as usize];
+                let (t0, t1) = data.range;
+                (0..=64).all(|j| {
+                    let p = local(plane, data.curve.eval(t0 + (t1 - t0) * f64::from(j) / 64.0));
+                    let rho = (p.x - ring.a).phypot(p.y - ring.b);
+                    (rho - (ring.m - d1 - d2)).abs() <= tol.linear && p.z.abs() <= tol.linear
+                })
+            });
+            assert!(on_circle, "{what}: no border on the circle {:?}", inner);
+        }
+    }
+}
+
+/// Random design 20819213 (at scale 1): a circle of radius 5 about (7.5,
+/// -7.5) turned half a turn, the rim of the start cap chamfered 0.625 along
+/// the torus and 5 along the cap: 5 is the cap's radius, so every line
+/// across the rim ends at the cap's centre, and the cut lines of the
+/// planes across the rim jump through it from one side to the other. And
+/// random design 20811587: a circle of radius 2.5 about (5, 0), half a
+/// turn, chamfered 5 along the torus (and 1.25 along the cap): where the
+/// rim comes nearest the axis (2.5 from it) the plane across the rim is
+/// square to the axis and holds of the torus only the circle of radius 2.5
+/// about it, no point of which is more than 5 from the rim, and that one at
+/// the far end of the half turn: past it no point of the face lies 5 from
+/// the rim. Neither chamfer face exists; both were refused as not
+/// approximated, and are refused now as a distance that does not fit along
+/// the edge.
+#[test]
+fn a_chamfer_of_a_rim_that_does_not_fit_is_refused_as_not_followed() {
+    let cases = [
+        (
+            Ring {
+                a: 7.5,
+                b: -7.5,
+                m: 5.0,
+                turn: PI,
+            },
+            [0.625, 5.0],
+        ),
+        (
+            Ring {
+                a: 5.0,
+                b: 0.0,
+                m: 2.5,
+                turn: PI,
+            },
+            [5.0, 1.25],
+        ),
+    ];
+    for (ring, [on_torus, on_cap]) in cases {
+        for k in SCALES {
+            for (f, plane) in frames(k).iter().enumerate() {
+                let ring = ring.scaled(k);
+                let tol = tolerance(k);
+                let what = format!("{ring:?}, frame {f}");
+                let body = ring.body(plane, &tol);
+                let rims = cap_rings(&body, plane, k);
+                let [(rim, "circle")] = rims.as_slice() else {
+                    panic!("{what}: rims {rims:?}");
+                };
+                let torus = faces_of(&body, *rim)
+                    .into_iter()
+                    .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)))
+                    .unwrap();
+                let edge = ChamferEdge {
+                    edge: *rim,
+                    first: torus,
+                    size: ChamferSize::Distances {
+                        first: on_torus * k,
+                        second: on_cap * k,
+                    },
+                };
+                let error = chamfer(&body, &[edge], &tol)
+                    .err()
+                    .unwrap_or_else(|| panic!("{what}: built"))
+                    .to_string();
+                assert!(
+                    error.contains(
+                        "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
+                    ),
+                    "{what}: {error}"
+                );
+            }
+        }
+    }
+}
