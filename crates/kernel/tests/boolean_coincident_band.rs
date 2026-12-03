@@ -405,13 +405,16 @@ enum Expect {
 /// that runs along the other within the tolerance (`ALONG`), an edge of
 /// one that runs within the tolerance of the other's face (`NOT_FIT`),
 /// more than two faces along an edge, two of them tangent
-/// (`TANGENT_EDGE`).
+/// (`TANGENT_EDGE`), faces that lie on one another over part of where
+/// one is over the other and apart over the rest (`coincide::PARTLY`).
 const ZERO: &str = "the result would have zero thickness";
 const WITHIN: &str = "a piece of a face lies within tolerance of a face it is not coincident with";
 const ALONG: &str = "a curve that runs along a surface within the tolerance without lying on it";
 const NOT_FIT: &str = "an imprinted curve that does not fit the edges it should coincide with";
 const TANGENT_EDGE: &str =
     "more than two faces meet along an edge and two of them are tangent there";
+const PARTLY: &str =
+    "two faces lie on one another over part of where one is over the other and apart over the rest";
 /// Refusals by the boolean's own check of its result and by the imprint:
 /// no wrong body, but work owed (docs/design/booleans.md › *A band
 /// within the tolerance hid the crossings beside it*, Owed).
@@ -949,7 +952,11 @@ fn ball_ring(band: f64) -> Vec<SketchCurve> {
 /// The ring inside the ball whose outer wall lies a band outside the
 /// ball over most of the wall, with a hump and a ridge reaching out of
 /// it (touching from inside, the normals the same). What lies outside
-/// the ball is the band's film with the hump and the ridge on it.
+/// the ball is the band's film with the hump and the ridge on it. The
+/// band lies within the tolerance of the ball without lying on it:
+/// refused (the band 0.1: the faces lie on one another over part of
+/// where one is over the other; 0.3: a piece of a face within the
+/// tolerance of a face it does not lie on), or built at the closed form.
 #[test]
 fn ring_band_against_a_ball() {
     let rs = ball_radius();
@@ -1013,7 +1020,7 @@ fn ring_band_against_a_ball() {
             let a = turned(&ball_ring(band), k);
             assert!((volume(&a) - ring * k * k * k).abs() <= 1e-8 * ring * k * k * k);
             let b = primitives::sphere(&Frame::WORLD, rs * k).unwrap();
-            let words: &'static [&'static str] = &[WITHIN, ZERO];
+            let words: &'static [&'static str] = &[PARTLY, WITHIN, ZERO];
             wrong.extend(held(
                 &format!("ball/inside band={band}"),
                 &a,
