@@ -138,8 +138,10 @@ impl Ring {
     }
 }
 
-/// The closed edges of `body` in its start cap (the sketch plane), with
-/// their curve's kind.
+/// The closed edges of `body` in its start cap (in the sketch plane, on
+/// the side of the axis the sketch's circle is: the end cap of half a
+/// turn lies in that plane too, on the other side), with their curve's
+/// kind.
 fn cap_rings(body: &Body, plane: &Frame, k: f64) -> Vec<(EdgeId, &'static str)> {
     let mut out = Vec::new();
     for (i, e) in body.edges.iter().enumerate() {
@@ -148,8 +150,8 @@ fn cap_rings(body: &Body, plane: &Frame, k: f64) -> Vec<(EdgeId, &'static str)> 
         }
         let (t0, t1) = e.range;
         let flat = (0..=32).all(|j| {
-            let (_, _, z) = plane.local(e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 32.0));
-            z.abs() <= 1e-6 * k
+            let (x, _, z) = plane.local(e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 32.0));
+            z.abs() <= 1e-6 * k && x > 0.0
         });
         if flat {
             out.push((EdgeId(i as u32), e.curve.kind()));
