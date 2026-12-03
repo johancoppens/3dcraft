@@ -5041,4 +5041,73 @@ mod tests {
             assert!(d <= limit, "{d:e} off the wall at {s}");
         }
     }
+
+    /// A walk on a surface is kept on its own parameters (`Side::wrapped`):
+    /// a torus's parameter more than a turn out by whole turns (the same
+    /// point), one less far out as it is; a spline that closes on itself
+    /// along u taken round its seam, one that does not continued past its
+    /// end, and a parameter inside the domain as it is.
+    #[test]
+    fn a_walk_is_kept_on_its_surface_s_own_parameters() {
+        use craft3d_geom::Torus;
+        use std::f64::consts::TAU;
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 7.5, 5.0).unwrap());
+        let side = Side::on(&torus, false);
+        let (u, v) = side.wrapped((-44.0, 6.5));
+        assert!((0.0..TAU).contains(&u), "{u}");
+        assert_eq!(v, 6.5);
+        assert!(torus.eval(u, v).distance(torus.eval(-44.0, 6.5)) <= 1e-12);
+        assert_eq!(side.wrapped((7.0, -1.0)), (7.0, -1.0));
+        // A square tube, closed or open along u, one span across.
+        let tube = |closed: bool| {
+            let corners = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+            let mut ctrl = Vec::new();
+            for i in 0..5 {
+                let (x, y) = if i < 4 || closed {
+                    corners[i % 4]
+                } else {
+                    (0.5, -0.5)
+                };
+                ctrl.push(Vec3::new(x, y, 0.0));
+                ctrl.push(Vec3::new(x, y, 1.0));
+            }
+            let knots_u = vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+            let knots_v = vec![0.0, 0.0, 1.0, 1.0];
+            Surface::Nurbs(
+                NurbsSurface::new(1, 1, knots_u, knots_v, 5, 2, ctrl, vec![1.0; 10]).unwrap(),
+            )
+        };
+        let closed = tube(true);
+        let side = Side::on(&closed, false);
+        assert_eq!(side.closes, [true, false]);
+        let (u, v) = side.wrapped((1.1, 1.5));
+        assert!((u - 0.1).abs() <= 1e-15 && v == 1.5, "{u} {v}");
+        assert_eq!(side.wrapped((0.3, 0.5)), (0.3, 0.5));
+        let open = tube(false);
+        let side = Side::on(&open, false);
+        assert_eq!(side.closes, [false, false]);
+        assert_eq!(side.wrapped((1.1, 0.5)), (1.1, 0.5));
+    }
+
+    /// A creeping pass halves, with each step over its bound, the whole run
+    /// of steps beside it over half their bound, on both sides and round a
+    /// closed face, and no further than a step within half its bound.
+    #[test]
+    fn a_creeping_pass_halves_the_run_beside_a_step_over() {
+        let open = [0.3, 0.6, 0.9, 1.2, 0.8, 0.7, 0.4, 0.6];
+        assert_eq!(
+            creep_runs(&open, false),
+            [false, true, true, true, true, true, false, false]
+        );
+        assert_eq!(
+            creep_runs(&[0.6, 0.3, 1.2, 0.2, 0.9], true),
+            [false, false, true, false, false]
+        );
+        assert_eq!(
+            creep_runs(&[0.6, 0.7, 1.5, 0.2, 0.9], true),
+            [true, true, true, false, true]
+        );
+        // Not a number is over its bound, and so is a run of nothing else.
+        assert_eq!(creep_runs(&[f64::NAN, 0.9], true), [true, true]);
+    }
 }

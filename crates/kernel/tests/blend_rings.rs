@@ -555,22 +555,23 @@ fn a_chamfer_of_the_border_of_a_chamfered_rim() {
     }
 }
 
-/// Random design 20819213 (at scale 1): a circle of radius 5 about (7.5,
-/// -7.5) turned half a turn, the rim of the start cap chamfered 0.625 along
-/// the torus and 5 along the cap: 5 is the cap's radius, so every line
-/// across the rim ends at the cap's centre, and the cut lines of the
-/// planes across the rim jump through it from one side to the other. And
-/// random design 20811587: a circle of radius 2.5 about (5, 0), half a
-/// turn, chamfered 5 along the torus (and 1.25 along the cap): where the
-/// rim comes nearest the axis (2.5 from it) the plane across the rim is
-/// square to the axis and holds of the torus only the circle of radius 2.5
-/// about it, no point of which is more than 5 from the rim, and that one at
-/// the far end of the half turn: past it no point of the face lies 5 from
-/// the rim. Neither chamfer face exists; both were refused as not
-/// approximated, and are refused now as a distance that does not fit along
-/// the edge.
+/// The rim's chamfers that do not exist, with the words they are refused
+/// in. Random design 20819213 (at scale 1): a circle of radius 5 about
+/// (7.5, -7.5) turned half a turn, the rim of the start cap chamfered 0.625
+/// along the torus and 5 along the cap: 5 is the cap's radius, so every
+/// line across the rim ends at the cap's centre, where the planes across
+/// the rim (each holding the axis of the sketch's circle) meet, and the
+/// face folds through itself there. Random design 20811587: a circle of
+/// radius 2.5 about (5, 0), half a turn, chamfered 5 along the torus (and
+/// 1.25 along the cap): where the rim comes nearest the axis (2.5 from it)
+/// the plane across the rim is square to the axis and holds of the torus
+/// only the circle of radius 2.5 about it, no point of which is more than 5
+/// from the rim, and that one at the far end of the half turn: past it no
+/// point of the face lies 5 from the rim, so no chamfer line of the ring
+/// is found there. Both were refused as not approximated. (The words are
+/// the kernel's; that neither face exists is the closed forms above.)
 #[test]
-fn a_chamfer_of_a_rim_that_does_not_fit_is_refused_as_not_followed() {
+fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
     let cases = [
         (
             Ring {
@@ -580,6 +581,7 @@ fn a_chamfer_of_a_rim_that_does_not_fit_is_refused_as_not_followed() {
                 turn: PI,
             },
             [0.625, 5.0],
+            "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet",
         ),
         (
             Ring {
@@ -589,9 +591,10 @@ fn a_chamfer_of_a_rim_that_does_not_fit_is_refused_as_not_followed() {
                 turn: PI,
             },
             [5.0, 1.25],
+            "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it",
         ),
     ];
-    for (ring, [on_torus, on_cap]) in cases {
+    for (ring, [on_torus, on_cap], words) in cases {
         for k in SCALES {
             for (f, plane) in frames(k).iter().enumerate() {
                 let ring = ring.scaled(k);
@@ -602,13 +605,9 @@ fn a_chamfer_of_a_rim_that_does_not_fit_is_refused_as_not_followed() {
                 let [(rim, "circle")] = rims.as_slice() else {
                     panic!("{what}: rims {rims:?}");
                 };
-                let torus = faces_of(&body, *rim)
-                    .into_iter()
-                    .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)))
-                    .unwrap();
                 let edge = ChamferEdge {
                     edge: *rim,
-                    first: torus,
+                    first: torus_of(&body, *rim),
                     size: ChamferSize::Distances {
                         first: on_torus * k,
                         second: on_cap * k,
@@ -618,13 +617,150 @@ fn a_chamfer_of_a_rim_that_does_not_fit_is_refused_as_not_followed() {
                     .err()
                     .unwrap_or_else(|| panic!("{what}: built"))
                     .to_string();
-                assert!(
-                    error.contains(
-                        "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
-                    ),
-                    "{what}: {error}"
-                );
+                assert!(error.contains(words), "{what}: {error}");
             }
+        }
+    }
+}
+
+/// The torus beside `rim`.
+fn torus_of(body: &Body, rim: EdgeId) -> FaceId {
+    faces_of(body, rim)
+        .into_iter()
+        .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)))
+        .unwrap()
+}
+
+/// What the chamfer of the rim by `d1` along the torus and `d2` along the
+/// cap takes away in the half-plane at `alpha`: the first moment about the
+/// axis of the region between the cap, the chamfer's line and the torus's
+/// trace, `∮ ρ²/2 dz` round it (Green's theorem), the trace by
+/// Gauss-Legendre in the distance from the rim (its points found by
+/// bisection on the torus's equation, their rate by central differences).
+fn first_moment(ring: Ring, alpha: f64, d1: f64, d2: f64, sigma: f64) -> f64 {
+    let segment = |(r1, z1): (f64, f64), (r2, z2): (f64, f64)| {
+        (z2 - z1) * (r1 * r1 + r1 * r2 + r2 * r2) / 6.0
+    };
+    let q = (ring.m - d2, 0.0);
+    let t = torus_cut(ring, alpha, d1, sigma);
+    // From the cap's cut to the torus's along the line; the cap adds
+    // nothing (dz = 0); back along the trace from the torus's cut to the
+    // rim.
+    let mut sum = segment(q, t);
+    let h = 1e-5 * d1;
+    for (x, w) in gauss(16) {
+        let at = x * d1;
+        let (r, _) = torus_cut(ring, alpha, at, sigma);
+        let (_, za) = torus_cut(ring, alpha, at + h, sigma);
+        let (_, zb) = torus_cut(ring, alpha, at - h, sigma);
+        let dz = (za - zb) / (2.0 * h);
+        sum -= w * d1 * 0.5 * r * r * dz;
+    }
+    sum.abs()
+}
+
+/// A chamfer of the rim of a circle (radius 5 about (7.5, -7.5)) turned half
+/// a turn, 0.625 along the torus and 2.5 along the cap: it exists, and was
+/// refused. The torus goes on past the cap's plane, and in each plane
+/// across the rim its trace holds two points 0.625 from the rim, the cut on
+/// the face and its mirror in the cap's plane, 1.24 apart; the ring's
+/// march steps 2.4 along the rim (the rim over the larger distance) and a
+/// step settled on the mirror: the sections then ran on along a family
+/// that is no face, the two met half way round as two sections 1.24 apart,
+/// and with the chamfer's walk run to a parameter of -44 radians (its
+/// sines short of the digits it settles to) no section was found there.
+/// Built now: a step whose cut lands on the other side of the edge is
+/// halved, and a walk's parameter is kept within a turn of its range.
+#[test]
+fn a_chamfer_of_a_rim_whose_cut_has_a_mirror_on_the_torus() {
+    let (d1, d2) = (0.625, 2.5);
+    for k in SCALES {
+        for (f, plane) in frames(k).iter().enumerate() {
+            let ring = Ring {
+                a: 7.5,
+                b: -7.5,
+                m: 5.0,
+                turn: PI,
+            }
+            .scaled(k);
+            let (d1, d2) = (d1 * k, d2 * k);
+            let tol = tolerance(k);
+            let what = format!("scale {k}, frame {f}");
+            let body = ring.body(plane, &tol);
+            let sigma = ring.side(&body, plane, &tol);
+            let rims = cap_rings(&body, plane, k);
+            let [(rim, "circle")] = rims.as_slice() else {
+                panic!("{what}: rims {rims:?}");
+            };
+            let edge = ChamferEdge {
+                edge: *rim,
+                first: torus_of(&body, *rim),
+                size: ChamferSize::Distances {
+                    first: d1,
+                    second: d2,
+                },
+            };
+            let done = chamfer(&body, &[edge], &tol)
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .body;
+            assert_eq!(check(&done, &tol), [], "{what}");
+            let n = 1024;
+            let mut taken = 0.0;
+            let mut area = 0.0;
+            for i in 0..n {
+                let alpha = TAU * i as f64 / n as f64;
+                taken += first_moment(ring, alpha, d1, d2, sigma) * TAU / n as f64;
+                let t = torus_cut(ring, alpha, d1, sigma);
+                let q = ring.m - d2;
+                area += (t.0 - q).phypot(t.1) * 0.5 * (t.0 + q) * TAU / n as f64;
+            }
+            let before = ring.turn * ring.a * PI * ring.m * ring.m;
+            let now = mass_properties(&done).unwrap().volume;
+            let off = ((before - now) - taken).abs();
+            eprintln!(
+                "{what}: taken {taken:.12e}, off {off:.3e} = {:.3} tol x area",
+                off / (tol.linear * area)
+            );
+            assert!(
+                off <= 0.5 * tol.linear * area,
+                "{what}: took {} against {taken} ({off:e} off)",
+                before - now
+            );
+            // The chamfer face's borders: on the cap the circle d2 in from
+            // the rim; on the torus d1 from the rim in each plane across it.
+            let blends: Vec<&Surface> = done
+                .faces
+                .iter()
+                .map(|f| &f.surface)
+                .filter(|s| matches!(s, Surface::Nurbs(_)))
+                .collect();
+            let [Surface::Nurbs(face)] = blends.as_slice() else {
+                panic!("{what}: {} spline faces", blends.len());
+            };
+            let ((u0, u1), (v0, v1)) = face.domain();
+            let mut worst = [0.0_f64; 2];
+            for i in 0..400 {
+                let u = u0 + (u1 - u0) * f64::from(i) / 400.0;
+                let ends = [face.eval(u, v0), face.eval(u, v1)].map(|p| local(plane, p));
+                let (cap, wall) = if ends[0].z.abs() < ends[1].z.abs() {
+                    (ends[0], ends[1])
+                } else {
+                    (ends[1], ends[0])
+                };
+                let rho = (cap.x - ring.a).phypot(cap.y - ring.b);
+                worst[0] = worst[0].max(cap.z.abs()).max((rho - (ring.m - d2)).abs());
+                let alpha = (wall.y - ring.b).patan2(wall.x - ring.a);
+                let rim = in_half_plane(ring, alpha, ring.m, 0.0);
+                worst[1] = worst[1]
+                    .max((ring.from_core(wall) - ring.m).abs())
+                    .max((wall.distance(rim) - d1).abs());
+            }
+            assert!(
+                worst.iter().all(|w| *w <= tol.linear),
+                "{what}: off the cap's circle {:e}, off the torus's cut {:e}",
+                worst[0],
+                worst[1]
+            );
         }
     }
 }
