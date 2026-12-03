@@ -12,6 +12,7 @@ use super::{
     Vertices,
 };
 use super::{face_id, geometry};
+use craft3d_geom::certify::{CurveBound, Within, curves_within};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::{Curve3, GeomError, Line, Surface};
 use craft3d_math::{Band, Tolerance, Vec3};
@@ -642,17 +643,17 @@ fn boundary_uses(
 /// one of them) is on both: their pieces between it and the vertex they
 /// share are one arc (two arcs between the same vertices whose middles
 /// are within the tolerance are one), and the loop runs along that arc and
-/// straight back. Where the two pieces are within the tolerance of each
-/// other all the way ([`apart_nowhere`]: at seven places along each), the
+/// straight back. Where the two pieces are proven within the tolerance of
+/// each other all the way ([`apart_nowhere`]: a bound, not samples), the
 /// face has no width there and both uses are left out: the region is what
 /// is left of the face beside the arc, which the face's two neighbours
 /// along those edges share now. Tracing the regions met the arc's one ray
 /// twice and refused the face as one that could not be divided into
 /// regions (random designs 20798692, 20821972, 20817281 and 24 more of
 /// the nightly run 47002440004, the fillets' own booleans most of them,
-/// 2026-12-03). Two pieces further apart somewhere between (lobes pinched
-/// at the middle and at the far vertex) are not a spike, and the trace
-/// refuses as before. A seam, one edge the loop uses both ways, is not a
+/// 2026-12-03). Two pieces not proven so (lobes pinched at the middle and
+/// at the far vertex, or at any number of places between) are not a
+/// spike, and the trace refuses as before. A seam, one edge the loop uses both ways, is not a
 /// spike either; a loop that is nothing but spikes is left as it is.
 pub(super) fn boundary_traced(
     solid: &Solid,
@@ -709,14 +710,23 @@ fn without_spikes(
     out
 }
 
-/// Places along a piece where two pieces said to be one curve are held to
-/// be within the tolerance of each other: its seven eighths.
-const ALL_ALONG: u32 = 8;
+/// The most pieces the proof that two pieces are one curve may cut them
+/// into ([`apart_nowhere`]).
+const SPIKE_PIECES: usize = 1 << 12;
 
 /// Whether the pieces of the edges `x` and `y` of `solid` between the ends
-/// of `arc` are within the tolerance of each other all the way: each, at
-/// its seven eighths, within the tolerance of the other piece. False
-/// where either piece is not found on its edge.
+/// of `arc` are within the tolerance of each other all the way, proven
+/// (`craft3d_geom::certify::curves_within`: the distance between the two
+/// pieces bounded from above over every stretch of them, both ways, by
+/// the derivatives' bounds, the stretches halved until each bound is
+/// within the tolerance, at most [`SPIKE_PIECES`] of them, the line, the
+/// circle and the ellipse in closed form and a spline by its control
+/// net). Samples cannot show it: lobes that touch at every place sampled
+/// would pass them (the review of 2026-12-03, R1: eight lobes 0.075 high,
+/// touching at the seven eighths of each piece, were taken for a spike
+/// and the result built with two edges 69 000 tolerances off their face).
+/// False where it is not proven, and where either piece is not found on
+/// its edge.
 fn apart_nowhere(
     solid: &Solid,
     arcs: &Arcs,
@@ -735,30 +745,38 @@ fn apart_nowhere(
     // The arc's middle, on both pieces: which way round a closed edge's
     // piece goes from one end to the other.
     let middle = arc.curve.eval(0.5 * (arc.range.0 + arc.range.1));
-    let piece = |id: EdgeId| -> Option<(&Curve3, (f64, f64))> {
+    // Each piece's curve, its range, and whether it starts at `from`.
+    let piece = |id: EdgeId| -> Option<(&Curve3, (f64, f64), bool)> {
         let edge = solid.body.edge(id)?;
         let s = locate(&edge.curve, edge.range, from, tol)?;
         let t = locate(&edge.curve, edge.range, to, tol)?;
         let m = locate(&edge.curve, edge.range, middle, tol)?;
         let (lo, hi) = (s.min(t), s.max(t));
         if lo < m && m < hi {
-            return Some((&edge.curve, (lo, hi)));
+            return Some((&edge.curve, (lo, hi), s < t));
         }
         // Across the seam of a closed curve (a rim whose one vertex is an
         // end of the piece): from the higher end on, a turn round.
         let period = edge.curve.period()?;
-        (hi < lo + period).then_some((&edge.curve, (hi, lo + period)))
+        (hi < lo + period).then_some((&edge.curve, (hi, lo + period), s > t))
     };
-    let (Some((first, on_first)), Some((second, on_second))) = (piece(x), piece(y)) else {
+    let (Some((first, on_first, a_from)), Some((second, on_second, b_from))) = (piece(x), piece(y))
+    else {
         return false;
     };
-    let near = |(curve, range): (&Curve3, (f64, f64)), (other, along): (&Curve3, (f64, f64))| {
-        (1..ALL_ALONG).all(|k| {
-            let p = curve.eval(range.0 + (range.1 - range.0) * f64::from(k) / f64::from(ALL_ALONG));
-            nearest(other, along, p).is_some_and(|(_, d)| d <= tol)
-        })
+    let within = Within {
+        target: tol,
+        most: SPIKE_PIECES,
     };
-    near((first, on_first), (second, on_second)) && near((second, on_second), (first, on_first))
+    curves_within(
+        &CurveBound::new(first),
+        on_first,
+        &CurveBound::new(second),
+        on_second,
+        a_from == b_from,
+        within,
+    )
+    .is_ok()
 }
 
 /// What a selection keeps of a region of `own` in the place `class`:

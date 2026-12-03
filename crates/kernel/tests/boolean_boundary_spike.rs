@@ -48,11 +48,23 @@
 //!   vertices are one, and the two pieces up to the far vertex are one arc
 //!   by their middles (x = 3, where they touch again) though they are up
 //!   to 650 tolerances apart between. They are not taken for a spike
-//!   (`classify.rs` › `apart_nowhere`, every eighth of each piece), and the
-//!   boolean is refused as main refuses it, or built at its closed form;
-//!   taken for one on the middle alone (the branch head of 2026-12-03,
-//!   1156750e), the intersection lost its lobes and was refused as an
-//!   invalid body (probe Check 47196853052).
+//!   (`classify.rs` › `apart_nowhere`), and the boolean is refused as main
+//!   refuses it, or built at its closed form; taken for one on the middle
+//!   alone (the branch head of 2026-12-03, 1156750e), the intersection
+//!   lost its lobes and was refused as an invalid body (probe Check
+//!   47196853052).
+//! - **Lobes at the places sampled.** The same with `n` lobes 0.075 high
+//!   (a quadratic spline whose control points lie in pairs on the line,
+//!   touching it at x = 2 + 2j / n, the reviewer's construction of
+//!   2026-12-03): for n = 8 the spline's parameter puts a touch at the
+//!   middle and at every eighth of each piece, where the head of
+//!   2026-12-03 (63136905) compared them, took the lobes for a spike and
+//!   built 12 bodies whose two edges lay 69 000 tolerances off their face,
+//!   `topo::check` clean (the review's R1); n = 6 and 16 put the touches
+//!   elsewhere. Since then two pieces are one curve only where a bound
+//!   proves them within the tolerance all along, whatever is sampled.
+//!   Every result built is held, besides the checks, to have each edge
+//!   within the tolerance of each of its faces at 200 places.
 //!
 //! Every body is held to `topo::check` and the boolean's own check in
 //! full (volumes and 256 seeded points), its volume in closed form within
@@ -83,7 +95,7 @@ use craft3d_kernel::primitives;
 use craft3d_kernel::profile::{Loop2, Profile, Segment, Shape, Spline2, detect_profiles};
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
-use craft3d_topo::{Body, check, mass_properties};
+use craft3d_topo::{Body, check, edge_faces, mass_properties};
 use std::f64::consts::PI;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
@@ -349,6 +361,29 @@ fn boxed(k: f64, lo: [f64; 3], hi: [f64; 3]) -> Body {
     .unwrap()
 }
 
+/// The farthest any of 201 points of an edge lies from the surface of a
+/// face of it (`topo::check` samples fewer: the review's R1 bodies, with
+/// two edges 0.069 off their face, passed it).
+fn farthest_edge_off_its_faces(body: &Body) -> f64 {
+    let mut worst: f64 = 0.0;
+    for (edge, faces) in edge_faces(body).iter().enumerate() {
+        let curve = &body.edges[edge];
+        for face in faces {
+            let surface = &body.face(*face).unwrap().surface;
+            for i in 0..=200 {
+                let t = curve.range.0 + (curve.range.1 - curve.range.0) * f64::from(i) / 200.0;
+                let p = curve.curve.eval(t);
+                let d = match surface.project(p) {
+                    Ok((u, v)) => surface.eval(u, v).distance(p),
+                    Err(_) => f64::INFINITY,
+                };
+                worst = worst.max(d);
+            }
+        }
+    }
+    worst
+}
+
 /// Refused as main refuses it (the face cannot be divided into regions;
 /// for the union, parts that touch), or built at its closed form (at
 /// scale 1), held to the checks.
@@ -368,6 +403,21 @@ fn refused_or_right(
         Err(KernelError::ZeroThickness { .. }) if op == Union => {}
         Ok(result) => {
             assert_eq!(check(&result.body, tol), [], "{what}, {op:?}");
+            let full = VerifyOptions {
+                volumes: true,
+                points: 256,
+            };
+            let found = verify(a, b, op, &result.body, tol, &full).unwrap();
+            assert!(
+                found.violations.is_empty(),
+                "{what}, {op:?}: {:?}",
+                found.violations
+            );
+            let off = farthest_edge_off_its_faces(&result.body);
+            assert!(
+                off <= tol.linear,
+                "{what}, {op:?}: an edge {off} off a face of it"
+            );
             let v = mass_properties(&result.body).unwrap().volume;
             let band = 2.0 * tol.linear * (area(a) + area(b));
             assert!(
@@ -397,6 +447,151 @@ fn lobes_pinched_at_a_cut_are_not_taken_for_a_spike() {
                 refused_or_right(&a, &b, Subtract, &tol, k, whole - inside, &what);
                 refused_or_right(&a, &b, Intersect, &tol, k, inside, &what);
                 refused_or_right(&a, &b, Union, &tol, k, 27.0 + whole - inside, &what);
+            }
+        }
+    }
+}
+
+/// The control points of the spline with `n` lobes (x from 4 down to 0,
+/// times `k`): it leaves the line y = 0 at x = 4, touches it at
+/// x = 4 − 2j / n for j = 1 … n through a pair of control points on it
+/// 0.02 either side, rises to 0.1 between, and ends at (0, 1).
+fn lobed_control(n: usize, k: f64) -> Vec<[f64; 2]> {
+    let delta = 0.02;
+    let w = 2.0 / n as f64;
+    let mut c = vec![[4.0, 0.0], [4.0 - delta, 0.0]];
+    for j in 1..=n {
+        let x = 4.0 - w * j as f64;
+        c.push([x + 0.5 * w, 0.1]);
+        c.push([x + delta, 0.0]);
+        c.push([x - delta, 0.0]);
+    }
+    c.push([1.0, 0.5]);
+    c.push([0.0, 1.0]);
+    c.into_iter().map(|p| [p[0] * k, p[1] * k]).collect()
+}
+
+/// The knots of a clamped quadratic spline over `points` control points,
+/// evenly spaced.
+fn quadratic_knots(points: usize) -> Vec<f64> {
+    let spans = points - 2;
+    let mut knots = vec![0.0, 0.0, 0.0];
+    knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+    knots.extend([1.0, 1.0, 1.0]);
+    knots
+}
+
+/// The quadratic Bézier pieces of the clamped quadratic spline over
+/// `c` with even knots: piece `i` runs from the middle of `c[i]` and
+/// `c[i + 1]` (from `c[0]` for the first) through `c[i + 1]` to the
+/// middle of `c[i + 1]` and `c[i + 2]` (to the last point for the last).
+fn quadratic_pieces(c: &[[f64; 2]]) -> Vec<[[f64; 2]; 3]> {
+    let mid = |p: [f64; 2], q: [f64; 2]| [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+    let spans = c.len() - 2;
+    (0..spans)
+        .map(|i| {
+            let p0 = if i == 0 { c[0] } else { mid(c[i], c[i + 1]) };
+            let p2 = if i == spans - 1 {
+                c[i + 2]
+            } else {
+                mid(c[i + 1], c[i + 2])
+            };
+            [p0, c[i + 1], p2]
+        })
+        .collect()
+}
+
+/// −∫ y dx along quadratic Bézier pieces: the area between them and the
+/// line y = 0, closed by x = 0 (the integrand is a cubic in the piece's
+/// parameter, which two Gauss points integrate exactly).
+fn area_under(pieces: &[[[f64; 2]; 3]]) -> f64 {
+    let g = 0.5 / 3.0_f64.sqrt();
+    pieces
+        .iter()
+        .map(|[p0, p1, p2]| {
+            [0.5 - g, 0.5 + g]
+                .iter()
+                .map(|&t| {
+                    let y =
+                        (1.0 - t) * (1.0 - t) * p0[1] + 2.0 * t * (1.0 - t) * p1[1] + t * t * p2[1];
+                    let dx = 2.0 * (1.0 - t) * (p1[0] - p0[0]) + 2.0 * t * (p2[0] - p1[0]);
+                    -0.5 * y * dx
+                })
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+/// The areas of the region under the spline with `n` lobes, at scale 1:
+/// the lobes (x from 2 to 4, the pieces up to the knot at (2, 0)) and the
+/// rest.
+fn lobed_areas(n: usize) -> (f64, f64) {
+    let pieces = quadratic_pieces(&lobed_control(n, 1.0));
+    // The pieces up to the middle of the pair about x = 2, control
+    // points 3n and 3n + 1: the first 3n.
+    let cut = 3 * n;
+    (area_under(&pieces[..cut]), area_under(&pieces[cut..]))
+}
+
+/// The prism of height 1 over the region between the line y = 0 and the
+/// spline with `n` lobes, closed by x = 0 (times `k`), made from its
+/// profile directly.
+fn lobed_n_prism(n: usize, k: f64) -> Body {
+    let tol = tolerance(k);
+    let control = lobed_control(n, k);
+    let spline = Spline2 {
+        degree: 2,
+        knots: quadratic_knots(control.len()),
+        control,
+    };
+    let p = |x: f64, y: f64| [x * k, y * k];
+    let segment = |source, start, end, shape| Segment {
+        source,
+        piece: 0,
+        reversed: false,
+        start,
+        end,
+        shape,
+    };
+    let profile = Profile {
+        outer: Loop2 {
+            segments: vec![
+                segment(1, p(0.0, 0.0), p(4.0, 0.0), Shape::Line),
+                segment(2, p(4.0, 0.0), p(0.0, 1.0), Shape::Spline(spline)),
+                segment(3, p(0.0, 1.0), p(0.0, 0.0), Shape::Line),
+            ],
+        },
+        holes: Vec::new(),
+    };
+    extrude(&[profile], &Frame::WORLD, 0.0, k, &tol)
+        .unwrap()
+        .body
+}
+
+#[test]
+fn lobes_touching_at_the_places_sampled_are_not_taken_for_a_spike() {
+    // The lobes' area for n = 8 (the reviewer's 0.0797), and a check of
+    // the areas: lobes and rest are the whole.
+    let (lobes8, _) = lobed_areas(8);
+    assert!((lobes8 - 0.0797).abs() < 5e-4, "{lobes8}");
+    for n in [6, 8, 16] {
+        let (lobes, rest) = lobed_areas(n);
+        let whole = area_under(&quadratic_pieces(&lobed_control(n, 1.0)));
+        assert!((lobes + rest - whole).abs() < 1e-12);
+        for k in SCALES {
+            let tol = tolerance(k);
+            let prism = lobed_n_prism(n, k);
+            assert_eq!(check(&prism, &tol), [], "{n} lobes at scale {k}");
+            let over_lobes = boxed(k, [2.0, -1.0, -1.0], [5.0, 2.0, 2.0]);
+            let over_rest = boxed(k, [-1.0, -1.0, -1.0], [2.0, 2.0, 2.0]);
+            for (block, inside) in [(over_lobes, lobes), (over_rest, rest)] {
+                for (a, b, how) in placed(&prism, &block, k) {
+                    let what = format!("{n} lobes at scale {k}, {how}");
+                    let whole = lobes + rest;
+                    refused_or_right(&a, &b, Subtract, &tol, k, whole - inside, &what);
+                    refused_or_right(&a, &b, Intersect, &tol, k, inside, &what);
+                    refused_or_right(&a, &b, Union, &tol, k, 27.0 + whole - inside, &what);
+                }
             }
         }
     }

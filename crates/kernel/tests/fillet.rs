@@ -2022,6 +2022,91 @@ fn a_rib_that_touches_the_round_below_it() {
     }
 }
 
+/// The rib of [`a_rib_that_touches_the_round_below_it`] at a document
+/// tolerance of 1.5e-3, where its radii are 33 to 200 tolerances: the
+/// search for what fits tries sizes a quarter at a time down to
+/// max(64 tolerances / size, 1/1024) of the size asked, and below 256
+/// tolerances that floor is above a quarter, so it tries no smaller size.
+/// Its refusal then says nothing of smaller sizes. Until the review of
+/// 2026-12-04 (R2, the reviewer's `review_rib_words_floor`) the boolean's
+/// refusal said *"smaller radii tried fail the same way"* there (an
+/// expectation of main changed where its words were untrue): lifted 0.2,
+/// 0.3 and 0.2 were refused so, while 0.15, 0.1 and 0.05 build, at the
+/// closed form; at lift 0, the rib's foot on the round, every radius is
+/// refused, none of them saying it tried a smaller one.
+#[test]
+fn a_rib_at_a_coarse_tolerance_says_nothing_of_smaller_radii_it_did_not_try() {
+    let k = 1.0;
+    let tol = Tolerance::new(1.5e-3, 1e-9).unwrap();
+    for frame in frames(k) {
+        let block = |lo: [f64; 3], size: [f64; 3]| {
+            let at = frame.at(frame.point(lo[0], lo[1], lo[2])).unwrap();
+            primitives::block(&at, size[0], size[1], size[2]).unwrap()
+        };
+        let wall = block([-10.0, -9.8, -6.0], [20.0, 4.0, 12.0]);
+        let ledge = block([-10.0, -11.0, -6.0], [20.0, 1.2, 2.0]);
+        let joined = boolean(&wall, &ledge, BooleanOp::Union, &tol).unwrap().body;
+        let rail = round_in(&joined, &frame, k, [0.0, -9.8, -4.0], 0.8);
+        let railed = fillet(&joined, &[rail], &tol).unwrap().body;
+        for lift in [0.0, 0.2] {
+            let (low, high) = (-2.7 + lift, 4.0);
+            let curves = [
+                line(1, [low, -0.5], [high, -0.5]),
+                arc(2, [high, 0.0], [high, -0.5], [high, 0.5]),
+                line(3, [high, 0.5], [low, 0.5]),
+                arc(4, [low, 0.0], [low, 0.5], [low, -0.5]),
+            ];
+            let rib_frame = Frame::new(frame.point(0.0, -9.6, 0.0), -frame.y(), frame.z()).unwrap();
+            let profiles = detect_profiles(&curves, &tol).unwrap();
+            let rib = extrude(&profiles, &rib_frame, 0.0, 0.9, &tol).unwrap().body;
+            let part = boolean(&railed, &rib, BooleanOp::Union, &tol).unwrap().body;
+            let seed = edge_in(&part, &frame, k, [0.5, -9.8, 1.0]);
+            let wall_face = faces_of(&part, seed)
+                .into_iter()
+                .find(|f| {
+                    part.face(*f).unwrap().surface.kind() == "plane" && {
+                        let n = normal_at(&part, *f, frame.point(0.5, -9.8, 1.0));
+                        n.dot(-frame.y()) > 0.99
+                    }
+                })
+                .unwrap();
+            let chain = tangent_chain(&part, seed, wall_face).unwrap().unwrap();
+            for r in [0.3, 0.2, 0.15, 0.1, 0.05] {
+                let edges: Vec<FilletEdge> = chain
+                    .iter()
+                    .map(|(edge, _)| FilletEdge {
+                        edge: *edge,
+                        radius: r,
+                    })
+                    .collect();
+                let what = format!("lift {lift}, radius {r}");
+                match fillet(&part, &edges, &tol) {
+                    Ok(made) if lift > 0.0 && r < 0.2 => {
+                        assert_eq!(check(&made.body, &tol), [], "{what}");
+                        let inset = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+                        let long = high - low;
+                        let volume = 20.0 * 4.0 * 12.0
+                            + 20.0 * 1.2 * 2.0
+                            + SPANDREL * 0.8 * 0.8 * 20.0
+                            + (long + PI * 0.25) * 0.7
+                            + SPANDREL * r * r * (2.0 * long + 2.0 * PI * (0.5 + inset));
+                        assert_close(mass(&made.body).volume, volume, &what);
+                    }
+                    Err(e) if lift < 0.1 || r >= 0.2 => {
+                        let said = e.to_string();
+                        assert!(
+                            !said.contains("smaller radii tried fail the same way")
+                                && !said.contains("no smaller radius tried builds either"),
+                            "{what}: {said}"
+                        );
+                    }
+                    other => panic!("{what}: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
 /// A document tolerance as fine as a float allows (1e-300): a radius too
 /// large for a block is refused, and the search for what fits ends (its
 /// bisection once went on for ever when the middle rounded to an end).

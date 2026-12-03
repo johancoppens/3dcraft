@@ -176,12 +176,13 @@ fn same_way(a: &BlendError, b: &BlendError) -> bool {
     }
 }
 
-/// `error` where no smaller size tried builds: a refusal whose words say
-/// that the size is too large (it reaches a face it should not, takes a
-/// neighbour away, comes out in pieces) says instead that no smaller size
-/// tried builds either, for those words send the user to a smaller size
-/// that does not build either (a rib whose foot lies on the line where its
-/// wall turns into a round: `crates/kernel/tests/fillet.rs` ›
+/// `error` where smaller sizes were tried and none builds: a refusal
+/// whose words say that the size is too large (it reaches a face it
+/// should not, takes a neighbour away, comes out in pieces) says instead
+/// that no smaller size tried builds either, for those words send the
+/// user to a smaller size that does not build either (a rib whose foot
+/// lies on the line where its wall turns into a round:
+/// `crates/kernel/tests/fillet.rs` ›
 /// `a_rib_that_touches_the_round_below_it`, 2026-12-03).
 fn none_smaller(error: BlendError) -> BlendError {
     let BlendError::Refused { edge, face, reason } = error else {
@@ -630,17 +631,32 @@ pub(super) fn explain(
     // known to build and to fail, as multiples.
     let (mut fits, mut fails) = (QUARTER, 1.0_f64);
     let mut all_same = true;
+    // How many smaller sizes were tried and failed.
+    let mut tried = 0_usize;
     loop {
         if fits < floor {
             // Not even the smallest builds: nothing shows a size that
             // fits, nor that none does (a size between those tried may).
             // The failure is reported as it is, saying that smaller sizes
-            // fail the same way when they do.
+            // fail the same way when they do, or that none tried builds.
+            // Where none was tried (a size within 256 tolerances or so of
+            // what the booleans tell apart puts the floor above a
+            // quarter), it says nothing of smaller sizes: until the review
+            // of 2026-12-04 it said that they fail the same way, untrue
+            // where a smaller size builds (a rib's root, lifted clear, at
+            // a document tolerance of 1.5e-3: 0.3 and 0.2 refused so,
+            // 0.15, 0.1 and 0.05 built).
+            if tried == 0 {
+                return error;
+            }
             return none_smaller(if all_same { smaller_too(error) } else { error });
         }
         match search.attempt(fits) {
             Outcome::Built => break,
-            Outcome::Failed(failure) => all_same &= same_way(&error, &failure),
+            Outcome::Failed(failure) => {
+                all_same &= same_way(&error, &failure);
+                tried += 1;
+            }
             Outcome::Spent => return error,
         }
         fails = fits;
