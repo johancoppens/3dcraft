@@ -241,6 +241,16 @@ const SHORTER: f64 = 0.25;
 /// the span: a step ends no further than twice what it was asked, so what
 /// the step that made the span passed over lies within that of its start.
 const HELD_OVER: f64 = 2.0;
+/// How well the control points of a fitted span have to tell its
+/// tangents, as a share of their length, for the span to be one
+/// ([`Marcher::carried`]): a direction told to a ten-thousandth of a
+/// radian. The boolean reads the order of the curves about a point from
+/// their directions at their ends and trusts that order only where two
+/// directions are more than a thousandth of a radian apart (it looks
+/// further along the curves where they are nearer,
+/// `kernel::boolean::regions`): a direction told ten times better than
+/// that cannot put two such curves in the wrong order.
+const CARRIED: f64 = 1e-4;
 /// The cosine of the turn between two spans in a row of a fitted branch
 /// below which the branch runs back over itself there (a turn of more
 /// than 120 degrees: [`Marcher::folds`]).
@@ -4971,22 +4981,54 @@ impl Marcher {
         }))
     }
 
+    /// Whether the coordinates carry the tangents of the span from `a` to
+    /// `b`, whose Bézier points are `c`: the span's tangent at an end is
+    /// what its inner control point there lies off the end, a handle
+    /// along the unit tangent, and where the handle is a few units in the
+    /// last place of the coordinates that difference is rounding (at two
+    /// units the inner points are the ends themselves, and the curve has
+    /// no direction there at all). Held to [`CARRIED`] of the handle.
+    fn carried(a: &Pt, b: &Pt, c: &[Vec3; 4]) -> bool {
+        let l = a.p.distance(b.p) * Self::handle(a, b);
+        let [c0, c1, c2, c3] = *c;
+        let told = |made: Vec3, meant: Vec3| (made - meant * l).length() <= CARRIED * l;
+        told(c1 - c0, a.t) && told(c3 - c2, b.t)
+    }
+
     /// The C¹ cubic through the points, and how far it is from the
     /// surfaces where that was measured.
+    ///
+    /// Two points in a row that are one place make no span: the same
+    /// point twice, and (since 2026-12-03) two points so near each other
+    /// that the coordinates do not carry a tangent between them
+    /// ([`Marcher::carried`]): a branch's own end and the place it was
+    /// taken to, the same point to two units in the last place, made a
+    /// span whose inner control points rounded onto its ends, and the
+    /// curve had no direction at its end (random design 20791229: a plane
+    /// through a corner of a spline face's parameters). The curve still
+    /// starts at the first point and ends at the last.
     fn fit(&mut self, pts: &[Pt]) -> Result<(NurbsCurve, f64, f64), GeomError> {
         let mut knots = vec![0.0; 4];
         let mut ctrl = Vec::with_capacity(2 * pts.len());
         let mut total = 0.0;
         let mut worst = 0.0_f64;
         let mut spans = 0;
+        // Where the branch starts, when its first spans were none.
+        let mut start = None;
         for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
             let chord = a.p.distance(b.p);
             if !(chord > 0.0) {
                 continue;
             }
             let c = Self::span(a, b);
+            if !Self::carried(a, b, &c) {
+                if spans == 0 && start.is_none() {
+                    start = Some(a.p);
+                }
+                continue;
+            }
             if spans == 0 {
-                ctrl.push(a.p);
+                ctrl.push(start.unwrap_or(a.p));
             } else {
                 knots.push(total);
                 knots.push(total);
@@ -7055,6 +7097,94 @@ mod tests {
                 placed_at(first + i as f64, p[i], next.normalized().unwrap())
             })
             .collect()
+    }
+
+    /// Two points of a branch a few units in the last place apart make no
+    /// span (random design 20791229, 2026-12-03: a branch's own end at a
+    /// corner of a spline face's parameters and the place it was taken
+    /// to, the same point to two units in the last place, made a span
+    /// whose inner control points rounded onto its ends, and the curve
+    /// had no direction at its end; the boolean said so in the words of a
+    /// bug). The plane z = 0 and a rod about x meet along y = k: a branch
+    /// along it with such a pair at its end, at its start and in its
+    /// middle is the curve of the branch without the pair's second point,
+    /// from its first point to its last, its derivative the unit tangent
+    /// at every knot. A pair a hundredth of the tolerance apart, which
+    /// the coordinates carry, is a span as it was.
+    #[test]
+    fn a_span_too_short_to_carry_its_tangents_is_no_span() {
+        for k in [1e-3, 1.0, 1e6] {
+            // The plane's chart is x and y.
+            let at = |x: f64| Pt {
+                u: x * k,
+                v: k,
+                p: Vec3::new(x * k, k, 0.0),
+                t: Vec3::X,
+                du: 1.0,
+                dv: 0.0,
+            };
+            let whole = [at(0.0), at(0.5), at(1.0)];
+            let mut m = marcher(k);
+            let (plain, _, _) = m.fit(&whole).unwrap();
+            let unit = |curve: &NurbsCurve, what: &str| {
+                for &t in curve.knots() {
+                    let (_, d) = curve.derivatives(t);
+                    assert!(
+                        (d - Vec3::X).length() <= 1e-4,
+                        "{what} at scale {k}: the derivative at {t} is {d:?}"
+                    );
+                }
+            };
+            unit(&plain, "the branch itself");
+            for ulps in [1.0, 2.0, 4.0] {
+                let beside = ulps * f64::EPSILON;
+                let what = format!("{ulps} units in the last place");
+                // At the end.
+                let mut pts = whole.to_vec();
+                pts.push(at(1.0 + beside));
+                assert!(pts[3].p != pts[2].p, "{what} at scale {k}");
+                let (curve, total, _) = m.fit(&pts).unwrap();
+                assert_eq!(curve.knots().len(), plain.knots().len(), "{what}, the end");
+                assert_eq!(curve.eval(total), pts[3].p, "{what}, the end");
+                assert_eq!(curve.eval(0.0), pts[0].p, "{what}, the end");
+                unit(&curve, &format!("{what}, the end"));
+                // At the start.
+                let mut pts = vec![at(-beside)];
+                pts.extend(whole);
+                assert!(pts[0].p != pts[1].p, "{what} at scale {k}");
+                let (curve, total, _) = m.fit(&pts).unwrap();
+                assert_eq!(
+                    curve.knots().len(),
+                    plain.knots().len(),
+                    "{what}, the start"
+                );
+                assert_eq!(curve.eval(0.0), pts[0].p, "{what}, the start");
+                assert_eq!(curve.eval(total), pts[3].p, "{what}, the start");
+                unit(&curve, &format!("{what}, the start"));
+                // In the middle.
+                let pts = [at(0.0), at(0.5), at(0.5 * (1.0 + beside)), at(1.0)];
+                assert!(pts[1].p != pts[2].p, "{what} at scale {k}");
+                let (curve, total, _) = m.fit(&pts).unwrap();
+                assert_eq!(
+                    curve.knots().len(),
+                    plain.knots().len(),
+                    "{what}, the middle"
+                );
+                assert_eq!(curve.eval(total), pts[3].p, "{what}, the middle");
+                unit(&curve, &format!("{what}, the middle"));
+            }
+            // A hundredth of the tolerance apart: a span of its own.
+            let mut pts = whole.to_vec();
+            pts.push(at(1.0 + 1e-8));
+            let (curve, total, _) = m.fit(&pts).unwrap();
+            assert_eq!(curve.knots().len(), plain.knots().len() + 2);
+            assert_eq!(curve.eval(total), pts[3].p);
+            unit(&curve, "a hundredth of the tolerance");
+            // Nothing but such a pair is no curve.
+            let pair = [at(1.0), at(1.0 + f64::EPSILON)];
+            assert!(pair[0].p != pair[1].p);
+            assert!(m.fit(&pair).is_err());
+        }
     }
 
     /// What runs back over itself and what does not: two spans in a row
