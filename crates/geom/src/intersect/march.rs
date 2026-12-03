@@ -3476,8 +3476,13 @@ impl Marcher {
                 ));
             }
             self.heading_in(&mut passing, &cur, pts.len());
-            // A crossing point or an apex straight ahead ends the branch.
-            let mut snapped = None;
+            // A crossing point or an apex straight ahead ends the branch:
+            // the nearest of them that the curve goes to, so that a run
+            // that has two crossing points ahead within its reach ends on
+            // the first it comes to, not on one beyond it, over the other
+            // (docs/design/geometry.md › *A run that ends on a crossing
+            // point beyond the next*).
+            let mut ahead: Vec<(f64, &Singular)> = Vec::new();
             for s in singular {
                 if s.kind == SingularKind::Touch {
                     continue;
@@ -3496,9 +3501,16 @@ impl Marcher {
                     SingularKind::Tacnode => s.arm,
                     _ => h,
                 };
-                if !(dist > self.on && dist <= reach && along > 0.0) {
-                    continue;
+                if dist > self.on && dist <= reach && along > 0.0 {
+                    ahead.push((dist, s));
                 }
+            }
+            // (Nearest first; at one distance, in the order found.)
+            ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut snapped = None;
+            for (dist, s) in ahead {
+                let d = s.p - cur.p;
+                let along = d.dot(cur.t);
                 let (su, sv) = self.near((s.u, s.v), &cur);
                 // Inside a tacnode's radius its arms are made, not marched
                 // (`tacnode.rs`): every branch heading in ends on it.
