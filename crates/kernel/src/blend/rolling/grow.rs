@@ -67,6 +67,12 @@ const LEFT: f64 = 1e-10;
 const TURN: f64 = 0.95;
 /// Halvings of the step that find where the curve turns.
 const HALVINGS: usize = 48;
+/// The sine within which a section the solver cannot settle at the size
+/// asked is at the curve's turning point.
+const FOLDED: f64 = 1e-6;
+/// How many times as far as the centre a face's foot moves where the
+/// centre is at that face's centre of curvature.
+const FOCAL: f64 = 100.0;
 
 /// What growing the section at `s` came to.
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +117,8 @@ struct OnCurve<H> {
 enum Followed<H> {
     Reached(Vec3, H),
     Turns(f64),
-    Lost,
+    /// Not followed further than this point on it, if any.
+    Lost(Option<(Vec3, H)>),
 }
 
 fn vec(x: [f64; 3]) -> Vec3 {
@@ -182,14 +189,14 @@ fn correct<E: Equations>(
 fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Followed<E::Hint> {
     let x = vec(start);
     let Some(point) = equations.at(start, hint) else {
-        return Followed::Lost;
+        return Followed::Lost(None);
     };
     let Some(t) = tangent(point.rows) else {
-        return Followed::Lost;
+        return Followed::Lost(None);
     };
     let t = if t.z < 0.0 { -t } else { t };
     if !(t.z > 0.0) {
-        return Followed::Lost;
+        return Followed::Lost(None);
     }
     let mut here = OnCurve {
         x,
@@ -199,7 +206,7 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
     let mut step = (2.0 * x.z).min(LONGEST);
     for _ in 0..MOST_STEPS {
         if step < SHORTEST {
-            return Followed::Lost;
+            return Followed::Lost(Some((here.x, here.hint)));
         }
         let predicted = here.x + here.tangent * step;
         let Some((y, point)) = correct(equations, predicted, here.tangent, None, here.hint) else {
@@ -221,7 +228,7 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
             let guess = here.x + (y - here.x) * w;
             return match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
                 Some((at, point)) => Followed::Reached(at, point.hint),
-                None => Followed::Lost,
+                None => Followed::Lost(Some((here.x, here.hint))),
             };
         }
         if !(t.z > 0.0) || y.z < here.x.z {
@@ -233,7 +240,7 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
                     let guess = here.x + here.tangent * rising;
                     match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
                         Some((at, point)) => Followed::Reached(at, point.hint),
-                        None => Followed::Lost,
+                        None => Followed::Lost(Some((here.x, here.hint))),
                     }
                 }
             };
@@ -245,7 +252,7 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
         };
         step = (1.5 * step).min(LONGEST);
     }
-    Followed::Lost
+    Followed::Lost(Some((here.x, here.hint)))
 }
 
 /// Where the curve turns between `here` and the point `step` further
@@ -304,6 +311,46 @@ impl Ball<'_> {
     fn centre(&self, x: [f64; 3]) -> Vec3 {
         let [e1, e2] = self.axes;
         self.across.point + (e1 * x[0] + e2 * x[1]) * self.radius
+    }
+
+    /// Whether the ball at `x` has come to where the faces' traces, each
+    /// moved by its radius, touch: the in-plane parts of the two faces'
+    /// normals at its feet parallel, to [`FOLDED`] (the curve's turning
+    /// point, where the size can grow no further).
+    fn folded(&self, x: Vec3, hint: [(f64, f64); 2]) -> bool {
+        let Some(point) = self.at(arr(x), hint) else {
+            return false;
+        };
+        let [a, b] = point.rows;
+        let det = a.x * b.y - a.y * b.x;
+        let lengths = (a.x * a.x + a.y * a.y).sqrt() * (b.x * b.x + b.y * b.y).sqrt();
+        det.abs() <= FOLDED * lengths
+    }
+
+    /// Whether the ball at `x` has its centre where a face's centre of
+    /// curvature in the plane is (its focal point: a sphere's centre, a
+    /// cylinder's or a torus's axis of its tube, a cone's axis): there
+    /// the face's foot moves [`FOCAL`] times as far as the centre does,
+    /// along the face's trace (by `1 / (1 − r κ)`, `κ` the trace's
+    /// curvature), or jumps to another part of the face. A ball of a
+    /// larger radius touching the face there from that side would cross
+    /// it beside its foot: none lies on the curve past it.
+    fn focal(&self, x: Vec3, hint: [(f64, f64); 2]) -> bool {
+        let c = self.centre(arr(x));
+        let step = 1e-6 * self.radius;
+        self.sides.iter().zip(hint).any(|(side, start)| {
+            let Some((uv, foot)) = side.foot(c, start) else {
+                return false;
+            };
+            let Some(along) = side
+                .normal(uv)
+                .and_then(|n| self.across.normal.cross(n).normalized())
+            else {
+                return false;
+            };
+            side.foot(c + along * step, uv)
+                .is_some_and(|(_, moved)| (moved - foot).dot(along).abs() > FOCAL * step)
+        })
     }
 }
 
@@ -464,11 +511,23 @@ fn ball(
             };
             match solver.ball(across, &guess, radius, convex) {
                 Some(section) => Grown::Reached(section),
+                // At the size asked the curve turns, to the solver's
+                // precision: the size asked is the largest there.
+                None if equations.folded(at, params) => Grown::Turns {
+                    share: 1.0,
+                    side: 0,
+                },
                 None => Grown::Lost,
             }
         }
         Followed::Turns(share) => Grown::Turns { share, side: 0 },
-        Followed::Lost => Grown::Lost,
+        // Stopped where the centre comes to a face's centre of curvature:
+        // the curve ends there.
+        Followed::Lost(Some((at, params))) if equations.focal(at, params) => Grown::Turns {
+            share: at.z.min(1.0),
+            side: 0,
+        },
+        Followed::Lost(_) => Grown::Lost,
     }
 }
 
@@ -509,15 +568,32 @@ fn cut(
                     turns = Some((share, k));
                 }
             }
-            Followed::Lost => return Grown::Lost,
+            Followed::Lost(_) => return Grown::Lost,
         }
     }
     if let Some((share, side)) = turns {
         return Grown::Turns { share, side };
     }
     let guess = Section { params, ..*start };
-    match solver.cut(across, &guess, distances) {
-        Some(section) => Grown::Reached(section),
+    if let Some(section) = solver.cut(across, &guess, distances) {
+        return Grown::Reached(section);
+    }
+    // At the distance asked a face's trace is at its farthest from the
+    // edge, to the solver's precision: the distance asked is the largest
+    // there.
+    let farthest = solver.sides.iter().zip(params).position(|(side, (u, v))| {
+        let s = side.surface.eval(u, v);
+        let (Some(along), Some(out)) = (
+            side.normal((u, v))
+                .and_then(|n| across.normal.cross(n).normalized()),
+            (s - across.point).normalized(),
+        ) else {
+            return false;
+        };
+        along.dot(out).abs() <= FOLDED
+    });
+    match farthest {
+        Some(side) => Grown::Turns { share: 1.0, side },
         None => Grown::Lost,
     }
 }
@@ -612,7 +688,7 @@ mod tests {
     /// unturned and turned.
     #[test]
     fn the_ball_in_a_cap_grows_to_half_its_height() {
-        let (big, height) = (10.0, -4.0);
+        let (big, height): (f64, f64) = (10.0, -4.0);
         let most = 0.5 * (big + height);
         for scale in [1e-3, 1.0, 1e3] {
             for turn in &turns() {
@@ -663,7 +739,7 @@ mod tests {
     /// towards the axis, at any `d`.
     #[test]
     fn a_cut_point_on_a_sphere_grows_to_its_diameter() {
-        let (big, height) = (10.0, -4.0);
+        let (big, height): (f64, f64) = (10.0, -4.0);
         let small = (big * big - height * height).sqrt();
         for scale in [1e-3, 1.0, 1e3] {
             for turn in &turns() {

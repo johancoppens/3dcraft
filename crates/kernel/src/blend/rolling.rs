@@ -1728,7 +1728,7 @@ fn blend_open(
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
                 Stop::Unsolvable => unsolvable(),
                 Stop::Lost { from, near, at } => match pieces.get(piece) {
-                    Some(faces) => lost_at(solver, (from, &near), at, edge, *faces),
+                    Some(faces) => lost_at(solver, (from, &near), at, edge, *faces, end_data.third),
                     None => lost(),
                 },
                 Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
@@ -2289,7 +2289,7 @@ fn grown_answer(
 ) -> Result<Section, BlendError> {
     match grown {
         grow::Grown::Reached(section) => Ok(section),
-        grow::Grown::Turns { share, side } if solver.law.is_none() && share < 1.0 => {
+        grow::Grown::Turns { share, side } if solver.law.is_none() && share <= 1.0 => {
             let size = match solver.shape {
                 Shape::Ball { radius, .. } => radius,
                 Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
@@ -2309,19 +2309,24 @@ fn grown_answer(
 }
 
 /// Why the march of the blend of `edge` between `faces` lost it in the
-/// plane at `at`, followed from `near` (the section at `from`): where the
-/// plane crosses the edge and the section grown from the edge there turns
-/// back short of the size, too large there ([`grown_answer`]); otherwise
-/// not followed.
+/// plane at `at`, followed from `near` (the section at `from`): past the
+/// end of the edge, short of being cut by its face there (`third`), not
+/// followed on past the end; where the plane crosses the edge and the
+/// section grown from the edge there turns back short of the size, too
+/// large there ([`grown_answer`]); otherwise not followed.
 fn lost_at(
     solver: &Solver<'_>,
     (from, near): (f64, &Section),
     at: f64,
     edge: EdgeId,
     faces: [FaceId; 2],
+    third: FaceId,
 ) -> BlendError {
     let unsolvable = || refuse(edge, None, Reason::FreeSurface);
-    if !(-1e-9..=1.0 + 1e-9).contains(&at) || solver.law.is_some() {
+    if !(-1e-9..=1.0 + 1e-9).contains(&at) {
+        return refuse(edge, Some(third), Reason::FreePastEnd);
+    }
+    if solver.law.is_some() {
         return unsolvable();
     }
     let Some(into) = grow::into_at(solver, at, from, near) else {

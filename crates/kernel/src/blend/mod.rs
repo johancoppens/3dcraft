@@ -225,6 +225,11 @@ pub(crate) enum Reason {
     FreeClosed,
     FreeAngle,
     FreeSurface,
+    /// The blend's sections were followed to the end of its edge but not
+    /// on past it (along the edge and its faces continued) as far as they
+    /// have to go to be cut by the face at that end (2026-12-03; until
+    /// then said as [`Reason::FreeSurface`]).
+    FreePastEnd,
     FreeApproximation,
     FreeTooLarge,
     FreeMeet,
@@ -377,6 +382,9 @@ impl Reason {
             Reason::FreeSurface => {
                 "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
             }
+            Reason::FreePastEnd => {
+                "the chamfer face along this edge could not be followed on past the end of the edge (along the edge and the faces beside it, continued) as far as it has to go to be cut by the face at that end"
+            }
             Reason::FreeApproximation => {
                 "the chamfer face along this edge could not be approximated within the tolerance"
             }
@@ -523,6 +531,9 @@ impl Reason {
             Reason::FreeAngle => "a fillet has no angle",
             Reason::FreeSurface => {
                 "the rolling ball along this edge could not be followed: the radius does not fit between the faces somewhere along it, or a face turns too sharply under it"
+            }
+            Reason::FreePastEnd => {
+                "the rolling ball along this edge could not be followed on past the end of the edge (along the edge and the faces beside it, continued) as far as it has to go to be cut by the face at that end"
             }
             Reason::FreeApproximation => {
                 "the fillet face along this edge could not be approximated within the tolerance"
