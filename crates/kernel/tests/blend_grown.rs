@@ -222,14 +222,19 @@ fn a_fillet_in_a_cap_fits_up_to_half_its_height() {
     }
 }
 
-/// A chamfer of the same rim, 25 along both faces: in the rim's meridian
-/// plane the sphere's trace is a circle of radius 10 through the rim's
-/// point, which comes no farther from it than the diameter, 20; so no cut
-/// line 25 from the edge lies on the sphere there: too large, the largest
-/// below 20, said from the faces (shown in a plane across the edge).
+/// A chamfer of the rim of a ball of radius 10 cut 4 above its centre (the
+/// part below kept), 25 along the sphere and 1 along the cut: in the rim's
+/// meridian plane the sphere's trace is a circle of radius 10 through the
+/// rim's point, which comes no farther from it than the diameter, 20, at
+/// the point opposite, 4 below the centre and so on the face; no cut line
+/// 25 from the edge lies on the sphere there: too large, the largest below
+/// 20, said from the faces (shown in a plane across the edge). (On the cap
+/// of the fillet's test, cut 4 below the centre, the point opposite lies
+/// above the cut, off the face: the face's own trace ends at the rim's far
+/// side first, and the surface past it shows nothing.)
 #[test]
 fn a_chamfer_on_a_ball_reaches_no_farther_than_its_diameter() {
-    let (big, height) = (10.0, -4.0);
+    let (big, height) = (10.0, 4.0);
     for k in SCALES {
         let tol = tolerance(k);
         for turn in &turns() {
