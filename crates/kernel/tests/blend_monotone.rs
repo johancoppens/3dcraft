@@ -1569,13 +1569,21 @@ fn hold(cases: std::ops::Range<usize>) {
             println!("case {}: built wrong with 0.1.0 and now, known", start + i);
             continue;
         }
+        let since = BUILT_SINCE
+            .iter()
+            .find(|(case, _)| *case == start + i)
+            .map(|(_, measured)| *measured);
         let fine = match then {
             // Set up the same way, or not at all.
             'S' | 'N' => now == then,
             // Built and not seen wrong: built still.
             'B' => now == 'B',
-            // Refused: refused still.
-            'R' => now == 'R',
+            // Refused: refused still, or built since (right, by this
+            // test's oracles) and the same body.
+            'R' => match since {
+                Some(measured) => now == 'B' && is == measured,
+                None => now == 'R',
+            },
             // Built wrong: refused, or built right.
             _ => now != 'S' && now != 'N',
         };
@@ -1632,6 +1640,30 @@ const SEED: u64 = 0x00C4_A3F3_2026_1113;
 /// until 2026-11-14 and are refused since: docs/design/blends.md › *A
 /// fillet through a face beside it*.)
 const KNOWN: [usize; 1] = [377];
+
+/// Cases the released kernel refused that are built since, right by this
+/// test's own oracles (the volumes before and after, the points classified
+/// by rays next to the blend face and about the edge, and for the fillets
+/// from [`FIRST_ROUND`] the wall held outside the ball in the section,
+/// [`Wall::inside_ball`]), with the volume and area of each body, as
+/// [`MEASURES`] holds those 0.1.0 built. Since 2026-12-03, where a blend's
+/// first section that does not settle from the flat estimate is grown from
+/// the edge and its march to and past an end halves its steps
+/// (docs/design/blends.md › *A ball the flat estimate does not settle*):
+/// 682 and 684, chamfers beside a bead's far slope; 735, 759, 773, 789,
+/// 795, 803 and 809, fillets of a hollow's rim near the radius at which the
+/// ball touches the wall twice.
+const BUILT_SINCE: [(usize, &str); 9] = [
+    (682, "3768a518"),
+    (684, "267033a5"),
+    (735, "5486d8a9"),
+    (759, "8471173a"),
+    (773, "6979b5d9"),
+    (789, "4f5ef3d7"),
+    (795, "1d5dc30e"),
+    (803, "bdc72e8f"),
+    (809, "2eb78f56"),
+];
 
 /// The volume and area of each body the released kernel built, in the
 /// digits of [`Tally::measures`], ten cases to a line. Recorded from
