@@ -1427,11 +1427,16 @@ fn lengthen(
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
     plans: &mut [Plan],
+    tol: f64,
 ) -> Result<(), BlendError> {
     for plan in plans.iter_mut() {
         let Some(ends) = plan.ends else {
             continue;
         };
+        // A fillet whose ball's torus reaches its own axis (`spindle`).
+        let reaches = plan
+            .meridian()?
+            .is_some_and(|section| section.reaches_axis(tol));
         let data = body.edge(plan.edge).ok_or_else(lost)?;
         let own = if plan.convex {
             Turn::Convex
@@ -1456,6 +1461,18 @@ fn lengthen(
                 .collect();
             let goes_on = others.iter().any(|l| straight_on(beyond, l.direction));
             if goes_on {
+                continue;
+            }
+            // Such a fillet ends at a vertex whose one other face lies in
+            // the plane across the edge there (the second rule of the
+            // module documentation), where another tool runs on past a
+            // vertex whose edges all turn like it. The solid is the same.
+            // The tool that ends there has the borders of its spline face
+            // end on the edges of the faces beside it, where the one that
+            // runs on has them cross those edges, a meeting the boolean
+            // loses at some sizes (`spindle`, 2026-12-03: a quarter rod's
+            // rim).
+            if reaches && square_end(body, uses, at, plan, vertex, beyond) {
                 continue;
             }
             if others.iter().any(|l| l.turn != own) {
@@ -1503,6 +1520,32 @@ fn lengthen(
         plan.trims = trims;
     }
     Ok(())
+}
+
+/// Whether the one face at `vertex` that is not a face of the edge of
+/// `plan` is a plane across the edge there (its normal along `beyond`,
+/// the edge's direction past the vertex): the end of a tool that stops
+/// at the vertex lies in it.
+fn square_end(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    plan: &Plan,
+    vertex: VertexId,
+    beyond: Vec3,
+) -> bool {
+    let mut faces = faces_at(at, uses, vertex);
+    for face in plan.faces {
+        faces.remove(&face);
+    }
+    let mut others = faces.into_iter();
+    let (Some(end), None) = (others.next(), others.next()) else {
+        return false;
+    };
+    match body.face(end).map(|face| &face.surface) {
+        Some(Surface::Plane(plane)) => plane.frame().z().dot(beyond).abs() >= 1.0 - 1e-9,
+        _ => false,
+    }
 }
 
 /// Where a straight edge ends at `vertex` against the faces there in a
@@ -3433,7 +3476,7 @@ fn build(
     snap: Option<Snap>,
 ) -> Result<Blended, Failure> {
     let tol = tolerance.linear;
-    lengthen(body, uses, at, &mut plans)?;
+    lengthen(body, uses, at, &mut plans, tol)?;
     let found = if plans.iter().any(|p| p.round.is_some()) {
         ball_corners(body, uses, at, &plans, tol)?
     } else {

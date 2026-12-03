@@ -356,3 +356,96 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
         }
     }
 }
+
+/// "Round all edges of a box in two steps" with a smaller radius on top
+/// (refused from half the first rounds' radius up to it until
+/// 2026-12-03): the upright edges of a block of 40 × 30 × 20 rounded 4,
+/// then the rim of its top as a chain with 3. The second step takes the
+/// straight rounds (the spandrel `(1 − π/4) r²` along what the upright
+/// rounds leave of the four edges) and, at the four corners together,
+/// one whole rim of a rod of radius 4.
+#[test]
+fn a_box_rounded_in_two_steps_with_a_smaller_radius_on_top() {
+    let (w, d, h, first) = (40.0, 30.0, 20.0, 4.0);
+    let rounded = |w: f64, r: f64| {
+        let upright = (4.0 - PI) * first * first * h;
+        let straight = 2.0 * (w + d - 4.0 * first) * (1.0 - PI / 4.0) * r * r;
+        w * d * h - upright - straight - round_of(first, r).0
+    };
+    for k in [1e-3, 1.0, 1e3] {
+        let dir = workdir("fillet-spindle", &format!("box-{k}"));
+        let mut s = session_in(&dir);
+        run(
+            &mut s,
+            "file.new",
+            json!({"units": "mm", "tolerance": 1e-6 * k}),
+        );
+        run(&mut s, "variable.set", json!({"name": "w", "expr": w * k}));
+        run(
+            &mut s,
+            "feature.block",
+            json!({"name": "Box", "size": ["w", d * k, h * k]}),
+        );
+        // A block's faces: 0 and 1 the bottom and the top, 2 to 5 the
+        // sides.
+        let upright = run(
+            &mut s,
+            "feature.fillet",
+            json!({"edges": [["F1:face(2)", "F1:face(4)"], ["F1:face(2)", "F1:face(5)"],
+                             ["F1:face(3)", "F1:face(4)"], ["F1:face(3)", "F1:face(5)"]],
+                   "radius": first * k, "name": "Upright"}),
+        );
+        assert_eq!(upright["status"], "ok", "{upright}");
+        let top = run(
+            &mut s,
+            "feature.fillet",
+            json!({"edges": [["F1:face(1)", "F1:face(2)"]], "chain": true,
+                   "radius": 3.0 * k, "name": "Top"}),
+        );
+        assert_eq!(top["status"], "ok", "at scale {k}: {top}");
+        let body = only_body(&mut s);
+        close(
+            body["volume"].as_f64().unwrap(),
+            rounded(w, 3.0) * k * k * k,
+            1e-9,
+            "two steps",
+        );
+        let names: Vec<&str> = body["faceNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names.iter().filter(|n| n.starts_with("F3:fillet(")).count(),
+            8,
+            "{names:?}"
+        );
+        deep_ok(&mut s, "two steps");
+        // A wider box, and a smaller round on top (ring tori, as it
+        // always was).
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": "w", "expr": 50.0 * k}),
+        );
+        close(
+            only_body(&mut s)["volume"].as_f64().unwrap(),
+            rounded(50.0, 3.0) * k * k * k,
+            1e-9,
+            "a wider box",
+        );
+        let edited = run(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Top", "radius": 1.5 * k}),
+        );
+        assert_eq!(edited["status"], "ok", "{edited}");
+        close(
+            only_body(&mut s)["volume"].as_f64().unwrap(),
+            rounded(50.0, 1.5) * k * k * k,
+            1e-9,
+            "a smaller round on top",
+        );
+    }
+}
