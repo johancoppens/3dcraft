@@ -258,6 +258,11 @@ const EDGE: f64 = 4.0;
 /// a graze; two crossings of two sides so near are one, at their edge
 /// ([`Marcher::off_the_crossing`]).
 const GRAZE: f64 = 4.0;
+/// How often a span of a branch between two points outside the box is
+/// halved, at most, to tell whether it passes through the box
+/// ([`Marcher::dips`]): a span of the longest step halved so often is far
+/// shorter than any tolerance the box allows.
+const DIP_HALVINGS: u32 = 64;
 
 fn stalled() -> GeomError {
     GeomError::NoConvergence(
@@ -287,6 +292,15 @@ fn halved(h: f64, hmin: f64) -> Result<f64, GeomError> {
     } else {
         Ok(0.5 * h)
     }
+}
+
+/// A span of a branch between two points outside the box whose curve may
+/// pass through the box, where no point of the branch could be found
+/// between them to tell ([`Marcher::dips`]).
+fn unseen_in_box() -> GeomError {
+    GeomError::NoConvergence(
+        "an intersection curve may pass through the box between two of its points outside it, and no point of it could be found there",
+    )
 }
 
 /// The fit's refusal: no points it could add brought a span within the
@@ -5107,12 +5121,94 @@ impl Marcher {
         best
     }
 
-    /// The pieces of a branch inside the box.
-    fn clip(&mut self, branch: &Branch, within: &Bbox3) -> Vec<(Vec<Pt>, bool)> {
-        let pts = &branch.pts;
+    /// The points of a branch, with points of it put between two that are
+    /// both outside the box wherever the curve between them may pass
+    /// through the box: a corner of the box, or a side the curve bulges
+    /// across between two of its points (docs/design/geometry.md › *A curve
+    /// through a corner of the box between two of its points*).
+    ///
+    /// A span may pass through the box where the box of its Bézier points
+    /// (the fitted span lies in their hull, and the branch within a
+    /// fraction of the tolerance of the span: it was refined so) reaches
+    /// into the box by more than `cut`, as deep as an end of a piece must
+    /// lie inside it to be one ([`Marcher::solve`]). Such a span is halved
+    /// at a point of the branch between its ends, as the refinement halves
+    /// a span ([`Marcher::between`], or [`Marcher::straight`] into the zone
+    /// of a crossing point), and each half that has both ends outside is
+    /// looked at again, until its points' box keeps out of the box, a point
+    /// inside is found (where `clip` cuts the curve as at any point
+    /// inside), or the span is shorter than twice `cut` (it cannot then
+    /// reach into the box further than its ends do, by `cut`). Where no
+    /// point between can be found, refused: the curve may pass through the
+    /// box there, and leaving it out could leave out a piece of the
+    /// crossing.
+    ///
+    /// A span the box keeps clear of is not looked at: a branch with no
+    /// such span keeps its points, bit for bit, as before this was looked
+    /// for.
+    fn dips(&mut self, pts: &[Pt], within: &Bbox3) -> Result<Vec<Pt>, GeomError> {
+        let mut out: Vec<Pt> = Vec::with_capacity(pts.len());
+        // (The points put between, against the cap on a curve's points.)
+        let mut added = 0_usize;
+        for p in pts {
+            if let Some(a) = out.last().copied()
+                && !within.contains(a.p, 0.0)
+                && !within.contains(p.p, 0.0)
+            {
+                self.dip(&a, p, within, (0, &mut added), &mut out)?;
+            }
+            out.push(*p);
+        }
+        Ok(out)
+    }
+
+    /// [`Marcher::dips`] on the span from `a` to `b`, both outside the box:
+    /// the points of the branch put between them, in their order, pushed
+    /// onto `out` (`a` already on it, `b` not).
+    fn dip(
+        &mut self,
+        a: &Pt,
+        b: &Pt,
+        within: &Bbox3,
+        (halvings, added): (u32, &mut usize),
+        out: &mut Vec<Pt>,
+    ) -> Result<(), GeomError> {
+        let reaches = Bbox3::from_points(Self::span(a, b)).meets(within, -self.cut);
+        if !reaches || !(a.p.distance(b.p) > 2.0 * self.cut) {
+            return Ok(());
+        }
+        self.spent()?;
+        if halvings >= DIP_HALVINGS || *added >= MAX_POINTS {
+            return Err(unseen_in_box());
+        }
+        let middle = if self.modelled(a, b) {
+            self.straight(a, b)
+        } else {
+            self.between(a, b)
+        };
+        let Some(m) = middle else {
+            return Err(unseen_in_box());
+        };
+        *added += 1;
+        let outside = !within.contains(m.p, 0.0);
+        if outside {
+            self.dip(a, &m, within, (halvings + 1, added), out)?;
+        }
+        out.push(m);
+        if outside {
+            self.dip(&m, b, within, (halvings + 1, added), out)?;
+        }
+        Ok(())
+    }
+
+    /// The pieces of a branch inside the box: between its points, and on
+    /// the spans between two points outside it that pass through it
+    /// ([`Marcher::dips`]).
+    fn clip(&mut self, branch: &Branch, within: &Bbox3) -> Result<Vec<(Vec<Pt>, bool)>, GeomError> {
+        let pts = &self.dips(&branch.pts, within)?;
         let inside: Vec<bool> = pts.iter().map(|p| within.contains(p.p, 0.0)).collect();
         if inside.iter().all(|x| *x) {
-            return vec![(pts.clone(), branch.closed)];
+            return Ok(vec![(pts.clone(), branch.closed)]);
         }
         // Start a closed branch at a point outside, so no piece spans the seam.
         let order: Vec<usize> = match (branch.closed, inside.iter().position(|x| !*x)) {
@@ -5151,11 +5247,11 @@ impl Marcher {
             prev = Some((pt, is_in));
         }
         pieces.push(piece);
-        pieces
+        Ok(pieces
             .into_iter()
             .filter(|p| p.len() >= 2)
             .map(|p| (p, false))
-            .collect()
+            .collect())
     }
 
     // ----- the whole intersection -----------------------------------------------
@@ -5341,7 +5437,7 @@ impl Marcher {
         for branch in &branches {
             let whole = branch.pts.iter().all(|p| within.contains(p.p, 0.0));
             let mut pieces = Vec::new();
-            for (pts, closed) in self.clip(branch, within) {
+            for (pts, closed) in self.clip(branch, within)? {
                 // Where the box cut the branch, the span to the new end is
                 // a new cubic (the end and its tangent are new), held to
                 // nothing yet: it is refined as the branch was.
