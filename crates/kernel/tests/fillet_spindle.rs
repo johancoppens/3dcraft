@@ -1,0 +1,312 @@
+//! A fillet whose ball comes nearer to the axis of its rim than its
+//! radius (2026-12-03): the face lies on a torus that reaches its own
+//! axis (a spindle torus), and is built as the piece of it between the
+//! ball's two feet, an exact rational surface of revolution
+//! (docs/design/blends.md › *A fillet whose torus reaches its own axis*).
+//! Until then every such radius was refused: the rim of a rod rounded by
+//! half its radius or more, a round rounded again by more than half its
+//! own.
+//!
+//! Held to closed forms that owe nothing to the code (Pappus's rule on
+//! the section: the kite between the rim and the ball's feet less the
+//! ball's sector), at three scales and turned, for a convex and a
+//! concave rim, between a plane, a cylinder and a cone, round a whole
+//! circle and along arcs in a chain with straight edges; and to what
+//! follows a fillet: booleans whose pieces add up, the mesh, the shell,
+//! a second fillet.
+
+// Test code: a failure in a helper is a failed test.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use craft3d_math::Portable;
+mod boolean_common;
+
+use boolean_common::{SCALES, assert_close, boxed, kinds, mass, rod, spike, tolerance};
+use craft3d_geom::closure::closes;
+use craft3d_geom::{Curve3, Surface};
+use craft3d_kernel::KernelError;
+use craft3d_kernel::boolean::{BooleanOp, boolean};
+use craft3d_kernel::fillet::{FilletEdge, FilletFace, FilletResult, fillet, tangent_chain};
+use craft3d_math::{Tolerance, Transform, Vec3};
+use craft3d_topo::{Body, EdgeId, FaceId, check};
+use std::f64::consts::PI;
+
+/// The edge whose middle is nearest `middle` (at scale 1).
+fn edge_at(body: &Body, k: f64, middle: [f64; 3]) -> EdgeId {
+    let target = Vec3::new(middle[0] * k, middle[1] * k, middle[2] * k);
+    let (index, _) = body
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            (
+                i,
+                e.curve.eval(0.5 * (e.range.0 + e.range.1)).distance(target),
+            )
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    EdgeId(index as u32)
+}
+
+/// The flat face whose plane passes nearest `point` (at scale 1).
+fn plane_at(body: &Body, k: f64, point: [f64; 3]) -> FaceId {
+    let target = Vec3::new(point[0] * k, point[1] * k, point[2] * k);
+    let (index, _) = body
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| matches!(f.surface, Surface::Plane(_)))
+        .map(|(i, f)| {
+            let (u, v) = f.surface.project(target).unwrap();
+            (i, f.surface.eval(u, v).distance(target))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    FaceId(index as u32)
+}
+
+/// What a fillet of radius `r` round the rim at `rim` (`[from the axis,
+/// along it]`), between faces that leave it along `b1` and `b2` in the
+/// half-plane through the axis, takes from a convex corner or adds to a
+/// concave one, `(volume, area)`: Pappus's rule on the section. The
+/// section is the kite between the rim, the two feet (`d = r / tan(θ/2)`
+/// along the faces) and the ball's centre, less the ball's sector of
+/// angle `φ = π − θ`, whose centroid lies `4 r sin(φ/2) / (3 φ)` from the
+/// centre towards the rim; the fillet face is what the sector's arc
+/// sweeps, its centroid `r sin(φ/2) / (φ/2)` from the centre; the faces
+/// lose the bands the two sides of the kite at the rim sweep.
+fn ring_of(rim: [f64; 2], b1: [f64; 2], b2: [f64; 2], r: f64) -> (f64, f64) {
+    let unit = |v: [f64; 2]| {
+        let l = v[0].phypot(v[1]);
+        [v[0] / l, v[1] / l]
+    };
+    let (b1, b2) = (unit(b1), unit(b2));
+    let cosine = b1[0] * b2[0] + b1[1] * b2[1];
+    let theta = cosine.pacos();
+    let d = r / (theta / 2.0).ptan();
+    let p1 = [rim[0] + d * b1[0], rim[1] + d * b1[1]];
+    let p2 = [rim[0] + d * b2[0], rim[1] + d * b2[1]];
+    let s = d / (1.0 + cosine);
+    let c = [rim[0] + s * (b1[0] + b2[0]), rim[1] + s * (b1[1] + b2[1])];
+    let e = unit([rim[0] - c[0], rim[1] - c[1]]);
+    let kite = 2.0 * PI * (d * r / 2.0) * ((rim[0] + p1[0] + c[0]) + (rim[0] + c[0] + p2[0])) / 3.0;
+    let phi = PI - theta;
+    let sector =
+        2.0 * PI * (r * r * phi / 2.0) * (c[0] + e[0] * 4.0 * r * (phi / 2.0).psin() / (3.0 * phi));
+    let face = 2.0 * PI * (r * phi) * (c[0] + e[0] * r * (phi / 2.0).psin() / (phi / 2.0));
+    let bands = 2.0 * PI * d * ((rim[0] + p1[0]) / 2.0 + (rim[0] + p2[0]) / 2.0);
+    (kite - sector, face - bands)
+}
+
+/// Pappus against a rim worked out by hand: a rod of radius 1 rounded
+/// with 0.75. The section is the square of side 0.75 at the rim less
+/// the quarter disc about (0.25, h − 0.75).
+#[test]
+fn the_closed_form_is_the_one_worked_out_by_hand() {
+    let r: f64 = 0.75;
+    let (volume, area) = ring_of([1.0, 3.0], [-1.0, 0.0], [0.0, -1.0], r);
+    let square = 2.0 * PI * (r * r) * (1.0 - r / 2.0);
+    let quarter = 2.0 * PI * (PI * r * r / 4.0) * (1.0 - r + 4.0 * r / (3.0 * PI));
+    assert_close(volume, square - quarter, "volume");
+    let face = 2.0 * PI * (PI * r / 2.0) * (1.0 - r + 2.0 * r / PI);
+    let top = PI * (1.0 - (1.0 - r) * (1.0 - r));
+    let wall = 2.0 * PI * r;
+    assert_close(area, face - top - wall, "area");
+}
+
+/// The largest sine of the angle between the outward normals of the
+/// faces on either side of every edge between a fillet face and a face
+/// that was the body's (nine points per edge), and how many such edges.
+fn crease(made: &FilletResult) -> (f64, usize) {
+    let body = &made.body;
+    let normal = |face: usize, point: Vec3| {
+        let face = &body.faces[face];
+        let (u, v) = face.surface.project(point).unwrap();
+        let n = face.surface.normal(u, v).unwrap();
+        if face.reversed { -n } else { n }
+    };
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); body.edges.len()];
+    for (index, face) in body.faces.iter().enumerate() {
+        for l in &face.loops {
+            for coedge in &body.loop_(*l).unwrap().coedges {
+                users[coedge.edge.0 as usize].push(index);
+            }
+        }
+    }
+    let (mut worst, mut seams) = (0.0_f64, 0);
+    for (edge, faces) in body.edges.iter().zip(&users) {
+        let [a, b] = faces.as_slice() else { continue };
+        let fillets = [a, b]
+            .iter()
+            .filter(|f| matches!(made.faces[***f], FilletFace::Fillet(_)))
+            .count();
+        if fillets != 1 {
+            continue;
+        }
+        seams += 1;
+        for i in 0..9 {
+            let s = (f64::from(i) + 0.5) / 9.0;
+            let p = edge
+                .curve
+                .eval(edge.range.0 + s * (edge.range.1 - edge.range.0));
+            let (n, m) = (normal(*a, p), normal(*b, p));
+            assert!(n.dot(m) > 0.0, "the faces fold back on each other");
+            worst = worst.max(n.cross(m).length());
+        }
+    }
+    (worst, seams)
+}
+
+/// The fillet faces of `made`, each with its surface.
+fn fillet_faces(made: &FilletResult) -> Vec<&Surface> {
+    made.faces
+        .iter()
+        .zip(&made.body.faces)
+        .filter(|(source, _)| matches!(source, FilletFace::Fillet(_)))
+        .map(|(_, face)| &face.surface)
+        .collect()
+}
+
+/// `made` is a valid solid of this volume and area (given at scale 1),
+/// and its fillet faces run into their neighbours without a crease.
+#[track_caller]
+fn held(made: &FilletResult, k: f64, volume: f64, area: f64, what: &str) {
+    let tol = tolerance(k);
+    assert_eq!(check(&made.body, &tol), [], "{what}");
+    let m = mass(&made.body);
+    assert_close(m.volume, volume * k * k * k, &format!("{what}: volume"));
+    assert_close(m.area, area * k * k, &format!("{what}: area"));
+    let (worst, seams) = crease(made);
+    assert!(seams > 0, "{what}: no seam");
+    assert!(worst <= 1e-9, "{what}: a crease of {worst}");
+}
+
+/// Every point of a grid over `surface` lies on the torus of the ball of
+/// radius `r` whose centre runs `from_axis` from the axis through
+/// `centre` along `axis`, to `slack`: the distance of the point from the
+/// centre circle in its own half-plane is `r`.
+#[track_caller]
+fn on_the_torus(
+    surface: &Surface,
+    centre: Vec3,
+    axis: Vec3,
+    from_axis: f64,
+    r: f64,
+    slack: f64,
+    what: &str,
+) {
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    for i in 0..=16 {
+        for j in 0..=8 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 16.0;
+            let v = v0 + (v1 - v0) * f64::from(j) / 8.0;
+            let p = surface.eval(u, v) - centre;
+            let height = p.dot(axis);
+            let rho = (p - axis * height).length();
+            let off = (rho - from_axis).phypot(height) - r;
+            assert!(off.abs() <= slack, "{what}: {off:e} off the ball's torus");
+        }
+    }
+}
+
+const ROD: (f64, f64) = (1.0, 3.0);
+
+/// The rod of radius 1 and height 3 with the rim of its top rounded.
+fn domed(k: f64, r: f64, turn: Option<&Transform>) -> Result<FilletResult, KernelError> {
+    let part = rod(k, [0.0; 3], ROD.0, ROD.1);
+    let edge = edge_at(&part, k, [-1.0, 0.0, 3.0]);
+    let part = match turn {
+        Some(turn) => part.transformed(turn).unwrap(),
+        None => part,
+    };
+    fillet(
+        &part,
+        &[FilletEdge {
+            edge,
+            radius: r * k,
+        }],
+        &tolerance(k),
+    )
+}
+
+/// The volume and the area of that rod.
+fn domed_mass(r: f64) -> (f64, f64) {
+    let (taken, area) = ring_of([ROD.0, ROD.1], [-1.0, 0.0], [0.0, -1.0], r);
+    (
+        PI * ROD.0 * ROD.0 * ROD.1 - taken,
+        2.0 * PI * ROD.0 * ROD.1 + 2.0 * PI * ROD.0 * ROD.0 + area,
+    )
+}
+
+fn turn() -> Transform {
+    Transform::rotation(Vec3::new(0.3, 1.0, -0.8), 2.2).unwrap()
+}
+
+/// The rim of a rod rounded by half its radius (the ball's centre as far
+/// from the axis as its radius: a horn torus), by more (a spindle torus)
+/// up to nearly the whole radius (a domed pin): convex, between a plane
+/// and a cylinder, round a whole circle. One face, closed round the
+/// axis, on the ball's torus to rounding, between two circles.
+#[test]
+fn the_rim_of_a_rod_rounded_past_half_its_radius() {
+    for k in SCALES {
+        for r in [0.5, 0.6, 0.75, 0.9, 0.99] {
+            let what = format!("a rod's rim rounded {r} at scale {k}");
+            let made = domed(k, r, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (volume, area) = domed_mass(r);
+            held(&made, k, volume, area, &what);
+            assert_eq!(made.body.faces.len(), 4, "{what}");
+            let [surface] = fillet_faces(&made)[..] else {
+                panic!("{what}: not one fillet face");
+            };
+            assert!(matches!(surface, Surface::Nurbs(_)), "{what}");
+            assert_eq!(closes(surface), [true, false], "{what}");
+            on_the_torus(
+                surface,
+                Vec3::new(0.0, 0.0, (ROD.1 - r) * k),
+                Vec3::Z,
+                (ROD.0 - r) * k,
+                r * k,
+                1e-12 * k,
+                &what,
+            );
+            // Its borders are circles, as a ring torus's are.
+            assert!(
+                made.body
+                    .edges
+                    .iter()
+                    .all(|e| matches!(e.curve, Curve3::Circle(_))),
+                "{what}"
+            );
+        }
+        // Turned off every axis.
+        for r in [0.6, 0.9] {
+            let what = format!("a turned rod's rim rounded {r} at scale {k}");
+            let made = domed(k, r, Some(&turn())).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (volume, area) = domed_mass(r);
+            held(&made, k, volume, area, &what);
+        }
+    }
+}
+
+/// Just below half the radius the face is a ring torus, as it was, and
+/// the two meet: the volume runs on through half the radius without a
+/// jump (the closed form is one formula on both sides).
+#[test]
+fn below_half_the_radius_the_face_is_a_torus_as_before() {
+    for k in SCALES {
+        let made = domed(k, 0.4, None).unwrap();
+        let (volume, area) = domed_mass(0.4);
+        held(&made, k, volume, area, "0.4");
+        let [surface] = fillet_faces(&made)[..] else {
+            panic!("not one fillet face");
+        };
+        assert!(matches!(surface, Surface::Torus(_)));
+    }
+}

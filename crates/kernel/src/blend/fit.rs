@@ -13,8 +13,7 @@
 //! time until one builds. Then the sizes at which a border can first
 //! reach something of its face (*events*: a vertex, the nearest point of
 //! an edge, what another blend takes of the face from the other side, the
-//! axis a circular edge turns about, the size at which a fillet's torus
-//! reaches its own axis) are worked out from the faces, without deciding
+//! axis a circular edge turns about) are worked out from the faces, without deciding
 //! which of them matter: a binary search over them with builds just past
 //! each decides, and the event found is where the blend stops fitting
 //! when a build just before it succeeds: to within those builds, a few
@@ -57,8 +56,8 @@
 //! measure (`Proof::slack`).
 
 use super::{
-    BlendError, Failure, Path, Plan, Reason, Request, Size, Use, construct, face_edges, half_tan,
-    outward, plan, section,
+    BlendError, Failure, Path, Plan, Reason, Request, Size, Use, construct, face_edges, outward,
+    plan, section,
 };
 use crate::KernelError;
 use crate::chamfer::ChamferSize;
@@ -532,23 +531,10 @@ fn events(
                 if inward > 1e-9 && into.dot(axis).abs() < 1.0 {
                     push(radius / inward);
                 }
-                // A fillet's torus reaches its own axis: the ball's centre
-                // comes as near to the axis as its radius.
-                if let Some(round) = plan.round {
-                    let [a, b] = plan.into;
-                    let cosine = a.dot(b).clamp(-1.0, 1.0);
-                    let towards = (a + b).dot(radial) / (half_tan(cosine) * (1.0 + cosine));
-                    let at = radius / (1.0 - towards);
-                    if side == 0 && at.is_finite() && at > tol && round > 0.0 {
-                        found.push(Event {
-                            scale: at / round,
-                            unit: tol / round,
-                            plan: index,
-                            side,
-                            size: at,
-                        });
-                    }
-                }
+                // Where a fillet's torus comes to reach its own axis (the
+                // ball's centre as near to the axis as its radius) is no
+                // event since 2026-12-03: the face is built there
+                // (`super::spindle`), and nothing of a face is reached.
             }
         }
     }
