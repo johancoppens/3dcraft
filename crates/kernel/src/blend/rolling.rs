@@ -1727,6 +1727,10 @@ fn blend_open(
         let (more, past) =
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
                 Stop::Unsolvable => unsolvable(),
+                Stop::Lost { from, near, at } => match pieces.get(piece) {
+                    Some(faces) => lost_at(solver, (from, &near), at, edge, *faces),
+                    None => lost(),
+                },
                 Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
             })?;
         tagged.extend(more.into_iter().map(|(s, x)| (s, piece, x)));
@@ -2268,10 +2272,24 @@ fn first_section(
     if let Some(section) = solver.section(s, &seed) {
         return Ok(section);
     }
-    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
-    match grow::grown(solver, s, into, edge) {
+    grown_answer(solver, grow::grown(solver, s, into, edge), edge, faces)
+}
+
+/// What a section grown from the edge ([`grow`]) answers for the blend of
+/// `edge` between `faces`: the section of the size; too large where the
+/// sections grown from the edge turn back short of it, shown by the faces
+/// in that plane ([`crate::Shown::Across`]); not followed otherwise (and
+/// for a fillet whose radius varies, whose size there is not the one
+/// asked).
+fn grown_answer(
+    solver: &Solver<'_>,
+    grown: grow::Grown,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+) -> Result<Section, BlendError> {
+    match grown {
         grow::Grown::Reached(section) => Ok(section),
-        grow::Grown::Turns { share, side } if solver.law.is_none() => {
+        grow::Grown::Turns { share, side } if solver.law.is_none() && share < 1.0 => {
             let size = match solver.shape {
                 Shape::Ball { radius, .. } => radius,
                 Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
@@ -2284,7 +2302,35 @@ fn first_section(
                 shown: crate::Shown::Across,
             })
         }
-        grow::Grown::Turns { .. } | grow::Grown::Lost => Err(unsolvable()),
+        grow::Grown::Turns { .. } | grow::Grown::Lost => {
+            Err(refuse(edge, None, Reason::FreeSurface))
+        }
+    }
+}
+
+/// Why the march of the blend of `edge` between `faces` lost it in the
+/// plane at `at`, followed from `near` (the section at `from`): where the
+/// plane crosses the edge and the section grown from the edge there turns
+/// back short of the size, too large there ([`grown_answer`]); otherwise
+/// not followed.
+fn lost_at(
+    solver: &Solver<'_>,
+    (from, near): (f64, &Section),
+    at: f64,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+) -> BlendError {
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    if !(-1e-9..=1.0 + 1e-9).contains(&at) || solver.law.is_some() {
+        return unsolvable();
+    }
+    let Some(into) = grow::into_at(solver, at, from, near) else {
+        return unsolvable();
+    };
+    match grown_answer(solver, grow::grown(solver, at, into, edge), edge, faces) {
+        Err(error) => error,
+        // A section there that the march did not come to: not followed.
+        Ok(_) => unsolvable(),
     }
 }
 
@@ -2372,6 +2418,9 @@ fn flat_seed_at(
 enum Stop {
     /// A section could not be found.
     Unsolvable,
+    /// The section in the plane at `at` could not be followed from
+    /// `near`, the one at `from` ([`march_out`]).
+    Lost { from: f64, near: Section, at: f64 },
     /// The blend went too far past the end without leaving the third
     /// face.
     TooFar,
@@ -2424,7 +2473,11 @@ fn march_out(
         // not followed where that did not settle).
         last = solver
             .follow(s, &last, next, FOLLOW_DEPTH)
-            .ok_or(Stop::Unsolvable)?;
+            .ok_or(Stop::Lost {
+                from: s,
+                near: last,
+                at: next,
+            })?;
         s = next;
         solved.push((s, last));
         let past = (s - end) * direction;

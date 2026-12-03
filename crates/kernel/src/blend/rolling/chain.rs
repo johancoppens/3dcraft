@@ -1107,7 +1107,7 @@ fn compute(
     };
     let third_of = |end: &End| end.side(body);
     let stop = |stop: Stop, face: Option<FaceId>| match stop {
-        Stop::Unsolvable => unsolvable(),
+        Stop::Unsolvable | Stop::Lost { .. } => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
     };
     let agreement = 1e-7 * scale;
@@ -2147,7 +2147,7 @@ fn along_spine(
     // (a face curves more tightly than the radius somewhere), or it did
     // not get out of the third face.
     let stopped = |stopped: Stop, face: Option<FaceId>| match stopped {
-        Stop::Unsolvable => unsolvable(),
+        Stop::Unsolvable | Stop::Lost { .. } => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
     };
     // The seed, in the middle of the first edge.

@@ -104,12 +104,12 @@ pub enum Shown {
     /// up to the size asked does not fit: a fillet's ball whose centre
     /// would pass the axis of the rim it runs round.
     Itself,
-    /// The faces, worked out in the plane across the edge halfway along
-    /// the blend: the section there grown from the edge (a fillet's ball
-    /// touching both faces; a chamfer's cut point on the face, at its
-    /// distance from the edge) grows no larger than that size: the curve
-    /// of sections of every size turns back there. No larger size has a
-    /// section in that plane.
+    /// The faces, worked out in a plane across the edge: the section there
+    /// grown from the edge (a fillet's ball touching both faces; a
+    /// chamfer's cut point on the face, at its distance from the edge)
+    /// grows no larger than that size, the curve of the sections of every
+    /// size turning back there. No larger size has a section in that
+    /// plane, so none fits.
     Across,
 }
 
@@ -767,13 +767,13 @@ impl fmt::Display for KernelError {
                 shown: Shown::Across,
             } => write!(
                 f,
-                "the chamfer of edge {} is too large for face {}: in the plane across the edge \
-                 halfway along it no point of the face lies {} from the edge (none farther than \
-                 {}); the distance has to stay below {}",
+                "the chamfer of edge {} is too large for face {}: in a plane across the edge the \
+                 face reaches no farther from the edge than {}, so its cut line {} from the edge \
+                 does not fit; the distance has to stay below {}",
                 edge.0,
                 face.0,
-                short(*distance),
                 fits_number(*largest),
+                short(*distance),
                 fits_number(*largest)
             ),
             KernelError::Chamfer { edge, face, reason } => {
@@ -862,12 +862,12 @@ impl fmt::Display for KernelError {
                 ..
             } => write!(
                 f,
-                "the fillet of edge {} is too large: in the plane across the edge halfway along \
-                 it no ball of radius {} touches both faces (the ball grown there from the edge \
-                 grows no larger than {}); the radius has to stay below {}",
+                "the fillet of edge {} is too large: in a plane across the edge a ball touching \
+                 both faces grows from the edge to {} and no larger, so no fillet of radius {} \
+                 fits there; the radius has to stay below {}",
                 edge.0,
-                short(*radius),
                 fits_number(*largest),
+                short(*radius),
                 fits_number(*largest)
             ),
             KernelError::FilletSpindle {

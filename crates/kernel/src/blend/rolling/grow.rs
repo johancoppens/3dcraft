@@ -225,7 +225,18 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
             };
         }
         if !(t.z > 0.0) || y.z < here.x.z {
-            return Followed::Turns(turn(equations, &here, step, y.z));
+            return match turn(equations, &here, step, y.z) {
+                Peak::Below(largest) => Followed::Turns(largest),
+                // The curve rises past a share of one before it turns:
+                // the section of the size is on its rising side.
+                Peak::Over(rising) => {
+                    let guess = here.x + here.tangent * rising;
+                    match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
+                        Some((at, point)) => Followed::Reached(at, point.hint),
+                        None => Followed::Lost,
+                    }
+                }
+            };
         }
         here = OnCurve {
             x: y,
@@ -237,10 +248,22 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
     Followed::Lost
 }
 
+/// Where the curve turns between `here` and the point `step` further
+/// along it.
+enum Peak {
+    /// The largest share there, below one.
+    Below(f64),
+    /// The curve still rising, a share of one or more is this far along
+    /// it from `here`.
+    Over(f64),
+}
+
 /// The largest share on the curve between `here` (its share growing) and
 /// the point `step` further along it (its share shrinking, `beyond`): by
 /// halving the step to where the tangent has no part along the share.
-fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond: f64) -> f64 {
+/// Where the curve, still rising, reaches a share of one on the way, the
+/// size asked lies on its rising side ([`Peak::Over`]).
+fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond: f64) -> Peak {
     let mut largest = here.x.z.max(beyond);
     let (mut lo, mut hi) = (0.0, step);
     for _ in 0..HALVINGS {
@@ -253,12 +276,15 @@ fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond:
         let Some(t) = tangent(point.rows) else { break };
         let t = if t.dot(here.tangent) < 0.0 { -t } else { t };
         if t.z > 0.0 {
+            if y.z >= 1.0 {
+                return Peak::Over(middle);
+            }
             lo = middle;
         } else {
             hi = middle;
         }
     }
-    largest
+    Peak::Below(largest)
 }
 
 /// A fillet's ball in the plane `across`: its centre `e + R (p e1 + q
@@ -379,6 +405,26 @@ pub(super) fn grown(solver: &Solver<'_>, s: f64, into: [Vec3; 2], edge: EdgeId) 
     }
 }
 
+/// The directions into the faces from the edge in the plane at `s`:
+/// square to the edge in each face's tangent plane at the edge's point,
+/// on the side of the edge that `near`'s foot on that face lies on from
+/// the edge's point in its own plane (at `from`).
+pub(super) fn into_at(solver: &Solver<'_>, s: f64, from: f64, near: &Section) -> Option<[Vec3; 2]> {
+    let across = solver.spine.at(s)?;
+    let there = solver.spine.at(from)?;
+    let mut into = [Vec3::ZERO; 2];
+    for ((side, foot), slot) in solver.sides.iter().zip(near.feet).zip(into.iter_mut()) {
+        let uv = side.surface.project(across.point).ok()?;
+        let along = across.normal.cross(side.normal(uv)?).normalized()?;
+        *slot = if along.dot(foot - there.point) < 0.0 {
+            -along
+        } else {
+            along
+        };
+    }
+    Some(into)
+}
+
 /// [`grown`] for a fillet of radius `radius` in the plane `across`, from
 /// the ball `start` of `share` of it.
 fn ball(
@@ -473,5 +519,195 @@ fn cut(
     match solver.cut(across, &guess, distances) {
         Some(section) => Grown::Reached(section),
         None => Grown::Lost,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::super::Spine;
+    use super::*;
+    use craft3d_geom::{Circle, Curve3, Plane, Sphere, Surface};
+    use craft3d_math::{Frame, Portable, Transform};
+    use std::f64::consts::PI;
+
+    /// The rim of a ball of radius `big` about the origin cut by the plane
+    /// `z = height`, the material below it, scaled by `scale` and carried
+    /// by `turn`: the sphere, the plane, the rim and, at the rim's point
+    /// at a quarter turn, the directions into the two faces.
+    struct Rim {
+        sphere: Surface,
+        plane: Surface,
+        circle: Curve3,
+        into: [Vec3; 2],
+    }
+
+    fn rim(big: f64, height: f64, scale: f64, turn: &Transform) -> Rim {
+        let (big, height) = (big * scale, height * scale);
+        let frame = |origin: Vec3| {
+            Frame::new(
+                turn.point(origin),
+                turn.vector(Vec3::Z),
+                turn.vector(Vec3::X),
+            )
+            .unwrap()
+        };
+        let small = (big * big - height * height).sqrt();
+        // At s = 0.25 the rim's point is (0, small, height): into the
+        // sphere down its meridian, into the plane towards the axis.
+        let into = [
+            turn.vector(Vec3::new(0.0, height, -small) * (1.0 / big)),
+            turn.vector(Vec3::new(0.0, -1.0, 0.0)),
+        ];
+        Rim {
+            sphere: Surface::Sphere(Sphere::new(frame(Vec3::ZERO), big).unwrap()),
+            plane: Surface::Plane(Plane::new(frame(Vec3::new(0.0, 0.0, height)))),
+            circle: Curve3::Circle(Circle::new(frame(Vec3::new(0.0, 0.0, height)), small).unwrap()),
+            into,
+        }
+    }
+
+    fn solver(rim: &Rim, shape: Shape, scale: f64) -> Solver<'_> {
+        Solver {
+            spine: Spine {
+                curve: &rim.circle,
+                range: (0.0, 2.0 * PI),
+                closed: true,
+                joints: [None, None],
+                turn: 0.0,
+            },
+            sides: [
+                Side {
+                    surface: &rim.sphere,
+                    reversed: false,
+                },
+                Side {
+                    surface: &rim.plane,
+                    reversed: false,
+                },
+            ],
+            shape,
+            scale: 20.0 * scale,
+            moved: None,
+            settle: 0.0,
+            law: None,
+        }
+    }
+
+    /// Unturned, and turned by 37° about (1, 2, 3).
+    fn turns() -> [Transform; 2] {
+        [
+            Transform::rotation(Vec3::Z, 0.0).unwrap(),
+            Transform::rotation(Vec3::new(1.0, 2.0, 3.0), 37.0 * PI / 180.0).unwrap(),
+        ]
+    }
+
+    /// A fillet's ball in the rim's meridian plane, worked out: its centre
+    /// `r` below the plane and `big − r` from the sphere's centre, on the
+    /// rim's side of the axis, while `big − r ≥ r − height`; from `r =
+    /// (big + height) / 2`, half the height of what is kept, there is none
+    /// (that ball touches the plane on the axis and the sphere at its
+    /// bottom). Grown from the edge, the section is that ball below it,
+    /// and above it the curve of balls turns back there; at three scales,
+    /// unturned and turned.
+    #[test]
+    fn the_ball_in_a_cap_grows_to_half_its_height() {
+        let (big, height) = (10.0, -4.0);
+        let most = 0.5 * (big + height);
+        for scale in [1e-3, 1.0, 1e3] {
+            for turn in &turns() {
+                let rim = rim(big, height, scale, turn);
+                for radius in [0.5, 1.5, 2.5, 2.9, 2.99] {
+                    let shape = Shape::Ball {
+                        radius: radius * scale,
+                        convex: true,
+                    };
+                    let solver = solver(&rim, shape, scale);
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let Grown::Reached(section) = grown else {
+                        panic!("{radius} at {scale}: {grown:?}");
+                    };
+                    let along = ((big - radius).ppowi(2) - (height - radius).ppowi(2)).sqrt();
+                    let centre = turn.point(Vec3::new(0.0, along, height - radius) * scale);
+                    let got = section.centre.unwrap();
+                    assert!(
+                        got.distance(centre) <= 1e-9 * scale,
+                        "{radius} at {scale}: {got:?} against {centre:?}"
+                    );
+                }
+                for radius in [3.01, 3.5, 5.0, 9.0] {
+                    let shape = Shape::Ball {
+                        radius: radius * scale,
+                        convex: true,
+                    };
+                    let solver = solver(&rim, shape, scale);
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let Grown::Turns { share, side: 0 } = grown else {
+                        panic!("{radius} at {scale}: {grown:?}");
+                    };
+                    assert!(
+                        (share * radius - most).abs() <= 1e-7 * most,
+                        "{radius} at {scale}: turns at {}",
+                        share * radius
+                    );
+                }
+            }
+        }
+    }
+
+    /// A chamfer's cut point on the sphere of the same rim, worked out: on
+    /// the rim's meridian circle, the chord `d` from the rim's point, while
+    /// `d` is less than the diameter; past the point opposite the circle
+    /// comes nearer again, so no point of the face lies farther from the
+    /// edge in that plane than `2 big`. On the plane the cut point is `d`
+    /// towards the axis, at any `d`.
+    #[test]
+    fn a_cut_point_on_a_sphere_grows_to_its_diameter() {
+        let (big, height) = (10.0, -4.0);
+        let small = (big * big - height * height).sqrt();
+        for scale in [1e-3, 1.0, 1e3] {
+            for turn in &turns() {
+                let rim = rim(big, height, scale, turn);
+                for d in [3.0, 12.0, 19.0, 19.9] {
+                    let shape = Shape::Cut {
+                        distances: [d * scale, d * scale],
+                    };
+                    let solver = solver(&rim, shape, scale);
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let Grown::Reached(section) = grown else {
+                        panic!("{d} at {scale}: {grown:?}");
+                    };
+                    // Down the meridian circle from the rim's point by the
+                    // angle whose chord is d.
+                    let at = small.patan2(height) + 2.0 * (0.5 * d / big).pasin();
+                    let on_sphere = Vec3::new(0.0, big * at.psin(), big * at.pcos());
+                    let on_plane = Vec3::new(0.0, small - d, height);
+                    let [a, b] = section.feet;
+                    assert!(
+                        a.distance(turn.point(on_sphere * scale)) <= 1e-9 * scale,
+                        "{d} at {scale}: {a:?}"
+                    );
+                    assert!(
+                        b.distance(turn.point(on_plane * scale)) <= 1e-9 * scale,
+                        "{d} at {scale}: {b:?}"
+                    );
+                }
+                for d in [20.5, 25.0, 40.0] {
+                    let shape = Shape::Cut {
+                        distances: [d * scale, scale],
+                    };
+                    let solver = solver(&rim, shape, scale);
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let Grown::Turns { share, side: 0 } = grown else {
+                        panic!("{d} at {scale}: {grown:?}");
+                    };
+                    assert!(
+                        (share * d - 2.0 * big).abs() <= 1e-7 * big,
+                        "{d} at {scale}: turns at {}",
+                        share * d
+                    );
+                }
+            }
+        }
     }
 }
