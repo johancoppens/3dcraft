@@ -45,6 +45,7 @@ use craft3d_kernel::extrude::extrude;
 use craft3d_kernel::primitives;
 use craft3d_kernel::profile::{Curve2, SketchCurve, Spline2, detect_profiles};
 use craft3d_kernel::revolve::revolve;
+use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, check, mass_properties};
 use std::f64::consts::PI;
@@ -826,6 +827,219 @@ fn narrow_ridge_under_a_tool_over_the_band() {
                     k,
                 ));
             }
+        }
+    }
+    finish(wrong);
+}
+
+/// ∫ f(p, p′) dt along the quadratic spline on `control` (any points),
+/// each knot span split where `cut(p)` changes sign, by five-point
+/// Gauss–Legendre.
+fn along(
+    control: &[[f64; 2]],
+    cut: impl Fn([f64; 2]) -> f64,
+    f: impl Fn([f64; 2], [f64; 2]) -> f64,
+) -> f64 {
+    const X: [f64; 5] = [
+        0.0,
+        -0.538_469_310_105_683,
+        0.538_469_310_105_683,
+        -0.906_179_845_938_664,
+        0.906_179_845_938_664,
+    ];
+    const W: [f64; 5] = [
+        0.568_888_888_888_889,
+        0.478_628_670_499_366,
+        0.478_628_670_499_366,
+        0.236_926_885_056_189,
+        0.236_926_885_056_189,
+    ];
+    let spans = control.len() - 2;
+    let g = |t: f64| cut(spline_at(control, t).0);
+    let mut total = 0.0;
+    for j in 0..spans {
+        let (a, b) = (j as f64 / spans as f64, (j + 1) as f64 / spans as f64);
+        let mut cuts = vec![a];
+        let m = 400;
+        for i in 0..m {
+            let (t0, t1) = (
+                a + (b - a) * i as f64 / m as f64,
+                a + (b - a) * (i + 1) as f64 / m as f64,
+            );
+            let (g0, g1) = (g(t0), g(t1));
+            if g0 * g1 < 0.0 {
+                let (mut lo, mut hi) = (t0, t1);
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    if g(mid) * g0 > 0.0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                cuts.push(0.5 * (lo + hi));
+            }
+        }
+        cuts.push(b);
+        for w in cuts.windows(2) {
+            let (c, d) = (w[0], w[1]);
+            for k in 0..5 {
+                let t = 0.5 * (c + d) + 0.5 * (d - c) * X[k];
+                let (p, dp) = spline_at(control, t);
+                total += 0.5 * (d - c) * W[k] * f(p, dp);
+            }
+        }
+    }
+    total
+}
+
+/// The ball's polar angles the wall runs over, and how many control
+/// points it has: evenly spaced, so that a quadratic spline on them lies
+/// on a circle to `R x⁴ / 256` (`x` their spacing, 1.5°: 2e-8).
+const POLAR: (f64, f64) = (60.0, 120.0);
+const WALL_POINTS: usize = 41;
+/// The radius of the control points' circle.
+const R0: f64 = 10.0;
+
+/// The heights of the wall's control points off that circle: the band
+/// (`band`) from 69° to 108°, a hump of 0.01 at 67.5° and a ridge of
+/// 0.02 at 109.5° beside it, 0.01 inside beyond.
+fn ball_heights(band: f64) -> Vec<f64> {
+    (0..WALL_POINTS)
+        .map(|j| {
+            let angle = POLAR.0 + (POLAR.1 - POLAR.0) * j as f64 / (WALL_POINTS - 1) as f64;
+            if (angle - 67.5).abs() < 1e-9 {
+                0.01
+            } else if (angle - 109.5).abs() < 1e-9 {
+                0.02
+            } else if (69.0 - 1e-9..=108.0 + 1e-9).contains(&angle) {
+                band
+            } else {
+                -0.01
+            }
+        })
+        .collect()
+}
+
+/// The wall's control points in the profile's (r, z).
+fn ball_wall(band: f64) -> Vec<[f64; 2]> {
+    ball_heights(band)
+        .iter()
+        .enumerate()
+        .map(|(j, h)| {
+            let angle =
+                (POLAR.0 + (POLAR.1 - POLAR.0) * j as f64 / (WALL_POINTS - 1) as f64).to_radians();
+            let rho = R0 + h;
+            [rho * angle.psin(), rho * angle.pcos()]
+        })
+        .collect()
+}
+
+/// The ball the wall hugs: the radius of the spline on a circle of
+/// radius R0 at the spacing, the mean of its radius at its knots and at
+/// its spans' middles (`cos(x/2)` and `(3 + cos x)/4` of R0).
+fn ball_radius() -> f64 {
+    let x = ((POLAR.1 - POLAR.0) / (WALL_POINTS - 1) as f64).to_radians();
+    R0 * 0.5 * ((0.5 * x).pcos() + 0.25 * (3.0 + x.pcos()))
+}
+
+/// A ring inside the ball, its outer wall the spline, its inner wall the
+/// cylinder of radius 3.
+fn ball_ring(band: f64) -> Vec<SketchCurve> {
+    let wall = ball_wall(band);
+    let (top, bottom) = (wall[0], wall[wall.len() - 1]);
+    vec![
+        spline(1, wall),
+        line(2, bottom, [3.0, bottom[1]]),
+        line(3, [3.0, bottom[1]], [3.0, top[1]]),
+        line(4, [3.0, top[1]], top),
+    ]
+}
+
+/// The ring inside the ball whose outer wall lies a band outside the
+/// ball over most of the wall, with a hump and a ridge reaching out of
+/// it (touching from inside, the normals the same). What lies outside
+/// the ball is the band's film with the hump and the ridge on it.
+#[test]
+fn ring_band_against_a_ball() {
+    let rs = ball_radius();
+    let mut wrong = Vec::new();
+    for band in BANDS {
+        let wall = ball_wall(band);
+        // The ring by Green: ∫∫ r dA = ∮ r²/2 dz, the wall from top to
+        // bottom then the lines (the bottom and top lines add nothing,
+        // the inner wall −9/2 Δz).
+        let (top, bottom) = (wall[0], wall[wall.len() - 1]);
+        let wall_part = along(&wall, |_| 1.0, |p, d| 0.5 * p[0] * p[0] * d[1]);
+        let ring = 2.0 * PI * (-(wall_part) - 4.5 * (top[1] - bottom[1]));
+        // Outside the ball: between the wall and the ball where the wall
+        // is outside, ∮ r²/2 dz along the wall where ρ > rs and back
+        // along the ball, `−rs³/2 ∫ sin³` between the crossings.
+        let outside_wall = along(
+            &wall,
+            |p| p[0].phypot(p[1]) - rs,
+            |p, d| {
+                if p[0].phypot(p[1]) > rs {
+                    0.5 * p[0] * p[0] * d[1]
+                } else {
+                    0.0
+                }
+            },
+        );
+        // The crossings' polar angles, in pairs along the wall.
+        let mut crossings = Vec::new();
+        let n = 20_000;
+        let rho = |t: f64| {
+            let p = spline_at(&wall, t).0;
+            p[0].phypot(p[1]) - rs
+        };
+        for i in 0..n {
+            let (t0, t1) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
+            if rho(t0) * rho(t1) < 0.0 {
+                let (mut lo, mut hi) = (t0, t1);
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    if rho(mid) * rho(t0) > 0.0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let p = spline_at(&wall, 0.5 * (lo + hi)).0;
+                crossings.push(p[0].patan2(p[1]));
+            }
+        }
+        assert_eq!(crossings.len(), 2, "band {band}: crossings {crossings:?}");
+        // Back along the ball from the last crossing to the first (z up):
+        // ∫ r²/2 dz with r = rs sin θ, z = rs cos θ.
+        let sin3 = |t: f64| -t.pcos() + t.pcos() * t.pcos() * t.pcos() / 3.0;
+        let ball_part = -0.5 * rs * rs * rs * (sin3(crossings[0]) - sin3(crossings[1]));
+        let outside = 2.0 * PI * -(outside_wall + ball_part);
+        let ball = 4.0 / 3.0 * PI * rs * rs * rs;
+        println!(
+            "BAND ball band={band}: ball radius {rs:.12}, ring {ring:.9}, outside the ball {outside:.9}"
+        );
+        for k in SCALES {
+            let a = turned(&ball_ring(band), k);
+            assert!((volume(&a) - ring * k * k * k).abs() <= 1e-8 * ring * k * k * k);
+            let b = primitives::sphere(&Frame::WORLD, rs * k).unwrap();
+            let words: &'static [&'static str] = &[WITHIN, ZERO];
+            wrong.extend(held(
+                &format!("ball/inside band={band}"),
+                &a,
+                &b,
+                &[
+                    (Intersect, false, Expect::Either(ring - outside, words)),
+                    (Subtract, false, Expect::Refused(words)),
+                    (
+                        Subtract,
+                        true,
+                        Expect::Either(ball - (ring - outside), words),
+                    ),
+                    (Union, false, Expect::Either(ball + outside, words)),
+                ],
+                k,
+            ));
         }
     }
     finish(wrong);
