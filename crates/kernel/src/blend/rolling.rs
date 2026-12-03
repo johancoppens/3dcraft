@@ -1575,13 +1575,24 @@ fn blend_open(
     let seed = if pieces.get(home) == Some(&faces) {
         seed
     } else {
+        // Against faces across a smooth edge from the edge's own: a section
+        // that cannot grow to the size there is the carry's limit (said so
+        // below, and searched for what fits where the tools are), not a
+        // size shown too large between the edge's own faces.
         first_section(
             solvers.get(home).ok_or_else(lost)?,
             centre,
             into,
             edge,
             faces,
-        )?
+        )
+        .map_err(|error| match error {
+            BlendError::TooLarge {
+                shown: crate::Shown::Across,
+                ..
+            } => unsolvable(),
+            other => other,
+        })?
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
@@ -1728,10 +1739,12 @@ fn blend_open(
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
                 Stop::Unsolvable | Stop::Stuck(_) => unsolvable(),
                 Stop::PastEnd => refuse(edge, Some(end_data.third), Reason::FreePastEnd),
-                Stop::Lost { from, near, at } => match pieces.get(piece) {
-                    Some(faces) => lost_at(solver, (from, &near), at, edge, *faces, end_data.third),
-                    None => lost(),
-                },
+                // On the edge's own faces alone: across a smooth edge the
+                // loss is the carry's limit, said so by the caller.
+                Stop::Lost { from, near, at } if crossings.is_empty() => {
+                    lost_at(solver, (from, &near), at, edge, faces, end_data.third)
+                }
+                Stop::Lost { .. } => unsolvable(),
                 Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
             })?;
         tagged.extend(more.into_iter().map(|(s, x)| (s, piece, x)));
