@@ -1113,7 +1113,7 @@ fn compute(
         Stop::Lost { at, .. } if !(-1e-9..=1.0 + 1e-9).contains(&at) => {
             refuse(edge, face, Reason::FreePastEnd)
         }
-        Stop::Unsolvable | Stop::Lost { .. } => unsolvable(),
+        Stop::Unsolvable | Stop::Lost { .. } | Stop::Stuck(_) => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
     };
     let agreement = 1e-7 * scale;
@@ -1839,7 +1839,7 @@ fn walk(
                 return Err(if past.is_some() {
                     Stop::PastEnd
                 } else {
-                    Stop::Unsolvable
+                    Stop::Stuck(current)
                 });
             }
             continue;
@@ -2161,8 +2161,18 @@ fn along_spine(
         // Past the end, short of getting out of the face there (until
         // 2026-12-03 said as not followed).
         Stop::PastEnd => refuse(edge, face, Reason::FreePastEnd),
-        Stop::Unsolvable | Stop::Lost { .. } => unsolvable(),
+        Stop::Unsolvable | Stop::Lost { .. } | Stop::Stuck(_) => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
+    };
+    // Where a walk stopped short of its end: the section grown from the
+    // edge of piece `i` there says whether the blend is too large there
+    // (since 2026-12-03; until then said as not followed).
+    let stuck = |stop: Stop, i: usize| -> Option<BlendError> {
+        let Stop::Stuck(ball) = stop else {
+            return None;
+        };
+        let (solver, piece) = (edge_solvers.get(i)?, pieces.get(i)?);
+        Some(super::stuck_at(solver, &ball, piece.edge, piece.faces))
     };
     // The seed, in the middle of the first edge.
     let solver0 = edge_solvers.first().ok_or_else(lost)?;
@@ -2201,7 +2211,7 @@ fn along_spine(
                 end.most_out(most_out),
                 tol,
             )
-            .map_err(|s| stopped(s, Some(end.third())))?;
+            .map_err(|s| stuck(s, i).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
             list.extend(walked.balls);
             break;
         }
@@ -2216,7 +2226,7 @@ fn along_spine(
             most_out,
             tol,
         )
-        .map_err(|_| unsolvable())?;
+        .map_err(|s| stuck(s, i).unwrap_or_else(unsolvable))?;
         list.extend(walked.balls);
         let (mine, next) = match switched.get(i).ok_or_else(lost)? {
             Some((before, later, _)) => (*before, *later),
@@ -2295,7 +2305,7 @@ fn along_spine(
             end.most_out(most_out),
             tol,
         )
-        .map_err(|s| stopped(s, Some(end.third())))?;
+        .map_err(|s| stuck(s, 0).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
         walked.balls
     };
     {

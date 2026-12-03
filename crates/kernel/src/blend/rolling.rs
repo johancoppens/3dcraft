@@ -1726,7 +1726,7 @@ fn blend_open(
         let solver = solvers.get(piece).ok_or_else(lost)?;
         let (more, past) =
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
-                Stop::Unsolvable => unsolvable(),
+                Stop::Unsolvable | Stop::Stuck(_) => unsolvable(),
                 Stop::PastEnd => refuse(edge, Some(end_data.third), Reason::FreePastEnd),
                 Stop::Lost { from, near, at } => match pieces.get(piece) {
                     Some(faces) => lost_at(solver, (from, &near), at, edge, *faces, end_data.third),
@@ -2340,6 +2340,35 @@ fn lost_at(
     }
 }
 
+/// Why a walk along the balls' path of the blend of `edge` between
+/// `faces` stopped short of the end after `ball` ([`Stop::Stuck`]): the
+/// section grown from the edge in the plane across it where `ball` lies
+/// (by the point of the edge nearest the middle of its feet) answers as
+/// where a march loses it ([`lost_at`]); not followed otherwise.
+fn stuck_at(solver: &Solver<'_>, ball: &Section, edge: EdgeId, faces: [FaceId; 2]) -> BlendError {
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    let [a, b] = ball.feet;
+    let (t0, t1) = solver.spine.range;
+    let Some((t, _)) = solver
+        .spine
+        .curve
+        .nearest_in((t0.min(t1), t0.max(t1)), (a + b) * 0.5)
+    else {
+        return unsolvable();
+    };
+    let s = (t - t0) / (t1 - t0);
+    if !s.is_finite() || solver.spine.closed || solver.law.is_some() {
+        return unsolvable();
+    }
+    let Some(into) = grow::into_at(solver, s, s, ball) else {
+        return unsolvable();
+    };
+    match grown_answer(solver, grow::grown(solver, s, into, edge), edge, faces) {
+        Err(error) => error,
+        Ok(_) => unsolvable(),
+    }
+}
+
 /// What [`first_section`] settles from: the flat estimate in the plane at
 /// `s` (the feet the size along `into` from the edge's point, a fillet's
 /// centre between the two tangent planes).
@@ -2430,6 +2459,10 @@ enum Stop {
     /// A ball past the end of the edge could not be followed on (`walk`
     /// of [`chain`]).
     PastEnd,
+    /// The ball ahead of this one, the last a walk along the balls' path
+    /// came to short of the end, could not be found (`walk` of
+    /// [`chain`]).
+    Stuck(Section),
     /// The blend went too far past the end without leaving the third
     /// face.
     TooFar,
