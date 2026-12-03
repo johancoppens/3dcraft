@@ -4404,7 +4404,7 @@ pub(super) fn blend(
         (
             Ok(_)
             | Err(BlendError::Refused {
-                reason: Reason::Through,
+                reason: Reason::Through | Reason::ThroughBeyond,
                 ..
             }),
             Some(error),

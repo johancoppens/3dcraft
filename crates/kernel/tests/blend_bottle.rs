@@ -16,8 +16,8 @@
 //! the branch out at 45° for a distance below 4.727, and past the curl on
 //! the branch along the floor beyond it. Between 2.489 and 4.727 the line
 //! to the first one crosses the curl for most distances (3 and 4 here):
-//! such a chamfer passes through the face, and is built on main as here
-//! (owed, pinned ignored below).
+//! such a chamfer passes through the face: built on main and in 0.3.1,
+//! refused since 2026-12-04 (below; its kin in `blend_curl.rs`).
 //!
 //! What holds: no size here is refused as too large in a plane across the
 //! edge (`Shown::Across`: the curve of sections grown from the edge is
@@ -582,17 +582,14 @@ fn run(design: &Design, wrong: &mut Vec<String>) {
     }
 }
 
-/// Owed (2026-12-04, a wrong body on main and in 0.3.1, found here): the
-/// hook's chamfers of 3 and 4, whose line from the floor to the first cut
-/// point out from the edge crosses the curl (worked out in the section),
-/// are built on main, on 0.3.1 and on this work alike, passing through
-/// themselves: the region the body loses holds air (0.060 and 0.566 per
-/// unit of length, by a grid in the section). They have to be refused:
-/// `rolling::shown::shown_wrong` does not look at the face beyond the foot
-/// where the trace comes to its foot from inside the region the chamfer
-/// changes. Convex and concave, at 1e-3, 1 and 1e3, unturned and turned.
+/// The hook's chamfers of 3 and 4, whose line from the floor to the first
+/// cut point out from the edge crosses the curl (worked out in the
+/// section), passing through the face: built on main and in 0.3.1 (a wrong
+/// body found here, 2026-12-04: the region the body lost held air, 0.060
+/// and 0.566 per unit of length), refused since (`Reason::ThroughBeyond`,
+/// `rolling::shown::passes_through`; the curl's kin in `blend_curl.rs`).
+/// Convex and concave, at 1e-3, 1 and 1e3, unturned and turned.
 #[test]
-#[ignore = "owed: a chamfer's line through the face beyond its foot is built, on main too"]
 fn a_chamfer_line_through_the_curl_is_refused() {
     let spline = Spline::new(&HOOK);
     let mut wrong = Vec::new();
@@ -619,8 +616,16 @@ fn a_chamfer_line_through_the_curl_is_refused() {
                         }],
                         &tol,
                     );
-                    if made.is_ok() {
-                        wrong.push(format!("{d} concave={concave} k={k} {name}: built"));
+                    match made {
+                        Ok(_) => wrong.push(format!("{d} concave={concave} k={k} {name}: built")),
+                        Err(e)
+                            if !e
+                                .to_string()
+                                .contains("curls back across the chamfer's line") =>
+                        {
+                            wrong.push(format!("{d} concave={concave} k={k} {name}: {e}"));
+                        }
+                        Err(_) => {}
                     }
                 }
             }

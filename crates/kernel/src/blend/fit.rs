@@ -128,6 +128,7 @@ fn sized(error: &BlendError) -> bool {
                 | Reason::FreeCarry
                 | Reason::FreeFolds
                 | Reason::Through
+                | Reason::ThroughBeyond
         ),
     }
 }
@@ -148,7 +149,8 @@ fn no_room(error: &BlendError) -> bool {
                 | Reason::FreeTooLarge
                 | Reason::FreeRunsOver
                 | Reason::FreeFolds
-                | Reason::Through,
+                | Reason::Through
+                | Reason::ThroughBeyond,
             ..
         }
     )

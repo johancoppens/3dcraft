@@ -96,7 +96,7 @@ use super::{
 use crate::blend::{BlendError, Reason, Size};
 use crate::boolean::probe::{OnFace, Probe};
 use crate::chamfer::ChamferSize;
-use craft3d_geom::{Curve3, NurbsCurve, Surface};
+use craft3d_geom::{Curve3, CurvePiece, NurbsCurve, Surface, hull_points_in};
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Vec3};
 use craft3d_topo::Body;
@@ -218,9 +218,11 @@ pub(super) fn shown_wrong(
                 continue;
             };
             at = (s, section);
-            if let Some(face) = wrong_in(&solver, s, &section, [first, second], tol, &place) {
+            if let Some((face, reason)) =
+                wrong_in(&solver, s, &section, [first, second], tol, &place)
+            {
                 let face = item.faces.get(face).copied();
-                return Err(refuse(edge, face, Reason::Through));
+                return Err(refuse(edge, face, reason));
             }
         }
     }
@@ -295,7 +297,10 @@ impl Segment {
 /// The side whose face's trace is shown to cross the segment between the
 /// feet of `section` (at `s`), or to come to its foot from past the
 /// segment's line, at a point inside that face (`place`, of the side and
-/// a point), if one is; none where a foot lies off its face.
+/// a point), if one is (`Reason::Through`); or whose face beyond its foot
+/// comes back across the segment into the region the chamfer changes
+/// (`Reason::ThroughBeyond`, since 2026-12-04: [`passes_through`]); none
+/// where a foot lies off its face.
 fn wrong_in(
     solver: &Solver<'_>,
     s: f64,
@@ -303,7 +308,7 @@ fn wrong_in(
     distances: [f64; 2],
     tol: f64,
     place: &dyn Fn(usize, Vec3) -> Option<OnFace>,
-) -> Option<usize> {
+) -> Option<(usize, Reason)> {
     let across = solver.spine.at(s)?;
     let (e, normal) = (across.point, across.normal);
     let [g1, g2] = section.feet;
@@ -318,12 +323,39 @@ fn wrong_in(
         length: g1.distance(g2),
         floor: -tol,
     };
+    // The region the chamfer changes lies on the edge's side of its line;
+    // the chamfer's face is the segment between the feet.
+    let clear = |hull: &[Vec3]| hull.iter().all(|p| segment.clearance(*p) <= tol);
+    let deep = |p: Vec3| segment.clearance(p) > tol;
+    let depth = |p: Vec3| segment.clearance(p);
+    let on_face = |p: Vec3| {
+        let at = segment.at(p);
+        at > tol && at < segment.length - tol
+    };
+    let blocks = Blocks {
+        clear: &clear,
+        deep: &deep,
+        depth: &depth,
+        on_face: &on_face,
+    };
     for (k, (side, &foot)) in solver.sides.iter().zip(&section.feet).enumerate() {
         let inside = |p: Vec3| place(k, p) == Some(OnFace::In);
+        let mut reason = Reason::Through;
         let held = match trace_of(side.surface, e, normal, foot, tol) {
             Some(Trace::Straight) => Held::Clear,
             Some(Trace::Curve(curve, from, to)) => {
-                held_by_hull(&curve, (from, to), &segment, &inside)
+                match held_by_hull(&curve, (from, to), &segment, &inside) {
+                    Held::Wrong => Held::Wrong,
+                    held => {
+                        let beyond = Beyond::of(&curve, (from, to));
+                        if beyond.is_some_and(|b| passes_through(&b, &blocks, &inside)) {
+                            reason = Reason::ThroughBeyond;
+                            Held::Wrong
+                        } else {
+                            held
+                        }
+                    }
+                }
             }
             None => held_by_points(solver, across, section, distances, k, &segment, &inside),
         };
@@ -336,7 +368,7 @@ fn wrong_in(
                 .iter()
                 .enumerate()
                 .any(|(j, foot)| place(j, *foot) == Some(OnFace::Out));
-            return (!off_face).then_some(k);
+            return (!off_face).then_some((k, reason));
         }
     }
     None
@@ -696,4 +728,231 @@ fn held_by_points(
     } else {
         Held::Clear
     }
+}
+
+/// Points of a face's curve beyond its foot that lie more than the
+/// tolerance on the region's side of the blend's face and are followed
+/// back to where the curve came there, at most (in one plane, one face):
+/// each stretch of the curve on that side is followed once.
+const STRETCHES: usize = 16;
+
+/// Steps a point beyond the foot is followed back by, along the curve, to
+/// where it came onto the region's side of the blend's face.
+const BACK: u32 = 256;
+
+/// Halvings of the step in which the curve beyond the foot crosses the
+/// blend's face.
+const CROSSING: u32 = 48;
+
+/// A face's curve in one plane on past its foot: the parameter a part `u`
+/// of the way from the foot (0) to where the curve ends, or, on a curve
+/// that closes on itself, back round to the edge's point (1).
+pub(super) struct Beyond<'a> {
+    curve: &'a NurbsCurve,
+    pieces: Vec<CurvePiece>,
+    start: f64,
+    /// The parameter's change from the foot to the far end (signed).
+    length: f64,
+    /// The curve's domain, where it closes on itself.
+    period: Option<(f64, f64)>,
+}
+
+impl<'a> Beyond<'a> {
+    /// The curve on past `to` (the foot), away from `from` (the edge's
+    /// point): to the end of its domain, or round to `from` where it
+    /// closes on itself (the trace from the edge's point to the foot the
+    /// shorter way round, as [`held_by_hull`] takes it).
+    pub(super) fn of(curve: &'a NurbsCurve, (from, to): (f64, f64)) -> Option<Beyond<'a>> {
+        let (d0, d1) = curve.domain();
+        let (closed, wraps) = closed_and_wraps(curve, (from, to));
+        let length = match (closed, wraps) {
+            (false, _) if to >= from => d1 - to,
+            (false, _) => d0 - to,
+            // On past the foot the way it was walked, round to the edge's
+            // point.
+            (true, false) if to >= from => (d1 - to) + (from - d0),
+            (true, false) => -((to - d0) + (d1 - from)),
+            // Walked across the seam: back between them.
+            (true, true) => from - to,
+        };
+        (length.is_finite() && length.abs() > 0.0).then(|| Beyond {
+            curve,
+            pieces: curve.bezier_pieces(),
+            start: to,
+            length,
+            period: closed.then_some((d0, d1)),
+        })
+    }
+
+    fn t(&self, u: f64) -> f64 {
+        let t = self.start + u * self.length;
+        match self.period {
+            Some((d0, d1)) if t > d1 => t - (d1 - d0),
+            Some((d0, d1)) if t < d0 => t + (d1 - d0),
+            _ => t,
+        }
+    }
+
+    fn point(&self, u: f64) -> Vec3 {
+        self.curve.eval(self.t(u))
+    }
+
+    /// The control points of the curve's pieces between the parts `u0`
+    /// and `u1` (across the seam of a closed curve, both sides of it).
+    fn hull(&self, u0: f64, u1: f64) -> Option<Vec<Vec3>> {
+        let (a, b) = (self.start + u0 * self.length, self.start + u1 * self.length);
+        let (lo, hi) = (a.min(b), a.max(b));
+        match self.period {
+            Some((d0, d1)) if lo < d0 => {
+                let mut points = hull_points_in(&self.pieces, (lo + (d1 - d0), d1))?;
+                points.extend(hull_points_in(&self.pieces, (d0, hi))?);
+                Some(points)
+            }
+            Some((d0, d1)) if hi > d1 => {
+                let mut points = hull_points_in(&self.pieces, (lo, d1))?;
+                points.extend(hull_points_in(&self.pieces, (d0, hi - (d1 - d0)))?);
+                Some(points)
+            }
+            _ => hull_points_in(&self.pieces, (lo, hi)),
+        }
+    }
+}
+
+/// Whether `curve` closes on itself, and whether the trace from `from` to
+/// `to` on it, the shorter way round (whose middle lies nearer the middle
+/// of its two ends), runs across its seam.
+fn closed_and_wraps(curve: &NurbsCurve, (from, to): (f64, f64)) -> (bool, bool) {
+    let (d0, d1) = curve.domain();
+    let (start, end) = (curve.eval(d0), curve.eval(d1));
+    let closed = start.distance(end) <= 1e-12 * (1.0 + start.length());
+    let (lo, hi) = (from.min(to), from.max(to));
+    let (a, b) = (curve.eval(from), curve.eval(to));
+    let mid = (a + b) * 0.5;
+    let short = curve.eval(0.5 * (lo + hi)).distance(mid);
+    let round = {
+        let t = 0.5 * (hi + d1 + lo - d0);
+        let t = if t > d1 { t - (d1 - d0) } else { t };
+        curve.eval(t).distance(mid)
+    };
+    (closed, closed && round < short)
+}
+
+/// What a blend's face is, in one plane, to [`passes_through`].
+pub(super) struct Blocks<'a> {
+    /// Whether the convex hull of these points keeps clear of the region
+    /// the blend changes, deeper than the tolerance.
+    pub(super) clear: &'a dyn Fn(&[Vec3]) -> bool,
+    /// Whether a point lies in that region deeper than the tolerance.
+    pub(super) deep: &'a dyn Fn(Vec3) -> bool,
+    /// How far a point lies on the region's side of the blend face's
+    /// surface (the line, the circle): positive on that side.
+    pub(super) depth: &'a dyn Fn(Vec3) -> f64,
+    /// Whether a point on that surface lies on the blend's face itself,
+    /// between its feet (not at them).
+    pub(super) on_face: &'a dyn Fn(Vec3) -> bool,
+}
+
+/// Whether the face's curve beyond its foot passes through the blend's
+/// face into the region the blend changes: a point of it lies in that
+/// region deeper than the tolerance, at a point inside the face
+/// (`inside`), having come there across the blend's face between its
+/// feet. A face cannot cross its own trace from the edge to the foot nor
+/// the other face's, so where it is inside the region it came in across
+/// the blend's face, or at the foot itself (the trace comes to the foot
+/// from the far side and goes on into the region: [`runs_in_beyond`]'s, a
+/// stretch from the foot, which this does not count). The curve's pieces
+/// are held in the convex hulls of their control points, halved until each
+/// keeps clear, within [`PIECES`] pieces and [`DEPTH`] halvings; a point
+/// found deep is followed back along the curve in [`BACK`] steps to where
+/// it came onto the region's side, and that crossing found by halving.
+/// A search, not a proof: a crossing between two of the steps back, and a
+/// stretch deep only between the points looked at, can be missed.
+pub(super) fn passes_through(
+    beyond: &Beyond<'_>,
+    blocks: &Blocks<'_>,
+    inside: &dyn Fn(Vec3) -> bool,
+) -> bool {
+    // The stretches already followed, as parts of the curve.
+    let mut followed: Vec<(f64, f64)> = Vec::new();
+    let mut stack: Vec<(f64, f64, u32)> = vec![(0.0, 1.0, 0)];
+    let mut pieces = 0_usize;
+    while let Some((a, b, level)) = stack.pop() {
+        pieces += 1;
+        if pieces > PIECES || followed.len() > STRETCHES {
+            return false;
+        }
+        if followed.iter().any(|(lo, hi)| a >= *lo && b <= *hi) {
+            continue;
+        }
+        if beyond.hull(a, b).is_some_and(|hull| (blocks.clear)(&hull)) {
+            continue;
+        }
+        let middle = 0.5 * (a + b);
+        for u in [a, middle, b] {
+            if followed.iter().any(|(lo, hi)| u >= *lo && u <= *hi) {
+                continue;
+            }
+            let p = beyond.point(u);
+            if !(blocks.deep)(p) {
+                continue;
+            }
+            let (came, crossed) = came_across(beyond, u, blocks);
+            let left = left_at(beyond, u, blocks);
+            followed.push((came, left));
+            if crossed && inside(p) {
+                return true;
+            }
+        }
+        if level >= DEPTH || !(middle > a && middle < b) {
+            continue;
+        }
+        stack.push((middle, b, level + 1));
+        stack.push((a, middle, level + 1));
+    }
+    false
+}
+
+/// Where the curve beyond the foot came onto the region's side of the
+/// blend face's surface before the part `u` (there on it): the part it
+/// came at, and whether it came across the blend's face between its feet.
+/// Back to the foot on that side all the way: from the foot (part 0), not
+/// across.
+fn came_across(beyond: &Beyond<'_>, u: f64, blocks: &Blocks<'_>) -> (f64, bool) {
+    let step = u / f64::from(BACK);
+    let mut after = u;
+    for i in 1..BACK {
+        let before = u - step * f64::from(i);
+        if (blocks.depth)(beyond.point(before)) <= 0.0 {
+            // The crossing between `before` (off) and `after` (on).
+            let (mut off, mut on) = (before, after);
+            for _ in 0..CROSSING {
+                let middle = 0.5 * (off + on);
+                if !(middle > off && middle < on) {
+                    break;
+                }
+                if (blocks.depth)(beyond.point(middle)) <= 0.0 {
+                    off = middle;
+                } else {
+                    on = middle;
+                }
+            }
+            return (off, (blocks.on_face)(beyond.point(on)));
+        }
+        after = before;
+    }
+    (0.0, false)
+}
+
+/// The part after `u` (on the region's side of the blend face's surface)
+/// at which the curve beyond the foot leaves that side, in [`BACK`] steps
+/// (its end where it does not).
+fn left_at(beyond: &Beyond<'_>, u: f64, blocks: &Blocks<'_>) -> f64 {
+    let step = (1.0 - u) / f64::from(BACK);
+    for i in 1..=BACK {
+        let next = u + step * f64::from(i);
+        if (blocks.depth)(beyond.point(next)) <= 0.0 {
+            return next;
+        }
+    }
+    1.0
 }

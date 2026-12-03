@@ -75,7 +75,9 @@
 //! the edge) need no search: a line or a circle tangent to a circle meets
 //! it nowhere else.
 
-use super::{DEPTH, FOLLOW, Held, PIECES, SAMPLES, SECTIONS, Trace, trace_of};
+use super::{
+    Beyond, Blocks, DEPTH, FOLLOW, Held, PIECES, SAMPLES, SECTIONS, Trace, passes_through, trace_of,
+};
 use crate::blend::law::{Along, RadiusLaw};
 use crate::blend::rolling::{
     Across, Item, Section, Shape, Side, Solver, Spine, Steps, edge_length, exact, flat_seed,
@@ -199,9 +201,9 @@ pub(super) fn shown_wrong(
             let Some(radius) = solver.size_at(s) else {
                 continue;
             };
-            if let Some(face) = wrong_in(&solver, s, &section, radius, tol, &place) {
+            if let Some((face, reason)) = wrong_in(&solver, s, &section, radius, tol, &place) {
                 let face = item.faces.get(face).copied();
-                return Err(refuse(edge, face, Reason::Through));
+                return Err(refuse(edge, face, reason));
             }
         }
     }
@@ -277,6 +279,7 @@ fn follow(solver: &Solver<'_>, from: f64, near: &Section, to: f64, depth: u32) -
 /// rays from the centre through the two feet (put into the plane).
 struct Arc {
     centre: Vec3,
+    radius: f64,
     /// The radius less the tolerance.
     inner: f64,
     /// From the centre towards each foot, in the plane.
@@ -308,6 +311,7 @@ impl Arc {
         }
         Some(Arc {
             centre,
+            radius,
             inner: radius - tol,
             rays,
             normal: if turn > 0.0 { normal } else { -normal },
@@ -395,8 +399,10 @@ impl Arc {
 
 /// The side whose face's trace between the edge and its foot is shown
 /// behind the arc of the ball of `section` (at `s`), at a point inside
-/// that face (`place`, of the side and a point), if one is; none where a
-/// foot lies off its face.
+/// that face (`place`, of the side and a point), if one is
+/// (`Reason::Through`); or whose face beyond its foot comes back across the
+/// arc into the region the fillet changes (`Reason::ThroughBeyond`, since
+/// 2026-12-04: [`passes_through`]); none where a foot lies off its face.
 fn wrong_in(
     solver: &Solver<'_>,
     s: f64,
@@ -404,11 +410,35 @@ fn wrong_in(
     radius: f64,
     tol: f64,
     place: &dyn Fn(usize, Vec3) -> Option<OnFace>,
-) -> Option<usize> {
+) -> Option<(usize, Reason)> {
     let across = solver.spine.at(s)?;
     let (e, normal) = (across.point, across.normal);
     let centre = section.centre?;
     let arc = Arc::new(centre, radius, section.feet, e, normal, tol)?;
+    // The region the fillet changes lies outside the ball, between the
+    // rays through the feet; the fillet's face is the arc between them.
+    let outer = arc.radius + tol;
+    let margin = tol * arc.radius;
+    let clear = |hull: &[Vec3]| {
+        hull.iter().all(|p| (*p - arc.centre).length() <= outer)
+            || hull.iter().all(|p| arc.sides(*p)[0] <= 0.0)
+            || hull.iter().all(|p| arc.sides(*p)[1] <= 0.0)
+    };
+    let deep = |p: Vec3| {
+        let [s, t] = arc.sides(p);
+        (p - arc.centre).length() > outer && s > 0.0 && t > 0.0
+    };
+    let depth = |p: Vec3| (p - arc.centre).length() - arc.radius;
+    let on_face = |p: Vec3| {
+        let [s, t] = arc.sides(p);
+        s > margin && t > margin
+    };
+    let blocks = Blocks {
+        clear: &clear,
+        deep: &deep,
+        depth: &depth,
+        on_face: &on_face,
+    };
     for (k, (side, &foot)) in solver.sides.iter().zip(&section.feet).enumerate() {
         let inside = |p: Vec3| place(k, p) == Some(OnFace::In);
         // A foot off the plane by more than the tolerance is on no curve in
@@ -421,10 +451,24 @@ fn wrong_in(
         } else {
             trace_of(side.surface, e, normal, foot, tol)
         };
+        let mut reason = Reason::Through;
         let held = match traced {
             // A line through the foot is tangent to the ball there.
             Some(Trace::Straight) => Held::Clear,
-            Some(Trace::Curve(curve, from, to)) => held_by_hull(&curve, (from, to), &arc, &inside),
+            Some(Trace::Curve(curve, from, to)) => {
+                match held_by_hull(&curve, (from, to), &arc, &inside) {
+                    Held::Wrong => Held::Wrong,
+                    held => {
+                        let beyond = Beyond::of(&curve, (from, to));
+                        if beyond.is_some_and(|b| passes_through(&b, &blocks, &inside)) {
+                            reason = Reason::ThroughBeyond;
+                            Held::Wrong
+                        } else {
+                            held
+                        }
+                    }
+                }
+            }
             None => held_by_points(solver, across, section, k, &arc, &inside),
         };
         if held == Held::Wrong {
@@ -436,7 +480,7 @@ fn wrong_in(
                 .iter()
                 .enumerate()
                 .any(|(j, foot)| place(j, *foot) == Some(OnFace::Out));
-            return (!off_face).then_some(k);
+            return (!off_face).then_some((k, reason));
         }
     }
     None
