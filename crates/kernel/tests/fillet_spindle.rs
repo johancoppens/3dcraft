@@ -26,7 +26,7 @@
 use craft3d_math::Portable;
 mod boolean_common;
 
-use boolean_common::{SCALES, assert_close, boxed, kinds, mass, rod, spike, tolerance};
+use boolean_common::{SCALES, assert_close, boxed, mass, rod, spike, tolerance};
 use craft3d_geom::closure::closes;
 use craft3d_geom::{Curve3, Surface};
 use craft3d_kernel::KernelError;
@@ -125,6 +125,12 @@ fn the_closed_form_is_the_one_worked_out_by_hand() {
 /// faces on either side of every edge between a fillet face and a face
 /// that was the body's (nine points per edge), and how many such edges.
 fn crease(made: &FilletResult) -> (f64, usize) {
+    crease_where(made, &|_| true)
+}
+
+/// [`crease`] over the edges whose face that was the body's is one
+/// `beside` takes.
+fn crease_where(made: &FilletResult, beside: &dyn Fn(&Surface) -> bool) -> (f64, usize) {
     let body = &made.body;
     let normal = |face: usize, point: Vec3| {
         let face = &body.faces[face];
@@ -148,6 +154,12 @@ fn crease(made: &FilletResult) -> (f64, usize) {
             .filter(|f| matches!(made.faces[***f], FilletFace::Fillet(_)))
             .count();
         if fillets != 1 {
+            continue;
+        }
+        let kept = [a, b]
+            .into_iter()
+            .find(|f| !matches!(made.faces[**f], FilletFace::Fillet(_)));
+        if !kept.is_some_and(|f| beside(&body.faces[*f].surface)) {
             continue;
         }
         seams += 1;
@@ -689,5 +701,332 @@ fn a_rods_rim_and_two_cones_bases_as_the_random_designs_asked() {
         let (worst, seams) = crease(&made);
         assert_eq!(seams, 2, "{seed}");
         assert!(worst <= 1e-9, "{seed}: a crease of {worst}");
+    }
+}
+
+/// Along an arc with ends: a quarter of a rod (the rod between two
+/// planes through its axis), its rim rounded. Every other edge at the
+/// rim's two ends is convex like it, so the tool runs on past them and
+/// the flat sides cut the round off: a quarter of the whole rim, and the
+/// flat sides lose the two corners between the round's section and the
+/// rod's (`r² (1 − π/4)` each). The round's face is trimmed by the
+/// sides, so the measure is the quadrature's, held to the tolerance
+/// times the area.
+#[test]
+fn a_quarter_of_a_rods_rim_between_two_flat_sides() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        let part = rod(k, [0.0; 3], ROD.0, ROD.1);
+        let keep = boxed(k, [0.0, 0.0, -1.0], [2.0, 2.0, 4.0]);
+        let quarter = boolean(&part, &keep, BooleanOp::Intersect, &tol)
+            .unwrap()
+            .body;
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        for (r, twin) in [(0.4, false), (0.6, true), (0.9, true)] {
+            let what = format!("a quarter rod's rim rounded {r} at scale {k}");
+            let edge = edge_at(&quarter, k, [c, c, ROD.1]);
+            let made = fillet(
+                &quarter,
+                &[FilletEdge {
+                    edge,
+                    radius: r * k,
+                }],
+                &tol,
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            let (volume, area) = domed_mass(r);
+            let sides = 2.0 * ROD.0 * ROD.1 - 2.0 * r * r * (1.0 - PI / 4.0);
+            let m = mass(&made.body);
+            assert!(
+                (m.volume - volume / 4.0 * k * k * k).abs() <= tol.linear * m.area,
+                "{what}: volume {} against {}",
+                m.volume,
+                volume / 4.0 * k * k * k
+            );
+            // The area to the quadrature of a face trimmed across its
+            // parameters: eight digits.
+            let want = (area / 4.0 + sides) * k * k;
+            assert!(
+                (m.area - want).abs() <= 1e-8 * want,
+                "{what}: area {} against {want}",
+                m.area
+            );
+            let [surface] = fillet_faces(&made)[..] else {
+                panic!("{what}: not one fillet face");
+            };
+            assert_eq!(matches!(surface, Surface::Nurbs(_)), twin, "{what}");
+            // Tangent to the wall and to the flat end; the flat sides cut
+            // it square.
+            let (worst, seams) = crease_where(&made, &|surface| match surface {
+                Surface::Cylinder(_) => true,
+                Surface::Plane(plane) => plane.frame().z().cross(Vec3::Z).length() < 1e-9,
+                _ => false,
+            });
+            assert_eq!(seams, 2, "{what}");
+            assert!(worst <= 1e-9, "{what}: a crease of {worst}");
+        }
+    }
+}
+
+/// A chain of straight edges and arcs: the rim of the top of a stadium
+/// (a block between two half rods of radius 1), rounded past half the
+/// rods' radius. The straight rounds are cylinders, the rounds along the
+/// arcs pieces of the ball's torus about each rod's axis, and they go on
+/// in each other; together the arcs are one whole rim of a rod.
+#[test]
+fn the_rim_of_a_stadium_as_a_chain_of_lines_and_arcs() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        let slab = boxed(k, [0.0; 3], [2.0, 2.0, 1.0]);
+        let left = rod(k, [0.0, 1.0, 0.0], 1.0, 1.0);
+        let right = rod(k, [2.0, 1.0, 0.0], 1.0, 1.0);
+        let one = boolean(&slab, &left, BooleanOp::Union, &tol).unwrap().body;
+        let stadium = boolean(&one, &right, BooleanOp::Union, &tol).unwrap().body;
+        let before = mass(&stadium);
+        assert_close(before.volume, (4.0 + PI) * k * k * k, "the stadium");
+        for r in [0.6, 0.9] {
+            let what = format!("a stadium's rim rounded {r} at scale {k}");
+            let rim = top_rim(&stadium, k, [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], r);
+            let made = fillet(&stadium, &rim, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (taken, area) = ring_of([1.0, 1.0], [-1.0, 0.0], [0.0, -1.0], r);
+            held(
+                &made,
+                k,
+                4.0 + PI - (1.0 - PI / 4.0) * r * r * 4.0 - taken,
+                before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * 4.0 + area,
+                &what,
+            );
+            let surfaces = fillet_faces(&made);
+            assert_eq!(surfaces.len(), rim.len(), "{what}");
+            assert!(
+                surfaces
+                    .iter()
+                    .all(|s| matches!(s, Surface::Nurbs(_) | Surface::Cylinder(_))),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// What comes after a domed pin (a rod's rim rounded 0.75) builds on it.
+/// Booleans: a rod across the round and a rod about the axis through it,
+/// united, subtracted and intersected, whose volumes hold the identities
+/// `|A ∪ B| = |A| + |B| − |A ∩ B|` and `|A − B| = |A| − |A ∩ B|`; a block
+/// through the dome whose two sides add up.
+#[test]
+fn booleans_after_a_domed_pin_add_up() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        let domed = domed(k, 0.75, None).unwrap().body;
+        let (volume, _) = domed_mass(0.75);
+        let volume = volume * k * k * k;
+        for (what, tool) in [
+            ("a rod across the round", rod(k, [0.6, 0.0, 2.0], 0.2, 2.0)),
+            (
+                "a rod about the axis through the round",
+                rod(k, [0.0, 0.0, 2.0], 0.6, 2.0),
+            ),
+            (
+                "a block through the dome",
+                boxed(k, [0.3, -2.0, 2.0], [2.0, 2.0, 4.0]),
+            ),
+        ] {
+            let what = format!("{what} at scale {k}");
+            let other = mass(&tool).volume;
+            let [united, cut, common] =
+                [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
+                    let made = boolean(&domed, &tool, op, &tol)
+                        .unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"));
+                    assert_eq!(check(&made.body, &tol), [], "{what}, {op:?}");
+                    mass(&made.body).volume
+                });
+            let slack = 1e-8 * volume;
+            assert!(
+                (united - (volume + other - common)).abs() <= slack,
+                "{what}: the union {united} against {}",
+                volume + other - common
+            );
+            assert!(
+                (cut - (volume - common)).abs() <= slack,
+                "{what}: the difference {cut} against {}",
+                volume - common
+            );
+        }
+    }
+}
+
+/// The mesh of a domed pin is one closed manifold whose volume is the
+/// pin's to the chord's bound (the area times the chordal tolerance),
+/// at three chords.
+#[test]
+fn the_mesh_of_a_domed_pin_is_closed() {
+    use craft3d_tess::{TessParams, tessellate_body};
+    for k in SCALES {
+        for r in [0.5, 0.75, 0.99] {
+            let domed = domed(k, r, None).unwrap().body;
+            let (volume, area) = domed_mass(r);
+            for chord in [1e-1, 1e-2, 1e-3] {
+                let what = format!("the pin rounded {r} at scale {k}, chord {chord}");
+                let params = TessParams {
+                    chordal_tolerance: chord * k,
+                    ..TessParams::default()
+                };
+                let mesh =
+                    tessellate_body(&domed, &params).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let welded = mesh.weld().unwrap();
+                assert!(welded.is_closed(), "{what}: the mesh is open");
+                let off = (welded.volume() - volume * k * k * k).abs();
+                assert!(
+                    off <= area * k * k * chord * k,
+                    "{what}: the mesh's volume is {off:e} off"
+                );
+            }
+        }
+    }
+}
+
+/// Shelled open at its bottom, the hollow of a domed pin is the pin less
+/// the wall all round, its round the ball's radius less the wall about
+/// the same centres (the offset of a fillet is the fillet between the
+/// offset faces): within the tolerance times the area of the closed
+/// form. And the three faces moved out and in together.
+#[test]
+fn a_domed_pin_is_shelled_and_its_faces_moved() {
+    use craft3d_kernel::offset_face::{FaceOffset, offset_faces};
+    use craft3d_kernel::shell::shell;
+    let pin = |radius: f64, height: f64, r: f64| {
+        let (taken, _) = ring_of([radius, height], [-1.0, 0.0], [0.0, -1.0], r);
+        PI * radius * radius * height - taken
+    };
+    for k in SCALES {
+        let tol = tolerance(k);
+        let r = 0.75;
+        let domed = domed(k, r, None).unwrap().body;
+        let bottom = plane_at(&domed, k, [0.0, 0.0, 0.0]);
+        for t in [0.1, 0.3] {
+            let what = format!("the pin shelled {t} at scale {k}");
+            let made =
+                shell(&domed, t * k, &[bottom], &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            let m = mass(&made.body);
+            let want = (pin(ROD.0, ROD.1, r) - pin(ROD.0 - t, ROD.1 - t, r - t)) * k * k * k;
+            assert!(
+                (m.volume - want).abs() <= tol.linear * m.area,
+                "{what}: {} against {want}",
+                m.volume
+            );
+        }
+        // The top, the round and the wall moved together by d: the pin
+        // of radius 1 + d and height 3 + d rounded 0.75 + d.
+        let faces: Vec<FaceId> = (0..domed.faces.len())
+            .map(|i| FaceId(i as u32))
+            .filter(|f| *f != bottom)
+            .collect();
+        for d in [0.1, -0.1] {
+            let what = format!("the pin's faces moved {d} at scale {k}");
+            let offsets: Vec<FaceOffset> = faces
+                .iter()
+                .map(|face| FaceOffset {
+                    face: *face,
+                    distance: d * k,
+                })
+                .collect();
+            let made =
+                offset_faces(&domed, &offsets, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            let m = mass(&made.body);
+            let want = pin(ROD.0 + d, ROD.1 + d, r + d) * k * k * k;
+            assert!(
+                (m.volume - want).abs() <= tol.linear * m.area,
+                "{what}: {} against {want}",
+                m.volume
+            );
+        }
+        // The flat alone, or the round alone: the round is tangent to
+        // what stays, so it would have to be made anew; refused in words
+        // that say so.
+        let top = plane_at(&domed, k, [0.0, 0.0, ROD.1]);
+        let alone = offset_faces(
+            &domed,
+            &[FaceOffset {
+                face: top,
+                distance: 0.1 * k,
+            }],
+            &tol,
+        );
+        let said = alone.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            said.contains(
+                "a freeform face next to a face that moves cannot be continued past its edge"
+            ),
+            "the flat alone at scale {k}: {said}"
+        );
+    }
+}
+
+/// The same request twice gives the same body, bit for bit.
+#[test]
+fn the_same_round_twice_is_the_same_body() {
+    for r in [0.5, 0.75] {
+        let (a, b) = (domed(1.0, r, None).unwrap(), domed(1.0, r, None).unwrap());
+        assert!(a.body == b.body, "{r}");
+    }
+}
+
+/// The largest radius whose border on the flat across a rim of radius
+/// `rim` keeps clear of the axis, at scale 1 (the tolerance 1e-6): the
+/// border is a circle `rim − r` from the axis, and the ball stands
+/// `(rim − r)² / 2r` off the flat on the axis; where that is within the
+/// tolerance the flat left inside the border is a face in name only. The
+/// smaller root of `(rim − r)² = 2 r tol`.
+fn clear_of_axis(rim: f64) -> f64 {
+    let q = 2.0 * 1e-6;
+    (2.0 * rim + q - (q * (4.0 * rim + q)).sqrt()) / 2.0
+}
+
+/// What is refused, in words that are true. A round so near the rod's
+/// own radius that the flat it leaves lies within the tolerance of the
+/// ball: not built, with the radius up to which the border is clear
+/// (which builds) and the rod's own radius. The rod's own radius and
+/// more: too large (the flat end would go), with that same radius as
+/// what was found to fit.
+#[test]
+fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
+    for k in SCALES {
+        let limit = clear_of_axis(ROD.0);
+        for r in [0.9995, 0.99999] {
+            match domed(k, r, None) {
+                Err(
+                    error @ KernelError::FilletNearAxis {
+                        radius, below, own, ..
+                    },
+                ) => {
+                    assert_close(radius, r * k, "radius");
+                    assert_close(below, limit * k, "below");
+                    assert_close(own, ROD.0 * k, "own");
+                    let text = error.to_string();
+                    assert!(text.contains("so close round the rim's axis"), "{text}");
+                }
+                other => panic!("{r} at scale {k}: expected the refusal, got {other:?}"),
+            }
+        }
+        // Just clear of it: built, to the closed form.
+        let r = limit - 1e-5;
+        let what = format!("the largest round, {r}, at scale {k}");
+        let made = domed(k, r, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (volume, area) = domed_mass(r);
+        held(&made, k, volume, area, &what);
+        for r in [1.0, 1.2, 2.5] {
+            match domed(k, r, None) {
+                Err(KernelError::FilletTooLarge {
+                    radius, largest, ..
+                }) => {
+                    assert_close(radius, r * k, "radius");
+                    assert_close(largest, limit * k, "largest");
+                }
+                other => panic!("{r} at scale {k}: expected too large, got {other:?}"),
+            }
+        }
     }
 }

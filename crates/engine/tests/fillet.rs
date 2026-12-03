@@ -411,15 +411,28 @@ fn the_rim_of_a_rod_and_the_base_of_a_cone_become_tori() {
                    "edges": [["F1:face(2)", "F1:face(0)"], ["F1:face(1)", "F1:face(0)"]]}),
         );
         assert_solid(&mut s, "Round", PI * rr * rr * h - 2.0 * removed, None, k);
-        // Half the rod's radius: the torus would reach its own axis.
-        let reason = failed(
+        // Half the rod's radius: the ball's centre is as far from the
+        // axis as its radius, and the round's face a piece of a torus
+        // that reaches its own axis. Built since 2026-12-03 (an
+        // expectation changed: refused until then), both ends, with the
+        // same closed form.
+        built(
             &mut s,
             "feature.edit",
             json!({"feature": "Round", "radius": 0.5 * k}),
         );
-        // Said with the sizes (2026-10-22; their values are checked in
-        // the kernel's tests and in agent_results.rs).
-        for words in ["reaches its own axis", "every radius from", "exactly"] {
+        let (removed, _) = ring([rr, h], [-1.0, 0.0], [0.0, -1.0], 0.5);
+        assert_solid(&mut s, "Round", PI * rr * rr * h - 2.0 * removed, None, k);
+        // So near the rod's own radius that the flat left of its end
+        // lies within the tolerance of the ball: refused, with the sizes
+        // (their values are checked in the kernel's tests and in
+        // fillet_spindle.rs).
+        let reason = failed(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Round", "radius": 0.9995 * k}),
+        );
+        for words in ["so close round the rim's axis", "a radius up to", "exactly"] {
             assert!(reason.contains(words), "{reason}");
         }
         // The base of a cone: the faces meet at atan(h / r).
