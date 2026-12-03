@@ -793,3 +793,7 @@ fn between(rows: &[Row], tol: f64) -> bool {
 #[cfg(test)]
 #[path = "coincide_early_review.rs"]
 mod early_review;
+
+#[cfg(test)]
+#[path = "coincide_far_review.rs"]
+mod far_review;
