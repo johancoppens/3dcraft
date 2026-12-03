@@ -356,10 +356,14 @@ impl Ball<'_> {
             else {
                 return true;
             };
-            side.foot(c + along * step, uv)
-                .is_some_and(|(moved_uv, moved)| {
-                    moved.distance(foot) > FOCAL * step || side.normal(moved_uv).is_none()
-                })
+            // Both ways along the trace: the foot jumps only where the
+            // centre crosses the face's axis (a cone's), which one way does.
+            [along, -along].iter().any(|way| {
+                side.foot(c + *way * step, uv)
+                    .is_some_and(|(moved_uv, moved)| {
+                        moved.distance(foot) > FOCAL * step || side.normal(moved_uv).is_none()
+                    })
+            })
         })
     }
 }
@@ -633,7 +637,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::super::Spine;
     use super::*;
-    use craft3d_geom::{Circle, Curve3, Plane, Sphere};
+    use craft3d_geom::{Circle, Cone, Curve3, Plane, Sphere};
     use craft3d_math::{Frame, Portable, Transform};
     use std::f64::consts::PI;
 
@@ -811,6 +815,90 @@ mod tests {
                         (share * d - 2.0 * big).abs() <= 1e-7 * big,
                         "{d} at {scale}: turns at {}",
                         share * d
+                    );
+                }
+            }
+        }
+    }
+
+    /// The rim of a cone's base: a cone of base radius 10 and height
+    /// `10 √3` (its side 60° from its base) standing on a plane, the
+    /// material inside it. In the rim's meridian plane the fillet's ball
+    /// touches the base and the side, its centre on the bisector of the
+    /// corner, `r` above the base and `10 − r √3` from the axis, until it
+    /// reaches the axis at the radius of the circle inscribed in the
+    /// meridian triangle, `10 tan 30°`; there the ball touches the side
+    /// all round, and past it would cross the side across the axis: the
+    /// curve ends there (its foot on the side jumps), and above that
+    /// radius the section is too large, with it. Three scales, turned.
+    #[test]
+    fn the_ball_in_a_cone_grows_to_the_circle_inscribed_in_its_section() {
+        let (base, height): (f64, f64) = (10.0, 10.0 * 3.0_f64.sqrt());
+        let inscribed = base * (PI / 6.0).ptan();
+        for scale in [1e-3, 1.0, 1e3] {
+            for turn in &turns() {
+                let frame = |z: Vec3| {
+                    Frame::new(turn.point(Vec3::ZERO), turn.vector(z), turn.vector(Vec3::X))
+                        .unwrap()
+                };
+                let cone = Surface::Cone(
+                    Cone::new(frame(Vec3::Z), base * scale, -(base / height).patan()).unwrap(),
+                );
+                let plane = Surface::Plane(Plane::new(frame(-Vec3::Z)));
+                let circle = Curve3::Circle(Circle::new(frame(Vec3::Z), base * scale).unwrap());
+                let into = [
+                    turn.vector(Vec3::new(0.0, -base, height) * (1.0 / base.phypot(height))),
+                    turn.vector(Vec3::new(0.0, -1.0, 0.0)),
+                ];
+                let solver = |radius: f64| Solver {
+                    spine: Spine {
+                        curve: &circle,
+                        range: (0.0, 2.0 * PI),
+                        closed: true,
+                        joints: [None, None],
+                        turn: 0.0,
+                    },
+                    sides: [
+                        Side {
+                            surface: &cone,
+                            reversed: false,
+                        },
+                        Side {
+                            surface: &plane,
+                            reversed: false,
+                        },
+                    ],
+                    shape: Shape::Ball {
+                        radius: radius * scale,
+                        convex: true,
+                    },
+                    scale: 20.0 * scale,
+                    moved: None,
+                    settle: 0.0,
+                    law: None,
+                };
+                for radius in [2.0, 4.0, 5.5] {
+                    let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
+                    let Grown::Reached(section) = grown else {
+                        panic!("{radius} at {scale}: {grown:?}");
+                    };
+                    let centre =
+                        turn.point(Vec3::new(0.0, base - radius * 3.0_f64.sqrt(), radius) * scale);
+                    let got = section.centre.unwrap();
+                    assert!(
+                        got.distance(centre) <= 1e-9 * scale,
+                        "{radius} at {scale}: {got:?} against {centre:?}"
+                    );
+                }
+                for radius in [6.0, 8.0] {
+                    let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
+                    let Grown::Turns { share, side: 0 } = grown else {
+                        panic!("{radius} at {scale}: {grown:?}");
+                    };
+                    assert!(
+                        (share * radius - inscribed).abs() <= 1e-7 * inscribed,
+                        "{radius} at {scale}: ends at {}",
+                        share * radius
                     );
                 }
             }
