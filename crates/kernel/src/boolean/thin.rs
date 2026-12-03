@@ -1,0 +1,159 @@
+//! Parts of a result thinner than half the tolerance everywhere.
+//!
+//! The boolean takes two faces within half the tolerance of each other
+//! for one face, and a lens thinner than that between two faces for a
+//! touch (`Band::same`, the band in one place): two blocks that overlap
+//! by a fifth of the tolerance have nothing in common. A part of a result
+//! can come out that thin all over where the boolean cuts a body across a
+//! wall of it that is thinner than half the tolerance, a cusp: a cut
+//! across a fillet's corner within the tolerance of where its arc leaves
+//! its straight edge keeps of the corner's tip, for the intersection, the
+//! two faces along it, whose caps have no width (`classify.rs` ›
+//! `without_spikes`). Such a part is a touch by the same band, and is
+//! left out of the result: where nothing else is left, the result is
+//! empty, as the blocks' is.
+//!
+//! A part is found in two steps. First what is cheap: every edge of the
+//! part folds back, its two faces' outward normals at its middle within
+//! sixty degrees of opposite ([`FOLD`]), as at the rim of a lens; a part
+//! with one edge that does not is not looked at further, so that an
+//! ordinary result costs a normal or two per part. Then what decides:
+//! every point of every face of the part, well inside the face, lies
+//! within half the tolerance of another face of the part and on it (not
+//! outside its boundary). A face too narrow to hold such a point (no
+//! point the band's four tolerances inside it) has no width of its own
+//! to say otherwise.
+
+use super::outline::{Sheet, Side, outward_normal, surface_distance};
+use super::section::face_outline;
+use super::sew::{Work, finish, root, unite};
+use super::{OPERATION, Stop};
+use craft3d_math::{Band, Tolerance};
+use craft3d_topo::BodyKind;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most the dot product of the outward normals of an edge's two faces
+/// may be, at the edge's middle, for the edge to fold back as a lens's rim
+/// does: the faces within sixty degrees of lying on each other. Chosen.
+const FOLD: f64 = -0.5;
+
+/// How many points well inside each face are asked.
+const POINTS: usize = 4;
+
+/// Leaves out of `work` (a solid in the making) every part thinner than
+/// half the tolerance everywhere; refused as empty where nothing is left.
+pub(super) fn leave_out_slivers(work: &mut Work, tolerance: &Tolerance) -> Result<(), Stop> {
+    let tol = tolerance.linear;
+    let live: Vec<usize> = (0..work.faces.len())
+        .filter(|&f| work.faces.get(f).is_some_and(Option::is_some))
+        .collect();
+    if live.is_empty() {
+        return Ok(());
+    }
+    // The parts: faces joined through the edges they share.
+    let mut parents: Vec<usize> = (0..live.len()).collect();
+    let mut users: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, &face) in live.iter().enumerate() {
+        let Some(Some(made)) = work.faces.get(face) else {
+            continue;
+        };
+        for &(edge, _) in made.loops.iter().flatten() {
+            let uses = users.entry(edge).or_default();
+            if let Some(&first) = uses.first() {
+                unite(&mut parents, first, index);
+            }
+            uses.push(index);
+        }
+    }
+    let mut parts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in 0..live.len() {
+        parts
+            .entry(root(&mut parents, index))
+            .or_default()
+            .push(index);
+    }
+    // A part none of whose edges fails to fold back.
+    let mut folded: BTreeSet<usize> = parts.keys().copied().collect();
+    for (&edge, uses) in &users {
+        let &[f, g] = uses.as_slice() else {
+            continue;
+        };
+        if f == g {
+            continue;
+        }
+        let part = root(&mut parents, f);
+        if !folded.contains(&part) {
+            continue;
+        }
+        let (Some(&face_f), Some(&face_g)) = (live.get(f), live.get(g)) else {
+            continue;
+        };
+        let (Some(Some(first)), Some(Some(second)), Some(Some(made))) = (
+            work.faces.get(face_f),
+            work.faces.get(face_g),
+            work.edges.get(edge),
+        ) else {
+            folded.remove(&part);
+            continue;
+        };
+        let middle = made.curve.eval(0.5 * (made.range.0 + made.range.1));
+        let normals = outward_normal(Sheet::bare(&first.surface), first.reversed, middle).zip(
+            outward_normal(Sheet::bare(&second.surface), second.reversed, middle),
+        );
+        if !normals.is_some_and(|(n, m)| n.dot(m) <= FOLD) {
+            folded.remove(&part);
+        }
+    }
+    if folded.is_empty() {
+        return Ok(());
+    }
+    // The body as it stands, to read those parts' faces in; its faces are
+    // the live faces in order.
+    let body = finish(work.clone(), BodyKind::Solid)?.body;
+    let near = Band::of(tol).same();
+    let mut out: Vec<usize> = Vec::new();
+    for part in folded {
+        let Some(members) = parts.get(&part) else {
+            continue;
+        };
+        let mut outlines = Vec::with_capacity(members.len());
+        for &index in members {
+            match face_outline(&body, index, tol) {
+                Ok(outline) => outlines.push(outline),
+                Err(_) => break,
+            }
+        }
+        if outlines.len() != members.len() || outlines.len() < 2 {
+            continue;
+        }
+        let thin = outlines.iter().enumerate().all(|(i, own)| {
+            let points = own
+                .interior_points(tol, Band::of(tol).joined(), POINTS)
+                .unwrap_or_default();
+            points.iter().all(|&p| {
+                outlines.iter().enumerate().any(|(j, other)| {
+                    j != i
+                        && surface_distance(other.sheet(), p) <= near
+                        && matches!(other.side(p, tol), Ok(Side::In | Side::On))
+                })
+            })
+        });
+        if thin {
+            out.extend(members.iter().filter_map(|&index| live.get(index).copied()));
+        }
+    }
+    if out.is_empty() {
+        return Ok(());
+    }
+    for face in out {
+        if let Some(slot) = work.faces.get_mut(face) {
+            *slot = None;
+        }
+    }
+    if work.faces.iter().all(Option::is_none) {
+        return Err(Stop::Error(crate::KernelError::EmptyResult {
+            operation: OPERATION,
+        }));
+    }
+    Ok(())
+}

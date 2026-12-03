@@ -176,6 +176,26 @@ fn same_way(a: &BlendError, b: &BlendError) -> bool {
     }
 }
 
+/// `error` where no smaller size tried builds: a refusal whose words say
+/// that the size is too large (it reaches a face it should not, takes a
+/// neighbour away, comes out in pieces) says instead that no smaller size
+/// tried builds either, for those words send the user to a smaller size
+/// that does not build either (a rib whose foot lies on the line where its
+/// wall turns into a round: `crates/kernel/tests/fillet.rs` ›
+/// `a_rib_that_touches_the_round_below_it`, 2026-12-03).
+fn none_smaller(error: BlendError) -> BlendError {
+    let BlendError::Refused { edge, face, reason } = error else {
+        return error;
+    };
+    let reason = match reason {
+        Reason::Reaches => Reason::ReachesNoSmaller,
+        Reason::LostNeighbour => Reason::LostNeighbourNoSmaller,
+        Reason::InPieces => Reason::InPiecesNoSmaller,
+        other => other,
+    };
+    BlendError::Refused { edge, face, reason }
+}
+
 /// `error`, said to fail the same way at smaller sizes too (where it can
 /// say so: a boolean's refusal).
 fn smaller_too(error: BlendError) -> BlendError {
@@ -616,7 +636,7 @@ pub(super) fn explain(
             // fits, nor that none does (a size between those tried may).
             // The failure is reported as it is, saying that smaller sizes
             // fail the same way when they do.
-            return if all_same { smaller_too(error) } else { error };
+            return none_smaller(if all_same { smaller_too(error) } else { error });
         }
         match search.attempt(fits) {
             Outcome::Built => break,

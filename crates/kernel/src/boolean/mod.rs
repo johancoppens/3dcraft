@@ -68,6 +68,7 @@ pub mod probe;
 mod regions;
 mod section;
 mod sew;
+mod thin;
 mod two_sheets;
 mod verify;
 mod walls;
@@ -920,6 +921,11 @@ fn run(
     } else {
         BodyKind::Solid
     };
+    // A part thinner than half the tolerance everywhere is a touch, as a
+    // lens that thin is (`thin.rs`).
+    if kind == BodyKind::Solid {
+        thin::leave_out_slivers(&mut work, tolerance)?;
+    }
     let mut result = sew::finish(work, kind)?;
     if mode == Mode::Sheets && op == BooleanOp::Union {
         two_sheets::closed_union(&mut result.body)?;

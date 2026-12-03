@@ -24,28 +24,24 @@
 //! zero-thickness refusal finds, as it does where the faces do not lie on
 //! one surface.
 //!
-//! **Never across an operand's own edge.** Two faces of one operand that
-//! share an edge of it are two faces by that operand's design, whatever
-//! lies on their surface: a group never takes in both, so that edge stays.
-//! Joined directly they never are (they are pieces of two faces, not of
-//! one); joined through a face of the other operand they were: a block
-//! flush with the two caps of a half cylinder (a revolve of 180 degrees,
-//! whose start and end caps lie on one plane either side of the axis)
-//! joined both caps through its top, the axis between them went, and the
-//! vertex where the axis ends on the half cylinder's far end, left with
-//! two edges along one line, went too, so the far end the block never
-//! reaches was no longer as it was, and the boolean's own check refused
-//! the result as not the boolean of its operands (random designs
-//! 20835318, 20811242, 20846790, 20790545, 20817664 and 20845184,
-//! 2026-12-03). The joining that would bring the second face in (the
-//! first such, in the order of the edges) is left out, as for the copies
-//! of an arc below, and the faces stay two.
-//!
 //! **Vertices.** A vertex left with two edge ends, of two edges that
 //! continue each other along one curve, is not needed: the edges become
 //! one, with the lesser of their sources. The exception is a vertex that
 //! its operand already had like that (between two edges of that operand
-//! along one curve): the operand's own design is not tidied up.
+//! along one curve): the operand's own design is not tidied up. Nor is a
+//! vertex on a face of an operand that the other operand does not reach
+//! (the face's box further than the tolerance from the other's box): the
+//! face is in the result as it was, every edge of it, which is what the
+//! boolean's own check holds such a face to (`verify.rs`, rule 3). The two
+//! caps of a half cylinder (a revolve of half a turn, its caps on one
+//! plane either side of the axis), joined with the face of another body
+//! on that plane beside both, are one face; the axis between them goes,
+//! and the vertex where it ended on the half cylinder's far end was left
+//! with two edges along one line and taken out, so the far end the other
+//! body never reaches lost a vertex and the check refused the union
+//! (random designs 20835318, 20811242, 20846790, 20790545, 20817664 and
+//! 20845184, 2026-12-03). Turned out of the axes the vertex stayed by
+//! rounding, and the same union was built: it is kept now as given too.
 //!
 //! Nothing here looks at positions to decide what is connected: faces,
 //! loops and edges are spliced by their uses of each other, and positions
@@ -125,37 +121,6 @@ fn on_both_sides(used: &BTreeMap<usize, BTreeMap<usize, usize>>, x: usize, y: us
         .any(|(arc, edge)| there.get(arc).is_some_and(|other| other != edge))
 }
 
-/// Per face, the edges it shares with a piece of another face of its own
-/// operand: an edge the operand has between two of its faces, both of
-/// which the result keeps along it. Faces that share none are left out.
-fn own_edges(work: &Work) -> BTreeMap<usize, BTreeSet<usize>> {
-    let mut own: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (edge, sides) in uses(work) {
-        let &[(f, ..), (g, ..)] = sides.as_slice() else {
-            continue;
-        };
-        let (Some(Some(first)), Some(Some(second))) = (work.faces.get(f), work.faces.get(g)) else {
-            continue;
-        };
-        if f != g && first.source.operand == second.source.operand && first.source != second.source
-        {
-            own.entry(f).or_default().insert(edge);
-            own.entry(g).or_default().insert(edge);
-        }
-    }
-    own
-}
-
-/// Whether the groups `x` and `y` (by their roots) hold the two sides of
-/// an operand's own edge ([`own_edges`]): one face made of both would
-/// take out the edge the operand has between two of its faces.
-fn across_own_edge(own: &BTreeMap<usize, BTreeSet<usize>>, x: usize, y: usize) -> bool {
-    let (Some(here), Some(there)) = (own.get(&x), own.get(&y)) else {
-        return false;
-    };
-    !here.is_disjoint(there)
-}
-
 fn merge_faces(
     work: &mut Work,
     coincident: &BTreeMap<usize, Vec<(usize, bool)>>,
@@ -163,8 +128,6 @@ fn merge_faces(
     let mut groups: Vec<usize> = (0..work.faces.len()).collect();
     // Per group, by its root, the copies of arcs its faces use.
     let mut used = copies_used(work);
-    // Per group, by its root, the operands' own edges it has on one side.
-    let mut own = own_edges(work);
     let face = |index: usize| work.faces.get(index).and_then(Option::as_ref);
     for sides in uses(work).values() {
         let &[(f, ..), (g, ..)] = sides.as_slice() else {
@@ -210,21 +173,15 @@ fn merge_faces(
             continue;
         }
         let (x, y) = (root(&mut groups, f), root(&mut groups, g));
-        if x == y || on_both_sides(&used, x, y) || across_own_edge(&own, x, y) {
+        if x == y || on_both_sides(&used, x, y) {
             continue;
         }
         unite(&mut groups, f, g);
-        let joined = root(&mut groups, f);
-        // The joined group's copies and own edges, under its root.
+        // The joined group's copies, under its root.
         let mut both = used.remove(&x).unwrap_or_default();
         both.extend(used.remove(&y).unwrap_or_default());
         if !both.is_empty() {
-            used.insert(joined, both);
-        }
-        let mut edges = own.remove(&x).unwrap_or_default();
-        edges.extend(own.remove(&y).unwrap_or_default());
-        if !edges.is_empty() {
-            own.insert(joined, edges);
+            used.insert(root(&mut groups, f), both);
         }
     }
 
@@ -416,7 +373,52 @@ fn joined(
     Some(range)
 }
 
+/// The edges of the faces of the result that are faces of an operand the
+/// other operand does not reach: a face of one, whole, whose box is further
+/// than the tolerance from the other's box (the boolean's own check holds
+/// such a face to be in the result as it was, every edge of it: `verify.rs`
+/// rule 3).
+fn edges_of_faces_out_of_reach(work: &Work, a: &Body, b: &Body, tol: f64) -> BTreeSet<usize> {
+    let whole = |body: &Body| {
+        let mut bbox = craft3d_math::Bbox3::EMPTY;
+        for vertex in &body.vertices {
+            bbox.add(vertex.point);
+        }
+        for index in 0..body.faces.len() {
+            if let Ok(face) = body.face_bbox(craft3d_topo::FaceId(
+                u32::try_from(index).unwrap_or(u32::MAX),
+            )) && let Some((lo, hi)) = face.corners()
+            {
+                bbox.add(lo);
+                bbox.add(hi);
+            }
+        }
+        bbox
+    };
+    let (box_a, box_b) = (whole(a), whole(b));
+    let mut edges = BTreeSet::new();
+    for face in work.faces.iter().flatten() {
+        let (of, other) = match face.source.operand {
+            Operand::A => (a, &box_b),
+            Operand::B => (b, &box_a),
+        };
+        if face.contributors.len() != 1 {
+            continue;
+        }
+        let far = of
+            .face_bbox(face.source.face)
+            .is_ok_and(|bbox| bbox.gap(other) > tol);
+        if far {
+            edges.extend(face.loops.iter().flatten().map(|&(edge, _)| edge));
+        }
+    }
+    edges
+}
+
 fn merge_vertices(work: &mut Work, a: &Body, b: &Body, tol: f64) -> Result<(), Stop> {
+    // Edges a vertex between which is kept: those of faces out of the
+    // other operand's reach.
+    let out_of_reach = edges_of_faces_out_of_reach(work, a, b, tol);
     // How many edge ends each vertex of the operands has.
     let valence = |body: &Body| {
         let mut ends = vec![0_usize; body.vertices.len()];
@@ -448,6 +450,8 @@ fn merge_vertices(work: &mut Work, a: &Body, b: &Body, tol: f64) -> Result<(), S
             if first_index == second_index
                 || touched.contains(&first_index)
                 || touched.contains(&second_index)
+                || out_of_reach.contains(&first_index)
+                || out_of_reach.contains(&second_index)
             {
                 continue;
             }
@@ -765,84 +769,5 @@ mod tests {
         // 0, 1 and 2 are one face; 3 stays apart.
         assert_eq!(left(&chain), [0, 3, 4, 5]);
         assert!(!one_face_uses(&chain, 3, 4));
-    }
-
-    #[test]
-    fn two_faces_of_one_operand_stay_two_through_a_face_of_the_other() {
-        // A half cylinder's caps, faces 3 and 4 of A on one level plane,
-        // share A's edge 0 along the axis; B's bottom (face 2 of B), on the
-        // same plane and coincident with both, shares edge 1 with the
-        // first cap and edge 3 with the second. Edges 2, 4 and 5 go to
-        // upright faces (A's far end uses 2 and 4).
-        let faces = [
-            (
-                Operand::A,
-                3,
-                true,
-                vec![vec![(0, false), (1, false), (2, false)]],
-            ),
-            (
-                Operand::A,
-                4,
-                true,
-                vec![vec![(0, true), (3, false), (4, false)]],
-            ),
-            (
-                Operand::B,
-                2,
-                true,
-                vec![vec![(1, true), (3, true), (5, false)]],
-            ),
-            (Operand::A, 0, false, vec![vec![(2, true), (4, true)]]),
-            (Operand::B, 0, false, vec![vec![(5, true)]]),
-        ];
-        let coincident = BTreeMap::from([(3, vec![(2, true)]), (4, vec![(2, true)])]);
-        let mut caps = work(&faces, &[0, 1, 2, 3, 4, 5]);
-        merge_faces(&mut caps, &coincident).unwrap();
-        // The first cap and B's bottom are one face (edge 1 gone); the
-        // second cap stays apart, and with it A's edge between the caps
-        // and the one it shares with B's bottom.
-        assert_eq!(left(&caps), [0, 1, 3, 4]);
-        assert!(one_face_uses(&caps, 0, 5));
-        assert!(one_face_uses(&caps, 0, 3));
-        assert!(
-            !caps.faces.iter().flatten().any(|face| face
-                .loops
-                .iter()
-                .flatten()
-                .any(|&(e, _)| e == 1))
-        );
-        // Without A's edge between them (two caps that do not meet), both
-        // join B's bottom: one face of the three.
-        let apart = [
-            (
-                Operand::A,
-                3,
-                true,
-                vec![vec![(6, false), (1, false), (2, false)]],
-            ),
-            (
-                Operand::A,
-                4,
-                true,
-                vec![vec![(7, true), (3, false), (4, false)]],
-            ),
-            (
-                Operand::B,
-                2,
-                true,
-                vec![vec![(1, true), (3, true), (5, false)]],
-            ),
-            (
-                Operand::A,
-                0,
-                false,
-                vec![vec![(2, true), (4, true), (6, true), (7, false)]],
-            ),
-            (Operand::B, 0, false, vec![vec![(5, true)]]),
-        ];
-        let mut joined = work(&apart, &[0, 1, 2, 3, 4, 5, 6, 7]);
-        merge_faces(&mut joined, &coincident).unwrap();
-        assert_eq!(left(&joined), [0, 3, 4]);
     }
 }

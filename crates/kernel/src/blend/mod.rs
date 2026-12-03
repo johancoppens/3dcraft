@@ -202,6 +202,13 @@ pub(crate) enum Reason {
     Reaches,
     LostNeighbour,
     InPieces,
+    /// [`Reason::Reaches`], [`Reason::LostNeighbour`] and
+    /// [`Reason::InPieces`] where no smaller size tried builds either: their
+    /// words say that the size is too large, which sends the user to a
+    /// smaller one ([`fit`], 2026-12-03).
+    ReachesNoSmaller,
+    LostNeighbourNoSmaller,
+    InPiecesNoSmaller,
     InAFace,
     TooMany,
     NoCorner,
@@ -349,6 +356,15 @@ impl Reason {
             Reason::InPieces => {
                 "the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge"
             }
+            Reason::ReachesNoSmaller => {
+                "the chamfer reaches a face that is neither next to the edge nor at one of its ends, and no smaller distance tried builds either"
+            }
+            Reason::LostNeighbourNoSmaller => {
+                "the chamfer takes away the whole of a face next to the edge, or does not reach it, and no smaller distance tried builds either"
+            }
+            Reason::InPiecesNoSmaller => {
+                "the chamfer face came out in pieces or not at all, and no smaller distance tried builds either"
+            }
             Reason::InAFace => {
                 "the chamfer face lies in the surface of a face of the body and became part of it"
             }
@@ -488,6 +504,15 @@ impl Reason {
             }
             Reason::InPieces => {
                 "the fillet face came out in pieces or not at all: the radius is too large for what is near the edge"
+            }
+            Reason::ReachesNoSmaller => {
+                "the fillet reaches a face that is neither next to the edge nor at one of its ends, and no smaller radius tried builds either"
+            }
+            Reason::LostNeighbourNoSmaller => {
+                "the fillet takes away the whole of a face next to the edge, or does not reach it, and no smaller radius tried builds either"
+            }
+            Reason::InPiecesNoSmaller => {
+                "the fillet face came out in pieces or not at all, and no smaller radius tried builds either"
             }
             Reason::InAFace => {
                 "the fillet face lies in the surface of a face of the body and became part of it"
