@@ -921,9 +921,11 @@ fn run(
     } else {
         BodyKind::Solid
     };
-    // A part thinner than half the tolerance everywhere is a touch, as a
-    // lens that thin is (`thin.rs`).
-    if kind == BodyKind::Solid {
+    // A part thinner than half the tolerance everywhere, which cutting or
+    // intersecting can leave, is a touch, as a lens that thin is
+    // (`thin.rs`). A union keeps what its operands are, whatever their
+    // own parts' thickness.
+    if kind == BodyKind::Solid && op != BooleanOp::Union {
         thin::leave_out_slivers(&mut work, tolerance)?;
     }
     let mut result = sew::finish(work, kind)?;

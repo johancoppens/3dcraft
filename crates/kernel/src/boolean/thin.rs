@@ -9,9 +9,14 @@
 //! across a fillet's corner within the tolerance of where its arc leaves
 //! its straight edge keeps of the corner's tip, for the intersection, the
 //! two faces along it, whose caps have no width (`classify.rs` ›
-//! `without_spikes`). Such a part is a touch by the same band, and is
-//! left out of the result: where nothing else is left, the result is
-//! empty, as the blocks' is.
+//! `without_spikes`), and for the block less the corner the tip's two
+//! faces as a cavity touching the block's face. Such a part is a touch by
+//! the same band, and is left out of the result: where nothing else is
+//! left, the result is empty, as the blocks' is. Only a difference or an
+//! intersection is looked at: a union keeps what its operands are, a part
+//! of one as thin as that included (random design 20797613: a sliver's
+//! tip poking 3.2 tolerances out of a cylinder's wall, the union refused
+//! as parts that touch, as before).
 //!
 //! A part is found in two steps. First what is cheap: every edge of the
 //! part folds back, its two faces' outward normals at its middle within
