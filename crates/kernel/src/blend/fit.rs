@@ -56,8 +56,8 @@
 //! measure (`Proof::slack`).
 
 use super::{
-    BlendError, Failure, Path, Plan, Reason, Request, Size, Use, construct, face_edges, outward,
-    plan, section,
+    BlendError, Failure, Path, Plan, Reason, Request, Size, Use, ball_of, construct, face_edges,
+    outward, plan, section, spindle,
 };
 use crate::KernelError;
 use crate::chamfer::ChamferSize;
@@ -107,7 +107,7 @@ fn sized(error: &BlendError) -> bool {
         BlendError::Boolean { .. } | BlendError::Invalid { .. } => true,
         BlendError::Kernel(KernelError::InvalidBody { .. } | KernelError::InvalidSize { .. })
         | BlendError::TooLarge { .. }
-        | BlendError::Spindle { .. }
+        | BlendError::NearAxis { .. }
         // Tangent faces leave no width at any size.
         | BlendError::Pinched { .. }
         | BlendError::Fade { .. } => false,
@@ -158,7 +158,7 @@ fn no_room(error: &BlendError) -> bool {
 fn same_way(a: &BlendError, b: &BlendError) -> bool {
     match (a, b) {
         (BlendError::Refused { reason: x, .. }, BlendError::Refused { reason: y, .. }) => x == y,
-        (BlendError::Spindle { .. }, BlendError::Spindle { .. }) => true,
+        (BlendError::NearAxis { .. }, BlendError::NearAxis { .. }) => true,
         (
             BlendError::Boolean {
                 edge: x, error: e, ..
@@ -535,6 +535,24 @@ fn events(
                 // ball's centre as near to the axis as its radius) is no
                 // event since 2026-12-03: the face is built there
                 // (`super::spindle`), and nothing of a face is reached.
+                // What is one: such a fillet's border come so close round
+                // the axis that all it leaves inside is within the
+                // tolerance of the ball (`spindle::near_axis`), which
+                // `plan` refuses from there on.
+                if let (Some(round), Ok(ball)) = (plan.round, ball_of(plan))
+                    && inward > 1e-9
+                    && round > 0.0
+                {
+                    let nearer = inward / per;
+                    if let Some(at) = spindle::band_radius(radius, nearer, tol) {
+                        // The ball's centre at that radius: its torus
+                        // reaches its axis there, the centre off it.
+                        let centre = radius + ball.dot(radial) * (at / round);
+                        if centre > tol && centre - at <= 1.5 * tol {
+                            push(at / per);
+                        }
+                    }
+                }
             }
         }
     }

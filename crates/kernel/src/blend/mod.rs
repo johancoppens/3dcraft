@@ -198,7 +198,11 @@ pub(crate) enum Reason {
     LawAlone,
     /// The fades of a fillet's radius are together longer than its edge.
     LawTooLong,
-    Spindle,
+    /// A fillet's radius whose border across its rim would lie so close
+    /// round the rim's axis that all it leaves inside is within the
+    /// tolerance of the ball ([`BlendError::NearAxis`] without its
+    /// numbers).
+    NearAxis,
     EndsBadly,
     Reaches,
     LostNeighbour,
@@ -320,7 +324,7 @@ impl Reason {
             Reason::Angle => {
                 "the angle has to be more than zero and less than what is left of half a turn by the angle between the faces"
             }
-            Reason::Kind | Reason::Spindle => {
+            Reason::Kind | Reason::NearAxis => {
                 "this kind of edge is not built yet: a chamfer takes a straight edge between planes and cylinders along it and a circular edge between a plane, a cylinder or a cone about its axis"
             }
             Reason::KindLine => {
@@ -475,8 +479,8 @@ impl Reason {
             Reason::LawTooLong => {
                 "the lengths over which the fillet's radius changes are together longer than the edge: give shorter ones"
             }
-            Reason::Spindle => {
-                "the radius is too large for this rim but too small to reach its axis: the ball's centre would come nearer to the rim's axis than the radius, and the fillet face would be a torus that reaches its own axis, which is not built yet; a smaller radius fits, and so does the one that puts the ball's centre on the axis"
+            Reason::NearAxis => {
+                "the fillet's border on the face across the rim would be a circle so close round the rim's axis that all it leaves inside lies within the tolerance of the ball itself, which is not built; a smaller radius keeps the border clear of the axis, and the radius that puts the ball's centre on the axis makes the fillet a piece of a ball"
             }
             Reason::EndsBadly => {
                 "the fillet does not end cleanly: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; fillet the edges it continues in as well, or leave this one out"
@@ -610,12 +614,15 @@ pub(crate) enum BlendError {
         face: Option<FaceId>,
         reason: Reason,
     },
-    /// A fillet of `radius` along a rim whose ball's centre would come
-    /// nearer to the rim's axis than the radius: the fillet face would be
-    /// a torus that reaches its own axis, which is not built yet. Radii
-    /// below `below` fit, and so does `own`, which puts the centre on the
-    /// axis (the fillet a piece of the ball).
-    Spindle {
+    /// A fillet of `radius` along a rim whose border on the face across
+    /// the rim would lie so close round the rim's axis that all it leaves
+    /// inside is within the tolerance of the ball ([`spindle::near_axis`]),
+    /// or whose ball's centre lies within the tolerance of the axis
+    /// without lying on it ([`on_axis`]). Radii up to `below` keep the
+    /// border clear, and `own` puts the centre on the axis (the fillet a
+    /// piece of the ball). Until 2026-12-03 `Spindle`: every radius whose
+    /// torus reaches its own axis, which is built now ([`spindle`]).
+    NearAxis {
         edge: EdgeId,
         radius: f64,
         below: f64,
@@ -1262,12 +1269,29 @@ fn plan(body: &Body, uses: &[Vec<Use>], request: &Request, tol: f64) -> Result<P
         },
     ) = (round, &path)
     {
-        // The middle of the ball's section has to stay clear of the axis
-        // by more than the radius, or lie on it: a torus that reaches its
-        // own axis is not a surface the kernel has.
+        // How far the middle of the ball's section lies from the axis.
+        // Clear of it by more than the radius, the face is a ring torus;
+        // nearer, a torus that reaches its own axis, of which the face is
+        // the piece between the ball's feet (`spindle`, since 2026-12-03;
+        // refused until then).
         let [distance, _] = distances;
         let centre = (into_first + into_second) * (distance / (1.0 + cosine));
         let from_axis = rim + centre.dot(*radial);
+        // A torus that reaches its own axis (as `spindle::Meridian` tells
+        // it) whose border on a face lies so close round the axis that
+        // all it leaves inside is within the tolerance of the ball: not
+        // built, and said before anything is.
+        if from_axis > tol && from_axis - radius <= 1.5 * tol {
+            let nearest = [into_first * distances[0], into_second * distances[1]]
+                .iter()
+                .map(|foot| rim + foot.dot(*radial))
+                .fold(f64::INFINITY, f64::min);
+            if spindle::near_axis(nearest, radius, tol) {
+                let below = spindle::band_radius(*rim, (rim - nearest) / radius, tol);
+                let own = radius * rim / (rim - from_axis);
+                return Err(near_axis(edge, radius, below, own));
+            }
+        }
         // On the axis (within the tolerance, as `revolve` takes it) the
         // fillet face is a piece of the ball about that centre: the rim
         // of an earlier round of the same radius (2026-10-21).
@@ -2790,13 +2814,13 @@ fn named_before(
             face: face.and_then(face_was),
             reason,
         },
-        BlendError::Spindle {
+        BlendError::NearAxis {
             edge,
             radius,
             below,
             own,
         } => match edge_was(edge) {
-            Some(edge) => BlendError::Spindle {
+            Some(edge) => BlendError::NearAxis {
                 edge,
                 radius,
                 below,
@@ -2805,7 +2829,7 @@ fn named_before(
             None => BlendError::Refused {
                 edge: None,
                 face: None,
-                reason: Reason::Spindle,
+                reason: Reason::NearAxis,
             },
         },
         BlendError::Boolean {
@@ -3212,8 +3236,8 @@ fn blend_inner(
 /// that puts the centre on the axis builds: "too large" with that radius
 /// as the largest when it is smaller than the size asked for; when it is
 /// larger (the centre short of the axis by no more than the tolerance)
-/// the size asked for is a spindle like those below it, refused with
-/// that reason, which names the rim's own radius as one that builds.
+/// the size asked for is refused as near the axis, which names the rim's
+/// own radius as one that builds.
 /// `None` when no plan is past the axis or its radius there does not
 /// build.
 fn on_axis(
@@ -3262,39 +3286,47 @@ fn on_axis(
             shown: crate::Shown::Itself,
         }
     } else {
-        match &plan.path {
-            // The centre reaches the axis at `own`: it comes `rim / own`
-            // nearer for every unit of radius.
-            Path::Circle { radius: rim, .. } => {
-                spindle(plan.edge, asked, *rim, asked * rim / past.own)
-            }
-            _ => refused(plan.edge, Reason::Spindle),
-        }
+        // Where the border on the face across the rim comes too near the
+        // axis: its foot's distance falls by `nearer` per unit of radius.
+        let below = match &plan.path {
+            Path::Circle {
+                radius: rim,
+                radial,
+                ..
+            } => plan
+                .feet()
+                .iter()
+                .map(|foot| -foot.dot(*radial) / asked)
+                .fold(None, |most: Option<f64>, nearer| {
+                    Some(most.map_or(nearer, |m| m.max(nearer)))
+                })
+                .and_then(|nearer| spindle::band_radius(*rim, nearer, tolerance.linear)),
+            Path::Line { .. } => None,
+        };
+        near_axis(plan.edge, asked, below, past.own)
     })
 }
 
-/// The refusal of a fillet of `radius` along a rim of radius `rim` whose
-/// ball's centre lies `reach` nearer to the axis than the rim: the centre
-/// comes nearer by `reach / radius` for every unit of radius, so it is
-/// as far from the axis as the radius at `rim / (1 + reach / radius)`
-/// (half the rim's radius where the faces are square) and on the axis
-/// at `rim / (reach / radius)`. Without a reach the numbers are not known
-/// and the refusal says so in words only.
-fn spindle(edge: EdgeId, radius: f64, rim: f64, reach: f64) -> BlendError {
-    let below = rim * radius / (radius + reach);
-    let own = radius * rim / reach;
-    if [radius, below, own]
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-    {
-        BlendError::Spindle {
-            edge,
-            radius,
-            below,
-            own,
+/// The refusal of a fillet of `radius` along a rim whose border across
+/// the rim lies too close round the rim's axis ([`BlendError::NearAxis`]):
+/// radii up to `below` keep it clear, `own` puts the ball's centre on the
+/// axis. Without numbers that are sizes the refusal says so in words
+/// only.
+fn near_axis(edge: EdgeId, radius: f64, below: Option<f64>, own: f64) -> BlendError {
+    match below {
+        Some(below)
+            if [radius, below, own]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0) =>
+        {
+            BlendError::NearAxis {
+                edge,
+                radius,
+                below,
+                own,
+            }
         }
-    } else {
-        refused(edge, Reason::Spindle)
+        _ => refused(edge, Reason::NearAxis),
     }
 }
 
@@ -3311,7 +3343,7 @@ impl From<BlendError> for Failure {
             BlendError::Boolean { edge, .. }
             | BlendError::Invalid { edge, .. }
             | BlendError::TooLarge { edge, .. }
-            | BlendError::Spindle { edge, .. }
+            | BlendError::NearAxis { edge, .. }
             | BlendError::Pinched { edge, .. }
             | BlendError::Fade { edge, .. } => Some(*edge),
             BlendError::Kernel(_) => None,

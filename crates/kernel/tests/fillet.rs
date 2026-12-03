@@ -888,6 +888,20 @@ fn rod(frame: &Frame, k: f64, radius: f64, height: f64) -> Body {
     primitives::cylinder(frame, radius * k, height * k).unwrap()
 }
 
+/// The largest radius of a fillet round a rim of radius `rim` (at scale
+/// 1, where the tolerance is 1e-6) between a wall along the axis and a
+/// flat across it, whose border on the flat keeps clear of the axis: the
+/// border is a circle `rim - r` from the axis, and the ball stands
+/// `(rim - r)² / 2 r` off the flat on the axis (its sagitta over that
+/// circle). Where that is within the tolerance, the flat left inside the
+/// border is a face in name only, and the kernel builds no such fillet
+/// (docs/design/blends.md › *A fillet whose torus reaches its own
+/// axis*): the smaller root of `(rim - r)² = 2 r tol`.
+fn clear_of_axis(rim: f64) -> f64 {
+    let q = 2.0 * 1e-6;
+    (2.0 * rim + q - (q * (4.0 * rim + q)).sqrt()) / 2.0
+}
+
 #[test]
 fn the_rim_of_a_rod_becomes_a_quarter_of_a_torus() {
     // The square corner by hand: the square less the quarter disc, each
@@ -1054,12 +1068,11 @@ fn the_mouth_of_a_hole_loses_material_and_the_foot_of_a_boss_gains_it() {
             "volume",
         );
         // A ball that does not fit in the hole: the bottom's tangent
-        // circle would run into the axis. What fits is less than that:
-        // from half the hole's radius on, the ball's centre (rh - r from
-        // the axis) comes as near to the axis as its radius, and the
-        // torus would reach its own axis, which is refused (until
-        // 2026-10-15 the estimate said rh, while every radius from rh / 2
-        // up to it was refused that way).
+        // circle would run into the axis at the hole's own radius. What
+        // fits is what keeps that circle clear of the axis
+        // (`clear_of_axis`). An expectation changed on 2026-12-03: until
+        // then half the hole's radius, the kernel's limit where the
+        // ball's torus comes to reach its own axis, which is built now.
         match fillet(
             &blind,
             &[round(&blind, k, [2.0 - rh, 1.5, 1.0], 0.6)],
@@ -1069,27 +1082,22 @@ fn the_mouth_of_a_hole_loses_material_and_the_foot_of_a_boss_gains_it() {
                 radius, largest, ..
             }) => {
                 assert_close(radius, 0.6 * k, "radius");
-                assert_close(largest, rh / 2.0 * k, "largest");
+                assert_close(largest, clear_of_axis(rh) * k, "largest");
             }
             other => panic!("expected too large, got {other:?}"),
         }
-        match fillet(
-            &blind,
-            &[round(&blind, k, [2.0 - rh, 1.5, 1.0], 0.26)],
-            &tolerance(k),
-        ) {
-            // The ball's centre is rh - r from the axis: as far as the
-            // radius at r = rh / 2, on the axis at r = rh (closed form;
-            // until 2026-10-22 a text without the numbers).
-            Err(KernelError::FilletSpindle {
-                radius, below, own, ..
-            }) => {
-                assert_close(radius, 0.26 * k, "radius");
-                assert_close(below, rh / 2.0 * k, "below");
-                assert_close(own, rh * k, "own");
-            }
-            other => panic!("expected a refusal, got {other:?}"),
-        }
+        // Past half the hole's radius the ball's centre (rh - r from the
+        // axis) is nearer the axis than its radius: the face is a piece
+        // of a torus that reaches its own axis, the same closed form
+        // (refused until 2026-12-03; more in fillet_spindle.rs).
+        let r = 0.26;
+        let made = solve(&blind, &[round(&blind, k, [2.0 - rh, 1.5, 1.0], r)], k);
+        let (added, _) = ring([rh, 1.0], [-1.0, 0.0], [0.0, 1.0], r);
+        assert_close(
+            mass(&made.body).volume,
+            (24.0 - PI * rh * rh * 1.0 + added) * k * k * k,
+            "volume just past half the hole's radius",
+        );
         let r = 0.24;
         let made = solve(&blind, &[round(&blind, k, [2.0 - rh, 1.5, 1.0], r)], k);
         let (added, _) = ring([rh, 1.0], [-1.0, 0.0], [0.0, 1.0], r);
@@ -1307,41 +1315,56 @@ fn a_radius_too_large_names_the_edge_the_face_and_what_fits() {
             }
             other => panic!("expected too large, got {other:?}"),
         }
-        // The rim of a rod: at half its radius the torus would reach its
-        // own axis.
+        // The rim of a rod: from half its radius on the ball's torus
+        // reaches its own axis, and the face is the piece of it between
+        // the ball's feet (refused until 2026-12-03; more in
+        // fillet_spindle.rs).
         let part = rod(&Frame::WORLD, k, 1.0, 3.0);
+        let r = 0.6;
+        let made = solve(&part, &[round(&part, k, [-1.0, 0.0, 3.0], r)], k);
+        let (removed, _) = ring([1.0, 3.0], [-1.0, 0.0], [0.0, -1.0], r);
+        assert_close(
+            mass(&made.body).volume,
+            (PI * 3.0 - removed) * k * k * k,
+            "volume past half the rod's radius",
+        );
+        // So near the rod's own radius that the circle left of its end
+        // lies within the tolerance of the ball: refused with the radius
+        // up to which it is clear, and the rod's own.
         match fillet(
             &part,
-            &[round(&part, k, [-1.0, 0.0, 3.0], 0.6)],
+            &[round(&part, k, [-1.0, 0.0, 3.0], 0.9995)],
             &tolerance(k),
         ) {
-            // The ball's centre is 1 - r from the axis: as far as the
-            // radius at r = 1 / 2, on it at r = 1 (closed form; until
-            // 2026-10-22 a text without the numbers).
             Err(
-                error @ KernelError::FilletSpindle {
+                error @ KernelError::FilletNearAxis {
                     radius, below, own, ..
                 },
             ) => {
-                assert_close(radius, 0.6 * k, "radius");
-                assert_close(below, 0.5 * k, "below");
+                assert_close(radius, 0.9995 * k, "radius");
+                assert_close(below, clear_of_axis(1.0) * k, "below");
                 assert_close(own, k, "own");
                 let text = error.to_string();
-                assert!(text.contains("reaches its own axis"), "{text}");
+                assert!(text.contains("so close round the rim's axis"), "{text}");
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
-        // Far too large: what fits is below half the rod's radius, where
-        // the torus would reach its axis (until 2026-10-15 the estimate
-        // said the whole radius, where the end's tangent circle runs into
-        // the axis, while 0.6 above is refused).
+        // Far too large: what fits is what keeps the end's tangent
+        // circle clear of the axis (`clear_of_axis`). An expectation
+        // changed on 2026-12-03: until then half the rod's radius, the
+        // kernel's limit where the ball's torus comes to reach its own
+        // axis, which is built now.
         match fillet(
             &part,
             &[round(&part, k, [-1.0, 0.0, 3.0], 1.5)],
             &tolerance(k),
         ) {
             Err(KernelError::FilletTooLarge { largest, .. }) => {
-                assert_close(largest, 0.5 * k, "largest on the end of a rod");
+                assert_close(
+                    largest,
+                    clear_of_axis(1.0) * k,
+                    "largest on the end of a rod",
+                );
             }
             other => panic!("expected too large, got {other:?}"),
         }

@@ -32,7 +32,8 @@ use craft3d_geom::{Curve3, Surface};
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, boolean};
 use craft3d_kernel::fillet::{FilletEdge, FilletFace, FilletResult, fillet, tangent_chain};
-use craft3d_math::{Tolerance, Transform, Vec3};
+use craft3d_kernel::primitives;
+use craft3d_math::{Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, EdgeId, FaceId, check};
 use std::f64::consts::PI;
 
@@ -308,5 +309,385 @@ fn below_half_the_radius_the_face_is_a_torus_as_before() {
             panic!("not one fillet face");
         };
         assert!(matches!(surface, Surface::Torus(_)));
+    }
+}
+
+/// A blind hole's bottom rim: an inside corner whose ball lies in the
+/// hole, its centre the hole's radius less its own from the axis. Past
+/// half the hole's radius the face is a piece of a spindle torus.
+#[test]
+fn the_bottom_of_a_blind_hole_rounded_past_half_its_radius() {
+    let (rh, depth) = (0.5, 1.0);
+    for k in SCALES {
+        let tol = tolerance(k);
+        let plate = boxed(k, [0.0; 3], [4.0, 3.0, 2.0]);
+        let drill = rod(k, [2.0, 1.5, 2.0 - depth], rh, 2.0);
+        let blind = boolean(&plate, &drill, BooleanOp::Subtract, &tol)
+            .unwrap()
+            .body;
+        for (r, twin) in [
+            (0.24, false),
+            (0.25, true),
+            (0.3, true),
+            (0.4, true),
+            (0.49, true),
+        ] {
+            let what = format!("a hole's bottom rounded {r} at scale {k}");
+            let edge = edge_at(&blind, k, [2.0 - rh, 1.5, 2.0 - depth]);
+            let made = fillet(
+                &blind,
+                &[FilletEdge {
+                    edge,
+                    radius: r * k,
+                }],
+                &tol,
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            // Added: the bottom leaves the rim towards the axis, the wall
+            // up the hole.
+            let (added, area) = ring_of([rh, 2.0 - depth], [-1.0, 0.0], [0.0, 1.0], r);
+            held(
+                &made,
+                k,
+                24.0 - PI * rh * rh * depth + added,
+                52.0 + 2.0 * PI * rh * depth + area,
+                &what,
+            );
+            let [surface] = fillet_faces(&made)[..] else {
+                panic!("{what}: not one fillet face");
+            };
+            assert_eq!(matches!(surface, Surface::Nurbs(_)), twin, "{what}");
+            if twin {
+                on_the_torus(
+                    surface,
+                    Vec3::new(2.0 * k, 1.5 * k, (2.0 - depth + r) * k),
+                    Vec3::Z,
+                    (rh - r) * k,
+                    r * k,
+                    1e-12 * k,
+                    &what,
+                );
+            }
+        }
+    }
+}
+
+/// Between a plane and a cone, where the faces are not square: the base
+/// of a cone of radius 1 and height 2 (63.4°; the ball's centre is as far
+/// from the axis as its radius at 0.382, on the axis at 0.618) and the
+/// top of the frustum cut from it at half its height (116.6°: at 0.309
+/// and 0.809).
+#[test]
+fn a_cones_rims_rounded_until_the_balls_torus_reaches_its_axis() {
+    let s5 = 5.0_f64.sqrt();
+    for k in SCALES {
+        let tol = tolerance(k);
+        let cone = spike(k, [0.0; 3], 1.0, 2.0);
+        for (r, twin) in [(0.3, false), (0.4, true), (0.5, true), (0.6, true)] {
+            let what = format!("a cone's base rounded {r} at scale {k}");
+            let edge = edge_at(&cone, k, [-1.0, 0.0, 0.0]);
+            let made = fillet(
+                &cone,
+                &[FilletEdge {
+                    edge,
+                    radius: r * k,
+                }],
+                &tol,
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (taken, area) = ring_of([1.0, 0.0], [-1.0, 0.0], [-1.0, 2.0], r);
+            held(&made, k, PI * 2.0 / 3.0 - taken, PI + PI * s5 + area, &what);
+            let [surface] = fillet_faces(&made)[..] else {
+                panic!("{what}: not one fillet face");
+            };
+            assert_eq!(matches!(surface, Surface::Nurbs(_)), twin, "{what}");
+        }
+        let above = boxed(k, [-2.0, -2.0, 1.0], [2.0, 2.0, 3.0]);
+        let frustum = boolean(&cone, &above, BooleanOp::Subtract, &tol)
+            .unwrap()
+            .body;
+        for (r, twin) in [(0.25, false), (0.35, true), (0.5, true), (0.7, true)] {
+            let what = format!("a frustum's top rounded {r} at scale {k}");
+            let edge = edge_at(&frustum, k, [-0.5, 0.0, 1.0]);
+            let made = fillet(
+                &frustum,
+                &[FilletEdge {
+                    edge,
+                    radius: r * k,
+                }],
+                &tol,
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (taken, area) = ring_of([0.5, 1.0], [-1.0, 0.0], [1.0, -2.0], r);
+            held(
+                &made,
+                k,
+                PI * 2.0 / 3.0 - PI * 0.25 / 3.0 - taken,
+                PI + PI * 0.25 + (PI * s5 - PI * 0.5 * s5 / 2.0) + area,
+                &what,
+            );
+            let [surface] = fillet_faces(&made)[..] else {
+                panic!("{what}: not one fillet face");
+            };
+            assert_eq!(matches!(surface, Surface::Nurbs(_)), twin, "{what}");
+        }
+    }
+}
+
+const SIZE: [f64; 3] = [10.0, 8.0, 6.0];
+const UPRIGHT: [[f64; 3]; 4] = [
+    [0.0, 0.0, 3.0],
+    [10.0, 0.0, 3.0],
+    [0.0, 8.0, 3.0],
+    [10.0, 8.0, 3.0],
+];
+
+/// The block with its four upright edges rounded with radius `r`.
+fn rounded_upright(k: f64, r: f64) -> Body {
+    let block = boxed(k, [0.0; 3], SIZE);
+    let edges: Vec<FilletEdge> = UPRIGHT
+        .iter()
+        .map(|m| FilletEdge {
+            edge: edge_at(&block, k, *m),
+            radius: r * k,
+        })
+        .collect();
+    fillet(&block, &edges, &tolerance(k)).unwrap().body
+}
+
+/// The chain of edges round the top of `body` through the edge whose
+/// middle is `on`, each to be rounded with `radius`.
+fn top_rim(body: &Body, k: f64, on: [f64; 3], top: [f64; 3], radius: f64) -> Vec<FilletEdge> {
+    let front = edge_at(body, k, on);
+    let face = plane_at(body, k, top);
+    tangent_chain(body, front, face)
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|(edge, _)| FilletEdge {
+            edge,
+            radius: radius * k,
+        })
+        .collect()
+}
+
+/// "Round all edges of a box in two steps" with a smaller radius on top
+/// (docs/design/blends.md › *A fillet along an earlier round of its own
+/// radius*: refused from half the rounds' radius up to it until
+/// 2026-12-03): the upright edges with 2, then the rim of the top as a
+/// chain of four lines and four arcs. Along each arc the ball's centre
+/// is `2 − r` from the round's axis. What the second step takes is, by
+/// Pappus, the straight rounds (the spandrel `(1 − π/4) r²` along what
+/// the rounds leave of the four edges) and at the four corners together
+/// one whole rim of a rod of radius 2.
+#[test]
+fn a_box_rounded_in_two_steps_with_a_smaller_radius_on_top() {
+    let round = 2.0;
+    let straight = 2.0 * (SIZE[0] + SIZE[1] - 4.0 * round);
+    for k in SCALES {
+        let tol = tolerance(k);
+        let first = rounded_upright(k, round);
+        let before = mass(&first);
+        for (r, twins) in [(0.5, 0), (1.0, 4), (1.2, 4), (1.5, 4)] {
+            let what = format!("the top rim rounded {r} along rounds of 2 at scale {k}");
+            let rim = top_rim(&first, k, [5.0, 0.0, 6.0], [5.0, 4.0, 6.0], r);
+            assert_eq!(rim.len(), 8, "four lines and four arcs");
+            let made = fillet(&first, &rim, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (taken, area) = ring_of([round, SIZE[2]], [-1.0, 0.0], [0.0, -1.0], r);
+            held(
+                &made,
+                k,
+                before.volume / (k * k * k) - (1.0 - PI / 4.0) * r * r * straight - taken,
+                before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * straight + area,
+                &what,
+            );
+            let surfaces = fillet_faces(&made);
+            assert_eq!(surfaces.len(), 8, "{what}");
+            let on_twins = surfaces
+                .iter()
+                .filter(|s| matches!(s, Surface::Nurbs(_)))
+                .count();
+            assert_eq!(on_twins, twins, "{what}");
+            // Each arc's face on its ball's torus about the round's axis.
+            for surface in surfaces.iter().filter(|s| matches!(s, Surface::Nurbs(_))) {
+                let ((u0, u1), (v0, v1)) = surface.domain();
+                let p = surface.eval(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                let x = if p.x < 5.0 * k {
+                    round
+                } else {
+                    SIZE[0] - round
+                };
+                let y = if p.y < 4.0 * k {
+                    round
+                } else {
+                    SIZE[1] - round
+                };
+                on_the_torus(
+                    surface,
+                    Vec3::new(x * k, y * k, (SIZE[2] - r) * k),
+                    Vec3::Z,
+                    (round - r) * k,
+                    r * k,
+                    1e-11 * k,
+                    &what,
+                );
+            }
+        }
+        // Turned off every axis.
+        let turned = first.transformed(&turn()).unwrap();
+        let r = 1.5;
+        let rim = top_rim(&first, k, [5.0, 0.0, 6.0], [5.0, 4.0, 6.0], r);
+        let made = fillet(&turned, &rim, &tol).unwrap_or_else(|e| panic!("turned, {k}: {e}"));
+        let (taken, area) = ring_of([round, SIZE[2]], [-1.0, 0.0], [0.0, -1.0], r);
+        held(
+            &made,
+            k,
+            before.volume / (k * k * k) - (1.0 - PI / 4.0) * r * r * straight - taken,
+            before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * straight + area,
+            &format!("turned, at scale {k}"),
+        );
+    }
+}
+
+/// Both rims of a rod in one feature (random designs 20790110: radius
+/// 5, height 20, rounded 2.5, the ball's centre exactly as far from the
+/// axis as its radius; and 20829017: radius 7.5, height 17.5, rounded 5),
+/// in the designs' own frames.
+#[test]
+fn both_rims_of_a_rod_as_the_random_designs_asked() {
+    for (seed, radius, height, r, axis, position) in [
+        (
+            20790110,
+            5.0,
+            20.0,
+            2.5,
+            [0.0, -1.0, 0.0],
+            [-2.5, -5.0, -3.75],
+        ),
+        (
+            20829017,
+            7.5,
+            17.5,
+            5.0,
+            [0.0, 0.0, 1.0],
+            [-13.75, 0.0, 5.0],
+        ),
+    ] {
+        let k = 1.0;
+        let tol = tolerance(k);
+        let axis = Vec3::new(axis[0], axis[1], axis[2]);
+        let origin = Vec3::new(position[0], position[1], position[2]);
+        let across = if axis.z.abs() > 0.5 { Vec3::X } else { Vec3::Z };
+        let frame = Frame::new(origin, axis, across).unwrap();
+        let part = primitives::cylinder(&frame, radius, height).unwrap();
+        let rims: Vec<FilletEdge> = part
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, _)| FilletEdge {
+                edge: EdgeId(i as u32),
+                radius: r,
+            })
+            .collect();
+        assert_eq!(rims.len(), 2);
+        let made = fillet(&part, &rims, &tol).unwrap_or_else(|e| panic!("{seed}: {e}"));
+        let (taken, area) = ring_of([radius, height], [-1.0, 0.0], [0.0, -1.0], r);
+        held(
+            &made,
+            k,
+            PI * radius * radius * height - 2.0 * taken,
+            2.0 * PI * radius * height + 2.0 * PI * radius * radius + 2.0 * area,
+            &format!("random design {seed}"),
+        );
+        assert_eq!(fillet_faces(&made).len(), 2, "{seed}");
+        assert_eq!(made.body.faces.len(), 5, "{seed}");
+    }
+}
+
+/// One rim of a rod at the scale 1000 with its tolerance (random design
+/// 20803873: radius 2500, height 17500, rounded 1250, along y), and the
+/// base of a cone at the scale 0.001 (20812629: radius 0.01, height
+/// 0.015, rounded 0.005, along x: the ball's centre 0.00066 from the
+/// axis) and at the scale 1 (20815259: radius 7.5, height 10, rounded
+/// 2.5: the faces at 53.13°, the ball touches the base 5 from the rim,
+/// so its centre is 2.5 from the axis, exactly as far as its radius).
+#[test]
+fn a_rods_rim_and_two_cones_bases_as_the_random_designs_asked() {
+    // 20803873.
+    let tol = Tolerance::new(1e-3, 1e-9).unwrap();
+    let frame = Frame::new(Vec3::new(-5000.0, 5000.0, 0.0), Vec3::Y, Vec3::Z).unwrap();
+    let (radius, height, r) = (2500.0, 17500.0, 1250.0);
+    let part = primitives::cylinder(&frame, radius, height).unwrap();
+    let rim = edge_at(&part, 1.0, [-5000.0, 5000.0 + height, radius]);
+    let made = fillet(
+        &part,
+        &[FilletEdge {
+            edge: rim,
+            radius: r,
+        }],
+        &tol,
+    )
+    .unwrap_or_else(|e| panic!("20803873: {e}"));
+    assert_eq!(check(&made.body, &tol), []);
+    let (taken, area) = ring_of([radius, height], [-1.0, 0.0], [0.0, -1.0], r);
+    let m = mass(&made.body);
+    assert_close(
+        m.volume,
+        PI * radius * radius * height - taken,
+        "20803873: volume",
+    );
+    assert_close(
+        m.area,
+        2.0 * PI * radius * height + 2.0 * PI * radius * radius + area,
+        "20803873: area",
+    );
+    // The cones.
+    for (seed, linear, radius, height, r, axis, position) in [
+        (
+            20812629,
+            1e-9,
+            0.01,
+            0.015,
+            0.005,
+            Vec3::X,
+            [0.005, 0.0, -0.0075],
+        ),
+        (20815259, 1e-6, 7.5, 10.0, 2.5, Vec3::Z, [0.0, -10.0, -2.5]),
+    ] {
+        let tol = Tolerance::new(linear, 1e-9).unwrap();
+        let origin = Vec3::new(position[0], position[1], position[2]);
+        let frame = Frame::new(origin, axis, Vec3::Y).unwrap();
+        let part = primitives::cone(&frame, radius, height).unwrap();
+        assert_eq!(part.edges.len(), 1, "{seed}");
+        let made = fillet(
+            &part,
+            &[FilletEdge {
+                edge: EdgeId(0),
+                radius: r,
+            }],
+            &tol,
+        )
+        .unwrap_or_else(|e| panic!("{seed}: {e}"));
+        assert_eq!(check(&made.body, &tol), [], "{seed}");
+        let (taken, area) = ring_of([radius, 0.0], [-1.0, 0.0], [-radius, height], r);
+        let m = mass(&made.body);
+        let slant = radius.phypot(height);
+        assert_close(
+            m.volume,
+            PI * radius * radius * height / 3.0 - taken,
+            &format!("{seed}: volume"),
+        );
+        assert_close(
+            m.area,
+            PI * radius * radius + PI * radius * slant + area,
+            &format!("{seed}: area"),
+        );
+        let [surface] = fillet_faces(&made)[..] else {
+            panic!("{seed}: not one fillet face");
+        };
+        assert!(matches!(surface, Surface::Nurbs(_)), "{seed}");
+        let (worst, seams) = crease(&made);
+        assert_eq!(seams, 2, "{seed}");
+        assert!(worst <= 1e-9, "{seed}: a crease of {worst}");
     }
 }

@@ -5,8 +5,9 @@
 //! round's axis, so the fillet there is a piece of that ball: the box
 //! rounded all round in one step, held to the closed form and to the
 //! one-step body at three scales and turned. A radius between half the
-//! round's and the round's (a torus reaching its own axis) and one past
-//! it (the ball would reach past the axis) are refused with the reason.
+//! round's and the round's (a torus reaching its own axis) is built since
+//! 2026-12-03 (fillet_spindle.rs); one past it (the ball would reach past
+//! the axis) is refused with the reason.
 
 // Test code: a failure in a helper is a failed test.
 #![allow(
@@ -206,9 +207,10 @@ fn the_box_rounded_in_two_steps_shells_as_thick_as_its_rounds() {
     }
 }
 
-/// Radii the rim along a round of radius 2 is refused with: between half
-/// the round's and the round's (the torus would reach its own axis), and
-/// past the round's (the ball would reach past its axis). Below half it
+/// Radii along a round of radius 2: between half the round's and the
+/// round's the ball's torus reaches its own axis and the fillet is the
+/// piece of it between the ball's feet (refused until 2026-12-03); past
+/// the round's the ball would reach past its axis, refused. Below half it
 /// is a torus, as before.
 #[test]
 fn other_radii_along_the_round_are_refused_with_the_reason_or_built() {
@@ -217,18 +219,31 @@ fn other_radii_along_the_round_are_refused_with_the_reason_or_built() {
     let first = rounded_upright(k, 2.0);
     // The rim is a circle of the round's radius 2 between the flat top
     // and the upright round: the ball's centre is 2 - r from the axis,
-    // as far as the radius at r = 1, on the axis at r = 2 (closed form;
-    // until 2026-10-22 a text without the numbers).
-    match fillet(&first, &top_rim(&first, k, 1.5), &tol) {
-        Err(KernelError::FilletSpindle {
-            radius, below, own, ..
-        }) => {
-            assert_close(radius, 1.5 * k, "radius");
-            assert_close(below, k, "what fits below");
-            assert_close(own, 2.0 * k, "the round's own radius");
-        }
-        other => panic!("1.5: expected the spindle refusal, got {other:?}"),
-    }
+    // as far as the radius at r = 1, on the axis at r = 2. At 1.5 the
+    // fillet along each arc is a piece of a torus that reaches its own
+    // axis: built, four such faces, with the volume the straight rounds
+    // (the spandrel along what the upright rounds leave of the four
+    // edges) and one whole rim of a rod of radius 2 take, by Pappus (an
+    // expectation changed on 2026-12-03: refused until then, with these
+    // numbers; held at three scales and turned in fillet_spindle.rs).
+    let r: f64 = 1.5;
+    let made = fillet(&first, &top_rim(&first, k, r), &tol).unwrap();
+    assert_eq!(check(&made.body, &tol), []);
+    let twins = made
+        .body
+        .faces
+        .iter()
+        .filter(|f| matches!(f.surface, Surface::Nurbs(_)))
+        .count();
+    assert_eq!(twins, 4);
+    let straight = 2.0 * (SIZE[0] + SIZE[1] - 8.0);
+    let square = 2.0 * PI * r * r * (2.0 - r / 2.0);
+    let quarter = 2.0 * PI * (PI * r * r / 4.0) * (2.0 - r + 4.0 * r / (3.0 * PI));
+    assert_close(
+        mass(&made.body).volume,
+        mass(&first).volume - (1.0 - PI / 4.0) * r * r * straight - (square - quarter),
+        "the top rim rounded 1.5 along rounds of 2",
+    );
     // Past the rounds' radius the ball would reach past their axes: too
     // large, and the largest that fits is the rounds' own radius, which
     // builds.
@@ -255,9 +270,10 @@ fn other_radii_along_the_round_are_refused_with_the_reason_or_built() {
 /// 2026-10-22): each either builds, as the round's own radius does, or is
 /// refused with something true. Above it "too large" names the round's
 /// radius as what fits, and that builds (before: a search's 0.9977, below
-/// half of it, while 2 builds); below it the spindle refusal, which names
-/// the rim's own radius, and that builds. At three scales, with offsets
-/// from a few ulps to past the tolerance on both sides.
+/// half of it, while 2 builds); below it the refusal of a border too
+/// close round the axis (until 2026-12-03 the spindle refusal), which
+/// names the rim's own radius, and that builds. At three scales, with
+/// offsets from a few ulps to past the tolerance on both sides.
 #[test]
 fn radii_within_the_tolerance_of_the_rounds_build_or_say_what_fits() {
     let r = 2.0;
@@ -298,9 +314,10 @@ fn radii_within_the_tolerance_of_the_rounds_build_or_say_what_fits() {
                     );
                     builds(largest);
                 }
-                // The spindle refusal names the round's own radius as
-                // one that builds (until 2026-10-22 in words only).
-                Err(KernelError::FilletSpindle { own, .. }) => {
+                // The refusal names the round's own radius as one that
+                // builds (until 2026-10-22 in words only; until
+                // 2026-12-03 `FilletSpindle`).
+                Err(KernelError::FilletNearAxis { own, .. }) => {
                     assert!(asked < r * k, "{d:e} at scale {k}: {asked}");
                     assert!(
                         (own - r * k).abs() <= tol.linear,

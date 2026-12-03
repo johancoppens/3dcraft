@@ -32,6 +32,37 @@ use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance};
 use std::f64::consts::{PI, TAU};
 
+/// How many tolerances what a border leaves inside it has to stand clear
+/// of the ball ([`near_axis`]).
+const NEAR_AXIS: f64 = 1.0;
+
+/// Whether the border of a fillet of `radius` on a face across its rim, a
+/// circle `from_axis` from the rim's axis, lies so close round the axis
+/// that all it leaves of the face inside it is within the tolerance
+/// `linear` of the ball itself: a ball of radius `r` tangent to a face
+/// along a circle of radius `f` stands `f² / 2r` off the face's flat on
+/// the axis (the sagitta; a cone's tip stands off further). Such a
+/// piece is a face in name only, and the faces that would bound it are
+/// not told apart: not built ([`super::BlendError::NearAxis`]).
+pub(super) fn near_axis(from_axis: f64, radius: f64, linear: f64) -> bool {
+    // Not `<=` the other way: a NaN is near.
+    !(from_axis * from_axis > NEAR_AXIS * 2.0 * radius * linear)
+}
+
+/// The radius at which a border comes that near the axis ([`near_axis`]),
+/// where its foot lies `rim − nearer · radius` from the axis: the smaller
+/// root of `(rim − nearer ρ)² = 2 k tol ρ`. `None` where the foot does
+/// not come nearer the axis as the radius grows.
+pub(super) fn band_radius(rim: f64, nearer: f64, linear: f64) -> Option<f64> {
+    if !(nearer > 0.0 && rim > 0.0 && linear > 0.0) {
+        return None;
+    }
+    let q = NEAR_AXIS * 2.0 * linear;
+    let b = 2.0 * nearer * rim + q;
+    let root = (b - (q * (4.0 * nearer * rim + q)).sqrt()) / (2.0 * nearer * nearer);
+    (root.is_finite() && root > 0.0).then_some(root)
+}
+
 /// The section of a fillet along a circle, in the half-plane through the
 /// axis: `[away from the axis, along it]`.
 #[derive(Clone, Copy, Debug)]

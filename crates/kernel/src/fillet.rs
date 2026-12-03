@@ -88,12 +88,12 @@ fn said(error: BlendError) -> KernelError {
             face,
             reason: reason.text(Kind::Fillet),
         },
-        BlendError::Spindle {
+        BlendError::NearAxis {
             edge,
             radius,
             below,
             own,
-        } => KernelError::FilletSpindle {
+        } => KernelError::FilletNearAxis {
             edge,
             radius,
             below,
