@@ -1656,13 +1656,15 @@ const KNOWN: [usize; 1] = [377];
 /// 1.5e-7 to 1.5e-5). (735, 773, 789 and 809, just above that radius, were
 /// built so too, by the ball grown from the edge, which the wall enters
 /// past its foot by 1.4e-6 to 1.3e-3, more than the tolerance; refused
-/// since, as before: `Reason::BallEnters`.)
+/// since, as before: `Reason::BallEnters`.) The bits of 759 and 803 are
+/// those of the section grown since a correction within the feet's noise
+/// is done (`grow::CLOSE`): the ball the construction settles from it.
 const BUILT_SINCE: [(usize, &str); 5] = [
     (682, "3768a518"),
     (684, "267033a5"),
-    (759, "8471173a"),
+    (759, "e5c7e643"),
     (795, "1d5dc30e"),
-    (803, "bdc72e8f"),
+    (803, "9f4dceda"),
 ];
 
 /// The volume and area of each body the released kernel built, in the

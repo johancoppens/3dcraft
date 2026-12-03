@@ -13,7 +13,11 @@
 //! spline rises to 4.727, falls to 2.489 as the spline curls back towards
 //! the edge, and rises again along the floor): a cut point at every
 //! distance asked lies on the spline, the first one out from the edge on
-//! the curl for a distance below 4.727 and beyond it on the far branch.
+//! the branch out at 45° for a distance below 4.727, and past the curl on
+//! the branch along the floor beyond it. Between 2.489 and 4.727 the line
+//! to the first one crosses the curl for most distances (3 and 4 here):
+//! such a chamfer passes through the face, and is built on main as here
+//! (owed, pinned ignored below).
 //!
 //! What holds: no size here is refused as too large in a plane across the
 //! edge (`Shown::Across`: the curve of sections grown from the edge is
@@ -109,7 +113,9 @@ const DESIGNS: [Design; 2] = [
         ctrl: &HOOK,
         radii: &[],
         fillets_refused: &[],
-        distances: &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        // 2.6: the line to the cut point out at 45° clear of the curl; 5 and
+        // 6: past the curl's turn, on the branch along the floor.
+        distances: &[1.0, 2.0, 2.6, 5.0, 6.0],
         chamfers_refused: &[],
     },
 ];
@@ -219,6 +225,14 @@ impl Spline {
     fn fillet_area(&self, r: f64) -> f64 {
         let ts = Spline::first_root(|t| self.ball_at(t).map(|(x, _)| x - r)).unwrap();
         let (_, c) = self.ball_at(ts).unwrap();
+        // The oracle's premise: the ball is clear of the spline.
+        let clear = (0..=40_000)
+            .map(|j| {
+                let q = self.at(f64::from(j) / 40_000.0);
+                (q[0] - c[0]).phypot(q[1] - c[1])
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(clear >= r - 1e-6, "the ball of {r} enters the spline");
         let f2 = self.at(ts);
         // The arc from the foot on the line (straight below the centre) to
         // the foot on the spline, on the edge's side.
@@ -258,7 +272,40 @@ impl Spline {
             Some(p[0].phypot(p[1]) - d)
         })
         .unwrap();
+        // The oracle's premise: the line from the floor to the cut point
+        // crosses the spline nowhere else.
+        assert!(
+            !self.crosses([d, 0.0], self.at(ts), ts),
+            "the line of {d} crosses the spline"
+        );
         self.area(d, &[self.at(ts)], ts)
+    }
+
+    /// Whether the segment from `a` to `b` (the spline's point at `tb`)
+    /// crosses the spline away from `b` (the spline sampled finely).
+    fn crosses(&self, a: [f64; 2], b: [f64; 2], tb: f64) -> bool {
+        let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+            (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        };
+        let n = 20_000;
+        (0..n).any(|j| {
+            let (t0, t1) = (f64::from(j) / f64::from(n), f64::from(j + 1) / f64::from(n));
+            if (t0 - tb).abs() < 3e-4 || (t1 - tb).abs() < 3e-4 {
+                return false;
+            }
+            let (c, d) = (self.at(t0), self.at(t1));
+            side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+        })
+    }
+
+    /// The first cut point `d` out from the edge, and its parameter.
+    fn cut_point(&self, d: f64) -> ([f64; 2], f64) {
+        let ts = Spline::first_root(|t| {
+            let p = self.at(t);
+            Some(p[0].phypot(p[1]) - d)
+        })
+        .unwrap();
+        (self.at(ts), ts)
     }
 }
 
@@ -533,4 +580,51 @@ fn run(design: &Design, wrong: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// Owed (2026-12-04, a wrong body on main and in 0.3.1, found here): the
+/// hook's chamfers of 3 and 4, whose line from the floor to the first cut
+/// point out from the edge crosses the curl (worked out in the section),
+/// are built on main, on 0.3.1 and on this work alike, passing through
+/// themselves: the region the body loses holds air (0.060 and 0.566 per
+/// unit of length, by a grid in the section). They have to be refused:
+/// `rolling::shown::shown_wrong` does not look at the face beyond the foot
+/// where the trace comes to its foot from inside the region the chamfer
+/// changes. Convex and concave, at 1e-3, 1 and 1e3, unturned and turned.
+#[test]
+#[ignore = "owed: a chamfer's line through the face beyond its foot is built, on main too"]
+fn a_chamfer_line_through_the_curl_is_refused() {
+    let spline = Spline::new(&HOOK);
+    let mut wrong = Vec::new();
+    for d in [3.0, 4.0] {
+        let (point, t) = spline.cut_point(d);
+        assert!(
+            spline.crosses([d, 0.0], point, t),
+            "{d}: the line misses the curl"
+        );
+        for concave in [false, true] {
+            for k in SCALES {
+                let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+                for (frame, name) in frames(k) {
+                    let (body, edge, spline_face) = body_of(&HOOK, k, &frame, concave, &tol);
+                    let made = chamfer(
+                        &body,
+                        &[ChamferEdge {
+                            edge,
+                            first: spline_face,
+                            size: ChamferSize::Distances {
+                                first: d * k,
+                                second: d * k,
+                            },
+                        }],
+                        &tol,
+                    );
+                    if made.is_ok() {
+                        wrong.push(format!("{d} concave={concave} k={k} {name}: built"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
