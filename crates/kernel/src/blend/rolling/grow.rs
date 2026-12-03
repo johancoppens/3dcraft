@@ -42,6 +42,7 @@
 //!   foot that jumps on a face): the refusal as it was.
 
 use super::{Across, Section, Shape, Side, Solver};
+use craft3d_geom::Surface;
 use craft3d_math::Vec3;
 use craft3d_topo::EdgeId;
 
@@ -327,29 +328,38 @@ impl Ball<'_> {
         det.abs() <= FOLDED * lengths
     }
 
-    /// Whether the ball at `x` has its centre where a face's centre of
-    /// curvature in the plane is (its focal point: a sphere's centre, a
-    /// cylinder's or a torus's axis of its tube, a cone's axis): there
-    /// the face's foot moves [`FOCAL`] times as far as the centre does,
-    /// along the face's trace (by `1 / (1 − r κ)`, `κ` the trace's
-    /// curvature), or jumps to another part of the face. A ball of a
-    /// larger radius touching the face there from that side would cross
-    /// it beside its foot: none lies on the curve past it.
-    fn focal(&self, x: Vec3, hint: [(f64, f64); 2]) -> bool {
+    /// Whether the ball at `x` has come to where its foot on a face stops
+    /// being one smooth point of it: its centre at the face's centre of
+    /// curvature in the plane (a sphere's centre, the axis of a cylinder
+    /// or of a torus's tube, a cone's axis), where the foot moves
+    /// [`FOCAL`] times as far as the centre does (by `1 / (1 − r κ)`, `κ`
+    /// the face's curvature there) or jumps to another part of the face;
+    /// or its foot at a point of the face with no normal (a cone's tip).
+    /// A ball of a larger radius would there cross the face beside its
+    /// foot, or touch it at the tip: none touches it smoothly on the
+    /// curve past it.
+    fn ends_on_a_face(&self, x: Vec3, hint: [(f64, f64); 2]) -> bool {
         let c = self.centre(arr(x));
         let step = 1e-6 * self.radius;
         self.sides.iter().zip(hint).any(|(side, start)| {
             let Some((uv, foot)) = side.foot(c, start) else {
                 return false;
             };
+            if let Surface::Cone(cone) = side.surface
+                && side.surface.eval(0.0, cone.apex_v()).distance(foot) <= step
+            {
+                return true;
+            }
             let Some(along) = side
                 .normal(uv)
                 .and_then(|n| self.across.normal.cross(n).normalized())
             else {
-                return false;
+                return true;
             };
             side.foot(c + along * step, uv)
-                .is_some_and(|(_, moved)| (moved - foot).dot(along).abs() > FOCAL * step)
+                .is_some_and(|(moved_uv, moved)| {
+                    moved.distance(foot) > FOCAL * step || side.normal(moved_uv).is_none()
+                })
         })
     }
 }
@@ -521,12 +531,16 @@ fn ball(
             }
         }
         Followed::Turns(share) => Grown::Turns { share, side: 0 },
-        // Stopped where the centre comes to a face's centre of curvature:
-        // the curve ends there.
-        Followed::Lost(Some((at, params))) if equations.focal(at, params) => Grown::Turns {
-            share: at.z.min(1.0),
-            side: 0,
-        },
+        // Stopped where the ball's foot on a face stops being one smooth
+        // point of it: the curve ends there.
+        Followed::Lost(Some((at, params)))
+            if equations.ends_on_a_face(at, params) || equations.folded(at, params) =>
+        {
+            Grown::Turns {
+                share: at.z.min(1.0),
+                side: 0,
+            }
+        }
         Followed::Lost(_) => Grown::Lost,
     }
 }
@@ -568,6 +582,14 @@ fn cut(
                     turns = Some((share, k));
                 }
             }
+            // Stopped where the face's trace is at its farthest from the
+            // edge: the curve turns there.
+            Followed::Lost(Some((at, ()))) if farthest(*side, across, equations.uv(arr(at))) => {
+                let share = at.z.min(1.0);
+                if turns.is_none_or(|(least, _)| share < least) {
+                    turns = Some((share, k));
+                }
+            }
             Followed::Lost(_) => return Grown::Lost,
         }
     }
@@ -581,21 +603,29 @@ fn cut(
     // At the distance asked a face's trace is at its farthest from the
     // edge, to the solver's precision: the distance asked is the largest
     // there.
-    let farthest = solver.sides.iter().zip(params).position(|(side, (u, v))| {
-        let s = side.surface.eval(u, v);
-        let (Some(along), Some(out)) = (
-            side.normal((u, v))
-                .and_then(|n| across.normal.cross(n).normalized()),
-            (s - across.point).normalized(),
-        ) else {
-            return false;
-        };
-        along.dot(out).abs() <= FOLDED
-    });
-    match farthest {
+    match solver
+        .sides
+        .iter()
+        .zip(params)
+        .position(|(side, uv)| farthest(*side, across, uv))
+    {
         Some(side) => Grown::Turns { share: 1.0, side },
         None => Grown::Lost,
     }
+}
+
+/// Whether the point of `side` at `uv`, in the plane `across`, is where
+/// the face's trace there is at its farthest from the edge's point: the
+/// trace runs square to the line from the edge's point, to [`FOLDED`].
+fn farthest(side: Side<'_>, across: Across, (u, v): (f64, f64)) -> bool {
+    let (Some(along), Some(out)) = (
+        side.normal((u, v))
+            .and_then(|n| across.normal.cross(n).normalized()),
+        (side.surface.eval(u, v) - across.point).normalized(),
+    ) else {
+        return false;
+    };
+    along.dot(out).abs() <= FOLDED
 }
 
 #[cfg(test)]
@@ -603,7 +633,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::super::Spine;
     use super::*;
-    use craft3d_geom::{Circle, Curve3, Plane, Sphere, Surface};
+    use craft3d_geom::{Circle, Curve3, Plane, Sphere};
     use craft3d_math::{Frame, Portable, Transform};
     use std::f64::consts::PI;
 
