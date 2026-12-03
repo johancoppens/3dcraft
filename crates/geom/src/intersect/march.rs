@@ -3471,6 +3471,18 @@ impl Marcher {
         loop {
             self.spent()?;
             if pts.len() + taken > MAX_POINTS {
+                // A run followed past the box that came to the cap ends
+                // where it first left the box after being in it: past the
+                // box no crossing point is looked for, so a run there can
+                // go on through one onto another curve, and round and round
+                // without coming back to its start. What lies outside is
+                // cut off, and a curve that comes back into the box has
+                // seeds of its own there (docs/design/geometry.md › *A run
+                // past the box that comes to the cap on points*).
+                if let Some(k) = self.first_left(&first, &pts) {
+                    pts.truncate(k + 1);
+                    return Ok((pts, End::Open));
+                }
                 return Err(GeomError::NoConvergence(
                     "an intersection curve needs more points than the cap allows",
                 ));
@@ -3700,6 +3712,21 @@ impl Marcher {
                 h = (1.5 * h).min(most);
             }
         }
+    }
+
+    /// Where a run that went on from `first` through `pts` first left the
+    /// box after being inside it (the index of its first point outside);
+    /// `None` where it never was inside, or never left.
+    fn first_left(&self, first: &Pt, pts: &[Pt]) -> Option<usize> {
+        let mut inside = self.within.contains(first.p, 0.0);
+        for (k, p) in pts.iter().enumerate() {
+            let here = self.within.contains(p.p, 0.0);
+            if inside && !here {
+                return Some(k);
+            }
+            inside = here;
+        }
+        None
     }
 
     /// Whether a step of length `len` from `cur` comes back to `start`: the
