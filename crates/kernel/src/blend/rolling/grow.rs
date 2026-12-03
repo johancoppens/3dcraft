@@ -68,6 +68,9 @@ const DONE: f64 = 1e-13;
 /// What is left of the equations at a point found on the curve, at most
 /// (in shares of the size).
 const LEFT: f64 = 1e-10;
+/// A correction this small, where what is left is within [`LEFT`], is
+/// done too (in shares of the size).
+const CLOSE: f64 = 1e-9;
 /// The cosine of the most the tangent may turn in one step (about 18°).
 const TURN: f64 = 0.95;
 /// Halvings of the step that find where the curve turns.
@@ -200,6 +203,13 @@ fn correct<E: Equations>(
             None => (along, along.dot(x - predicted)),
         };
         let delta = solve([r0, r1, third], [-f0, -f1, -g])?;
+        // On the curve to what is left at most, and the correction next
+        // to nothing: a foot found by steps (a spline face's) carries noise
+        // a correction cannot take out, most near a centre of curvature,
+        // where those steps barely converge.
+        if f0.abs().max(f1.abs()) <= LEFT && g.abs() <= CLOSE && delta.length() <= CLOSE {
+            return Some((x, point));
+        }
         x += delta;
         if !x.is_finite() {
             return None;
