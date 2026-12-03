@@ -214,6 +214,15 @@ fn a_fillet_in_a_cap_fits_up_to_half_its_height() {
                         }
                         .to_string();
                         assert!(text.contains("in a plane across the edge"), "{text}");
+                        // What one plane shows, the number at least what
+                        // the ball comes to, and no promise of what fits.
+                        assert!(text.contains("that is what one plane shows"), "{text}");
+                        assert!(
+                            text.contains(&craft3d_kernel::most_number(largest)),
+                            "{text}"
+                        );
+                        assert!(craft3d_kernel::most_shown(largest) >= most * k, "{text}");
+                        assert!(!text.contains("fits"), "{text}");
                     }
                     other => panic!("{r} at {k}: expected too large, got {other:?}"),
                 }
@@ -269,5 +278,28 @@ fn a_chamfer_on_a_ball_reaches_no_farther_than_its_diameter() {
                 other => panic!("at {k}: expected too large, got {other:?}"),
             }
         }
+    }
+}
+
+/// The number a refusal gives as the most a size comes to is at least the
+/// value, to six significant digits (taken away from zero), as the number
+/// it gives as fitting is at most it (cut towards zero); noise of the last
+/// bits moves neither to the next digit.
+#[test]
+fn the_most_said_is_at_least_the_value() {
+    for (value, most, fits) in [
+        (0.7938403, 0.793841, 0.79384),
+        (4.999996662139893, 5.0, 4.99999),
+        (20.0 * (1.0 + 1e-15), 20.0, 20.0),
+        (0.7999999999999987, 0.8, 0.8),
+        (32778399999.999996, 32778400000.0, 32778400000.0),
+        (-1.2345678, -1.23457, -1.23456),
+        (3.0, 3.0, 3.0),
+    ] {
+        assert_eq!(craft3d_kernel::most_shown(value), most, "{value}");
+        assert_eq!(craft3d_kernel::fits_shown(value), fits, "{value}");
+    }
+    for value in [0.0, f64::INFINITY, 1e305] {
+        assert_eq!(craft3d_kernel::most_shown(value), value);
     }
 }

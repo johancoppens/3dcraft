@@ -15,36 +15,35 @@
 //! **Grown from the edge.** Where it does not settle, the section is
 //! followed from a small share of the size up: started from the flat
 //! estimate at a sixty-fourth of the size (or less), where that estimate
-//! is good, and continued along the curve of sections of every share
+//! is good, and continued along the curve of the sections of every share
 //! (two equations in three unknowns: in the plane, the ball's centre and
 //! the share; a chamfer's cut point on each face, in the face's
 //! parameters, and the share) by pseudo-arclength steps: each step a
 //! prediction along the curve's tangent and Newton's correction back to
 //! it, in a plane square to the tangent (Keller's method). The curve is
-//! followed through every place the share alone could not take it,
-//! where it turns. Three outcomes:
+//! followed through every place where it turns (the share growing, then
+//! shrinking), on as far as it goes: the ball's size along it need not
+//! grow all the way (a section that widens into a bulb, narrows to a neck
+//! and widens again: past the neck the ball grows once more).
 //!
-//! - **The size is reached**: the section of the size, the one on the
-//!   curve grown from the edge, settled by the construction's own solver
-//!   and held to its own checks.
-//! - **The curve turns back** before the size is reached (along it the
-//!   share grows, then shrinks): no section of a larger share lies on
-//!   the curve that comes from the edge. The ball grown from the edge
-//!   comes to touch both faces where their traces, moved by the radius,
-//!   touch (a ball in a cap of a sphere cut by a plane, at half the cap's
-//!   height); a chamfer's cut point comes to where the face's trace in
-//!   the plane is farthest from the edge. The largest share is where the
-//!   curve's tangent has no component along the share: found by halving
-//!   the step between the last point before the turn and the first after
-//!   it. No blend of a larger size has a section there: too large, shown
-//!   by the faces in that plane. So too where the steps stop because the
-//!   ball's foot stops being one smooth point of a face (its centre at the
-//!   face's centre of curvature, the foot jumping there; the foot at a
-//!   cone's tip: [`Ball::ends_on_a_face`]), and where the size asked is
-//!   reached at the turning point itself, which the construction's own
-//!   solver cannot settle ([`FOLDED`]).
-//! - **Lost**: neither, in the steps allowed (the solver's limit): the
-//!   refusal as it was.
+//! - **The size is reached** where the share rises through one, at the
+//!   first such place along the curve: the section of the size, settled
+//!   by the construction's own solver and held to its own checks.
+//! - **The curve ends short of it** (`Grown::Short`): it comes back to a
+//!   share of nothing (where the faces' traces meet again), or to where
+//!   the ball's foot stops being one smooth point of a face (its centre
+//!   at that face's centre of curvature, the foot jumping there; the foot
+//!   at a cone's tip: [`Ball::ends_on_a_face`]), and no share along it
+//!   reached one. The largest share along it is said (found on the curve
+//!   to about a ten-billionth of the size; where the curve ends at a
+//!   face's centre of curvature or a tip, taken on the far side of where
+//!   it ends, which the last step stops short of), and a message gives it
+//!   to six digits taken up (`crate::most_number`): of the curve grown
+//!   from the edge, followed to its end, in that one plane, and of nothing
+//!   else (a ball apart from that curve is not looked for).
+//! - **Lost**: neither, in the steps allowed (the solver's limit, or the
+//!   size asked reached where the construction's solver cannot settle
+//!   it): the refusal as it was.
 
 use super::{Across, Section, Shape, Side, Solver};
 use craft3d_geom::Surface;
@@ -73,25 +72,35 @@ const LEFT: f64 = 1e-10;
 const TURN: f64 = 0.95;
 /// Halvings of the step that find where the curve turns.
 const HALVINGS: usize = 48;
-/// The sine within which a section the solver cannot settle at the size
-/// asked is at the curve's turning point.
-const FOLDED: f64 = 1e-6;
 /// How many times as far as the centre a face's foot moves where the
-/// centre is at that face's centre of curvature.
-const FOCAL: f64 = 100.0;
+/// centre is at that face's centre of curvature: `1 / (1 − r κ)`, so the
+/// radius is then within a hundred-thousandth of the curvature's.
+const FOCAL: f64 = 1e5;
+/// The step the centre is moved by to see how its foot moves, in shares
+/// of the radius.
+const NUDGE: f64 = 1e-7;
+/// How far a nudge of the centre moves the foot for it to have jumped to
+/// another part of the face, in shares of the radius.
+const JUMP: f64 = 1e-3;
+/// How far past the last point of the curve before it ends at a jump or a
+/// tip the end may lie, in shares of the size: within the last step.
+const JUMPED: f64 = 1e-8;
 
 /// What growing the section at `s` came to.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Grown {
-    /// The section of the size asked.
-    Reached(Section),
-    /// The curve of sections from the edge turns back at this share of
-    /// the size (of the side `side` of a chamfer; 0 for a fillet): no
-    /// larger share has a section on it. `feet`: where the section there
-    /// touches the faces (a fillet's two feet; a chamfer's cut point on
-    /// the side that turns), which have to lie on the faces themselves,
-    /// not on their surfaces past them, for the faces to show it.
-    Turns {
+    /// The section of the size asked; `past`: past a turn of the curve
+    /// (the ball's size along it having fallen before it rose to the
+    /// size), where its feet have to lie on the faces themselves for it to
+    /// be the blend's.
+    Reached { section: Section, past: bool },
+    /// The curve of sections grown from the edge, followed to its end,
+    /// comes to no more than this share of the size (of the side `side`
+    /// of a chamfer; 0 for a fillet). `feet`: where its section of that
+    /// share touches the faces (a fillet's two feet; a chamfer's cut point
+    /// on that side), which have to lie on the faces themselves for the
+    /// faces to show it.
+    Short {
         share: f64,
         side: usize,
         feet: [Option<Vec3>; 2],
@@ -118,7 +127,7 @@ struct Point<H> {
     hint: H,
 }
 
-/// A point on the curve with its unit tangent (the share growing).
+/// A point on the curve with its unit tangent, the way it is followed.
 #[derive(Clone, Copy)]
 struct OnCurve<H> {
     x: Vec3,
@@ -128,11 +137,17 @@ struct OnCurve<H> {
 
 /// What following a curve came to.
 enum Followed<H> {
-    Reached(Vec3, H),
-    /// The largest share, at the point of the curve where it turns.
-    Turns(Vec3, H),
-    /// Not followed further than this point on it, if any.
-    Lost(Option<(Vec3, H)>),
+    /// A share of one, where the curve rises through it; whether past a
+    /// turn.
+    Reached(Vec3, H, bool),
+    /// The curve came back to a share of nothing without reaching one:
+    /// the point of its largest share.
+    Ends(Vec3, H),
+    /// Not followed past `last`; the point of the largest share up to it.
+    Lost {
+        last: Option<(Vec3, H)>,
+        largest: (Vec3, H),
+    },
 }
 
 fn vec(x: [f64; 3]) -> Vec3 {
@@ -198,29 +213,35 @@ fn correct<E: Equations>(
     None
 }
 
-/// Follows the curve of `equations` from `start` (on it) towards a share
-/// of one.
+/// Follows the curve of `equations` from `start` (on it, its share small),
+/// the share growing at first, through every turn, until the share rises
+/// through one, or comes back to under half the share started at.
 fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Followed<E::Hint> {
     let x = vec(start);
+    let lost =
+        |last: Option<(Vec3, E::Hint)>, largest: (Vec3, E::Hint)| Followed::Lost { last, largest };
     let Some(point) = equations.at(start, hint) else {
-        return Followed::Lost(None);
+        return lost(None, (x, hint));
     };
     let Some(t) = tangent(point.rows) else {
-        return Followed::Lost(None);
+        return lost(None, (x, hint));
     };
     let t = if t.z < 0.0 { -t } else { t };
     if !(t.z > 0.0) {
-        return Followed::Lost(None);
+        return lost(None, (x, hint));
     }
+    let floor = 0.5 * x.z;
     let mut here = OnCurve {
         x,
         tangent: t,
         hint: point.hint,
     };
+    let mut largest = (x, point.hint);
+    let mut turned = false;
     let mut step = (2.0 * x.z).min(LONGEST);
     for _ in 0..MOST_STEPS {
         if step < SHORTEST {
-            return Followed::Lost(Some((here.x, here.hint)));
+            return lost(Some((here.x, here.hint)), largest);
         }
         let predicted = here.x + here.tangent * step;
         let Some((y, point)) = correct(equations, predicted, here.tangent, None, here.hint) else {
@@ -236,28 +257,39 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
             step *= 0.5;
             continue;
         }
-        if y.z >= 1.0 {
+        if y.z >= 1.0 && here.x.z < 1.0 {
             // The share of one between this point and the last.
             let w = (1.0 - here.x.z) / (y.z - here.x.z);
             let guess = here.x + (y - here.x) * w;
             return match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
-                Some((at, point)) => Followed::Reached(at, point.hint),
-                None => Followed::Lost(Some((here.x, here.hint))),
+                Some((at, point)) => Followed::Reached(at, point.hint, turned),
+                None => lost(Some((here.x, here.hint)), largest),
             };
         }
-        if !(t.z > 0.0) || y.z < here.x.z {
-            return match turn(equations, &here, step, (y, point.hint)) {
-                Peak::Below(largest, hint) => Followed::Turns(largest, hint),
-                // The curve rises past a share of one before it turns:
-                // the section of the size is on its rising side.
-                Peak::Over(rising) => {
-                    let guess = here.x + here.tangent * rising;
-                    match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
-                        Some((at, point)) => Followed::Reached(at, point.hint),
-                        None => Followed::Lost(Some((here.x, here.hint))),
+        if here.tangent.z > 0.0 && !(t.z > 0.0) {
+            // A turn: its largest share, or a share of one on its rising
+            // side.
+            match turn(equations, &here, step, (y, point.hint)) {
+                Peak::Below(at, hint) => {
+                    turned = true;
+                    if at.z > largest.0.z {
+                        largest = (at, hint);
                     }
                 }
-            };
+                Peak::Over(rising) => {
+                    let guess = here.x + here.tangent * rising;
+                    return match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
+                        Some((at, point)) => Followed::Reached(at, point.hint, turned),
+                        None => lost(Some((here.x, here.hint)), largest),
+                    };
+                }
+            }
+        } else if y.z > largest.0.z {
+            largest = (y, point.hint);
+        }
+        if !(t.z > 0.0) && y.z <= floor {
+            // Back to nothing: where the faces' traces meet again.
+            return Followed::Ends(largest.0, largest.1);
         }
         here = OnCurve {
             x: y,
@@ -266,7 +298,7 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
         };
         step = (1.5 * step).min(LONGEST);
     }
-    Followed::Lost(Some((here.x, here.hint)))
+    lost(Some((here.x, here.hint)), largest)
 }
 
 /// Where the curve turns between `here` and the point `step` further
@@ -338,64 +370,59 @@ impl Ball<'_> {
         self.across.point + (e1 * x[0] + e2 * x[1]) * self.radius
     }
 
-    /// The ball at `x` turning back there: its share and its two feet.
-    fn turns(&self, x: Vec3, hint: [(f64, f64); 2]) -> Grown {
+    /// The curve ended short of a share of one, at most `share`, the ball
+    /// of its largest share at `x`: with its feet.
+    fn short(&self, share: f64, x: Vec3, hint: [(f64, f64); 2]) -> Grown {
         let c = self.centre(arr(x));
         let mut feet = [None; 2];
         for ((side, start), foot) in self.sides.iter().zip(hint).zip(feet.iter_mut()) {
             *foot = side.foot(c, start).map(|(_, p)| p);
         }
-        Grown::Turns {
-            share: x.z.min(1.0),
+        Grown::Short {
+            share,
             side: 0,
             feet,
         }
     }
 
-    /// Whether the ball at `x` has come to where the faces' traces, each
-    /// moved by its radius, touch: the in-plane parts of the two faces'
-    /// normals at its feet parallel, to [`FOLDED`] (the curve's turning
-    /// point, where the size can grow no further).
-    fn folded(&self, x: Vec3, hint: [(f64, f64); 2]) -> bool {
-        let Some(point) = self.at(arr(x), hint) else {
-            return false;
-        };
-        let [a, b] = point.rows;
-        let det = a.x * b.y - a.y * b.x;
-        let lengths = (a.x * a.x + a.y * a.y).sqrt() * (b.x * b.x + b.y * b.y).sqrt();
-        det.abs() <= FOLDED * lengths
-    }
-
-    /// Whether the ball at `x` has come to where its foot on a face stops
-    /// being one smooth point of it: its centre at the face's centre of
-    /// curvature in the plane (a sphere's centre, the axis of a cylinder
-    /// or of a torus's tube, a cone's axis), where the foot moves
-    /// [`FOCAL`] times as far as the centre does (by `1 / (1 − r κ)`, `κ`
-    /// the face's curvature there) or jumps to another part of the face;
-    /// or its foot at a point of the face with no normal (a cone's tip).
-    /// A ball of a larger radius would there cross the face beside its
-    /// foot, or touch it at the tip: none touches it smoothly on the
+    /// Where the steps stopped at `x`, whether the curve ends there
+    /// because the ball's foot on a face stops being one smooth point of
+    /// it, and the largest share there, at least, if so: its centre at the
+    /// face's centre of curvature in the plane (a sphere's centre, the
+    /// axis of a cylinder or of a torus's tube, a cone's axis), where a
+    /// nudge of the centre, along the face's trace or square to it, moves
+    /// the foot `A` ≥ [`FOCAL`] times as far (by `1 / (1 − r κ)`: the
+    /// curvature's radius is then at most `A / (A − 1)` of the ball's,
+    /// which is the share said) or makes it jump to another part of the
+    /// face; or its foot at a point of the face with no normal (a cone's
+    /// tip). A ball of a larger radius would there cross the face beside
+    /// its foot, or touch it at the tip: none touches it smoothly on the
     /// curve past it.
-    fn ends_on_a_face(&self, x: Vec3, hint: [(f64, f64); 2]) -> bool {
+    fn ends_on_a_face(&self, x: Vec3, hint: [(f64, f64); 2]) -> Option<f64> {
         let c = self.centre(arr(x));
-        let step = 1e-6 * self.radius;
-        self.sides.iter().zip(hint).any(|(side, start)| {
+        let nudge = NUDGE * self.radius;
+        // How the curve ends, if it does: at a jump or a tip (`None`), or
+        // where the foot moves this many times as far as the centre.
+        let mut end: Option<Option<f64>> = None;
+        for (side, start) in self.sides.iter().zip(hint) {
             let Some((uv, foot)) = side.foot(c, start) else {
-                return false;
+                continue;
             };
             if let Surface::Cone(cone) = side.surface
-                && side.surface.eval(0.0, cone.apex_v()).distance(foot) <= step
+                && side.surface.eval(0.0, cone.apex_v()).distance(foot) <= nudge
             {
-                return true;
+                end = Some(None);
+                continue;
             }
             let Some(n) = side.normal(uv) else {
-                return true;
+                end = Some(None);
+                continue;
             };
             let a = self.across.normal;
             let (Some(along), Some(square)) =
                 (a.cross(n).normalized(), (n - a * n.dot(a)).normalized())
             else {
-                return false;
+                continue;
             };
             // Both ways along the trace and both ways square to it, in the
             // plane: where the face's centres of curvature lie on a line in
@@ -403,13 +430,28 @@ impl Ball<'_> {
             // step across that line makes the foot jump; where they are one
             // point (a sphere's centre, a cone's axis crossing the plane),
             // a step along the trace makes it move far or jump.
-            [along, -along, square, -square].iter().any(|way| {
-                side.foot(c + *way * step, uv)
-                    .is_some_and(|(moved_uv, moved)| {
-                        moved.distance(foot) > FOCAL * step || side.normal(moved_uv).is_none()
-                    })
-            })
-        })
+            for way in [along, -along, square, -square] {
+                let Some((moved_uv, moved)) = side.foot(c + way * nudge, uv) else {
+                    continue;
+                };
+                let far = moved.distance(foot);
+                if side.normal(moved_uv).is_none() || far > JUMP * self.radius {
+                    end = Some(None);
+                } else if far > FOCAL * nudge && end != Some(None) {
+                    let amplified = far / nudge;
+                    end = Some(Some(
+                        end.flatten().map_or(amplified, |m: f64| m.min(amplified)),
+                    ));
+                }
+            }
+        }
+        // A jump or a tip lies within the last step; where the foot only
+        // moves far, the curvature's radius is at most `A / (A − 1)` of the
+        // ball's, `A` how far it moves.
+        match end? {
+            None => Some(x.z + JUMPED),
+            Some(amplified) => Some(x.z * amplified / (amplified - 1.0) + JUMPED),
+        }
     }
 }
 
@@ -561,7 +603,7 @@ fn ball(
     let off = centre - across.point;
     let x = [off.dot(e1) / radius, off.dot(e2) / radius, share];
     match follow(&equations, x, start.params) {
-        Followed::Reached(at, params) => {
+        Followed::Reached(at, params, past) => {
             let centre = equations.centre(arr(at));
             let guess = Section {
                 centre: Some(centre),
@@ -569,22 +611,22 @@ fn ball(
                 ..*start
             };
             match solver.ball(across, &guess, radius, convex) {
-                Some(section) => Grown::Reached(section),
-                // At the size asked the curve turns, to the solver's
-                // precision: the size asked is the largest there.
-                None if equations.folded(at, params) => equations.turns(at, params),
+                Some(section) => Grown::Reached { section, past },
                 None => Grown::Lost,
             }
         }
-        Followed::Turns(at, params) => equations.turns(at, params),
+        Followed::Ends(at, params) => equations.short(at.z, at, params),
         // Stopped where the ball's foot on a face stops being one smooth
         // point of it: the curve ends there.
-        Followed::Lost(Some((at, params)))
-            if equations.ends_on_a_face(at, params) || equations.folded(at, params) =>
-        {
-            equations.turns(at, params)
-        }
-        Followed::Lost(_) => Grown::Lost,
+        Followed::Lost {
+            last: Some((at, params)),
+            largest: (top, top_params),
+        } => match equations.ends_on_a_face(at, params) {
+            Some(end) if end >= top.z => equations.short(end, at, params),
+            Some(_) => equations.short(top.z, top, top_params),
+            None => Grown::Lost,
+        },
+        Followed::Lost { .. } => Grown::Lost,
     }
 }
 
@@ -598,13 +640,10 @@ fn cut(
     start: &Section,
 ) -> Grown {
     let mut params = start.params;
-    // The side whose curve turns first: its share and its cut point there.
-    let mut turns: Option<(f64, usize, Vec3)> = None;
-    let mut turn_at = |share: f64, k: usize, foot: Vec3| {
-        if turns.is_none_or(|(least, _, _)| share < least) {
-            turns = Some((share, k, foot));
-        }
-    };
+    let mut past = false;
+    // The side whose curve ends shortest: its largest share and its cut
+    // point there.
+    let mut short: Option<(f64, usize, Vec3)> = None;
     for (k, ((side, distance), uv)) in solver
         .sides
         .iter()
@@ -624,70 +663,32 @@ fn cut(
             scale,
         };
         let x = [uv.0 * scale[0], uv.1 * scale[1], share];
-        let foot = |at: Vec3| {
-            let (u, v) = equations.uv(arr(at));
-            side.surface.eval(u, v)
-        };
         match follow(&equations, x, ()) {
-            Followed::Reached(at, ()) => *uv = equations.uv(arr(at)),
-            Followed::Turns(at, ()) => turn_at(at.z, k, foot(at)),
-            // Stopped where the face's trace is at its farthest from the
-            // edge: the curve turns there.
-            Followed::Lost(Some((at, ()))) if farthest(*side, across, equations.uv(arr(at))) => {
-                turn_at(at.z.min(1.0), k, foot(at));
+            Followed::Reached(at, (), turned) => {
+                *uv = equations.uv(arr(at));
+                past |= turned;
             }
-            Followed::Lost(_) => return Grown::Lost,
+            Followed::Ends(at, ()) => {
+                let (u, v) = equations.uv(arr(at));
+                if short.is_none_or(|(least, _, _)| at.z < least) {
+                    short = Some((at.z, k, side.surface.eval(u, v)));
+                }
+            }
+            Followed::Lost { .. } => return Grown::Lost,
         }
     }
-    let one = |side: usize, foot: Vec3| {
+    if let Some((share, side, foot)) = short {
         let mut feet = [None; 2];
         if let Some(slot) = feet.get_mut(side) {
             *slot = Some(foot);
         }
-        feet
-    };
-    if let Some((share, side, foot)) = turns {
-        return Grown::Turns {
-            share,
-            side,
-            feet: one(side, foot),
-        };
+        return Grown::Short { share, side, feet };
     }
     let guess = Section { params, ..*start };
-    if let Some(section) = solver.cut(across, &guess, distances) {
-        return Grown::Reached(section);
-    }
-    // At the distance asked a face's trace is at its farthest from the
-    // edge, to the solver's precision: the distance asked is the largest
-    // there.
-    match solver
-        .sides
-        .iter()
-        .zip(params)
-        .enumerate()
-        .find(|(_, (side, uv))| farthest(**side, across, *uv))
-    {
-        Some((side, (face, (u, v)))) => Grown::Turns {
-            share: 1.0,
-            side,
-            feet: one(side, face.surface.eval(u, v)),
-        },
+    match solver.cut(across, &guess, distances) {
+        Some(section) => Grown::Reached { section, past },
         None => Grown::Lost,
     }
-}
-
-/// Whether the point of `side` at `uv`, in the plane `across`, is where
-/// the face's trace there is at its farthest from the edge's point: the
-/// trace runs square to the line from the edge's point, to [`FOLDED`].
-fn farthest(side: Side<'_>, across: Across, (u, v): (f64, f64)) -> bool {
-    let (Some(along), Some(out)) = (
-        side.normal((u, v))
-            .and_then(|n| across.normal.cross(n).normalized()),
-        (side.surface.eval(u, v) - across.point).normalized(),
-    ) else {
-        return false;
-    };
-    along.dot(out).abs() <= FOLDED
 }
 
 #[cfg(test)]
@@ -792,7 +793,7 @@ mod tests {
                     };
                     let solver = solver(&rim, shape, scale);
                     let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
-                    let Grown::Reached(section) = grown else {
+                    let Grown::Reached { section, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     let along = ((big - radius).ppowi(2) - (height - radius).ppowi(2)).sqrt();
@@ -810,7 +811,7 @@ mod tests {
                     };
                     let solver = solver(&rim, shape, scale);
                     let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
-                    let Grown::Turns { share, side: 0, .. } = grown else {
+                    let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     assert!(
@@ -842,7 +843,7 @@ mod tests {
                     };
                     let solver = solver(&rim, shape, scale);
                     let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
-                    let Grown::Reached(section) = grown else {
+                    let Grown::Reached { section, .. } = grown else {
                         panic!("{d} at {scale}: {grown:?}");
                     };
                     // Down the meridian circle from the rim's point by the
@@ -866,7 +867,7 @@ mod tests {
                     };
                     let solver = solver(&rim, shape, scale);
                     let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
-                    let Grown::Turns { share, side: 0, .. } = grown else {
+                    let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{d} at {scale}: {grown:?}");
                     };
                     assert!(
@@ -937,7 +938,7 @@ mod tests {
                 };
                 for radius in [2.0, 4.0, 5.5] {
                     let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
-                    let Grown::Reached(section) = grown else {
+                    let Grown::Reached { section, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     let centre =
@@ -950,7 +951,7 @@ mod tests {
                 }
                 for radius in [6.0, 8.0] {
                     let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
-                    let Grown::Turns { share, side: 0, .. } = grown else {
+                    let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     assert!(
@@ -1027,7 +1028,7 @@ mod tests {
                 };
                 for radius in [1.0, 2.0, 2.4] {
                     let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
-                    let Grown::Reached(section) = grown else {
+                    let Grown::Reached { section, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     let out = major + minor - radius;
@@ -1042,7 +1043,7 @@ mod tests {
                 }
                 for radius in [3.0, 4.0] {
                     let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
-                    let Grown::Turns { share, side: 0, .. } = grown else {
+                    let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
                     assert!(

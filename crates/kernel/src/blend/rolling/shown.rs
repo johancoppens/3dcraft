@@ -90,7 +90,9 @@ mod turned;
 
 pub(in crate::blend) use net::extrusion;
 
-use super::{Item, Section, Shape, Side, Solver, Spine, first_section, refuse, scale_of};
+use super::{
+    Item, Section, Shape, Side, Solver, Spine, first_section, refuse, scale_of, settled_section,
+};
 use crate::blend::{BlendError, Reason, Size};
 use crate::boolean::probe::{OnFace, Probe};
 use crate::chamfer::ChamferSize;
@@ -178,8 +180,12 @@ pub(super) fn shown_wrong(
         law: None,
     };
     // A section the construction cannot find leaves nothing to look at
-    // here; it says so itself.
-    let Ok(seed) = first_section(&solver, 0.5, item.into, edge, (item.faces, body), tolerance)
+    // here; it says so itself. Settled from the flat estimate as until
+    // 2026-12-03, so that the look is the same wherever that settles; grown
+    // from the edge only where it does not (where the construction was
+    // refused until then).
+    let Ok(seed) = settled_section(&solver, 0.5, item.into, edge)
+        .or_else(|_| first_section(&solver, 0.5, item.into, edge, (item.faces, body), tolerance))
     else {
         return Ok(());
     };
@@ -204,9 +210,8 @@ pub(super) fn shown_wrong(
             let found = if j == 0 {
                 Some(seed)
             } else {
-                follow(&solver, at.0, &at.1, s, FOLLOW, [first, second]).or_else(|| {
-                    first_section(&solver, s, item.into, edge, (item.faces, body), tolerance).ok()
-                })
+                follow(&solver, at.0, &at.1, s, FOLLOW, [first, second])
+                    .or_else(|| settled_section(&solver, s, item.into, edge).ok())
             };
             // Passed over: no section found in this plane.
             let Some(section) = found else {

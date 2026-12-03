@@ -95,8 +95,9 @@ fn explain(
             craft3d_kernel::short_number(radius),
             craft3d_kernel::short_number(largest)
         ),
-        // The ball grown from the edge in a plane across it grows no larger
-        // (worked out from the faces there).
+        // The ball rolled out from the edge in one plane across it comes to
+        // no more (worked out from the faces there): not a bound on what
+        // fits.
         KernelError::FilletTooLarge {
             edge,
             radius,
@@ -104,9 +105,9 @@ fn explain(
             shown: Shown::Across,
             ..
         } => {
-            let below = craft3d_kernel::fits_number(largest);
+            let most = craft3d_kernel::most_number(largest);
             format!(
-                "radius: too large for {}: in a plane across the edge a ball touching both faces, or the surfaces they lie on, grows from the edge to {below} {unit} and no larger, so no fillet of {} {unit} fits there; the largest radius that fits is below {below} {unit}",
+                "radius: not built for {}: in a plane across the edge the ball rolled out from the edge between its two faces, or the surfaces they lie on, comes to {most} {unit} at most, short of the {} {unit} asked; that is what one plane shows, and a radius that builds may be well below {most} {unit}",
                 role(edge),
                 craft3d_kernel::short_number(radius),
             )
