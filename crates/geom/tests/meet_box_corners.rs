@@ -448,12 +448,16 @@ fn asked_in(pair: &Pair, scan: &[Vec3], within: &Bbox3, t: &Tolerance, what: &st
     asked(pair, scan, within, t, &format!("{} ({what})", pair.label))
 }
 
+/// A box of the review: the rings `(R, r, c)`, the turn and flip of the
+/// second, and the box's centre and half sizes as printed there.
+type ReviewBox = ((f64, f64, f64), f64, bool, Vec3, Vec3);
+
 /// The four boxes of the review in which the march left out crossings
 /// (each a stretch between two points of a branch outside the box passing
 /// through a corner of it), at three scales: every one answered, whole.
 #[test]
 fn the_reviews_boxes_are_answered_whole() {
-    let cases: [((f64, f64, f64), f64, bool, Vec3, Vec3); 4] = [
+    let cases: [ReviewBox; 4] = [
         (
             (10.0, 5.0, 5.0),
             5.5600000000000005,

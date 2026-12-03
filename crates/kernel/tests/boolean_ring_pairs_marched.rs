@@ -132,7 +132,7 @@ fn slice_area(annuli: &[(f64, f64, f64)], cut: Cut, g: &[(f64, f64)]) -> f64 {
     if let Cut::XBelow(x0) = cut {
         hi = hi.min(x0);
     }
-    if !(hi > lo) {
+    if hi <= lo {
         return 0.0;
     }
     let mut breaks = vec![lo, hi];
