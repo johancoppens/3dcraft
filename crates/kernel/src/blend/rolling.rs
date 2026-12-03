@@ -92,6 +92,7 @@ use craft3d_topo::{Body, BodyKind, Coedge, Edge, EdgeId, FaceId, Loop, LoopId, V
 mod chain;
 mod cross;
 mod exact;
+mod grow;
 pub(crate) mod rebuild;
 mod shown;
 pub(super) use shown::extrusion;
@@ -1331,7 +1332,7 @@ fn blend_one(
         }
         None => 0.5,
     };
-    let seed = first_section(&solver, middle, into, edge)?;
+    let seed = first_section(&solver, middle, into, edge, [first, second])?;
     if closed {
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
             .ok_or_else(|| refuse(edge, None, Reason::FreeApproximation))?;
@@ -1574,7 +1575,13 @@ fn blend_open(
     let seed = if pieces.get(home) == Some(&faces) {
         seed
     } else {
-        first_section(solvers.get(home).ok_or_else(lost)?, centre, into, edge)?
+        first_section(
+            solvers.get(home).ok_or_else(lost)?,
+            centre,
+            into,
+            edge,
+            faces,
+        )?
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
@@ -2245,17 +2252,40 @@ impl Steps {
 
 /// The first section of a blend, in the plane at `s`: from the flat
 /// estimate (the ball between the two tangent planes along `into`, the
-/// directions into the faces), settled on the surfaces.
+/// directions into the faces), settled on the surfaces; where that does
+/// not settle, grown from the edge ([`grow`], since 2026-12-03). A section
+/// that cannot grow to the size there is too large, shown by the faces in
+/// that plane ([`crate::Shown::Across`]; a fillet whose radius varies:
+/// the refusal as before).
 fn first_section(
     solver: &Solver<'_>,
     s: f64,
     into: [Vec3; 2],
     edge: EdgeId,
+    faces: [FaceId; 2],
 ) -> Result<Section, BlendError> {
     let seed = flat_seed(solver, s, into, edge)?;
-    solver
-        .section(s, &seed)
-        .ok_or_else(|| refuse(edge, None, Reason::FreeSurface))
+    if let Some(section) = solver.section(s, &seed) {
+        return Ok(section);
+    }
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    match grow::grown(solver, s, into, edge) {
+        grow::Grown::Reached(section) => Ok(section),
+        grow::Grown::Turns { share, side } if solver.law.is_none() => {
+            let size = match solver.shape {
+                Shape::Ball { radius, .. } => radius,
+                Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
+            };
+            Err(BlendError::TooLarge {
+                edge,
+                face: *faces.get(side).ok_or_else(lost)?,
+                size,
+                largest: share * size,
+                shown: crate::Shown::Across,
+            })
+        }
+        grow::Grown::Turns { .. } | grow::Grown::Lost => Err(unsolvable()),
+    }
 }
 
 /// What [`first_section`] settles from: the flat estimate in the plane at
@@ -2266,6 +2296,17 @@ fn flat_seed(
     s: f64,
     into: [Vec3; 2],
     edge: EdgeId,
+) -> Result<Section, BlendError> {
+    flat_seed_at(solver, s, into, edge, 1.0)
+}
+
+/// [`flat_seed`] for `share` of the size.
+fn flat_seed_at(
+    solver: &Solver<'_>,
+    s: f64,
+    into: [Vec3; 2],
+    edge: EdgeId,
+    share: f64,
 ) -> Result<Section, BlendError> {
     let unsolvable = || refuse(edge, None, Reason::FreeSurface);
     let middle = solver.spine.at(s).ok_or_else(unsolvable)?;
@@ -2282,7 +2323,7 @@ fn flat_seed(
             *p = uv;
         }
     }
-    let size = solver.size_at(s).ok_or_else(unsolvable)?;
+    let size = share * solver.size_at(s).ok_or_else(unsolvable)?;
     for k in 0..2 {
         if let (Some(f), Some(i), Some(p)) =
             (seed_feet.get_mut(k), into.get(k), seed_params.get_mut(k))
@@ -2377,7 +2418,13 @@ fn march_out(
             steps.inside
         };
         let next = s + direction * step;
-        last = solver.section(next, &last).ok_or(Stop::Unsolvable)?;
+        // Followed as along the edge: where the ball moves a long way for
+        // the step (the faces curving tightly under it), through sections
+        // between (until 2026-12-03 in one step, and the blend refused as
+        // not followed where that did not settle).
+        last = solver
+            .follow(s, &last, next, FOLLOW_DEPTH)
+            .ok_or(Stop::Unsolvable)?;
         s = next;
         solved.push((s, last));
         let past = (s - end) * direction;

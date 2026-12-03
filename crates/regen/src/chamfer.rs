@@ -85,6 +85,14 @@ fn explain(
                     face_name(face),
                     craft3d_kernel::short_number(largest)
                 ),
+                // The face's trace in the plane across the edge halfway
+                // along it comes no farther from the edge (worked out).
+                Shown::Across => format!(
+                    "{parameter}: too large for {}: in the plane across the edge halfway along it no point of the face {} lies {} {unit} from the edge (going out from the edge on the face there, none lies farther than {below} {unit}); the largest distance that fits is below {below} {unit}",
+                    role(edge),
+                    face_name(face),
+                    craft3d_kernel::short_number(distance),
+                ),
             }
         }
         KernelError::Chamfer { edge, face, reason } => {

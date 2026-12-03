@@ -1,0 +1,477 @@
+//! A first section grown from the edge (2026-12-03, the random designs
+//! refused *"the rolling ball along this edge could not be followed"*).
+//!
+//! The construction in place starts each blend with one section, in the
+//! plane across the edge halfway along it, settled from the flat estimate
+//! (the ball between the faces' tangent planes, a chamfer's feet the
+//! distances along them: [`super::flat_seed`]). That estimate is right to
+//! first order in the size only: where the faces curve on the scale of
+//! the size, or meet at a sharp angle (a ball between them then sits
+//! many radii from the edge), the settling starts too far off and does
+//! not settle, though the section is there. In 496 of the 620 designs of
+//! the family measured (the nightly run of 2026-12-03), the blend stopped
+//! there.
+//!
+//! **Grown from the edge.** Where it does not settle, the section is
+//! followed from a small share of the size up: started from the flat
+//! estimate at a sixty-fourth of the size (or less), where that estimate
+//! is good, and continued along the curve of sections of every share
+//! (two equations in three unknowns: in the plane, the ball's centre and
+//! the share; a chamfer's cut point on each face, in the face's
+//! parameters, and the share) by pseudo-arclength steps: each step a
+//! prediction along the curve's tangent and Newton's correction back to
+//! it, in a plane square to the tangent (Keller's method). The curve is
+//! followed through every place the share alone could not take it,
+//! where it turns. Three outcomes:
+//!
+//! - **The size is reached**: the section of the size, the one on the
+//!   curve grown from the edge, settled by the construction's own solver
+//!   and held to its own checks.
+//! - **The curve turns back** before the size is reached (along it the
+//!   share grows, then shrinks): no section of a larger share lies on
+//!   the curve that comes from the edge. The ball grown from the edge
+//!   comes to touch both faces where their traces, moved by the radius,
+//!   touch (a ball in a cap of a sphere cut by a plane, at half the cap's
+//!   height); a chamfer's cut point comes to where the face's trace in
+//!   the plane is farthest from the edge. The largest share is where the
+//!   curve's tangent has no component along the share: found by halving
+//!   the step between the last point before the turn and the first after
+//!   it. No blend of a larger size has a section there: too large, shown
+//!   by the faces in that plane.
+//! - **Lost**: neither, in the steps allowed (the solver's limit, as a
+//!   foot that jumps on a face): the refusal as it was.
+
+use super::{Across, Section, Shape, Side, Solver};
+use craft3d_math::Vec3;
+use craft3d_topo::EdgeId;
+
+/// The shares of the size a section is started at, largest first: the
+/// flat estimate is right to first order in the size, so one of them
+/// settles where the faces are smooth.
+const STARTS: [f64; 4] = [1.0 / 64.0, 1.0 / 256.0, 1.0 / 1024.0, 1.0 / 4096.0];
+/// Steps along the curve, at most.
+const MOST_STEPS: usize = 2048;
+/// The longest step along the curve, in shares of the size.
+const LONGEST: f64 = 1.0 / 16.0;
+/// The shortest: below it the curve is lost.
+const SHORTEST: f64 = 1e-9;
+/// Newton's corrections of one step, at most.
+const CORRECTIONS: usize = 24;
+/// A correction is done when it moves the point by less than this (in
+/// shares of the size).
+const DONE: f64 = 1e-13;
+/// What is left of the equations at a point found on the curve, at most
+/// (in shares of the size).
+const LEFT: f64 = 1e-10;
+/// The cosine of the most the tangent may turn in one step (about 18°).
+const TURN: f64 = 0.95;
+/// Halvings of the step that find where the curve turns.
+const HALVINGS: usize = 48;
+
+/// What growing the section at `s` came to.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Grown {
+    /// The section of the size asked.
+    Reached(Section),
+    /// The curve of sections from the edge turns back at this share of
+    /// the size (of the side `side` of a chamfer; 0 for a fillet): no
+    /// larger share has a section on it.
+    Turns { share: f64, side: usize },
+    /// Neither, in the steps allowed.
+    Lost,
+}
+
+/// Two equations in three unknowns, the last of them the share of the
+/// size; the unknowns scaled so that a step of one is about the size.
+trait Equations {
+    /// What the equations carry from one point to the next (the feet's
+    /// parameters, where a foot is found by steps from a start).
+    type Hint: Copy;
+    /// The equations' values and their Jacobian at `x`.
+    fn at(&self, x: [f64; 3], hint: Self::Hint) -> Option<Point<Self::Hint>>;
+}
+
+/// The equations at one point.
+#[derive(Clone, Copy)]
+struct Point<H> {
+    values: [f64; 2],
+    rows: [Vec3; 2],
+    hint: H,
+}
+
+/// A point on the curve with its unit tangent (the share growing).
+#[derive(Clone, Copy)]
+struct OnCurve<H> {
+    x: Vec3,
+    tangent: Vec3,
+    hint: H,
+}
+
+/// What following a curve came to.
+enum Followed<H> {
+    Reached(Vec3, H),
+    Turns(f64),
+    Lost,
+}
+
+fn vec(x: [f64; 3]) -> Vec3 {
+    Vec3::new(x[0], x[1], x[2])
+}
+
+fn arr(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// The unit tangent of the curve where the equations have `rows` as
+/// their gradients: square to both.
+fn tangent(rows: [Vec3; 2]) -> Option<Vec3> {
+    let [a, b] = rows;
+    a.cross(b).normalized()
+}
+
+/// `rows[i] · x = rhs[i]`, with the determinant held relative to the
+/// rows' lengths.
+fn solve(rows: [Vec3; 3], rhs: [f64; 3]) -> Option<Vec3> {
+    let [a, b, c] = rows;
+    let det = a.dot(b.cross(c));
+    let scale = a.length() * b.length() * c.length();
+    if !(det.abs() > 1e-14 * scale) || !det.is_finite() {
+        return None;
+    }
+    let x = (b.cross(c) * rhs[0] + c.cross(a) * rhs[1] + a.cross(b) * rhs[2]) * (1.0 / det);
+    x.is_finite().then_some(x)
+}
+
+/// Newton's corrections from `predicted` back to the curve, in the plane
+/// through it square to `along` (or, with `share`, in the plane of that
+/// share).
+fn correct<E: Equations>(
+    equations: &E,
+    predicted: Vec3,
+    along: Vec3,
+    share: Option<f64>,
+    hint: E::Hint,
+) -> Option<(Vec3, Point<E::Hint>)> {
+    let mut x = predicted;
+    let mut hint = hint;
+    for _ in 0..CORRECTIONS {
+        let point = equations.at(arr(x), hint)?;
+        hint = point.hint;
+        let [r0, r1] = point.rows;
+        let [f0, f1] = point.values;
+        let (third, g) = match share {
+            Some(share) => (Vec3::new(0.0, 0.0, 1.0), x.z - share),
+            None => (along, along.dot(x - predicted)),
+        };
+        let delta = solve([r0, r1, third], [-f0, -f1, -g])?;
+        x = x + delta;
+        if !x.is_finite() {
+            return None;
+        }
+        if delta.length() <= DONE {
+            let point = equations.at(arr(x), hint)?;
+            let [f0, f1] = point.values;
+            return (f0.abs().max(f1.abs()) <= LEFT).then_some((x, point));
+        }
+    }
+    None
+}
+
+/// Follows the curve of `equations` from `start` (on it) towards a share
+/// of one.
+fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Followed<E::Hint> {
+    let x = vec(start);
+    let Some(point) = equations.at(start, hint) else {
+        return Followed::Lost;
+    };
+    let Some(t) = tangent(point.rows) else {
+        return Followed::Lost;
+    };
+    let t = if t.z < 0.0 { -t } else { t };
+    if !(t.z > 0.0) {
+        return Followed::Lost;
+    }
+    let mut here = OnCurve {
+        x,
+        tangent: t,
+        hint: point.hint,
+    };
+    let mut step = (2.0 * x.z).min(LONGEST);
+    for _ in 0..MOST_STEPS {
+        if step < SHORTEST {
+            return Followed::Lost;
+        }
+        let predicted = here.x + here.tangent * step;
+        let Some((y, point)) = correct(equations, predicted, here.tangent, None, here.hint) else {
+            step *= 0.5;
+            continue;
+        };
+        let Some(t) = tangent(point.rows) else {
+            step *= 0.5;
+            continue;
+        };
+        let t = if t.dot(here.tangent) < 0.0 { -t } else { t };
+        if t.dot(here.tangent) < TURN || y.distance(predicted) > 0.5 * step {
+            step *= 0.5;
+            continue;
+        }
+        if y.z >= 1.0 {
+            // The share of one between this point and the last.
+            let w = (1.0 - here.x.z) / (y.z - here.x.z);
+            let guess = here.x + (y - here.x) * w;
+            return match correct(equations, guess, here.tangent, Some(1.0), here.hint) {
+                Some((at, point)) => Followed::Reached(at, point.hint),
+                None => Followed::Lost,
+            };
+        }
+        if !(t.z > 0.0) || y.z < here.x.z {
+            return Followed::Turns(turn(equations, &here, step, y.z));
+        }
+        here = OnCurve {
+            x: y,
+            tangent: t,
+            hint: point.hint,
+        };
+        step = (1.5 * step).min(LONGEST);
+    }
+    Followed::Lost
+}
+
+/// The largest share on the curve between `here` (its share growing) and
+/// the point `step` further along it (its share shrinking, `beyond`): by
+/// halving the step to where the tangent has no part along the share.
+fn turn<E: Equations>(equations: &E, here: &OnCurve<E::Hint>, step: f64, beyond: f64) -> f64 {
+    let mut largest = here.x.z.max(beyond);
+    let (mut lo, mut hi) = (0.0, step);
+    for _ in 0..HALVINGS {
+        let middle = 0.5 * (lo + hi);
+        let predicted = here.x + here.tangent * middle;
+        let Some((y, point)) = correct(equations, predicted, here.tangent, None, here.hint) else {
+            break;
+        };
+        largest = largest.max(y.z);
+        let Some(t) = tangent(point.rows) else { break };
+        let t = if t.dot(here.tangent) < 0.0 { -t } else { t };
+        if t.z > 0.0 {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+    largest
+}
+
+/// A fillet's ball in the plane `across`: its centre `e + R (p e1 + q
+/// e2)` at the signed distance `−share R` (a convex edge; `+share R` a
+/// concave one) from both faces.
+struct Ball<'a> {
+    sides: [Side<'a>; 2],
+    across: Across,
+    axes: [Vec3; 2],
+    radius: f64,
+    /// −1 at a convex edge (the centre inside the material), +1 at a
+    /// concave one.
+    sign: f64,
+}
+
+impl Ball<'_> {
+    fn centre(&self, x: [f64; 3]) -> Vec3 {
+        let [e1, e2] = self.axes;
+        self.across.point + (e1 * x[0] + e2 * x[1]) * self.radius
+    }
+}
+
+impl Equations for Ball<'_> {
+    type Hint = [(f64, f64); 2];
+
+    fn at(&self, x: [f64; 3], hint: Self::Hint) -> Option<Point<Self::Hint>> {
+        let c = self.centre(x);
+        let [e1, e2] = self.axes;
+        let mut values = [0.0; 2];
+        let mut rows = [Vec3::ZERO; 2];
+        let mut out = hint;
+        for (((side, start), value), (row, found)) in self
+            .sides
+            .iter()
+            .zip(hint)
+            .zip(values.iter_mut())
+            .zip(rows.iter_mut().zip(out.iter_mut()))
+        {
+            let (d, uv) = side.signed(c, start)?;
+            let n = side.normal(uv)?;
+            *value = d / self.radius - self.sign * x[2];
+            *row = Vec3::new(n.dot(e1), n.dot(e2), -self.sign);
+            *found = uv;
+        }
+        Some(Point {
+            values,
+            rows,
+            hint: out,
+        })
+    }
+}
+
+/// A chamfer's cut point on one face, in the plane `across`: the point of
+/// the face's surface at `(x0 / wu, x1 / wv)` in the plane, `share d` from
+/// the edge's point.
+struct Cut<'a> {
+    side: Side<'a>,
+    across: Across,
+    distance: f64,
+    /// The surface's parameters per share of the distance, roughly.
+    scale: [f64; 2],
+}
+
+impl Cut<'_> {
+    fn uv(&self, x: [f64; 3]) -> (f64, f64) {
+        let [wu, wv] = self.scale;
+        (x[0] / wu, x[1] / wv)
+    }
+}
+
+impl Equations for Cut<'_> {
+    type Hint = ();
+
+    fn at(&self, x: [f64; 3], hint: Self::Hint) -> Option<Point<Self::Hint>> {
+        let (u, v) = self.uv(x);
+        let (s, su, sv) = self.side.surface.derivatives(u, v);
+        let off = s - self.across.point;
+        let length = off.length();
+        let w = off.normalized()?;
+        let [wu, wv] = self.scale;
+        let a = self.across.normal;
+        let d = self.distance;
+        let values = [off.dot(a) / d, (length - x[2] * d) / d];
+        let rows = [
+            Vec3::new(su.dot(a) / (d * wu), sv.dot(a) / (d * wv), 0.0),
+            Vec3::new(w.dot(su) / (d * wu), w.dot(sv) / (d * wv), -1.0),
+        ];
+        (values.iter().all(|v| v.is_finite()) && rows.iter().all(|r| r.is_finite()))
+            .then_some(Point { values, rows, hint })
+    }
+}
+
+/// The section of `solver`'s blend in the plane at `s`, grown from the
+/// edge (`into`: the directions into the faces there) of the blend of
+/// `edge`.
+pub(super) fn grown(solver: &Solver<'_>, s: f64, into: [Vec3; 2], edge: EdgeId) -> Grown {
+    let Some(across) = solver.spine.at(s) else {
+        return Grown::Lost;
+    };
+    let Some(size) = solver.size_at(s) else {
+        return Grown::Lost;
+    };
+    // The first share at which the flat estimate settles.
+    let started = STARTS.iter().find_map(|&share| {
+        let seed = super::flat_seed_at(solver, s, into, edge, share).ok()?;
+        let section = match solver.shape {
+            Shape::Ball { convex, .. } => solver.ball(across, &seed, share * size, convex)?,
+            Shape::Cut { distances } => solver.cut(across, &seed, distances.map(|d| share * d))?,
+        };
+        Some((share, section))
+    });
+    let Some((share, start)) = started else {
+        return Grown::Lost;
+    };
+    match solver.shape {
+        Shape::Ball { convex, .. } => ball(solver, across, into, size, convex, share, &start),
+        Shape::Cut { distances } => cut(solver, across, distances, share, &start),
+    }
+}
+
+/// [`grown`] for a fillet of radius `radius` in the plane `across`, from
+/// the ball `start` of `share` of it.
+fn ball(
+    solver: &Solver<'_>,
+    across: Across,
+    into: [Vec3; 2],
+    radius: f64,
+    convex: bool,
+    share: f64,
+    start: &Section,
+) -> Grown {
+    let a = across.normal;
+    let [first, _] = into;
+    let Some(e1) = (first - a * first.dot(a)).normalized() else {
+        return Grown::Lost;
+    };
+    let e2 = a.cross(e1);
+    let equations = Ball {
+        sides: solver.sides,
+        across,
+        axes: [e1, e2],
+        radius,
+        sign: if convex { -1.0 } else { 1.0 },
+    };
+    let Some(centre) = start.centre else {
+        return Grown::Lost;
+    };
+    let off = centre - across.point;
+    let x = [off.dot(e1) / radius, off.dot(e2) / radius, share];
+    match follow(&equations, x, start.params) {
+        Followed::Reached(at, params) => {
+            let centre = equations.centre(arr(at));
+            let guess = Section {
+                centre: Some(centre),
+                params,
+                ..*start
+            };
+            match solver.ball(across, &guess, radius, convex) {
+                Some(section) => Grown::Reached(section),
+                None => Grown::Lost,
+            }
+        }
+        Followed::Turns(share) => Grown::Turns { share, side: 0 },
+        Followed::Lost => Grown::Lost,
+    }
+}
+
+/// [`grown`] for a chamfer of `distances` in the plane `across`, from the
+/// section `start` of `share` of them: each cut point on its own face.
+fn cut(
+    solver: &Solver<'_>,
+    across: Across,
+    distances: [f64; 2],
+    share: f64,
+    start: &Section,
+) -> Grown {
+    let mut params = start.params;
+    let mut turns: Option<(f64, usize)> = None;
+    for (k, ((side, distance), uv)) in solver
+        .sides
+        .iter()
+        .zip(distances)
+        .zip(params.iter_mut())
+        .enumerate()
+    {
+        let (_, su, sv) = side.surface.derivatives(uv.0, uv.1);
+        let scale = [su.length() / distance, sv.length() / distance];
+        if !scale.iter().all(|w| w.is_finite() && *w > 0.0) {
+            return Grown::Lost;
+        }
+        let equations = Cut {
+            side: *side,
+            across,
+            distance,
+            scale,
+        };
+        let x = [uv.0 * scale[0], uv.1 * scale[1], share];
+        match follow(&equations, x, ()) {
+            Followed::Reached(at, ()) => *uv = equations.uv(arr(at)),
+            Followed::Turns(share) => {
+                if turns.is_none_or(|(least, _)| share < least) {
+                    turns = Some((share, k));
+                }
+            }
+            Followed::Lost => return Grown::Lost,
+        }
+    }
+    if let Some((share, side)) = turns {
+        return Grown::Turns { share, side };
+    }
+    let guess = Section { params, ..*start };
+    match solver.cut(across, &guess, distances) {
+        Some(section) => Grown::Reached(section),
+        None => Grown::Lost,
+    }
+}

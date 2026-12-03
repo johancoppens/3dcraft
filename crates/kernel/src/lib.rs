@@ -104,6 +104,13 @@ pub enum Shown {
     /// up to the size asked does not fit: a fillet's ball whose centre
     /// would pass the axis of the rim it runs round.
     Itself,
+    /// The faces, worked out in the plane across the edge halfway along
+    /// the blend: the section there grown from the edge (a fillet's ball
+    /// touching both faces; a chamfer's cut point on the face, at its
+    /// distance from the edge) grows no larger than that size: the curve
+    /// of sections of every size turns back there. No larger size has a
+    /// section in that plane.
+    Across,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -752,6 +759,23 @@ impl fmt::Display for KernelError {
                 face.0,
                 short(*largest)
             ),
+            KernelError::ChamferTooLarge {
+                edge,
+                face,
+                distance,
+                largest,
+                shown: Shown::Across,
+            } => write!(
+                f,
+                "the chamfer of edge {} is too large for face {}: in the plane across the edge \
+                 halfway along it no point of the face lies {} from the edge (none farther than \
+                 {}); the distance has to stay below {}",
+                edge.0,
+                face.0,
+                short(*distance),
+                fits_number(*largest),
+                fits_number(*largest)
+            ),
             KernelError::Chamfer { edge, face, reason } => {
                 write!(f, "chamfer")?;
                 if let Some(edge) = edge {
@@ -829,6 +853,22 @@ impl fmt::Display for KernelError {
                 edge.0,
                 face.0,
                 short(*largest)
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                radius,
+                largest,
+                shown: Shown::Across,
+                ..
+            } => write!(
+                f,
+                "the fillet of edge {} is too large: in the plane across the edge halfway along \
+                 it no ball of radius {} touches both faces (the ball grown there from the edge \
+                 grows no larger than {}); the radius has to stay below {}",
+                edge.0,
+                short(*radius),
+                fits_number(*largest),
+                fits_number(*largest)
             ),
             KernelError::FilletSpindle {
                 edge,
