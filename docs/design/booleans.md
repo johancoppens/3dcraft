@@ -1785,6 +1785,8 @@ In 20838232 and 20827917 the march refuses the pair of the fillet's face (a roll
 | strip against the block above and below | refused (*"an imprinted curve that does not fit the edges"*, the boolean's own check) | the same |
 | strip against a block over part of it (the band a patch) | built at the closed forms in 4 of 6 (band 0.1), refused otherwise | the same, one more intersection built (below) |
 | ring and strip against a tool over the band only | refused (ring), built or refused by placing (strip) | the same |
+| ring inside a ball, its wall a band outside it with a hump and a ridge reaching out | refused (`PARTLY` at 0.1, *"a piece of a face lies within tolerance …"* at 0.3) | the same |
+| a narrow ridge in the band under a tool over the band only (strip and ring) | built at the closed forms (48 of 48) | the same but one placing refused as zero thickness (*Owed*) |
 
 *The boolean's own check* (`verify.rs`, rules 2 and 3 on every boolean) classifies no point: it holds the result's vertices and edge middles to the operands' boxes and the faces far from the other operand to the target. The ring's top is near the block (rule 3 does not look at it) and every vertex of the ring is in the ring's box, so the check could not see a face 13 000 tolerances inside the other operand; the full check (rule 4, 256 seeded points) saw it in 2 of 6 placings. A point per result face classified against the other operand would see it: owed (*Other*).
 
