@@ -24,6 +24,9 @@
 //! arc sweeps, which closes on itself round the axis
 //! (`craft3d_geom::closure`) between the same two circles.
 
+// `!(x > 0.0)` is deliberate: unlike `x <= 0.0` it is also true for NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use super::carried::LazyProbe;
 use super::{BlendError, Path, Plan, Reason, Tool, fit, line, lost, slope_of};
 use crate::boolean::probe::{OnFace, Probe};
