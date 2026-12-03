@@ -7105,32 +7105,40 @@ mod tests {
     /// to, the same point to two units in the last place, made a span
     /// whose inner control points rounded onto its ends, and the curve
     /// had no direction at its end; the boolean said so in the words of a
-    /// bug). The plane z = 0 and a rod about x meet along y = k: a branch
-    /// along it with such a pair at its end, at its start and in its
-    /// middle is the curve of the branch without the pair's second point,
-    /// from its first point to its last, its derivative the unit tangent
-    /// at every knot. A pair a hundredth of the tolerance apart, which
-    /// the coordinates carry, is a span as it was.
+    /// bug). A branch along a slanted line (so that rounding takes from
+    /// both coordinates), away from the origin (near it a coordinate
+    /// carries any handle): with such a pair at its end, at its start
+    /// and in its middle it is fitted in the spans of the branch without
+    /// the pair, from its first point to its last, its derivative the
+    /// unit tangent at every knot. A pair a hundredth of the tolerance
+    /// apart, which the coordinates carry, is a span as it was. (`fit`
+    /// takes the points as they are given; where they lie from the
+    /// marcher's two surfaces only what it returns as the deviation
+    /// says, which is not looked at here.)
     #[test]
     fn a_span_too_short_to_carry_its_tangents_is_no_span() {
+        let along = Vec3::new(1.0, 0.7, 0.0).normalized().unwrap();
         for k in [1e-3, 1.0, 1e6] {
             // The plane's chart is x and y.
-            let at = |x: f64| Pt {
-                u: x * k,
-                v: k,
-                p: Vec3::new(x * k, k, 0.0),
-                t: Vec3::X,
-                du: 1.0,
-                dv: 0.0,
+            let at = |s: f64| {
+                let p = Vec3::new(s * k, (0.7 * s + 1.0) * k, 0.0);
+                Pt {
+                    u: p.x,
+                    v: p.y,
+                    p,
+                    t: along,
+                    du: along.x,
+                    dv: along.y,
+                }
             };
-            let whole = [at(0.0), at(0.5), at(1.0)];
+            let whole = [at(1.0), at(1.5), at(2.0)];
             let mut m = marcher(k);
             let (plain, _, _) = m.fit(&whole).unwrap();
             let unit = |curve: &NurbsCurve, what: &str| {
                 for &t in curve.knots() {
                     let (_, d) = curve.derivatives(t);
                     assert!(
-                        (d - Vec3::X).length() <= 1e-4,
+                        (d - along).length() <= 1e-4,
                         "{what} at scale {k}: the derivative at {t} is {d:?}"
                     );
                 }
@@ -7141,7 +7149,7 @@ mod tests {
                 let what = format!("{ulps} units in the last place");
                 // At the end.
                 let mut pts = whole.to_vec();
-                pts.push(at(1.0 + beside));
+                pts.push(at(2.0 * (1.0 + beside)));
                 assert!(pts[3].p != pts[2].p, "{what} at scale {k}");
                 let (curve, total, _) = m.fit(&pts).unwrap();
                 assert_eq!(curve.knots().len(), plain.knots().len(), "{what}, the end");
@@ -7149,7 +7157,7 @@ mod tests {
                 assert_eq!(curve.eval(0.0), pts[0].p, "{what}, the end");
                 unit(&curve, &format!("{what}, the end"));
                 // At the start.
-                let mut pts = vec![at(-beside)];
+                let mut pts = vec![at(1.0 - beside)];
                 pts.extend(whole);
                 assert!(pts[0].p != pts[1].p, "{what} at scale {k}");
                 let (curve, total, _) = m.fit(&pts).unwrap();
@@ -7162,7 +7170,7 @@ mod tests {
                 assert_eq!(curve.eval(total), pts[3].p, "{what}, the start");
                 unit(&curve, &format!("{what}, the start"));
                 // In the middle.
-                let pts = [at(0.0), at(0.5), at(0.5 * (1.0 + beside)), at(1.0)];
+                let pts = [at(1.0), at(1.5), at(1.5 * (1.0 + beside)), at(2.0)];
                 assert!(pts[1].p != pts[2].p, "{what} at scale {k}");
                 let (curve, total, _) = m.fit(&pts).unwrap();
                 assert_eq!(
@@ -7175,7 +7183,7 @@ mod tests {
             }
             // A hundredth of the tolerance apart: a span of its own.
             let mut pts = whole.to_vec();
-            pts.push(at(1.0 + 1e-8));
+            pts.push(at(2.0 + 1e-8));
             let (curve, total, _) = m.fit(&pts).unwrap();
             assert_eq!(curve.knots().len(), plain.knots().len() + 2);
             assert_eq!(curve.eval(total), pts[3].p);
