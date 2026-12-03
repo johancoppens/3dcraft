@@ -1337,6 +1337,11 @@ pub(super) fn pierced(
         let grow = Vec3::new(reach, reach, reach);
         let around = Bbox3::from_corners(followed.lo - grow, followed.hi + grow);
         let own = uses.get(id.0 as usize).map_or(&[][..], Vec::as_slice);
+        // The surfaces the edge lies on: those of its own faces.
+        let lies_on: Vec<&Surface> = own
+            .iter()
+            .filter_map(|face| made.face(*face).map(|f| &f.surface))
+            .collect();
         let mut cuts: Vec<f64> = Vec::new();
         let mut deepest: Vec<f64> = Vec::new();
         let mut through = None;
@@ -1348,6 +1353,19 @@ pub(super) fn pierced(
             let Some(data) = made.face(face) else {
                 continue;
             };
+            // A face on a surface the edge lies on (another piece of the
+            // surface of one of its own faces: a ring joined to its turned
+            // copies is one ring's surface in many faces) is not crossed
+            // by it: the edge's distance from that surface is rounding,
+            // its signs from step to step a toss, and on a ring, where
+            // `face_holds` cannot tell, every change of sign was taken for
+            // a crossing on the face. Random design 20799495's hollow of
+            // six joined rings cut its 228 edges into some 36 000 stretches
+            // so, and the points beside them took 31 s of the shell's 51 s
+            // (2026-12-03).
+            if lies_on.contains(&&data.surface) {
+                continue;
+            }
             let vertices = craft3d_topo::face_vertices(made, face);
             if vertices.binary_search(&edge.start).is_ok()
                 || vertices.binary_search(&edge.end).is_ok()
