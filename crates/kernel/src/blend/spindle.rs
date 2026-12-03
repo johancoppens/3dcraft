@@ -329,3 +329,90 @@ pub(super) fn no_room<'a, 'p>(
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft3d_geom::closure::closes;
+
+    /// A rod of radius 1 rounded `r`: the section of its rim at height 3.
+    fn rim(r: f64) -> Meridian {
+        Meridian {
+            rim: [1.0, 3.0],
+            centre: [1.0 - r, 3.0 - r],
+            radius: r,
+            feet: [[1.0 - r, 3.0], [1.0, 3.0 - r]],
+        }
+    }
+
+    #[test]
+    fn the_surface_is_the_balls_torus_and_closes_round_the_axis() {
+        let about = Frame::new(Vec3::new(4.0, -2.0, 1.0), Vec3::new(1.0, 2.0, 2.0), Vec3::Y)
+            .expect("a frame");
+        for r in [0.5, 0.6, 0.75, 0.99] {
+            let section = rim(r);
+            assert!(section.reaches_axis(1e-6), "{r}");
+            assert!(section.clear_of_axis(1e-6), "{r}");
+            let surface = ring_surface(&about, &section).expect("a surface");
+            let ((u0, u1), (v0, v1)) = surface.domain();
+            for i in 0..=24 {
+                for j in 0..=6 {
+                    let u = u0 + (u1 - u0) * f64::from(i) / 24.0;
+                    let v = v0 + (v1 - v0) * f64::from(j) / 6.0;
+                    let (x, y, z) = about.local(surface.eval(u, v));
+                    let rho = x.phypot(y);
+                    // On the ball about the centre circle's point in its
+                    // own half-plane, between the feet.
+                    let off = (rho - section.centre[0]).phypot(z - section.centre[1]) - r;
+                    assert!(off.abs() <= 1e-14, "{r}: {off:e} off the torus");
+                    assert!(rho >= 1.0 - r - 1e-14 && z >= 3.0 - r - 1e-14, "{r}");
+                }
+            }
+            assert_eq!(closes(&Surface::Nurbs(surface)), [true, false], "{r}");
+        }
+        // A ring torus is not taken, nor a ball about a point of the axis.
+        assert!(!rim(0.4).reaches_axis(1e-6));
+        assert!(!rim(1.0).reaches_axis(1e-6));
+    }
+
+    #[test]
+    fn the_band_near_the_axis_starts_where_its_radius_says() {
+        for (rim, nearer, tol) in [(1.0, 1.0, 1e-6), (0.5, 1.0, 1e-9), (2500.0, 1.618, 1e-3)] {
+            let at = band_radius(rim, nearer, tol).expect("a radius");
+            let foot = rim - nearer * at;
+            // The sagitta of the ball over the border there: sixteen
+            // tolerances.
+            let sagitta = foot * foot / (2.0 * at);
+            assert!(
+                (sagitta - NEAR_AXIS * tol).abs() <= 1e-9 * NEAR_AXIS * tol,
+                "{sagitta:e}"
+            );
+            assert!(near_axis(foot * (1.0 - 1e-9), at, tol));
+            assert!(!near_axis(foot * (1.0 + 1e-9), at, tol));
+        }
+    }
+
+    #[test]
+    fn numbers_that_are_none_give_no_surface_and_no_radius() {
+        let about = Frame::WORLD;
+        for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+            let mut section = rim(0.6);
+            section.radius = bad;
+            assert!(ring_surface(&about, &section).is_none(), "{bad}");
+        }
+        for bad in [f64::NAN, 0.0, -1.0] {
+            assert!(band_radius(bad, 1.0, 1e-6).is_none(), "{bad}");
+            assert!(band_radius(1.0, bad, 1e-6).is_none(), "{bad}");
+            assert!(band_radius(1.0, 1.0, bad).is_none(), "{bad}");
+        }
+        let mut section = rim(0.6);
+        section.feet[0] = [f64::NAN, 3.0];
+        assert!(ring_surface(&about, &section).is_none());
+        // Feet at one place: no arc.
+        let mut section = rim(0.6);
+        section.feet[1] = section.feet[0];
+        assert!(ring_surface(&about, &section).is_none());
+        // A NaN is near the axis.
+        assert!(near_axis(f64::NAN, 1.0, 1e-6));
+    }
+}
