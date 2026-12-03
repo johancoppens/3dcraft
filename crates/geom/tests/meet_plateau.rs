@@ -28,6 +28,7 @@
 
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
 use craft3d_geom::{Cylinder, NurbsSurface, Plane, Surface};
+use craft3d_math::Portable;
 use craft3d_math::{Bbox3, Frame, Tolerance, Transform, Vec3};
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
@@ -228,7 +229,7 @@ fn a_band_within_the_tolerance_hides_no_crossing_beside_it() {
                     &tol,
                     true,
                     |p| {
-                        let r = p.x.hypot(p.y);
+                        let r = p.x.phypot(p.y);
                         ((p.z - k).abs() <= tol.linear)
                             .then(|| AT.iter().position(|&at| near(r, at)))
                             .flatten()
@@ -263,7 +264,7 @@ fn a_band_within_the_tolerance_hides_no_crossing_beside_it() {
                     &tol,
                     true,
                     |p| {
-                        let r = p.x.hypot(p.y);
+                        let r = p.x.phypot(p.y);
                         ((r - 5.0 * k).abs() <= tol.linear)
                             .then(|| AT.iter().position(|&at| near(10.5 * k - p.z, at)))
                             .flatten()

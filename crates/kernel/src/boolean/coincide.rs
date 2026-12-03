@@ -309,7 +309,10 @@ struct Feet {
 /// further than the tolerance from their own face's boundary: the most
 /// [`sample`] can count (it counts a sample only where its own face says
 /// it is *in*, which [`Outline::side`] says only beyond the tolerance from
-/// the boundary, the same test as [`Outline::within`]).
+/// the boundary, the same test as [`Outline::within`]). (What the
+/// comparison of 2026-11-25 asks, `coincide_early_review.rs`; the
+/// boolean asks [`feet_within`].)
+#[cfg(test)]
 fn feet(
     (solid, face): (&Solid, usize),
     (twin, of_twin): (&Solid, usize),
@@ -622,7 +625,7 @@ fn against_plane(
     // The spans in rows along u: `across` of them per row.
     let first_u = spans.first()?.u;
     let across = spans.iter().take_while(|s| s.u == first_u).count();
-    if across == 0 || spans.len() % across != 0 {
+    if across == 0 || (spans.len() / across).saturating_mul(across) != spans.len() {
         return Some(Bounded::Unsure);
     }
     let rows_u: Vec<(f64, f64)> = spans.iter().step_by(across).map(|s| s.u).collect();
