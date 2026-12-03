@@ -1,0 +1,217 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.cylinder",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "height": 0.0125,
+      "name": "N0",
+      "position": [
+       0.0,
+       0.005,
+       -0.005
+      ],
+      "radius": 0.01
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N0}:face(0)",
+        "{N0}:face(1)"
+       ]
+      ],
+      "name": "N1",
+      "radius": 0.0025
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "count": 4,
+      "name": "N2",
+      "source": "N1",
+      "step": [
+       0.0,
+       0.00625,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N2}:copy(0)/{N0}:face(1)",
+        "{N2}:copy(0)/{N1}:fillet(0)"
+       ],
+       [
+        "{N2}:copy(0)/{N0}:face(0)",
+        "{N2}:copy(3)/{N0}:face(2)"
+       ]
+      ],
+      "name": "N3",
+      "radius": 0.00125
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S4",
+      "offset": 0.0,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0075,
+        -0.0025
+       ],
+       [
+        0.0125,
+        -0.0025
+       ],
+       [
+        0.0125,
+        0.005
+       ],
+       [
+        0.0075,
+        0.005
+       ]
+      ],
+      "sketch": "S4"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "180 deg",
+      "axis": "y",
+      "join": "N2",
+      "name": "N4",
+      "sketch": "S4"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N5",
+      "planes": {
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "point": [
+        0.011100000000000002,
+        -0.0025,
+        0.0049774955647985735
+       ],
+       "side": "below"
+      },
+      "target": "N4"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "keep": true,
+      "name": "N6",
+      "planes": [
+       {
+        "offset": -0.00125,
+        "plane": "{N4}:copy(1)/{Revolve1}:side(e7)",
+        "side": "above"
+       }
+      ],
+      "target": "N4"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N4}:copy(1)/{Revolve1}:side(e8)",
+        "{N4}:copy(1)/{Revolve1}:endCap(e5,e6,e7,e8)"
+       ]
+      ],
+      "name": "N7",
+      "radius": 0.0025
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N8",
+      "op": "intersect",
+      "target": "N7",
+      "tool": "N6"
+     }
+    }
+   ],
+   "step": "boolean"
+  }
+ ],
+ "scale": 0.001,
+ "seed": 20838476
+}

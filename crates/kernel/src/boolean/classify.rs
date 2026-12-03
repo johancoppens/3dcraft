@@ -934,6 +934,45 @@ mod tests {
     }
 
     #[test]
+    fn a_spike_of_two_edges_is_taken_out_of_a_loop_and_a_seam_is_not() {
+        let e = |n: u32| EdgeId(n);
+        // Arc 7 along edge 1 and straight back along edge 2: out.
+        let loop_ = [
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((7, true), e(2)),
+            ((4, false), e(3)),
+        ];
+        assert_eq!(
+            without_spikes(&loop_),
+            [((3, false), e(0)), ((4, false), e(3))]
+        );
+        // Nested, and across the loop's start.
+        let loop_ = [
+            ((8, true), e(4)),
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((6, false), e(1)),
+            ((6, true), e(2)),
+            ((7, true), e(2)),
+            ((8, false), e(5)),
+        ];
+        assert_eq!(without_spikes(&loop_), [((3, false), e(0))]);
+        // One edge both ways, a seam: kept.
+        let seam = [
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((7, true), e(1)),
+            ((4, false), e(3)),
+        ];
+        assert_eq!(without_spikes(&seam), seam);
+        // Nothing but a spike: nothing left (the boundary keeps the loop
+        // as it was).
+        let all = [((7, false), e(1)), ((7, true), e(2))];
+        assert!(without_spikes(&all).is_empty());
+    }
+
+    #[test]
     fn a_ray_through_an_edge_or_a_vertex_is_not_counted() {
         let block = primitives::block(&Frame::WORLD, 2.0, 2.0, 2.0).unwrap();
         let solid = prepared(&block);

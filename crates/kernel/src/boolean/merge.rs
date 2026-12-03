@@ -766,4 +766,83 @@ mod tests {
         assert_eq!(left(&chain), [0, 3, 4, 5]);
         assert!(!one_face_uses(&chain, 3, 4));
     }
+
+    #[test]
+    fn two_faces_of_one_operand_stay_two_through_a_face_of_the_other() {
+        // A half cylinder's caps, faces 3 and 4 of A on one level plane,
+        // share A's edge 0 along the axis; B's bottom (face 2 of B), on the
+        // same plane and coincident with both, shares edge 1 with the
+        // first cap and edge 3 with the second. Edges 2, 4 and 5 go to
+        // upright faces (A's far end uses 2 and 4).
+        let faces = [
+            (
+                Operand::A,
+                3,
+                true,
+                vec![vec![(0, false), (1, false), (2, false)]],
+            ),
+            (
+                Operand::A,
+                4,
+                true,
+                vec![vec![(0, true), (3, false), (4, false)]],
+            ),
+            (
+                Operand::B,
+                2,
+                true,
+                vec![vec![(1, true), (3, true), (5, false)]],
+            ),
+            (Operand::A, 0, false, vec![vec![(2, true), (4, true)]]),
+            (Operand::B, 0, false, vec![vec![(5, true)]]),
+        ];
+        let coincident = BTreeMap::from([(3, vec![(2, true)]), (4, vec![(2, true)])]);
+        let mut caps = work(&faces, &[0, 1, 2, 3, 4, 5]);
+        merge_faces(&mut caps, &coincident).unwrap();
+        // The first cap and B's bottom are one face (edge 1 gone); the
+        // second cap stays apart, and with it A's edge between the caps
+        // and the one it shares with B's bottom.
+        assert_eq!(left(&caps), [0, 1, 3, 4]);
+        assert!(one_face_uses(&caps, 0, 5));
+        assert!(one_face_uses(&caps, 0, 3));
+        assert!(
+            !caps.faces.iter().flatten().any(|face| face
+                .loops
+                .iter()
+                .flatten()
+                .any(|&(e, _)| e == 1))
+        );
+        // Without A's edge between them (two caps that do not meet), both
+        // join B's bottom: one face of the three.
+        let apart = [
+            (
+                Operand::A,
+                3,
+                true,
+                vec![vec![(6, false), (1, false), (2, false)]],
+            ),
+            (
+                Operand::A,
+                4,
+                true,
+                vec![vec![(7, true), (3, false), (4, false)]],
+            ),
+            (
+                Operand::B,
+                2,
+                true,
+                vec![vec![(1, true), (3, true), (5, false)]],
+            ),
+            (
+                Operand::A,
+                0,
+                false,
+                vec![vec![(2, true), (4, true), (6, true), (7, false)]],
+            ),
+            (Operand::B, 0, false, vec![vec![(5, true)]]),
+        ];
+        let mut joined = work(&apart, &[0, 1, 2, 3, 4, 5, 6, 7]);
+        merge_faces(&mut joined, &coincident).unwrap();
+        assert_eq!(left(&joined), [0, 3, 4]);
+    }
 }
