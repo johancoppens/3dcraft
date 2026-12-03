@@ -831,7 +831,8 @@ fn a_torus_that_goes_on_in_a_torus() {
 /// of the first ring finding no crossing off the curves, and the marcher's
 /// own curves (`meet_surfaces_numeric`) within the tolerance of them and
 /// they of the marcher's; at three scales, in a turned frame, closer and
-/// further apart than the tube's radius, and nearly one ring.
+/// further apart than the tube's radius, nearly one ring, and a thin ring
+/// (a hundred times its tube, as a fillet's round is).
 #[test]
 fn equal_rings_moved_across_their_axes_meet_in_curves_of_closed_form() {
     let mut crossings = 0;
@@ -844,6 +845,7 @@ fn equal_rings_moved_across_their_axes_meet_in_curves_of_closed_form() {
             (15.0, 5.0, 8.6, 2.0, true, true),
             (12.0, 2.0, 3.5, -2.6, false, true),
             (10.0, 3.0, 0.02, -1.0, false, false),
+            (20.0, 0.2, 0.5, 1.7, true, false),
         ] {
             let what = format!("scale {s}: R {major}, r {minor}, c {half_apart}");
             let (major, minor, c) = (major * s, minor * s, half_apart * s);

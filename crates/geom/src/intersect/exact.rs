@@ -288,12 +288,14 @@ fn continued_tori(t: &Torus, u: &Torus, tol: &Tolerance) -> Result<Option<Closed
 }
 
 /// How far, as a share of the tube's radius, a position of two
-/// translated rings has to be from one where their curves change (the
-/// half-distance `c` between the axes against `R − r`, where the curve in
-/// the plane between the axes reaches them, and against `r`, where the
-/// other two curves touch) for the closed form to be taken; nearer, they
-/// are left to the marcher. Chosen, not derived: the fitted pieces stay
-/// regular well inside it.
+/// translated rings has to be from one where their curves change for the
+/// closed form to be taken: the half-distance `c` between the axes at
+/// most `R − r` less it (at `c = R − r` the two curves in the plane between
+/// the axes touch each other midway between them; further apart they are
+/// one loop, the formula's radicand goes negative, and every such pair is
+/// marched), and `c` at least that far from `r` (where the other two
+/// curves touch). Chosen, not derived: the fitted pieces stay regular well
+/// inside it.
 const TRANSLATED_ROOM: f64 = 0.05;
 /// How many tolerances apart the axes of two translated rings must be:
 /// nearer, they are one ring for `coaxial`, or so nearly one that their
@@ -303,9 +305,13 @@ const TRANSLATED_APART: f64 = 64.0;
 /// Two equal rings (one major radius `R`, one tube radius `r`) whose axes
 /// are parallel and whose centres lie in one plane square to them, `2c`
 /// apart: the second is the first moved, as a ring patterned about a line
-/// along its axis, or mirrored in a plane along it, is. `None` for any
-/// other position, for `c` within [`TRANSLATED_ROOM`] of `R − r` or of `r`,
-/// and for axes fewer than [`TRANSLATED_APART`] tolerances apart.
+/// along its axis, or mirrored in a plane along it, is. Taken only where
+/// `c ≤ R − r − ρ` and `|c − r| ≥ ρ`, `ρ` [`TRANSLATED_ROOM`] of `r`, the
+/// axes [`TRANSLATED_APART`] tolerances apart or more, and the second ring
+/// within half a tolerance of the translate (radii, the lift of its
+/// centre, the tilt of its axis); `None` for every other position, among
+/// them every pair with the axes further apart than `2 (R − r − ρ)`, which
+/// is marched.
 ///
 /// With `ρᵢ` the distances to the axes and `z` the height above the
 /// centres' plane, a point is on both where `(ρ₁ − R)² = (ρ₂ − R)²` and
