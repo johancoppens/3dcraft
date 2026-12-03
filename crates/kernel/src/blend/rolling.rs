@@ -1727,6 +1727,7 @@ fn blend_open(
         let (more, past) =
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
                 Stop::Unsolvable => unsolvable(),
+                Stop::PastEnd => refuse(edge, Some(end_data.third), Reason::FreePastEnd),
                 Stop::Lost { from, near, at } => match pieces.get(piece) {
                     Some(faces) => lost_at(solver, (from, &near), at, edge, *faces, end_data.third),
                     None => lost(),
@@ -2426,6 +2427,9 @@ enum Stop {
     /// The section in the plane at `at` could not be followed from
     /// `near`, the one at `from` ([`march_out`]).
     Lost { from: f64, near: Section, at: f64 },
+    /// A ball past the end of the edge could not be followed on (`walk`
+    /// of [`chain`]).
+    PastEnd,
     /// The blend went too far past the end without leaving the third
     /// face.
     TooFar,

@@ -1107,6 +1107,12 @@ fn compute(
     };
     let third_of = |end: &End| end.side(body);
     let stop = |stop: Stop, face: Option<FaceId>| match stop {
+        // Lost past the end of the chain, short of being cut by the face
+        // there (until 2026-12-03 said as not followed).
+        Stop::PastEnd => refuse(edge, face, Reason::FreePastEnd),
+        Stop::Lost { at, .. } if !(-1e-9..=1.0 + 1e-9).contains(&at) => {
+            refuse(edge, face, Reason::FreePastEnd)
+        }
         Stop::Unsolvable | Stop::Lost { .. } => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
     };
@@ -1829,7 +1835,12 @@ fn walk(
         let Some((next, turned)) = found.filter(|(_, n)| n.dot(t) > 0.25_f64.pcos()) else {
             h *= 0.5;
             if h < shortest {
-                return Err(Stop::Unsolvable);
+                // Past the plane at the end: not followed on past it.
+                return Err(if past.is_some() {
+                    Stop::PastEnd
+                } else {
+                    Stop::Unsolvable
+                });
             }
             continue;
         };
@@ -2147,6 +2158,9 @@ fn along_spine(
     // (a face curves more tightly than the radius somewhere), or it did
     // not get out of the third face.
     let stopped = |stopped: Stop, face: Option<FaceId>| match stopped {
+        // Past the end, short of getting out of the face there (until
+        // 2026-12-03 said as not followed).
+        Stop::PastEnd => refuse(edge, face, Reason::FreePastEnd),
         Stop::Unsolvable | Stop::Lost { .. } => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
     };
