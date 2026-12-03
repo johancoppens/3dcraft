@@ -61,8 +61,9 @@ use super::freeform::is_freeform;
 use super::outline::{Outline, Side};
 use super::section::Solid;
 use super::{Reason, Stop};
-use craft3d_geom::Surface;
+use craft3d_geom::{BezierSpan, RationalBezierPatch, Surface};
 use craft3d_math::{Band, Vec3};
+use std::sync::Arc;
 
 /// What [`coincide`] found of a pair of faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +95,15 @@ const MOST: usize = 1 << 18;
 /// The distances of one row of samples, `NaN` where a sample is not over
 /// the other face.
 type Row = Vec<f64>;
+
+/// How often a cell between four samples is halved each way at most to
+/// bound the face's distance from a plane over it ([`against_plane`]):
+/// to a 64th of the cell, where the net of a smooth patch lies within a
+/// 4096th of its bend across the cell of it.
+const CELL_DEPTH: u32 = 6;
+/// The most pieces of cells [`against_plane`] bounds for one face; past
+/// that, no evidence.
+const CELL_PIECES: usize = 1 << 16;
 
 /// Whether the faces `fa` of `a` and `fb` of `b` lie on one another
 /// wherever one is over the other (the module's documentation).
@@ -129,7 +139,10 @@ pub(super) fn coincide(
     let mut same = None;
     let mut evidence = 0_usize;
     let mut partly = false;
+    // The samples each way counted over the other face.
+    let mut counts = Vec::with_capacity(planned.len());
     for ((own, of_own), (other, of_other), found) in &planned {
+        let mut counted = 0;
         match sample((*own, *of_own), (*other, *of_other), found, tol) {
             Found::Over { agree, count } => {
                 if same.is_some_and(|s| s != agree) {
@@ -137,17 +150,31 @@ pub(super) fn coincide(
                 }
                 same = Some(agree);
                 evidence += count;
+                counted = count;
             }
             Found::Partly => partly = true,
             Found::Nothing => {}
             Found::Unknown => return Ok(Coincidence::Unknown),
         }
+        counts.push(counted);
     }
-    Ok(match (partly, same) {
+    let answer = match (partly, same) {
         (true, _) => Coincidence::Partly,
         (false, Some(agree)) if evidence >= EVIDENCE => Coincidence::Faces(agree),
         _ => Coincidence::Unknown,
-    })
+    };
+    // Faces that lie on one another wherever one is over the other have
+    // no sample over the other face far from it either (`over_from_afar`).
+    if let Coincidence::Faces(_) = answer {
+        for (((own, of_own), (other, of_other), found), &count) in planned.iter().zip(&counts) {
+            match over_from_afar((*own, *of_own), (*other, *of_other), &found.far, tol) {
+                Some(false) => {}
+                Some(true) if count >= EVIDENCE => return Ok(Coincidence::Partly),
+                _ => return Ok(Coincidence::Unknown),
+            }
+        }
+    }
+    Ok(answer)
 }
 
 enum Found {
@@ -251,6 +278,10 @@ struct Feet {
     vs: Vec<f64>,
     feet: Vec<Option<Foot>>,
     possible: usize,
+    /// The samples further than twice the tolerance from the other face's
+    /// box, whose feet are found only where the pair would otherwise be
+    /// taken as lying on one another ([`over_from_afar`]).
+    far: Vec<Vec3>,
 }
 
 /// The samples of `face` of `solid` over its trimmed parameters with their
@@ -283,10 +314,19 @@ fn feet(
     }
     let mut feet = Vec::with_capacity(total);
     let mut possible = 0_usize;
+    let mut far = Vec::new();
     for &u in &us {
         for &v in &vs {
             let p = own.surface.eval(u, v);
-            if !(p.is_finite() && other_box.contains(p, Band::of(tol).apart())) {
+            if !p.is_finite() {
+                feet.push(None);
+                continue;
+            }
+            // Far from the other face's box it cannot be near the other
+            // face, but its foot may still be inside it: over the face
+            // and apart from it ([`over_from_afar`]).
+            if !other_box.contains(p, Band::of(tol).apart()) {
+                far.push(p);
                 feet.push(None);
                 continue;
             }
@@ -318,7 +358,58 @@ fn feet(
         vs,
         feet,
         possible,
+        far,
     })
+}
+
+/// Whether one of the samples `far` of `face` of `solid` (further than
+/// twice the tolerance from the box of the face `of_twin` of `twin`) is
+/// over that face: inside its own face, with its foot on the other
+/// surface inside the other face. Such a sample is apart from the other
+/// face where it is over it, so the two do not lie on one another
+/// wherever one is over the other. `None` where it cannot be told (a
+/// foot not found, a side not read): no evidence.
+///
+/// **Why** (2026-12-03, the review of check/boolean-refused-bug, R4).
+/// [`feet`] passes over a sample outside the other face's box grown by
+/// twice the tolerance, which is right for the evidence (such a sample is
+/// not near the other face) but not for its absence: against a plane face,
+/// whose box is flat, every sample more than twice the tolerance off the
+/// plane was passed over, so a turned spline that lay within the
+/// tolerance of a block's face over a band and rose 0.0125 above it
+/// inside both faces was taken as lying on the block's face whole, and
+/// the intersection was empty.
+fn over_from_afar(
+    (solid, face): (&Solid, usize),
+    (twin, of_twin): (&Solid, usize),
+    far: &[Vec3],
+    tol: f64,
+) -> Option<bool> {
+    let (Ok(own), Ok(other)) = (solid.outline(face), twin.outline(of_twin)) else {
+        return None;
+    };
+    for &p in far {
+        let (pu, pv) = other.sheet().project(p)?;
+        let q = other.surface.eval(pu, pv);
+        if !q.is_finite() {
+            return None;
+        }
+        // (The cover proves most feet outside the other face at no cost.)
+        if !twin.may_hold(of_twin, q, tol) {
+            continue;
+        }
+        match other.side(q, tol) {
+            Ok(Side::In) => {}
+            Ok(_) => continue,
+            Err(_) => return None,
+        }
+        match own.side(p, tol) {
+            Ok(Side::In) => return Some(true),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(false)
 }
 
 fn sample(
@@ -396,10 +487,244 @@ fn sample(
     let Some(agree) = agree else {
         return Found::Nothing;
     };
-    if !between(&rows, tol) {
-        return Found::Unknown;
+    // Between the samples: against a plane bounded, from the face's
+    // Bézier nets ([`against_plane`]); otherwise read from the samples'
+    // second differences ([`between`]).
+    match against_plane((solid, face), (twin, of_twin), found, &rows, tol) {
+        Some(Bounded::Within) => {}
+        Some(Bounded::Apart) if count >= EVIDENCE => return Found::Partly,
+        Some(Bounded::Apart | Bounded::Unsure) => return Found::Unknown,
+        None => {
+            if !between(&rows, tol) {
+                return Found::Unknown;
+            }
+        }
     }
     Found::Over { agree, count }
+}
+
+/// What [`against_plane`] found between the samples of a face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bounded {
+    /// Within half the tolerance of the plane all over every cell whose
+    /// four corners are over the other face, and no piece of a cell over
+    /// the other face apart from it.
+    Within,
+    /// A piece of a cell, its middle over the other face, lies further
+    /// than half the tolerance from the plane all over.
+    Apart,
+    /// Neither shown within the pieces allowed.
+    Unsure,
+}
+
+/// The rational Bézier spans of a freeform surface; `None` for the
+/// analytic kinds or where they cannot be made.
+fn spans_of(surface: &Surface) -> Option<Arc<Vec<BezierSpan>>> {
+    match surface {
+        Surface::Nurbs(n) => n.bezier_spans_shared().ok(),
+        Surface::Bezier(b) => Some(Arc::new(vec![BezierSpan {
+            u: (0.0, 1.0),
+            v: (0.0, 1.0),
+            patch: RationalBezierPatch::from_bezier(b),
+        }])),
+        _ => None,
+    }
+}
+
+/// The part of `patch` (over `[0, 1]²`) over `s` in u and `t` in v, each
+/// within `[0, 1]`.
+fn cut_to(patch: &RationalBezierPatch, s: (f64, f64), t: (f64, f64)) -> RationalBezierPatch {
+    let along_u = if s.1 < 1.0 {
+        patch.split_u(s.1).0
+    } else {
+        patch.clone()
+    };
+    let along_u = if s.0 > 0.0 && s.1 > 0.0 {
+        along_u.split_u(s.0 / s.1).1
+    } else {
+        along_u
+    };
+    let along_v = if t.1 < 1.0 {
+        along_u.split_v(t.1).0
+    } else {
+        along_u
+    };
+    if t.0 > 0.0 && t.1 > 0.0 {
+        along_v.split_v(t.0 / t.1).1
+    } else {
+        along_v
+    }
+}
+
+/// How far a freeform face lies from the plane the other face is on,
+/// between its samples: for every cell of four neighbouring samples one
+/// of which is over the other face (`rows`), the face's Bézier net cut
+/// to the cell bounds the signed distance of the face from the plane
+/// over it (a rational patch with positive weights lies in the convex
+/// hull of its net, and the distance from a plane is affine), halved up
+/// to [`CELL_DEPTH`] times each way where it does not decide. A cell
+/// whose four corners are over the other face must be shown within half
+/// the tolerance; in any cell, a piece shown further than that all over
+/// whose middle is over the other face is evidence that the faces part
+/// there. `None` where the face is not freeform or the other face not on
+/// a plane (the caller reads the samples instead).
+///
+/// **Why** (2026-12-03). [`between`] reads how far the face may stray
+/// between samples from their second differences: an estimate, which a
+/// ridge narrower than the samples' spacing passes. Against a plane, the
+/// commonest face a freeform face is laid on (a block's), the bound costs
+/// a few cuts of a net per cell.
+fn against_plane(
+    (solid, face): (&Solid, usize),
+    (twin, of_twin): (&Solid, usize),
+    found: &Feet,
+    rows: &[Row],
+    tol: f64,
+) -> Option<Bounded> {
+    let (Ok(own), Ok(other)) = (solid.outline(face), twin.outline(of_twin)) else {
+        return None;
+    };
+    let Surface::Plane(plane) = &other.surface else {
+        return None;
+    };
+    let spans = spans_of(&own.surface)?;
+    let normal = plane.frame().z();
+    let level = plane.frame().origin().dot(normal);
+    let same = Band::of(tol).same();
+    // The spans in rows along u: `across` of them per row.
+    let first_u = spans.first()?.u;
+    let across = spans.iter().take_while(|s| s.u == first_u).count();
+    if across == 0 || spans.len() % across != 0 {
+        return Some(Bounded::Unsure);
+    }
+    let rows_u: Vec<(f64, f64)> = spans.iter().step_by(across).map(|s| s.u).collect();
+    let cols_v: Vec<(f64, f64)> = spans.iter().take(across).map(|s| s.v).collect();
+    let find = |ranges: &[(f64, f64)], x: f64| -> Option<usize> {
+        let i = ranges.partition_point(|r| r.1 < x);
+        ranges.get(i).filter(|r| r.0 <= x && x <= r.1).map(|_| i)
+    };
+    let range_of = |patch: &RationalBezierPatch| -> (f64, f64) {
+        patch
+            .points()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                let d = p.dot(normal) - level;
+                (lo.min(d), hi.max(d))
+            })
+    };
+    // Spans whose whole net is within half the tolerance need no cutting.
+    let whole: Vec<bool> = spans
+        .iter()
+        .map(|s| {
+            let (lo, hi) = range_of(&s.patch);
+            lo >= -same && hi <= same
+        })
+        .collect();
+    // Whether the face at (u, v) is over the other face: inside its own
+    // face, its foot on the plane inside the other.
+    let over_at = |u: f64, v: f64| -> Option<bool> {
+        let p = own.surface.eval(u, v);
+        let q = p - normal * (p.dot(normal) - level);
+        if !(p.is_finite() && q.is_finite()) {
+            return None;
+        }
+        if !twin.may_hold(of_twin, q, tol) {
+            return Some(false);
+        }
+        match other.side(q, tol) {
+            Ok(Side::In) => {}
+            Ok(_) => return Some(false),
+            Err(_) => return None,
+        }
+        match own.side(p, tol) {
+            Ok(side) => Some(side == Side::In),
+            Err(_) => None,
+        }
+    };
+    let mut pieces = 0_usize;
+    let mut unsure = false;
+    for (i, pair_u) in found.us.windows(2).enumerate() {
+        let [u0, u1] = *pair_u else { continue };
+        for (j, pair_v) in found.vs.windows(2).enumerate() {
+            let [v0, v1] = *pair_v else { continue };
+            let corner = |a: usize, b: usize| {
+                rows.get(a)
+                    .and_then(|r| r.get(b))
+                    .is_some_and(|d| !d.is_nan())
+            };
+            let over = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+                .into_iter()
+                .filter(|&(a, b)| corner(a, b))
+                .count();
+            if over == 0 || !(u1 > u0 && v1 > v0) {
+                continue;
+            }
+            let full = over == 4;
+            let (Some(iu), Some(jv)) = (
+                find(&rows_u, 0.5 * (u0 + u1)),
+                find(&cols_v, 0.5 * (v0 + v1)),
+            ) else {
+                unsure |= full;
+                continue;
+            };
+            let index = iu * across + jv;
+            if whole.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(span) = spans.get(index) else {
+                unsure |= full;
+                continue;
+            };
+            let (su, sv) = (span.u, span.v);
+            let local = |x: f64, (a, b): (f64, f64)| ((x - a) / (b - a)).clamp(0.0, 1.0);
+            let piece = cut_to(
+                &span.patch,
+                (local(u0, su), local(u1, su)),
+                (local(v0, sv), local(v1, sv)),
+            );
+            // The pieces still to bound: the net, its parameters, its depth.
+            let mut todo = vec![(piece, (u0, u1), (v0, v1), 0_u32)];
+            while let Some((piece, (a, b), (c, d), depth)) = todo.pop() {
+                pieces += 1;
+                if pieces > CELL_PIECES {
+                    return Some(Bounded::Unsure);
+                }
+                let (lo, hi) = range_of(&piece);
+                if !(lo.is_finite() && hi.is_finite()) {
+                    unsure |= full;
+                    continue;
+                }
+                if lo >= -same && hi <= same {
+                    continue;
+                }
+                if lo > same || hi < -same {
+                    match over_at(0.5 * (a + b), 0.5 * (c + d)) {
+                        Some(true) => return Some(Bounded::Apart),
+                        // Apart all over, its middle not over the other
+                        // face: in a cell of four samples over it,
+                        // neither shown.
+                        Some(false) | None => unsure |= full,
+                    }
+                    continue;
+                }
+                if depth >= CELL_DEPTH {
+                    unsure |= full;
+                    continue;
+                }
+                let (m, n) = (0.5 * (a + b), 0.5 * (c + d));
+                let (left, right) = piece.split_u(0.5);
+                for (half, (x, y)) in [(left, (a, m)), (right, (m, b))] {
+                    let (low, high) = half.split_v(0.5);
+                    todo.push((low, (x, y), (c, n), depth + 1));
+                    todo.push((high, (x, y), (n, d), depth + 1));
+                }
+            }
+        }
+    }
+    Some(if unsure {
+        Bounded::Unsure
+    } else {
+        Bounded::Within
+    })
 }
 
 /// True when the distance between the samples stays within half the
