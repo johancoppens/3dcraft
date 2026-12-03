@@ -2,7 +2,7 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, PARTLY, coincide};
+use super::coincide::{Coincidence, PARTLY, coincide, coincide_within};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -2548,33 +2548,53 @@ fn section_with(
             // that a box or `coincide` answered is answered by it still.
             let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
             let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
-            let met = match meet_in((box_a, box_b), near, (&within, room), tol, once) {
-                Ok(met) => met,
+            let (met, by_samples) = match meet_in((box_a, box_b), near, (&within, room), tol, once)
+            {
+                Ok(met) => (met, true),
                 // Surfaces that cannot be traced may be faces that lie on
                 // one another where one is over the other, though the
                 // surfaces part beyond them (`coincide`).
                 Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {
                     match coincide(a, fa, b, fb, tol).map_err(|s| s.at(&named))? {
                         Coincidence::Faces(same_normal) => {
-                            SurfaceMeeting::Coincident { same_normal }
+                            (SurfaceMeeting::Coincident { same_normal }, false)
                         }
                         Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
                         // (The boxes asked the old way come from the
                         // shelf; its first refusal stands where the march
                         // taken up refuses too.)
-                        Coincidence::Unknown => meet_once_then_again(
-                            (box_a, box_b),
-                            near,
-                            (&within, room),
-                            tol,
-                            once,
-                            again,
-                        )
-                        .map_err(|first| geometry(first, &named))?,
+                        Coincidence::Unknown => (
+                            meet_once_then_again(
+                                (box_a, box_b),
+                                near,
+                                (&within, room),
+                                tol,
+                                once,
+                                again,
+                            )
+                            .map_err(|first| geometry(first, &named))?,
+                            true,
+                        ),
                     }
                 }
                 Err(error) => return Err(geometry(error, &named)),
             };
+            // Surfaces the intersection took as one from a grid of samples
+            // in the box it was asked in, where either face is freeform:
+            // held to the faces themselves (`coincide_within`, each sample
+            // over the other face within half the tolerance of it), and
+            // refused where they lie on one another over part of where one
+            // is over the other and apart over the rest. A ridge between
+            // the grid's samples was taken as lying on the other face
+            // (docs/design/booleans.md › *Faces taken as one by samples*).
+            if by_samples
+                && matches!(met, SurfaceMeeting::Coincident { .. })
+                && (is_freeform(&oa.surface) || is_freeform(&ob.surface))
+                && coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))?
+                    == Coincidence::Partly
+            {
+                return Err(Stop::of(PARTLY).at(&named));
+            }
             // Faces on one surface, or on two that never cross: the same
             // surface when they are within half the tolerance of each
             // other where one is over the other, apart when twice the

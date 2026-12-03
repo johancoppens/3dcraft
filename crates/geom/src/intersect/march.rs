@@ -194,6 +194,14 @@ const FIRST_LOOK: usize = 16;
 /// How far the gradient of `f` may stray from its second-order model on
 /// the rings of a disc, as a fraction of the model.
 const DISC_MODEL: f64 = 0.25;
+/// How far the Hessian of `f` by differences over half and over twice
+/// its step may differ from it, as a fraction of its largest entry, for
+/// it to be more than rounding ([`Marcher::resolved`]). Chosen, not
+/// derived: rounding grows as the step shrinks, so where it rules the
+/// three differ by about the Hessian itself; a Hessian of a smooth `f`
+/// changes by the square of the step, a millionth of the box, between
+/// them.
+const RESOLVED: f64 = 0.25;
 /// Deepest subdivision: the finest cell is `2^-MAX_LEVELS` of a base cell.
 const MAX_LEVELS: u32 = 40;
 /// Largest turn of the tangent in one step, in radians.
@@ -2366,8 +2374,13 @@ impl Marcher {
     /// The Hessian of `f` in parameters, by central differences of its
     /// gradient over about `1e-5` of the box.
     fn hessian(&mut self, u: f64, v: f64) -> Option<(f64, f64, f64)> {
+        self.hessian_over(u, v, 1.0)
+    }
+
+    /// [`Marcher::hessian`] over `share` of its step.
+    fn hessian_over(&mut self, u: f64, v: f64, share: f64) -> Option<(f64, f64, f64)> {
         let b = self.chart.bounds;
-        let reach = 3.2e-4 * self.hmax;
+        let reach = 3.2e-4 * self.hmax * share;
         let eu = if b.lu > 0.0 {
             reach / b.lu
         } else {
@@ -2390,9 +2403,76 @@ impl Marcher {
         (fuu.is_finite() && fuv.is_finite() && fvv.is_finite()).then_some((fuu, fuv, fvv))
     }
 
+    /// Whether the Hessian `h` of `f` at `(u, v)`, in units of length
+    /// (the chart's speeds there `lu`, `lv`), is more than rounding: the
+    /// same within [`RESOLVED`] of its largest entry by differences over
+    /// half and over twice the step of [`Marcher::hessian`].
+    fn resolved(&mut self, u: f64, v: f64, (lu, lv): (f64, f64), h: (f64, f64, f64)) -> bool {
+        let (ha, hb, hc) = h;
+        let size = ha.abs().max(hb.abs()).max(hc.abs());
+        if !(size > 0.0) {
+            return false;
+        }
+        for share in [0.5, 2.0] {
+            let Some((a, b, c)) = self.hessian_over(u, v, share) else {
+                return false;
+            };
+            let off = (a / (lu * lu) - ha)
+                .abs()
+                .max((b / (lu * lv) - hb).abs())
+                .max((c / (lv * lv) - hc).abs());
+            if !(off <= RESOLVED * size) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether a stationary point at `(u, v)` (its evaluation `e`, the
+    /// chart's speeds there, its Hessian `h` in units of length) within
+    /// the tolerance of the other surface is one its Hessian cannot
+    /// classify, as if flat: a plateau of `f`, where the surfaces lie
+    /// within the tolerance of each other over an area and `f` is
+    /// constant to rounding. Either the Hessian is no more than rounding
+    /// ([`Marcher::resolved`]), or it is so weak that where a crossing
+    /// there would turn away from the point, `sqrt(2 |f| / λ)` with `λ`
+    /// its weaker eigenvalue, lies beyond the longest step of the march.
+    ///
+    /// **Why** (2026-12-03, the review of check/boolean-refused-bug, R4:
+    /// docs/design/booleans.md › *A band within the tolerance hid the
+    /// crossings beside it*). A turned spline lay 0.3 tolerances above a
+    /// block's face over a band and crossed it beside the band at slopes
+    /// of order one. Of the stationary points the cells found on the band,
+    /// 18 had a Hessian of rounding (central differences of a gradient that
+    /// is rounding there) that passed the relative test for flatness by
+    /// chance, and its sign said saddle: crossings whose arms were 7 000 to
+    /// 28 000 out, whose zones covered every one of the 1 539 seeds. The
+    /// meeting was the band's touch points and no curve, and the boolean's
+    /// differences were the operands unchanged.
+    fn plateau(
+        &mut self,
+        u: f64,
+        v: f64,
+        e: &Eval,
+        (lu, lv): (f64, f64),
+        h: (f64, f64, f64),
+    ) -> bool {
+        if !(e.dist <= self.tol.linear) {
+            return false;
+        }
+        let (ha, hb, hc) = h;
+        let mean = 0.5 * (ha + hc);
+        let weaker = (mean.abs() - (0.25 * (ha - hc) * (ha - hc) + hb * hb).sqrt()).abs();
+        if !(weaker * self.hmax * self.hmax > 2.0 * e.f.abs()) {
+            return true;
+        }
+        !self.resolved(u, v, (lu, lv), h)
+    }
+
     /// Newton on the gradient of `f`: the point near `(u0, v0)` where the
     /// surfaces are tangent (their normals parallel), wherever the other
-    /// surface is.
+    /// surface is. Flat where the Hessian is nearly singular, or cannot
+    /// classify the point ([`Marcher::plateau`]).
     fn stationary(&mut self, u0: f64, v0: f64) -> Option<Stationary> {
         let (mut u, mut v) = (u0, v0);
         let start = self.eval(u0, v0)?;
@@ -2407,7 +2487,8 @@ impl Marcher {
             let (ha, hb, hc) = (a / (lu * lu), b / (lu * lv), c / (lv * lv));
             let det = ha * hc - hb * hb;
             let size = ha.abs().max(hb.abs()).max(hc.abs());
-            let flat = !(det.abs() > 1e-3 * size * size);
+            let flat =
+                !(det.abs() > 1e-3 * size * size) || self.plateau(u, v, &e, (lu, lv), (ha, hb, hc));
             let (gu, gv) = (e.gu / lu, e.gv / lv);
             let (step_u, step_v) = if flat {
                 (0.0, 0.0)
@@ -2447,7 +2528,8 @@ impl Marcher {
         d.covers(u, v, hu, hv)
     }
 
-    /// The gradient and Hessian of `f` at `(u, v)`, as a stationary point.
+    /// The gradient and Hessian of `f` at `(u, v)`, as a stationary point
+    /// (flat as [`Marcher::stationary`] has it).
     fn stationary_at(&mut self, u: f64, v: f64) -> Option<Stationary> {
         let e = self.eval(u, v)?;
         let (a, b, c) = self.hessian(u, v)?;
@@ -2457,7 +2539,8 @@ impl Marcher {
         }
         let (ha, hb, hc) = (a / (lu * lu), b / (lu * lv), c / (lv * lv));
         let size = ha.abs().max(hb.abs()).max(hc.abs());
-        let flat = !((ha * hc - hb * hb).abs() > 1e-3 * size * size);
+        let flat = !((ha * hc - hb * hb).abs() > 1e-3 * size * size)
+            || self.plateau(u, v, &e, (lu, lv), (ha, hb, hc));
         Some(Stationary {
             u,
             v,

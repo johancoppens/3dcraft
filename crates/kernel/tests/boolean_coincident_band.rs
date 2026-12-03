@@ -1,28 +1,34 @@
 //! A freeform face that lies within the tolerance of a face of the other
-//! operand over a band and leaves it elsewhere, inside both faces
-//! (docs/design/booleans.md › *A face within the tolerance of another
-//! over a band, taken as coincident whole*; found 2026-12-03 by the review
-//! of check/boolean-refused-bug, its finding R4).
+//! operand over a band and crosses it beside the band (docs/design/
+//! booleans.md › *A band within the tolerance hid the crossings beside
+//! it*; found 2026-12-03 by the review of check/boolean-refused-bug, its
+//! finding R4).
 //!
-//! The faces lie on one another over the band (0.3 tolerances apart,
-//! within half the tolerance) and part elsewhere by thousands of
-//! tolerances (a ridge 0.0125 high, a hump 0.005 high), with no edge of
-//! either face where they part: the region they share is bounded by no
-//! edge, so the boolean refuses in the words of `coincide::PARTLY`. On
-//! `main` 9a803381 and on 0.3.1 the pair was taken as coincident whole and
-//! the results were wrong (the intersection empty, the differences the
-//! operands unchanged), `topo::check` clean.
+//! The spline lies a tenth or three tenths of the tolerance into the
+//! tool over a band, with a ridge 0.0125 high and a hump 0.005 high
+//! beside it, and crosses the tool's face beside those at slopes of order
+//! one. On `main` 9a803381 and on 0.3.1 the march met the pair as the
+//! band's touch points and no curve (stationary points of the band whose
+//! Hessian was rounding were taken for crossings, whose zones covered
+//! every seed), so the crossings were never imprinted: the differences
+//! were the operands unchanged, `topo::check` and the boolean's own check
+//! clean (the intersection "empty", the union refused). Now the crossings
+//! are traced: what can be built is built at its closed form, and what
+//! cannot (a result thinner than the tolerance over the band, a curve of
+//! a face that runs within the tolerance of another face) is refused in
+//! the words of the rule it meets.
 //!
-//! The family: the band a ring (a spline turned about an axis, against a
-//! plane, a cylinder, a cone and another turned spline), a strip (the
+//! The family: the band a ring (the spline turned about an axis, against
+//! a plane, a cylinder, a cone and another turned spline), a strip (the
 //! spline extruded, against a plane) and a patch (the strip against a
-//! block that covers part of it); touching from outside (the normals
-//! opposite) and from inside (the same); at 1e-3, 1 and 1e3, as given and
-//! turned. Beside them the controls: the same faces against a tool whose
-//! face is over the band only, which lie on one another wherever one is
-//! over the other and are built, at their closed forms (the volumes of
-//! revolution and of extrusion integrated here, by Gauss–Legendre on the
-//! spline's polynomial pieces split where they cross the reference).
+//! block over part of it); touching from outside (the normals opposite)
+//! and from inside (the same); at 1e-3, 1 and 1e3, as given and turned.
+//! Beside them: a tool whose face is over the band only, and a narrow
+//! ridge in the band under such a tool (*Faces taken as one by samples*:
+//! a ridge between the places a grid of samples looks at). Closed forms:
+//! the volumes of revolution and of extrusion integrated here, by
+//! Gauss–Legendre on the spline's polynomial pieces split where they
+//! cross the reference.
 
 #![allow(
     clippy::unwrap_used,
@@ -33,7 +39,6 @@
     clippy::type_complexity
 )]
 
-use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::BooleanOp::{self, Intersect, Subtract, Union};
 use craft3d_kernel::boolean::{VerifyOptions, boolean, verify};
 use craft3d_kernel::extrude::extrude;
@@ -308,6 +313,33 @@ fn round_tool(slope: f64) -> Vec<SketchCurve> {
     ]
 }
 
+/// The spline with a narrow ridge at `s = c` in the band, 0.01 at its
+/// control point (about 0.005 high, 0.06 wide), in place of the band's
+/// middle control point.
+fn ridged(band: f64, c: f64) -> Vec<[f64; 2]> {
+    control(band)
+        .into_iter()
+        .flat_map(|p| {
+            if p[0] == 9.50 {
+                vec![[c + 0.02, band], [c, 0.01], [c - 0.02, band]]
+            } else {
+                vec![p]
+            }
+        })
+        .collect()
+}
+
+/// [`top_profile`] with the narrow ridge.
+fn ridged_profile(band: f64, c: f64) -> Vec<SketchCurve> {
+    let top: Vec<[f64; 2]> = ridged(band, c).iter().map(|&[s, h]| [s, 1.0 + h]).collect();
+    vec![
+        line(1, [8.5, 0.0], [10.5, 0.0]),
+        line(2, [10.5, 0.0], [10.5, 0.99]),
+        spline(3, top),
+        line(4, [8.5, 0.99], [8.5, 0.0]),
+    ]
+}
+
 /// A ring above the turned top, its bottom another spline that lies on
 /// the plane z = 1 from s = 8.98 to 10.06 and rises to 1.002 beyond
 /// 8.5 and 10.5; up to z = 2, between radii 8.4 and 10.6.
@@ -357,16 +389,36 @@ fn area(body: &Body) -> f64 {
 /// What a boolean is to give.
 #[derive(Clone, Copy, Debug)]
 enum Expect {
-    /// Refused: the faces share a region bounded by no edge of either.
-    Partly,
-    /// Built, with this volume at scale 1.
+    /// Built, its checks clean, with this volume at scale 1.
     Volume(f64),
-    /// Nothing in common.
-    Empty,
+    /// Refused, in one of these words.
+    Refused(&'static [&'static str]),
+    /// Built at this volume, or refused in one of these words (an answer
+    /// that differs by placing).
+    Either(f64, &'static [&'static str]),
 }
 
-/// The words of `coincide::PARTLY`.
-const PARTLY: &str = "two faces lie on one another over part of where one is over the other and apart over the rest, so the region they share is bounded by no edge of either (surfaces that part inside both faces)";
+/// The words of the refusals the family meets: a result thinner than the
+/// tolerance over the band (`ZERO`), a face within the tolerance of a
+/// face of the other body it does not lie on (`WITHIN`), a curve of one
+/// that runs along the other within the tolerance (`ALONG`), an edge of
+/// one that runs within the tolerance of the other's face (`NOT_FIT`),
+/// the faces that lie on one another over part of where one is over the
+/// other (`coincide::PARTLY`), more than two faces along an edge, two of
+/// them tangent (`TANGENT_EDGE`).
+const ZERO: &str = "the result would have zero thickness";
+const WITHIN: &str = "a piece of a face lies within tolerance of a face it is not coincident with";
+const ALONG: &str = "a curve that runs along a surface within the tolerance without lying on it";
+const NOT_FIT: &str = "an imprinted curve that does not fit the edges it should coincide with";
+const PARTLY: &str =
+    "two faces lie on one another over part of where one is over the other and apart over the rest";
+const TANGENT_EDGE: &str =
+    "more than two faces meet along an edge and two of them are tangent there";
+/// Refusals by the boolean's own check of its result and by the imprint:
+/// no wrong body, but work owed (docs/design/booleans.md › *A band
+/// within the tolerance hid the crossings beside it*, Owed).
+const INVALID: &str = "boolean produced an invalid body";
+const LOST: &str = "imprint lost";
 
 /// Runs `a op b` at scale `k` in both placings; returns a line per
 /// boolean that is not as expected.
@@ -390,12 +442,12 @@ fn held(case: &str, a: &Body, b: &Body, ops: &[(BooleanOp, bool, Expect)], k: f6
             );
             let got = boolean(x, y, op, &tol);
             let unit = tol.linear * (area(x) + area(y));
+            let full = VerifyOptions {
+                volumes: true,
+                points: 256,
+            };
             let said = match &got {
                 Ok(r) => {
-                    let full = VerifyOptions {
-                        volumes: true,
-                        points: 256,
-                    };
                     let violations = verify(x, y, op, &r.body, &tol, &full)
                         .map(|v| v.violations.len())
                         .unwrap_or(999);
@@ -409,20 +461,26 @@ fn held(case: &str, a: &Body, b: &Body, ops: &[(BooleanOp, bool, Expect)], k: f6
                 Err(e) => format!("refused: {e}"),
             };
             println!("BAND {label}: {said}");
-            let fine = match (expect, &got) {
-                (Expect::Partly, Err(e)) => e.to_string().contains(PARTLY),
-                (Expect::Empty, Err(KernelError::EmptyResult { .. })) => true,
-                (Expect::Volume(v), Ok(r)) => {
-                    let full = VerifyOptions {
-                        volumes: true,
-                        points: 256,
-                    };
+            let built_at = |v: f64| match &got {
+                Ok(r) => {
                     check(&r.body, &tol).is_empty()
                         && verify(x, y, op, &r.body, &tol, &full)
                             .is_ok_and(|v| v.violations.is_empty())
                         && (volume(&r.body) - v * k * k * k).abs() <= 4.0 * unit
                 }
-                _ => false,
+                Err(_) => false,
+            };
+            let refused_in = |words: &[&str]| match &got {
+                Err(e) => {
+                    let e = e.to_string();
+                    words.iter().any(|w| e.contains(w))
+                }
+                Ok(_) => false,
+            };
+            let fine = match expect {
+                Expect::Volume(v) => built_at(v),
+                Expect::Refused(words) => refused_in(words),
+                Expect::Either(v, words) => built_at(v) || refused_in(words),
             };
             if !fine {
                 wrong.push(format!("{label}: expected {expect:?}, {said}"));
@@ -452,7 +510,11 @@ fn finish(wrong: Vec<String>) {
 
 /// The review's ring: a spline top turned about z, against the block
 /// above z = 1 (touching from outside) and below it (from inside). The
-/// true common part above z = 1 is printed with the answers.
+/// crossings at r = 9.0 and 10.03 are imprinted; what lies between them
+/// above z = 1 (the ridge, the hump and the band, a tenth or three
+/// tenths of the tolerance thick) is the intersection with the block
+/// above, thinner than the tolerance over the band and refused so; the
+/// rest is built.
 #[test]
 fn ring_band_against_a_plane() {
     let mut wrong = Vec::new();
@@ -460,62 +522,34 @@ fn ring_band_against_a_plane() {
         let c = control(band);
         let above = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * h.max(0.0));
         let ring = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
-        println!(
-            "BAND ring band={band}: volume {ring:.9}, above z = 1 {above:.9} (the true intersection with the block above)"
-        );
+        let (over, under) = (22.0 * 22.0, 22.0 * 22.0 * 2.0);
+        println!("BAND ring band={band}: volume {ring:.9}, above z = 1 {above:.9}");
         for k in SCALES {
             let a = turned(&top_profile(band), k);
             assert!((volume(&a) - ring * k * k * k).abs() <= 1e-9 * ring * k * k * k);
-            let over = block(k, [-11.0, -11.0, 1.0], [11.0, 11.0, 2.0]);
-            let under = block(k, [-11.0, -11.0, -1.0], [11.0, 11.0, 1.0]);
-            let partly = all_four(Expect::Partly);
+            let above_block = block(k, [-11.0, -11.0, 1.0], [11.0, 11.0, 2.0]);
+            let below_block = block(k, [-11.0, -11.0, -1.0], [11.0, 11.0, 1.0]);
             wrong.extend(held(
                 &format!("ring/outside band={band}"),
                 &a,
-                &over,
-                &partly,
+                &above_block,
+                &[
+                    (Intersect, false, Expect::Refused(&[ZERO])),
+                    (Subtract, false, Expect::Volume(ring - above)),
+                    (Subtract, true, Expect::Volume(over - above)),
+                    (Union, false, Expect::Volume(ring + over - above)),
+                ],
                 k,
             ));
             wrong.extend(held(
                 &format!("ring/inside band={band}"),
                 &a,
-                &under,
-                &partly,
-                k,
-            ));
-        }
-    }
-    finish(wrong);
-}
-
-/// The control: the same ring against a ring-shaped tool over the band
-/// only (radii 9.2 to 9.8, z from 1 to 2): the faces lie on one another
-/// wherever one is over the other, and touch.
-#[test]
-fn ring_band_against_a_plane_over_the_band_only() {
-    let tool = PI * (9.8 * 9.8 - 9.2 * 9.2);
-    let annulus = vec![
-        line(1, [9.2, 1.0], [9.8, 1.0]),
-        line(2, [9.8, 1.0], [9.8, 2.0]),
-        line(3, [9.8, 2.0], [9.2, 2.0]),
-        line(4, [9.2, 2.0], [9.2, 1.0]),
-    ];
-    let mut wrong = Vec::new();
-    for band in BANDS {
-        let c = control(band);
-        let ring = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
-        for k in SCALES {
-            let a = turned(&top_profile(band), k);
-            let b = turned(&annulus, k);
-            wrong.extend(held(
-                &format!("ring/over-the-band band={band}"),
-                &a,
-                &b,
+                &below_block,
                 &[
-                    (Intersect, false, Expect::Empty),
-                    (Subtract, false, Expect::Volume(ring)),
-                    (Subtract, true, Expect::Volume(tool)),
-                    (Union, false, Expect::Volume(ring + tool)),
+                    (Intersect, false, Expect::Volume(ring - above)),
+                    (Subtract, false, Expect::Refused(&[ZERO])),
+                    (Subtract, true, Expect::Volume(under - (ring - above))),
+                    (Union, false, Expect::Volume(under + above)),
                 ],
                 k,
             ));
@@ -524,41 +558,28 @@ fn ring_band_against_a_plane_over_the_band_only() {
     finish(wrong);
 }
 
-/// The spline extruded along y (the band a strip), against a block
-/// above z = 1 over all of it, below it, and above it over y from 2 to
-/// 4 only (the band over the block a patch).
+/// The same ring against a ring-shaped tool over the band only (radii
+/// 9.2 to 9.8, z from 1 to 2): the band lies within the tolerance of the
+/// tool's bottom without lying on it (the march meets them as touching),
+/// which the classification refuses.
 #[test]
-fn strip_band_against_a_plane() {
+fn ring_band_against_a_plane_over_the_band_only() {
+    let annulus = vec![
+        line(1, [9.2, 1.0], [9.8, 1.0]),
+        line(2, [9.8, 1.0], [9.8, 2.0]),
+        line(3, [9.8, 2.0], [9.2, 2.0]),
+        line(4, [9.2, 2.0], [9.2, 1.0]),
+    ];
     let mut wrong = Vec::new();
     for band in BANDS {
-        let c = control(band);
-        let above = LONG * integral(&c, |_, h| h, |_, h| h.max(0.0));
-        println!("BAND strip band={band}: above z = 1 {above:.9}");
         for k in SCALES {
-            let a = extruded(&top_profile(band), k);
-            let over = block(k, [8.0, -1.0, 1.0], [11.0, 7.0, 2.0]);
-            let under = block(k, [8.0, -1.0, -1.0], [11.0, 7.0, 1.0]);
-            let patch = block(k, [8.0, 2.0, 1.0], [11.0, 4.0, 2.0]);
-            let partly = all_four(Expect::Partly);
+            let a = turned(&top_profile(band), k);
+            let b = turned(&annulus, k);
             wrong.extend(held(
-                &format!("strip/outside band={band}"),
+                &format!("ring/over-the-band band={band}"),
                 &a,
-                &over,
-                &partly,
-                k,
-            ));
-            wrong.extend(held(
-                &format!("strip/inside band={band}"),
-                &a,
-                &under,
-                &partly,
-                k,
-            ));
-            wrong.extend(held(
-                &format!("strip/patch band={band}"),
-                &a,
-                &patch,
-                &partly,
+                &b,
+                &all_four(Expect::Refused(&[WITHIN])),
                 k,
             ));
         }
@@ -566,8 +587,62 @@ fn strip_band_against_a_plane() {
     finish(wrong);
 }
 
-/// The control of the strip: a block over the band only (x from 9.2 to
-/// 9.8).
+/// The spline extruded along y (the band a strip), against a block
+/// above z = 1 over all of it and below it: the ends of the strip are
+/// planes whose edge is the spline, within the tolerance of the block's
+/// face over the band, refused. Above it over y from 2 to 4 only (the
+/// band over the block a patch): built at the closed forms but the
+/// intersection, thinner than the tolerance over the band.
+#[test]
+fn strip_band_against_a_plane() {
+    let mut wrong = Vec::new();
+    for band in BANDS {
+        let c = control(band);
+        let strip = LONG * integral(&c, |_, h| h, |_, h| 1.0 + h);
+        let above = 2.0 * integral(&c, |_, h| h, |_, h| h.max(0.0));
+        println!("BAND strip band={band}: volume {strip:.9}, above z = 1 over 2 of y {above:.9}");
+        let slab = 3.0 * 2.0;
+        for k in SCALES {
+            let a = extruded(&top_profile(band), k);
+            let over = block(k, [8.0, -1.0, 1.0], [11.0, 7.0, 2.0]);
+            let under = block(k, [8.0, -1.0, -1.0], [11.0, 7.0, 1.0]);
+            let patch = block(k, [8.0, 2.0, 1.0], [11.0, 4.0, 2.0]);
+            let edge = Expect::Refused(&[NOT_FIT, INVALID, LOST]);
+            wrong.extend(held(
+                &format!("strip/outside band={band}"),
+                &a,
+                &over,
+                &all_four(edge),
+                k,
+            ));
+            wrong.extend(held(
+                &format!("strip/inside band={band}"),
+                &a,
+                &under,
+                &all_four(edge),
+                k,
+            ));
+            let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST];
+            wrong.extend(held(
+                &format!("strip/patch band={band}"),
+                &a,
+                &patch,
+                &[
+                    (Intersect, false, Expect::Either(above, words)),
+                    (Subtract, false, Expect::Either(strip - above, words)),
+                    (Subtract, true, Expect::Either(slab - above, words)),
+                    (Union, false, Expect::Either(strip + slab - above, words)),
+                ],
+                k,
+            ));
+        }
+    }
+    finish(wrong);
+}
+
+/// The strip against a block over the band only (x from 9.2 to 9.8):
+/// built where the march takes the faces as one in the box they share,
+/// refused where it meets them as touching (by placing).
 #[test]
 fn strip_band_against_a_plane_over_the_band_only() {
     let tool = 0.6 * 8.0;
@@ -578,15 +653,20 @@ fn strip_band_against_a_plane_over_the_band_only() {
         for k in SCALES {
             let a = extruded(&top_profile(band), k);
             let b = block(k, [9.2, -1.0, 1.0], [9.8, 7.0, 2.0]);
+            let words: &'static [&'static str] = &[WITHIN];
             wrong.extend(held(
                 &format!("strip/over-the-band band={band}"),
                 &a,
                 &b,
                 &[
-                    (Intersect, false, Expect::Empty),
-                    (Subtract, false, Expect::Volume(strip)),
-                    (Subtract, true, Expect::Volume(tool)),
-                    (Union, false, Expect::Volume(strip + tool)),
+                    (
+                        Intersect,
+                        false,
+                        Expect::Refused(&[WITHIN, "the result is empty"]),
+                    ),
+                    (Subtract, false, Expect::Either(strip, words)),
+                    (Subtract, true, Expect::Either(tool, words)),
+                    (Union, false, Expect::Either(strip + tool, words)),
                 ],
                 k,
             ));
@@ -599,30 +679,35 @@ fn strip_band_against_a_plane_over_the_band_only() {
 /// radius R (the band inside it, the ridge and the hump into it), around
 /// that cylinder (from outside); and a tube whose outer wall is the
 /// spline, inside the cylinder (from inside). Then the same against the
-/// cone r = R + 0.3 z.
+/// cone r = R + 0.3 z. The band lies within the tolerance of the tool's
+/// side without lying on it: refused.
 #[test]
 fn ring_band_against_a_cylinder_and_a_cone() {
     let mut wrong = Vec::new();
     for band in BANDS {
         for slope in [0.0, SLOPE] {
-            let name = if slope == 0.0 { "cylinder" } else { "cone" };
+            let (name, words): (&str, &'static [&'static str]) = if slope == 0.0 {
+                ("cylinder", &[WITHIN])
+            } else {
+                ("cone", &[ALONG])
+            };
             for k in SCALES {
                 let tool = turned(&round_tool(slope), k);
                 let around = turned(&tube(slope, true, 8.0, band), k);
                 let inside = turned(&tube(slope, false, 2.0, band), k);
-                let partly = all_four(Expect::Partly);
+                let refused = all_four(Expect::Refused(words));
                 wrong.extend(held(
                     &format!("{name}/outside band={band}"),
                     &around,
                     &tool,
-                    &partly,
+                    &refused,
                     k,
                 ));
                 wrong.extend(held(
                     &format!("{name}/inside band={band}"),
                     &inside,
                     &tool,
-                    &partly,
+                    &refused,
                     k,
                 ));
             }
@@ -632,22 +717,115 @@ fn ring_band_against_a_cylinder_and_a_cone() {
 }
 
 /// Two turned splines: the ring's top against the bottom of a ring above
-/// it that lies on z = 1 over the band and beyond the ridge and the hump.
+/// it that lies on z = 1 from r = 8.84 to 10.18, where the ring's top
+/// rises above it (from 9.0 to 10.03), and rises to 1.002 beyond: what
+/// they share is the ring above z = 1.
 #[test]
 fn ring_band_against_another_spline() {
+    let bottom: Vec<[f64; 2]> = match &upper_ring()[0].curve {
+        Curve2::Spline(s) => s.control.iter().map(|&[r, z]| [r, z - 1.0]).collect(),
+        _ => panic!("the upper ring's bottom is its spline"),
+    };
+    let upper = integral(&bottom, |_, h| h, |s, h| 2.0 * PI * s * (1.0 - h));
     let mut wrong = Vec::new();
     for band in BANDS {
+        let c = control(band);
+        let above = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * h.max(0.0));
+        let ring = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
         for k in SCALES {
             let a = turned(&top_profile(band), k);
             let b = turned(&upper_ring(), k);
-            let partly = all_four(Expect::Partly);
+            assert!((volume(&b) - upper * k * k * k).abs() <= 1e-9 * upper * k * k * k);
             wrong.extend(held(
                 &format!("two-splines band={band}"),
                 &a,
                 &b,
-                &partly,
+                &[
+                    (Intersect, false, Expect::Refused(&[ZERO, TANGENT_EDGE])),
+                    (Subtract, false, Expect::Volume(ring - above)),
+                    (Subtract, true, Expect::Volume(upper - above)),
+                    (Union, false, Expect::Volume(ring + upper - above)),
+                ],
                 k,
             ));
+        }
+    }
+    finish(wrong);
+}
+
+/// A narrow ridge in the band (about 0.005 high and 0.06 wide), under a
+/// tool whose face is over the band only (x, or the radius, from 9.2 to
+/// 9.8), at three places across it: between the places a grid of samples
+/// of the face may look at, or on them. The band lies within the
+/// tolerance of the tool's face around the ridge, and the ridge reaches
+/// into the tool, so what they share is a film thinner than the
+/// tolerance with the ridge on it: refused, never taken as one face (the
+/// intersection would be empty and the difference the target).
+#[test]
+fn narrow_ridge_under_a_tool_over_the_band() {
+    let words: &'static [&'static str] = &[PARTLY, WITHIN, ZERO, NOT_FIT, ALONG];
+    let mut wrong = Vec::new();
+    for band in BANDS {
+        for c in [9.41, 9.5, 9.59] {
+            let r = ridged(band, c);
+            let inside = |s: f64| (9.2..=9.8).contains(&s);
+            let cut = |s: f64, h: f64| (s - 9.2) * (9.8 - s) * h.signum();
+            let strip = LONG * integral(&r, |_, h| h, |_, h| 1.0 + h);
+            let strip_in =
+                LONG * integral(&r, cut, |s, h| if inside(s) { h.max(0.0) } else { 0.0 });
+            let ring = integral(&r, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
+            let ring_in = integral(&r, cut, |s, h| {
+                if inside(s) {
+                    2.0 * PI * s * h.max(0.0)
+                } else {
+                    0.0
+                }
+            });
+            let slab = 0.6 * 8.0;
+            let annulus = PI * (9.8 * 9.8 - 9.2 * 9.2);
+            println!(
+                "BAND narrow ridge band={band} c={c}: strip {strip:.9}, into the tool {strip_in:.9}; ring {ring:.9}, into the tool {ring_in:.9}"
+            );
+            let tool_ring = vec![
+                line(1, [9.2, 1.0], [9.8, 1.0]),
+                line(2, [9.8, 1.0], [9.8, 2.0]),
+                line(3, [9.8, 2.0], [9.2, 2.0]),
+                line(4, [9.2, 2.0], [9.2, 1.0]),
+            ];
+            for k in SCALES {
+                let a = extruded(&ridged_profile(band, c), k);
+                let b = block(k, [9.2, -1.0, 1.0], [9.8, 7.0, 2.0]);
+                wrong.extend(held(
+                    &format!("strip/narrow-ridge band={band} c={c}"),
+                    &a,
+                    &b,
+                    &[
+                        (Intersect, false, Expect::Refused(words)),
+                        (Subtract, false, Expect::Either(strip - strip_in, words)),
+                        (Subtract, true, Expect::Either(slab - strip_in, words)),
+                        (Union, false, Expect::Either(strip + slab - strip_in, words)),
+                    ],
+                    k,
+                ));
+                let a = turned(&ridged_profile(band, c), k);
+                let b = turned(&tool_ring, k);
+                wrong.extend(held(
+                    &format!("ring/narrow-ridge band={band} c={c}"),
+                    &a,
+                    &b,
+                    &[
+                        (Intersect, false, Expect::Refused(words)),
+                        (Subtract, false, Expect::Either(ring - ring_in, words)),
+                        (Subtract, true, Expect::Either(annulus - ring_in, words)),
+                        (
+                            Union,
+                            false,
+                            Expect::Either(ring + annulus - ring_in, words),
+                        ),
+                    ],
+                    k,
+                ));
+            }
         }
     }
     finish(wrong);

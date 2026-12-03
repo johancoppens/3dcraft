@@ -114,6 +114,21 @@ pub(super) fn coincide(
     fb: usize,
     tol: f64,
 ) -> Result<Coincidence, Stop> {
+    coincide_within(a, fa, b, fb, tol, Band::of(tol).placed())
+}
+
+/// [`coincide`] with a sample counted on the other face within `near` of
+/// it (a quarter of the tolerance for [`coincide`]; half of it where a
+/// pair the intersection of the surfaces took as one is held to its faces,
+/// `section.rs` › `section_with`).
+pub(super) fn coincide_within(
+    a: &Solid,
+    fa: usize,
+    b: &Solid,
+    fb: usize,
+    tol: f64,
+    near: f64,
+) -> Result<Coincidence, Stop> {
     let (oa, ob) = (a.outline(fa)?, b.outline(fb)?);
     if !(is_freeform(&oa.surface) || is_freeform(&ob.surface)) {
         return Ok(Coincidence::Unknown);
@@ -127,7 +142,7 @@ pub(super) fn coincide(
         if !is_freeform(&own.outline(of_own)?.surface) {
             continue;
         }
-        let Some(found) = feet((own, of_own), (other, of_other), tol) else {
+        let Some(found) = feet_within((own, of_own), (other, of_other), tol, near) else {
             return Ok(Coincidence::Unknown);
         };
         possible = possible.saturating_add(found.possible);
@@ -282,6 +297,8 @@ struct Feet {
     /// box, whose feet are found only where the pair would otherwise be
     /// taken as lying on one another ([`over_from_afar`]).
     far: Vec<Vec3>,
+    /// How near the other face a sample is counted on it.
+    near: f64,
 }
 
 /// The samples of `face` of `solid` over its trimmed parameters with their
@@ -297,6 +314,16 @@ fn feet(
     (solid, face): (&Solid, usize),
     (twin, of_twin): (&Solid, usize),
     tol: f64,
+) -> Option<Feet> {
+    feet_within((solid, face), (twin, of_twin), tol, Band::of(tol).placed())
+}
+
+/// [`feet`] with a sample counted on the other face within `near` of it.
+fn feet_within(
+    (solid, face): (&Solid, usize),
+    (twin, of_twin): (&Solid, usize),
+    tol: f64,
+    near: f64,
 ) -> Option<Feet> {
     let (Ok(own), Ok(other), Some(other_box)) = (
         solid.outline(face),
@@ -342,7 +369,7 @@ fn feet(
                 feet.push(None);
                 continue;
             }
-            if d <= Band::of(tol).placed() && !own.within(p, tol) {
+            if d <= near && !own.within(p, tol) {
                 possible += 1;
             }
             feet.push(Some(Foot {
@@ -359,6 +386,7 @@ fn feet(
         feet,
         possible,
         far,
+        near,
     })
 }
 
@@ -440,7 +468,7 @@ fn sample(
             };
             // Only a sample of this face whose foot is inside the other
             // face is over it.
-            let near = d <= Band::of(tol).placed();
+            let near = d <= found.near;
             // Every sample near the other surface is asked whether it is
             // over the other face and how its normal lies there, not only
             // the first few: a fold or a turned patch further on must not
