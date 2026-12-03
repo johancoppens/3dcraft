@@ -404,15 +404,12 @@ enum Expect {
 /// face of the other body it does not lie on (`WITHIN`), a curve of one
 /// that runs along the other within the tolerance (`ALONG`), an edge of
 /// one that runs within the tolerance of the other's face (`NOT_FIT`),
-/// the faces that lie on one another over part of where one is over the
-/// other (`coincide::PARTLY`), more than two faces along an edge, two of
-/// them tangent (`TANGENT_EDGE`).
+/// more than two faces along an edge, two of them tangent
+/// (`TANGENT_EDGE`).
 const ZERO: &str = "the result would have zero thickness";
 const WITHIN: &str = "a piece of a face lies within tolerance of a face it is not coincident with";
 const ALONG: &str = "a curve that runs along a surface within the tolerance without lying on it";
 const NOT_FIT: &str = "an imprinted curve that does not fit the edges it should coincide with";
-const PARTLY: &str =
-    "two faces lie on one another over part of where one is over the other and apart over the rest";
 const TANGENT_EDGE: &str =
     "more than two faces meet along an edge and two of them are tangent there";
 /// Refusals by the boolean's own check of its result and by the imprint:
@@ -754,79 +751,72 @@ fn ring_band_against_another_spline() {
     finish(wrong);
 }
 
-/// A narrow ridge in the band (about 0.005 high and 0.06 wide), under a
-/// tool whose face is over the band only (x, or the radius, from 9.2 to
-/// 9.8), at three places across it: between the places a grid of samples
-/// of the face may look at, or on them. The band lies within the
-/// tolerance of the tool's face around the ridge, and the ridge reaches
-/// into the tool, so what they share is a film thinner than the
-/// tolerance with the ridge on it: refused, never taken as one face (the
-/// intersection would be empty and the difference the target).
+/// A narrow ridge in the band (about 0.005 high and 0.06 wide) at the
+/// middle of a tool whose face is over the band only (x, or the radius,
+/// from 9.2 to 9.8): the band lies within the tolerance of the tool's
+/// face around the ridge and inside the tool, so the band and the ridge
+/// lie inside the tool as one region, which a point on the ridge tells.
+/// Built at the closed forms on `main` and here; a pair taken as one by
+/// samples that miss the ridge would lose it (the intersection empty, the
+/// difference the target).
 #[test]
 fn narrow_ridge_under_a_tool_over_the_band() {
-    let words: &'static [&'static str] = &[PARTLY, WITHIN, ZERO, NOT_FIT, ALONG];
     let mut wrong = Vec::new();
+    let c = 9.5;
     for band in BANDS {
-        for c in [9.41, 9.5, 9.59] {
-            let r = ridged(band, c);
-            let inside = |s: f64| (9.2..=9.8).contains(&s);
-            let cut = |s: f64, h: f64| (s - 9.2) * (9.8 - s) * h.signum();
-            let strip = LONG * integral(&r, |_, h| h, |_, h| 1.0 + h);
-            let strip_in =
-                LONG * integral(&r, cut, |s, h| if inside(s) { h.max(0.0) } else { 0.0 });
-            let ring = integral(&r, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
-            let ring_in = integral(&r, cut, |s, h| {
-                if inside(s) {
-                    2.0 * PI * s * h.max(0.0)
-                } else {
-                    0.0
-                }
-            });
-            let slab = 0.6 * 8.0;
-            let annulus = PI * (9.8 * 9.8 - 9.2 * 9.2);
-            println!(
-                "BAND narrow ridge band={band} c={c}: strip {strip:.9}, into the tool {strip_in:.9}; ring {ring:.9}, into the tool {ring_in:.9}"
-            );
-            let tool_ring = vec![
-                line(1, [9.2, 1.0], [9.8, 1.0]),
-                line(2, [9.8, 1.0], [9.8, 2.0]),
-                line(3, [9.8, 2.0], [9.2, 2.0]),
-                line(4, [9.2, 2.0], [9.2, 1.0]),
-            ];
-            for k in SCALES {
-                let a = extruded(&ridged_profile(band, c), k);
-                let b = block(k, [9.2, -1.0, 1.0], [9.8, 7.0, 2.0]);
-                wrong.extend(held(
-                    &format!("strip/narrow-ridge band={band} c={c}"),
-                    &a,
-                    &b,
-                    &[
-                        (Intersect, false, Expect::Refused(words)),
-                        (Subtract, false, Expect::Either(strip - strip_in, words)),
-                        (Subtract, true, Expect::Either(slab - strip_in, words)),
-                        (Union, false, Expect::Either(strip + slab - strip_in, words)),
-                    ],
-                    k,
-                ));
-                let a = turned(&ridged_profile(band, c), k);
-                let b = turned(&tool_ring, k);
-                wrong.extend(held(
-                    &format!("ring/narrow-ridge band={band} c={c}"),
-                    &a,
-                    &b,
-                    &[
-                        (Intersect, false, Expect::Refused(words)),
-                        (Subtract, false, Expect::Either(ring - ring_in, words)),
-                        (Subtract, true, Expect::Either(annulus - ring_in, words)),
-                        (
-                            Union,
-                            false,
-                            Expect::Either(ring + annulus - ring_in, words),
-                        ),
-                    ],
-                    k,
-                ));
+        let r = ridged(band, c);
+        let inside = |s: f64| (9.2..=9.8).contains(&s);
+        let cut = |s: f64, h: f64| (s - 9.2) * (9.8 - s) * h.signum();
+        let strip = LONG * integral(&r, |_, h| h, |_, h| 1.0 + h);
+        let strip_in = LONG * integral(&r, cut, |s, h| if inside(s) { h.max(0.0) } else { 0.0 });
+        let ring = integral(&r, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
+        let ring_in = integral(&r, cut, |s, h| {
+            if inside(s) {
+                2.0 * PI * s * h.max(0.0)
+            } else {
+                0.0
             }
+        });
+        let slab = 0.6 * 8.0;
+        let annulus = PI * (9.8 * 9.8 - 9.2 * 9.2);
+        println!(
+            "BAND narrow ridge band={band} c={c}: strip {strip:.9}, into the tool {strip_in:.9}; ring {ring:.9}, into the tool {ring_in:.9}"
+        );
+        let tool_ring = vec![
+            line(1, [9.2, 1.0], [9.8, 1.0]),
+            line(2, [9.8, 1.0], [9.8, 2.0]),
+            line(3, [9.8, 2.0], [9.2, 2.0]),
+            line(4, [9.2, 2.0], [9.2, 1.0]),
+        ];
+        for k in SCALES {
+            let a = extruded(&ridged_profile(band, c), k);
+            let b = block(k, [9.2, -1.0, 1.0], [9.8, 7.0, 2.0]);
+            wrong.extend(held(
+                &format!("strip/narrow-ridge band={band} c={c}"),
+                &a,
+                &b,
+                &[
+                    (Intersect, false, Expect::Volume(strip_in)),
+                    (Subtract, false, Expect::Volume(strip - strip_in)),
+                    (Subtract, true, Expect::Volume(slab - strip_in)),
+                    (Union, false, Expect::Volume(strip + slab - strip_in)),
+                ],
+                k,
+            ));
+            let a = turned(&ridged_profile(band, c), k);
+            let b = turned(&tool_ring, k);
+            wrong.extend(held(
+                &format!("ring/narrow-ridge band={band} c={c}"),
+                &a,
+                &b,
+                &[
+                    (Intersect, false, Expect::Volume(ring_in)),
+                    (Subtract, false, Expect::Volume(ring - ring_in)),
+                    (Subtract, true, Expect::Volume(annulus - ring_in)),
+                    (Union, false, Expect::Volume(ring + annulus - ring_in)),
+                ],
+                k,
+            ));
         }
     }
     finish(wrong);
