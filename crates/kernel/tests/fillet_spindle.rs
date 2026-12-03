@@ -705,13 +705,14 @@ fn a_rods_rim_and_two_cones_bases_as_the_random_designs_asked() {
 }
 
 /// Along an arc with ends: a quarter of a rod (the rod between two
-/// planes through its axis), its rim rounded. Every other edge at the
-/// rim's two ends is convex like it, so the tool runs on past them and
-/// the flat sides cut the round off: a quarter of the whole rim, and the
-/// flat sides lose the two corners between the round's section and the
-/// rod's (`r² (1 − π/4)` each). The round's face is trimmed by the
-/// sides, so the measure is the quadrature's, held to the tolerance
-/// times the area.
+/// planes through its axis), its rim rounded. The round ends in the flat
+/// sides: a quarter of the whole rim, and the flat sides lose the two
+/// corners between the round's section and the rod's (`r² (1 − π/4)`
+/// each). Below half the rod's radius the tool runs on past the rim's
+/// ends (every edge there is convex) and the sides cut the torus off, so
+/// its measure is the quadrature of a trimmed face; from half the radius
+/// on the tool ends in the sides' planes, which lie across the rim
+/// (`square_end`), and the face is a whole patch.
 #[test]
 fn a_quarter_of_a_rods_rim_between_two_flat_sides() {
     for k in SCALES {
@@ -722,7 +723,13 @@ fn a_quarter_of_a_rods_rim_between_two_flat_sides() {
             .unwrap()
             .body;
         let c = std::f64::consts::FRAC_1_SQRT_2;
-        for (r, twin) in [(0.4, false), (0.6, true), (0.9, true)] {
+        for (r, twin) in [
+            (0.4, false),
+            (0.5, true),
+            (0.6, true),
+            (0.75, true),
+            (0.9, true),
+        ] {
             let what = format!("a quarter rod's rim rounded {r} at scale {k}");
             let edge = edge_at(&quarter, k, [c, c, ROD.1]);
             let made = fillet(
@@ -785,7 +792,7 @@ fn the_rim_of_a_stadium_as_a_chain_of_lines_and_arcs() {
         let stadium = boolean(&one, &right, BooleanOp::Union, &tol).unwrap().body;
         let before = mass(&stadium);
         assert_close(before.volume, (4.0 + PI) * k * k * k, "the stadium");
-        for r in [0.6, 0.9] {
+        for r in [0.5, 0.6, 0.9] {
             let what = format!("a stadium's rim rounded {r} at scale {k}");
             let rim = top_rim(&stadium, k, [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], r);
             let made = fillet(&stadium, &rim, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -807,6 +814,89 @@ fn the_rim_of_a_stadium_as_a_chain_of_lines_and_arcs() {
             );
         }
     }
+}
+
+/// An open chain: a tongue (a block with one end a half rod), the rim of
+/// its top along the two sides and round the end, which ends square in
+/// the flat end at both ends. Half a rim of a rod and two straight rounds
+/// of length 2; the flat end loses the two corners between the round's
+/// section and the block's.
+#[test]
+fn the_rim_of_a_tongue_as_an_open_chain() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        let slab = boxed(k, [0.0; 3], [2.0, 2.0, 1.0]);
+        let end = rod(k, [0.0, 1.0, 0.0], 1.0, 1.0);
+        let tongue = boolean(&slab, &end, BooleanOp::Union, &tol).unwrap().body;
+        let before = mass(&tongue);
+        for r in [0.4, 0.6, 0.9] {
+            let what = format!("a tongue's rim rounded {r} at scale {k}");
+            let rim = top_rim(&tongue, k, [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], r);
+            assert_eq!(rim.len(), 3, "{what}: two lines and an arc");
+            let made = fillet(&tongue, &rim, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (taken, area) = ring_of([1.0, 1.0], [-1.0, 0.0], [0.0, -1.0], r);
+            held(
+                &made,
+                k,
+                before.volume / (k * k * k) - (1.0 - PI / 4.0) * r * r * 4.0 - taken / 2.0,
+                before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * 4.0 + area / 2.0
+                    - 2.0 * r * r * (1.0 - PI / 4.0),
+                &what,
+            );
+        }
+    }
+}
+
+/// A box rounded 2 and then, on top, with nearly as much: 1.8, 1.9, 1.95
+/// and 1.99, where the ball's centre runs 0.2 down to 0.01 from each
+/// round's axis, at three scales, as it lies and turned. Each is built
+/// right (the closed form, the checker clean, measured) or refused, by
+/// the boolean (at the edge of tolerance, where the arcs' borders end on
+/// the smooth edges between the rounds and the flat sides) or because
+/// the body could not be measured: never handed on wrong. Owed in
+/// docs/design/blends.md; how many build is held to a floor of two
+/// thirds, 16 of the 24 (18 were built on 2026-12-03: all but 1.99
+/// turned at the scales 1e-3 and 1e6, and 4 of 8 at the scale 1).
+#[test]
+fn a_box_rounded_in_two_steps_nearly_as_much_on_top_is_built_or_refused() {
+    let round = 2.0;
+    let straight = 2.0 * (SIZE[0] + SIZE[1] - 4.0 * round);
+    let (mut built, mut asked) = (0, 0);
+    for k in SCALES {
+        let tol = tolerance(k);
+        let first = rounded_upright(k, round);
+        let before = mass(&first);
+        let turned = first.transformed(&turn()).unwrap();
+        for r in [1.8, 1.9, 1.95, 1.99] {
+            let rim = top_rim(&first, k, [5.0, 0.0, 6.0], [5.0, 4.0, 6.0], r);
+            for (body, frame) in [(&first, "as it lies"), (&turned, "turned")] {
+                let what = format!("the top rim rounded {r} at scale {k}, {frame}");
+                asked += 1;
+                match fillet(body, &rim, &tol) {
+                    Ok(made) => {
+                        built += 1;
+                        let (taken, area) = ring_of([round, SIZE[2]], [-1.0, 0.0], [0.0, -1.0], r);
+                        held(
+                            &made,
+                            k,
+                            before.volume / (k * k * k)
+                                - (1.0 - PI / 4.0) * r * r * straight
+                                - taken,
+                            before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * straight + area,
+                            &what,
+                        );
+                    }
+                    Err(KernelError::FilletBoolean { .. }) => {}
+                    Err(KernelError::Fillet { reason, .. }) => {
+                        assert!(reason.contains("cannot be measured"), "{what}: {reason}");
+                    }
+                    Err(other) => panic!("{what}: {other}"),
+                }
+            }
+        }
+    }
+    println!("{built} of {asked} built");
+    assert!(built >= 16, "{built} of {asked} built");
 }
 
 /// What comes after a domed pin (a rod's rim rounded 0.75) builds on it.
