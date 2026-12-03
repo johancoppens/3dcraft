@@ -642,10 +642,10 @@ pub(super) fn boundary(
 /// the face beside the arc, which the face's two neighbours along those
 /// edges share now. Tracing the regions met the arc's one ray twice and
 /// refused the face as one that could not be divided into regions (random
-/// designs 20798692, 20821972, 20817281 and 26 others, the fillets' own
-/// booleans most of them, 2026-12-03). A seam, one edge the loop uses
-/// both ways, is not a spike; a loop that is nothing but spikes is left as
-/// it is.
+/// designs 20798692, 20821972, 20817281 and 24 more of the nightly run
+/// 47002440004, the fillets' own booleans most of them, 2026-12-03). A
+/// seam, one edge the loop uses both ways, is not a spike; a loop that is
+/// nothing but spikes is left as it is.
 fn without_spikes(halves: &[(Half, EdgeId)]) -> Vec<(Half, EdgeId)> {
     // The use `q` straight back along the arc of `p`, from another edge.
     let back =
