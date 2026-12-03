@@ -421,6 +421,29 @@ fn run(
     (whole, asked, refused)
 }
 
+/// The refusals a march may give where a box cuts a crossing near where
+/// its curves nearly touch (docs/design/geometry.md, *Owed* of *A curve
+/// through a corner of the box between two of its points*): each in
+/// these words, and in at most one box of twenty.
+fn refusals_hold(refused: &BTreeMap<String, usize>, boxes: usize, what: &str) {
+    let allowed = [
+        "an intersection curve could not be fitted within the tolerance",
+        "an intersection curve needs more points than the cap allows",
+    ];
+    let mut count = 0;
+    for (words, n) in refused {
+        assert!(
+            allowed.iter().any(|a| words.contains(a)),
+            "{what}: refused in {n} boxes: {words}"
+        );
+        count += n;
+    }
+    assert!(
+        20 * count <= boxes,
+        "{what}: refused in {count} of {boxes} boxes: {refused:?}"
+    );
+}
+
 fn asked_in(pair: &Pair, scan: &[Vec3], within: &Bbox3, t: &Tolerance, what: &str) -> Outcome {
     asked(pair, scan, within, t, &format!("{} ({what})", pair.label))
 }
@@ -508,9 +531,11 @@ fn ring_pairs_in_boxes_that_cut_their_curves() {
             }
         }
     }
+    let boxes = 12 * pairs.len();
     let (whole, asked, refused) = run(pairs, 12);
     println!("ring pairs: {whole} boxes whole, {asked} crossings asked; refused {refused:?}");
     assert!(whole > 0 && asked > 0);
+    refusals_hold(&refused, boxes, "ring pairs");
 }
 
 /// Pairs of other kinds whose curves the boxes cut the same way.
@@ -524,7 +549,9 @@ fn other_pairs_in_boxes_that_cut_their_curves() {
             }
         }
     }
+    let boxes = 16 * pairs.len();
     let (whole, asked, refused) = run(pairs, 16);
     println!("other pairs: {whole} boxes whole, {asked} crossings asked; refused {refused:?}");
     assert!(whole > 0 && asked > 0);
+    refusals_hold(&refused, boxes, "other pairs");
 }
