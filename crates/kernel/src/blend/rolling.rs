@@ -2764,12 +2764,12 @@ fn grown_answer(
         }
         // The line at the angle from the cut on the first face stops
         // meeting the second face before that cut comes to the distance.
-        grow::Grown::Misses { .. } if solver.law.is_none() => Err(refuse(
+        grow::Grown::Misses if solver.law.is_none() => Err(refuse(
             edge,
             Some(*faces.get(1).ok_or_else(lost)?),
             Reason::AngleMisses,
         )),
-        grow::Grown::Short { .. } | grow::Grown::Misses { .. } | grow::Grown::Lost => {
+        grow::Grown::Short { .. } | grow::Grown::Misses | grow::Grown::Lost => {
             Err(refuse(edge, None, Reason::FreeSurface))
         }
     }

@@ -113,10 +113,9 @@ pub(super) enum Grown {
     /// A chamfer by a distance and an angle whose cut on the first face
     /// was followed out from the edge (its section carried from a small
     /// share of the distance up) until the line at the angle from it no
-    /// longer met the second face near where it met it, at this share of
-    /// the distance: the line passes over the second face there, touches
-    /// it, or runs off along it.
-    Misses { share: f64 },
+    /// longer met the second face ahead of the cut near where it met it,
+    /// short of the distance.
+    Misses,
     /// Neither, in the steps allowed.
     Lost,
 }
@@ -801,11 +800,10 @@ const ANGLE_STEPS: usize = 2048;
 ///   distance, each share's from the one before ([`Solver::angled`]), the
 ///   step halved where it does not follow and lengthened where it does: the
 ///   section of the distance asked; or, where a step falls below a
-///   billionth of the distance, the share it came to: `Grown::Misses`
-///   where at that step the cut on the first face is found and the line at
-///   the angle from it meets the second face nowhere near where it met it
-///   (it passes over that face, touches it, or runs off along it: a turn
-///   of that curve is not followed), `Grown::Lost` where the cut on the
+///   billionth of the distance: `Grown::Misses` where at that step the
+///   cut on the first face is found and the line at the angle from it
+///   meets the second face nowhere near where it met it (a turn of that
+///   curve is not followed), `Grown::Lost` where the cut on the
 ///   first face is not found.
 fn angled(
     solver: &Solver<'_>,
@@ -841,7 +839,7 @@ fn angled(
         }
         if !(step > SHORTEST) {
             return if line_lost {
-                Grown::Misses { share: at }
+                Grown::Misses
             } else {
                 Grown::Lost
             };
