@@ -2986,13 +2986,15 @@ impl Fold {
 /// [`Reason::FreeOffFace`] where one does not. A border has to lie inside
 /// its face all along: inside the face's outer loop and outside its
 /// holes. Held so: clear of the face's other edges by ten tolerances
-/// ([`stays_on`], after the splice); on a flat face, not seen nearer the
-/// edge it is laid beside (which the splice takes out of the face) than
-/// half the least distance it keeps from its own place on that edge
-/// (`own`, from the march's sections; ten tolerances at least;
-/// `curves_apart`, refused where it sees two points that near, not where
-/// it cannot tell): nearer than that to a part of the edge it is nearer
-/// that part than its own place, where the edge comes back
+/// ([`stays_on`], after the splice); not seen nearer the edge it is laid
+/// beside (which the splice takes out of the face) than half the least
+/// distance it keeps from its own place on that edge (`own`, from the
+/// march's sections; ten tolerances at least; `curves_apart`, refused
+/// where it sees two points that near, not where it cannot tell), where
+/// the chord between the two lies along the face's surface
+/// ([`chord_along`]: near on the face as in space): nearer than that to a
+/// part of the edge it is nearer that part than its own place, where the
+/// edge comes back
 /// near itself (a torus cut by a plane just past its hole's edge, a
 /// section with a waist: the cut lines from the waist's two sides cross),
 /// and the blend crosses itself ([`Reason::FreeCrossesItself`], random
@@ -3023,30 +3025,37 @@ fn borders_on_faces(
     for (curve, face, own) in borders {
         let off = || refuse(edge, Some(face), Reason::FreeOffFace);
         let range = curve.domain();
-        // On a flat face, clear of the edge by half the least distance it
-        // keeps from its own place on it (ten tolerances at least): nearer
-        // than that to a part of the edge, it is nearer that part than its
-        // own place, past where the lines across the edge from the two
-        // parts meet, and the blend crosses itself there. Only on a flat
-        // face, where a distance in space is a distance on the face: on a
-        // curved one a border may come near another part of the edge in
-        // space, across the face's curl, and lie far from it on the face
-        // (a fillet where a torus rises from a plate, `blend_monotone.rs`
-        // case 373, built since 0.1.0 and held right there).
-        let flat = body
-            .face(face)
-            .is_some_and(|f| matches!(f.surface, Surface::Plane(_)));
-        if flat {
-            let clear = (0.5 * own).max(10.0 * tol);
-            let apart = curves_apart(
-                &CurveBound::nurbs(curve),
-                ordered(range),
-                &rim,
-                ordered(data.range),
-                if clear.is_finite() { clear } else { 10.0 * tol },
-                PROOF_PIECES,
-            );
-            if matches!(apart, Apart::No { .. }) {
+        // Clear of the edge by half the least distance it keeps from its
+        // own place on it (ten tolerances at least): nearer than that to a
+        // part of the edge, on the face as in space, it is nearer that
+        // part than its own place, past where the lines across the edge
+        // from the two parts meet, and the blend crosses itself there.
+        // Near in space alone says nothing: a border up a curved face may
+        // come near another part of the edge across the face's curl and
+        // lie far from it on the face (a fillet where a torus rises from a
+        // plate, `blend_monotone.rs` case 373, built since 0.1.0 and held
+        // right there).
+        let clear = (0.5 * own).max(10.0 * tol);
+        let apart = curves_apart(
+            &CurveBound::nurbs(curve),
+            ordered(range),
+            &rim,
+            ordered(data.range),
+            if clear.is_finite() { clear } else { 10.0 * tol },
+            PROOF_PIECES,
+        );
+        if let Apart::No {
+            at: [on_border, on_edge],
+            ..
+        } = apart
+        {
+            let surface = &body.face(face).ok_or_else(lost)?.surface;
+            if chord_along(
+                surface,
+                curve.eval(on_border),
+                data.curve.eval(on_edge),
+                tol,
+            ) {
                 return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
             }
         }
@@ -3059,6 +3068,27 @@ fn borders_on_faces(
         }
     }
     Ok(())
+}
+
+/// Whether the chord from `a` to `b` lies along `surface`: its points at a
+/// quarter, a half and three quarters of the way within a tenth of its
+/// length (and ten tolerances) of the surface. Then a path on the surface
+/// beside the chord is about as long as the chord (one bent so that its
+/// chord is a tenth of its length off it at the middle is three
+/// hundredths longer), and the two points are about as near on the
+/// surface as in space ([`borders_on_faces`]). A point the surface cannot
+/// be projected from is taken as off it: never two points taken as near
+/// on a surface unseen.
+fn chord_along(surface: &Surface, a: Vec3, b: Vec3, tol: f64) -> bool {
+    let chord = b - a;
+    let reach = 0.1 * chord.length() + 10.0 * tol;
+    reach.is_finite()
+        && (1..4u32).all(|k| {
+            let m = a + chord * (f64::from(k) / 4.0);
+            surface
+                .project(m)
+                .is_ok_and(|(u, v)| (surface.eval(u, v) - m).length() <= reach)
+        })
 }
 
 /// The border `border` of a blend face lies on `face` and stays on it:
