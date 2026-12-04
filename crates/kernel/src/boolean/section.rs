@@ -1220,9 +1220,10 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
 /// along in turn, each with the part of the stretch along it: from the
 /// piece nearest to each 64th of the stretch, a part ending where the
 /// stretch passes nearest to the vertex the piece shares with the next
-/// (within `reach` of each other). `None` where it runs along one piece,
-/// or a place has no piece within `reach`, or two pieces in turn share no
-/// vertex, or a part is empty.
+/// (within `reach` of each other); once round a spline rim, the two parts
+/// on either side of where the stretch passes its vertex. `None` where it
+/// runs along one piece otherwise, or a place has no piece within
+/// `reach`, or two pieces in turn share no vertex, or a part is empty.
 fn along_pieces<'o>(
     outline: &'o Outline,
     curve: &Curve3,
@@ -1253,10 +1254,24 @@ fn along_pieces<'o>(
             _ => runs.push((piece, k)),
         }
     }
+    let seg_of = |(l, i): (usize, usize)| outline.loops.get(l).and_then(|lp| lp.get(i));
+    if let [(only, _)] = runs.as_slice() {
+        // Once round a piece whose ends are one vertex and whose curve does
+        // not go on round (a spline rim): the stretch, starting beside
+        // that vertex, cut where it passes it.
+        let seg = seg_of(*only)?;
+        let closes = curve.eval(t0).distance(curve.eval(t1)) <= reach;
+        let rim = closes && seg.curve.period().is_none() && seg.a.distance(seg.b) <= reach;
+        if !rim {
+            return None;
+        }
+        let (cut, _) = curve.nearest_in((t0, t1), seg.a)?;
+        let inside = t0 < cut && cut < t1;
+        return inside.then(|| vec![(seg, (t0, cut)), (seg, (cut, t1))]);
+    }
     if runs.len() < 2 {
         return None;
     }
-    let seg_of = |(l, i): (usize, usize)| outline.loops.get(l).and_then(|lp| lp.get(i));
     let mut parts = Vec::with_capacity(runs.len());
     let mut from = t0;
     for pair in runs.windows(2) {
@@ -1295,9 +1310,10 @@ fn along_pieces<'o>(
 /// each within `reach` of it, the range from end to end through the
 /// middle's; across the seam of a piece that closes on itself (a circle's
 /// one edge), from the higher foot round; once round such a piece for a
-/// stretch that closes on itself too, the way its tangent goes. `None`
-/// where a foot is further than `reach` or the feet run no way through
-/// the middle's. The range only steers the proof: any pairing of the two
+/// stretch that closes on itself too, the way its tangent goes; a foot
+/// beside the one vertex of a spline rim (a piece whose ends are one
+/// vertex) read at either end of it. `None` where a foot is further than
+/// `reach` or the feet run no way through the middle's. The range only steers the proof: any pairing of the two
 /// that runs from end to end gives a true bound.
 fn footprint(
     seg: &Seg,
@@ -1336,10 +1352,35 @@ fn footprint(
     if lo < sm && sm < hi {
         return Some(((lo, hi), s0 < s1));
     }
-    let period = round?;
-    let range = (hi, lo + period);
-    let sm = seg.curve.lift(range, sm);
-    (range.0 < sm && sm < range.1).then_some((range, s0 > s1))
+    if let Some(period) = round {
+        let range = (hi, lo + period);
+        let sm = seg.curve.lift(range, sm);
+        if range.0 < sm && sm < range.1 {
+            return Some((range, s0 > s1));
+        }
+    }
+    // A foot beside the one vertex of a piece whose ends are one vertex
+    // (a spline rim) may be read at either end: the first pair that runs
+    // through the middle's foot.
+    if seg.a.distance(seg.b) > reach {
+        return None;
+    }
+    let ends = |s: f64| -> Vec<f64> {
+        if seg.curve.eval(s).distance(seg.a) <= reach {
+            vec![s, seg.range.0, seg.range.1]
+        } else {
+            vec![s]
+        }
+    };
+    for s0 in ends(s0) {
+        for s1 in ends(s1) {
+            let (lo, hi) = (s0.min(s1), s0.max(s1));
+            if lo < sm && sm < hi {
+                return Some(((lo, hi), s0 < s1));
+            }
+        }
+    }
+    None
 }
 
 /// The stretches of `meeting`, a curve in which the surfaces of face `fa`
