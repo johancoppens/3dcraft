@@ -961,11 +961,13 @@ fn a_chamfer_of_a_rim_far_up_the_torus_is_never_mirrored() {
 /// of 10 and 5 cut 5.07 from its axis). Its rim chamfered 1.25 along both
 /// faces: the cut lines from the waist's two sides, each 1.25 in from its
 /// side, cross past the waist's middle line, and the chamfer would cross
-/// itself. The kernel built it, `topo::check` clean, and only the mesh
-/// check refused it ("a whole torus but for holes …"); refused now, as
-/// crossing itself, too large for the face. (The words are the kernel's; that the
-/// chamfer crosses itself is the waist's half width against the
-/// distance.)
+/// itself; chamfered 1.25 along the torus and 0.625 along the plane, it
+/// crosses itself on the torus, its sliver across the waist 1.77 long.
+/// The kernel built them, `topo::check` clean, and only the mesh check
+/// refused them ("a whole torus but for holes …"); refused now, as
+/// crossing themselves, too large for the face. (The words are the
+/// kernel's; that the chamfer crosses itself is the waist's half width,
+/// and the torus's arc across it, against the distances.)
 #[test]
 fn a_chamfer_of_a_rim_with_a_waist_narrower_than_twice_it_is_refused() {
     for k in SCALES {
@@ -1017,23 +1019,31 @@ fn a_chamfer_of_a_rim_with_a_waist_narrower_than_twice_it_is_refused() {
                 .copied()
                 .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)))
                 .unwrap_or(faces[0]);
-            let edge = ChamferEdge {
-                edge: rim,
-                first,
-                size: ChamferSize::Distances {
-                    first: 1.25 * k,
-                    second: 1.25 * k,
-                },
-            };
-            let error = chamfer(&body, &[edge], &tol)
-                .err()
-                .unwrap_or_else(|| panic!("{what}: built"))
-                .to_string();
-            eprintln!("{what}: {error}");
-            assert!(
-                error.contains("so the chamfer would cross itself there"),
-                "{what}: {error}"
-            );
+            // Along the torus and along the cut plane: 1.25 both, crossing
+            // on both; 1.25 along the torus and 0.625 along the plane,
+            // crossing on the torus only (its arc across the waist, from
+            // the rim's top to its bottom, is `2 · 2.5 · atan(0.866 /
+            // 2.345)`, 1.77: 1.25 from either end overlap), the plane's
+            // cut lines 0.48 apart there (20816286's sizes).
+            for [along_torus, along_plane] in [[1.25, 1.25], [1.25, 0.625]] {
+                let edge = ChamferEdge {
+                    edge: rim,
+                    first,
+                    size: ChamferSize::Distances {
+                        first: along_torus * k,
+                        second: along_plane * k,
+                    },
+                };
+                let error = chamfer(&body, &[edge], &tol)
+                    .err()
+                    .unwrap_or_else(|| panic!("{what}, {along_torus} and {along_plane}: built"))
+                    .to_string();
+                eprintln!("{what}, {along_torus} and {along_plane}: {error}");
+                assert!(
+                    error.contains("so the chamfer would cross itself there"),
+                    "{what}, {along_torus} and {along_plane}: {error}"
+                );
+            }
         }
     }
 }
