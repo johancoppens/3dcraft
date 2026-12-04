@@ -449,16 +449,24 @@ impl Disc {
     }
 }
 
-/// Buckets of [`Discs`] along each parameter of the chart.
-const DISC_BUCKETS: usize = 64;
+/// The levels of [`Discs`], finest first: buckets along each parameter of
+/// the chart. A disc is kept in the finest level where its box reaches at
+/// most [`DISC_REACH`] buckets.
+const DISC_LEVELS: [usize; 3] = [512, 64, 8];
 
-/// One parameter of the chart as [`Discs`] buckets it: from `start`, of
-/// `width`, round and round where `periodic`.
+/// The most buckets of a level a disc's box may reach, its margins of one
+/// bucket included (a disc a bucket or two across).
+const DISC_REACH: usize = 16;
+
+/// One parameter of the chart as a level of [`Discs`] buckets it: from
+/// `start`, of `width`, in `count` buckets, round and round where
+/// `periodic`.
 #[derive(Clone, Copy, Debug)]
 struct DiscAxis {
     start: f64,
     width: f64,
     periodic: bool,
+    count: usize,
 }
 
 impl DiscAxis {
@@ -468,11 +476,11 @@ impl DiscAxis {
     fn bucket(&self, x: f64) -> usize {
         let t = (x - self.start) / self.width;
         let t = if self.periodic { t.rem_euclid(1.0) } else { t };
-        let k = (t * DISC_BUCKETS as f64).floor();
+        let k = (t * self.count as f64).floor();
         if k >= 0.0 {
             // (A NaN or a number past the last is the last; the cast of a
-            // number at most DISC_BUCKETS cannot overflow.)
-            (k.min((DISC_BUCKETS - 1) as f64)) as usize
+            // number at most `count` cannot overflow.)
+            (k.min(self.count.saturating_sub(1) as f64)) as usize
         } else {
             0
         }
@@ -482,33 +490,35 @@ impl DiscAxis {
     /// each side (for rounding at a bucket's edge); `None` where the
     /// places are not numbers or go round the whole turn.
     fn span(&self, lo: f64, hi: f64) -> Option<Vec<usize>> {
-        if !(lo.is_finite() && hi.is_finite() && lo <= hi && self.width > 0.0) {
+        let count = self.count;
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi && self.width > 0.0 && count >= 8) {
             return None;
         }
         let (first, last) = (self.bucket(lo), self.bucket(hi));
         if !self.periodic {
             let first = first.saturating_sub(1);
-            let last = (last + 1).min(DISC_BUCKETS - 1);
+            let last = (last + 1).min(count - 1);
             return Some((first..=last).collect());
         }
-        if hi - lo >= self.width * (1.0 - 4.0 / DISC_BUCKETS as f64) {
+        if hi - lo >= self.width * (1.0 - 4.0 / count as f64) {
             return None;
         }
-        let count = (last + DISC_BUCKETS - first) % DISC_BUCKETS + 3;
+        let reach = (last + count - first) % count + 3;
         Some(
-            (0..count)
-                .map(|k| (first + DISC_BUCKETS - 1 + k) % DISC_BUCKETS)
+            (0..reach)
+                .map(|k| (first + count - 1 + k) % count)
                 .collect(),
         )
     }
 }
 
 /// The discs of the cells of one march ([`Marcher::seeds`]), each also in
-/// the buckets of the chart its box in the parameters reaches, so that a
-/// cell asks only the discs whose box holds its centre, not every disc.
-/// A disc that covers a cell holds the cell's centre (an ellipse is
-/// convex), so it is among those asked: which cells are covered is what
-/// asking every disc gives, the same cells, at the cost of a few.
+/// the buckets of the chart its box in the parameters reaches, in the
+/// finest of [`DISC_LEVELS`] where that is a few, so that a cell asks only
+/// the discs whose box holds its centre, not every disc. A disc that
+/// covers a cell holds the cell's centre (an ellipse is convex), so it is
+/// among those asked: which cells are covered is what asking every disc
+/// gives, the same cells, at the cost of a few.
 ///
 /// **Why** (2026-12-04, the review of check/coincident-band, finding 2).
 /// A ring turned from a spline lying within the tolerance of a block's
@@ -516,32 +526,38 @@ impl DiscAxis {
 /// and its disc, in each of 14 000 to 15 000 cells of the bands until it
 /// ran out of its million cells, and asked every disc at every cell, 23 to
 /// 31 s of each 25 to 33 s march; the intersection was refused after 226
-/// s, where the march's evaluations took about 13 s.
+/// s, where the march's evaluations took about 13 s. In buckets of a
+/// sixty-fourth of the chart each way the discs of the bands still filled
+/// a few of them, 6.5 to 7.5 s of each 8 s march (probe Check
+/// 47264846203); hence the finer levels.
 struct Discs {
     all: Vec<Disc>,
-    u: DiscAxis,
-    v: DiscAxis,
-    /// Per bucket, `u`'s first: the discs whose box reaches it. Made with
-    /// the first disc.
-    buckets: Vec<Vec<usize>>,
+    /// Per level, the parameters as it buckets them.
+    axes: Vec<(DiscAxis, DiscAxis)>,
+    /// By level and bucket (`u`'s first within a level): the discs whose
+    /// box reaches it. Only the buckets a disc reaches are kept.
+    buckets: BTreeMap<(usize, usize), Vec<usize>>,
     /// The discs whose box is not bucketed: not numbers, round the whole
-    /// turn, or over a quarter of the buckets.
+    /// turn, or past [`DISC_REACH`] buckets of the coarsest level.
     everywhere: Vec<usize>,
 }
 
 impl Discs {
     /// For a chart over `u` and `v`, each periodic or not.
     fn new((u, periodic_u): ((f64, f64), bool), (v, periodic_v): ((f64, f64), bool)) -> Discs {
-        let axis = |range: (f64, f64), periodic: bool| DiscAxis {
+        let axis = |range: (f64, f64), periodic: bool, count: usize| DiscAxis {
             start: range.0,
             width: range.1 - range.0,
             periodic,
+            count,
         };
         Discs {
             all: Vec::new(),
-            u: axis(u, periodic_u),
-            v: axis(v, periodic_v),
-            buckets: Vec::new(),
+            axes: DISC_LEVELS
+                .iter()
+                .map(|&count| (axis(u, periodic_u, count), axis(v, periodic_v, count)))
+                .collect(),
+            buckets: BTreeMap::new(),
             everywhere: Vec::new(),
         }
     }
@@ -550,39 +566,38 @@ impl Discs {
         let index = self.all.len();
         self.all.push(disc);
         let (ru, rv) = (disc.radius / disc.lu, disc.radius / disc.lv);
-        let spans = self
-            .u
-            .span(disc.u - ru, disc.u + ru)
-            .zip(self.v.span(disc.v - rv, disc.v + rv))
-            .filter(|(us, vs)| us.len() * vs.len() <= DISC_BUCKETS * DISC_BUCKETS / 4);
-        let Some((us, vs)) = spans else {
-            self.everywhere.push(index);
-            return;
-        };
-        if self.buckets.is_empty() {
-            self.buckets = vec![Vec::new(); DISC_BUCKETS * DISC_BUCKETS];
-        }
-        for &iu in &us {
-            for &iv in &vs {
-                if let Some(bucket) = self.buckets.get_mut(iu * DISC_BUCKETS + iv) {
-                    bucket.push(index);
+        for (level, (u, v)) in self.axes.iter().enumerate() {
+            let spans = u
+                .span(disc.u - ru, disc.u + ru)
+                .zip(v.span(disc.v - rv, disc.v + rv))
+                .filter(|(us, vs)| us.len() * vs.len() <= DISC_REACH);
+            let Some((us, vs)) = spans else {
+                continue;
+            };
+            for &iu in &us {
+                for &iv in &vs {
+                    self.buckets
+                        .entry((level, iu * v.count + iv))
+                        .or_default()
+                        .push(index);
                 }
             }
+            return;
         }
+        self.everywhere.push(index);
     }
 
     /// Whether a disc for which `covers` holds may cover the cell around
-    /// `(u, v)`: the discs of the cell centre's bucket and those
-    /// everywhere are asked.
+    /// `(u, v)`: the discs of the cell centre's bucket in every level and
+    /// those everywhere are asked.
     fn any(&self, u: f64, v: f64, covers: impl Fn(&Disc) -> bool) -> bool {
-        let near = self
-            .buckets
-            .get(self.u.bucket(u) * DISC_BUCKETS + self.v.bucket(v))
-            .map_or(&[][..], Vec::as_slice);
-        self.everywhere
-            .iter()
-            .chain(near)
-            .any(|&i| self.all.get(i).is_some_and(&covers))
+        let asked = |i: &usize| self.all.get(*i).is_some_and(&covers);
+        self.everywhere.iter().any(asked)
+            || self.axes.iter().enumerate().any(|(level, (au, av))| {
+                self.buckets
+                    .get(&(level, au.bucket(u) * av.count + av.bucket(v)))
+                    .is_some_and(|near| near.iter().any(asked))
+            })
     }
 }
 
