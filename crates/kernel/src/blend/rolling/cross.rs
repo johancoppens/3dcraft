@@ -305,7 +305,7 @@ impl Blend<'_> {
                 let first = self.sides.first()?;
                 let start = first
                     .surface
-                    .project(e + self.into_face(0, t)? * distance)
+                    .project(e + self.direction_into(0, t)? * distance)
                     .ok()?;
                 let scale = super::scale_of(self.data, self.shape.size(), self.tol);
                 let (_, from, along) =
@@ -326,7 +326,7 @@ impl Blend<'_> {
     /// parameter `t`, in the face's tangent plane at the edge's point,
     /// turned the way `into` is at the middle (as [`Blend::ahead`] turns
     /// it).
-    fn into_face(&self, k: usize, t: f64) -> Option<Vec3> {
+    fn direction_into(&self, k: usize, t: f64) -> Option<Vec3> {
         let side = self.sides.get(k)?;
         let across = |t: f64| -> Option<Vec3> {
             let (e, d) = self.data.curve.derivatives(t);
