@@ -17,8 +17,8 @@
 //! across the floor), a wall that waves across the line several times,
 //! the curl deep enough to cross a fillet's arc, a curl that only touches
 //! the line (within the tolerance: built, as a chamfer within the
-//! tolerance of one is; past it by three tolerances: refused), the hook
-//! revolved into a ring. Convex (the material between the faces) and
+//! tolerance of one is; past it by four tolerances: refused), the hook and
+//! the deep curl revolved into rings. Convex (the material between the faces) and
 //! concave (the air), at 1e-3, 1 and 1e3, unturned and turned.
 
 // Test code: a failure in a helper is a failed test.
@@ -814,10 +814,13 @@ fn a_curl_that_touches_the_chamfer_line() {
 }
 
 /// The hook revolved a whole turn about an axis AXIS from the edge, so
-/// that the edge is a circle (a ring): a chamfer whose line crosses the
-/// curl is refused (never built); one clear of it, where it is built, takes
-/// away what Pappus gives (2π times the region's first moment about the
-/// axis). Convex, at the three scales, unturned and turned.
+/// that the edge is a circle (a ring, in two edges): a chamfer whose line
+/// crosses the curl is never built; one clear of it, where it is built,
+/// takes away what Pappus gives (2π times the region's first moment about
+/// the axis). (Measured 2026-12-04: none is built, the two edges' chain
+/// refused as not carried on across their vertex, which is not built yet
+/// for freeform chamfers.) Convex, at the three scales, unturned and
+/// turned.
 #[test]
 fn a_revolved_hook() {
     let spline = Spline::new(&HOOK);
@@ -879,6 +882,76 @@ fn a_revolved_hook() {
                             "CURL {what}: built, dV {dv:.9} against {want:.9} (off {rel:.1e})"
                         );
                         if deep > 3e-6 {
+                            wrong.push(format!("{what}: built through the curl, dV {dv:.9}"));
+                        } else if !check(&made.body, &tol).is_empty() || rel.is_nan() || rel > 1e-6
+                        {
+                            wrong.push(format!("{what}: built, dV {dv:.9} against {want:.9}"));
+                        }
+                    }
+                    Err(e) => println!("CURL {what}: refused: {e}"),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The deep curl revolved a whole turn about an axis AXIS from the edge
+/// (a ring): a fillet whose arc the curl comes back across (0.7) is
+/// refused, never built; one it keeps clear of (0.3), where it is built,
+/// takes away what Pappus gives. Convex, at the three scales, unturned and
+/// turned.
+#[test]
+fn a_revolved_deep_curl_filleted() {
+    let spline = Spline::new(&DEEP);
+    let mut wrong = Vec::new();
+    for k in SCALES {
+        let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+        for (frame, frame_name) in frames(k) {
+            let profiles = detect_profiles(&curves(&DEEP, Kind::Floor, k, false), &tol).unwrap();
+            let body = revolve(
+                &profiles,
+                &frame,
+                [-AXIS * k, 0.0],
+                [0.0, 1.0],
+                0.0,
+                2.0 * std::f64::consts::PI,
+                &tol,
+            )
+            .unwrap()
+            .body;
+            assert_eq!(check(&body, &tol), [], "the ring itself");
+            let before = mass_properties(&body).unwrap().volume;
+            let (o, x, y, z) = (frame.origin(), frame.x(), frame.y(), frame.z());
+            let rim = edges_where(
+                &body,
+                |p| {
+                    let q = p - o;
+                    let (u, v, w) = (q.dot(x) + AXIS * k, q.dot(y), q.dot(z));
+                    v.abs().max((u.phypot(w) - AXIS * k).abs())
+                },
+                1e-9 * k,
+            );
+            for r in [0.3, 0.7] {
+                let ((_, moment), out) = spline.fillet(r);
+                let asked: Vec<FilletEdge> = rim
+                    .iter()
+                    .map(|e| FilletEdge {
+                        edge: *e,
+                        radius: r * k,
+                    })
+                    .collect();
+                let what = format!("ring fillet k={k} {frame_name} r={r} ({} edges)", rim.len());
+                match fillet(&body, &asked, &tol) {
+                    Ok(made) => {
+                        let after = mass_properties(&made.body).unwrap().volume;
+                        let dv = (after - before) / (k * k * k);
+                        let want = -2.0 * std::f64::consts::PI * moment.abs();
+                        let rel = (dv - want).abs() / want.abs();
+                        println!(
+                            "CURL {what}: built, dV {dv:.9} against {want:.9} (off {rel:.1e})"
+                        );
+                        if out > 3e-6 {
                             wrong.push(format!("{what}: built through the curl, dV {dv:.9}"));
                         } else if !check(&made.body, &tol).is_empty() || rel.is_nan() || rel > 1e-6
                         {

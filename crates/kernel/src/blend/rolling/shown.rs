@@ -18,7 +18,15 @@
 //! ends (a bead on the face, past the foot along the line's extension)
 //! meets neither, and the chamfer is right, also where the face beyond the
 //! foot only grazes the region, within the tolerance (the chamfer line
-//! near its tangent to the face, down the bead's far slope).
+//! near its tangent to the face, down the bead's far slope). Nor is it a
+//! chamfer's where the face beyond its foot, gone on past the line, comes
+//! back across the segment between the feet into the region (a face that
+//! curls back towards the edge; since 2026-12-04, `Reason::ThroughBeyond`:
+//! the hook of `crates/kernel/tests/blend_curl.rs`, built through by main
+//! and 0.3.1 and stopped only by regeneration's own look for a body that
+//! passes through itself): a face cannot cross its own trace nor the other
+//! face's, so a point of it beyond its foot inside the region came in
+//! across the chamfer's face ([`passes_through`]).
 //!
 //! **Where it is looked for.** In [`SECTIONS`] + 1 planes across the edge,
 //! evenly in its parameter from one end to the other (both ends
@@ -62,14 +70,26 @@
 //!   foot from past the line (a point of it just before the foot), the
 //!   curve beyond the foot is followed at points closer and closer to it
 //!   and then in steps of 1/256 of the trace, as far again, while it lies
-//!   on the edge's side between the segment's ends.
+//!   on the edge's side between the segment's ends. And the whole curve
+//!   beyond the foot (to the end of its domain, or round to the edge's
+//!   point where it closes) is held in the hulls of its pieces against the
+//!   edge's side of the line, halved until each keeps within the tolerance
+//!   of the far side; a point found more than the tolerance on the edge's
+//!   side is followed back along the curve in 256 steps to where it came
+//!   across the line, and that crossing found by halving: between the
+//!   feet (by more than the tolerance from each), at a point inside the
+//!   face, the chamfer is refused ([`passes_through`], at most 16 such
+//!   stretches a plane).
 //! - other faces (a torus in other planes, a spline surface of revolution
 //!   in other planes, other spline faces, lofted or swept along a spline,
 //!   a cone whose circle carried into the plane is no curve the kernel
 //!   has: the plane cuts the cone in a hyperbola or a parabola): the trace
 //!   at [`SAMPLES`] points, each the distance along it the construction
 //!   measures (straight, in the plane), and beyond the foot as far again
-//!   in the same steps; between them nothing is looked at.
+//!   in the same steps; between them nothing is looked at, and a face
+//!   beyond its foot is held only where the trace comes to the foot from
+//!   past the line (owed: the curve of such a face beyond its foot, which
+//!   the cut points by distance cannot follow where it comes back).
 //!
 //! **What it is not.** It is a search, not a proof, and a chamfer not
 //! shown wrong is built, as before. What it can miss: a crossing shorter

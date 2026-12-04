@@ -20,7 +20,14 @@
 //! (property cases 585 and 716 of `blend_monotone`, built so by 0.1.0). A
 //! face that reaches into the ball only beyond its foot, outside the rays,
 //! crosses no arc, and the fillet is built (as a bead past a chamfer's line
-//! beyond its foot is: [`super`]).
+//! beyond its foot is: [`super`]); so is one that reaches behind the arc
+//! beyond its foot and leaves it again, never out across the arc, which
+//! leaves the region the fillet changes whole. One that comes back out
+//! across the arc between the feet beyond its foot runs through the
+//! fillet face (a face that curls back towards the edge: since 2026-12-04,
+//! `Reason::ThroughBeyond`, held as the chamfer's face beyond its foot is,
+//! [`super::passes_through`], against the region outside the ball between
+//! the rays).
 //!
 //! **Where it is looked for.** In the planes of the chamfer's search
 //! ([`super::SECTIONS`] + 1, evenly in the edge's parameter, both ends
@@ -67,9 +74,9 @@
 //! stretch shorter than a sixty-fourth of the edge's parameter, between two
 //! planes; a trace held by its points between them; a trace left
 //! undecided; a plane passed over; a piece taken to lie past the face; a
-//! plane where a foot leaves its face), and: a face beyond its foot that
-//! comes back across the arc into what the fillet changes; a ball the
-//! search finds on another branch than the construction (a chain followed
+//! plane where a foot leaves its face), and: a face held by points that
+//! comes back across the arc beyond its foot; a ball the search finds on
+//! another branch than the construction (a chain followed
 //! from its first edge, where each edge is seeded here on its own); faces
 //! other than the edge's two. The closed forms (lines and circles across
 //! the edge) need no search: a line or a circle tangent to a circle meets
