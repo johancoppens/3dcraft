@@ -923,16 +923,7 @@ mod tests {
                 joints: [None, None],
                 turn: 0.0,
             },
-            sides: [
-                Side {
-                    surface: &rim.sphere,
-                    reversed: false,
-                },
-                Side {
-                    surface: &rim.plane,
-                    reversed: false,
-                },
-            ],
+            sides: [Side::on(&rim.sphere, false), Side::on(&rim.plane, false)],
             shape,
             scale: 20.0 * scale,
             moved: None,
@@ -1095,16 +1086,7 @@ mod tests {
                         joints: [None, None],
                         turn: 0.0,
                     },
-                    sides: [
-                        Side {
-                            surface: &cone,
-                            reversed: false,
-                        },
-                        Side {
-                            surface: &plane,
-                            reversed: false,
-                        },
-                    ],
+                    sides: [Side::on(&cone, false), Side::on(&plane, false)],
                     shape: Shape::Ball {
                         radius: radius * scale,
                         convex: true,
@@ -1185,16 +1167,7 @@ mod tests {
                         joints: [None, None],
                         turn: 0.0,
                     },
-                    sides: [
-                        Side {
-                            surface: &torus,
-                            reversed: false,
-                        },
-                        Side {
-                            surface: &cap,
-                            reversed: false,
-                        },
-                    ],
+                    sides: [Side::on(&torus, false), Side::on(&cap, false)],
                     shape: Shape::Ball {
                         radius: radius * scale,
                         convex: true,

@@ -3,7 +3,7 @@
 
 use super::hits::{MISSED, curve_hits, signed_distance};
 use super::outline::{
-    Outline, SLIVER, Side, line_in_box, nearest, onto, outward_normal, surface_distance,
+    Outline, SLIVER, Side, line_in_box, locate, nearest, onto, outward_normal, surface_distance,
 };
 use super::regions::{self, ANGLE_GUARD, Half};
 use super::section::Solid;
@@ -12,10 +12,11 @@ use super::{
     Vertices,
 };
 use super::{face_id, geometry};
+use craft3d_geom::certify::{CurveBound, Within, curves_within};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::{Curve3, GeomError, Line, Surface};
 use craft3d_math::{Band, Tolerance, Vec3};
-use craft3d_topo::Coedge;
+use craft3d_topo::{Coedge, EdgeId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,21 +602,201 @@ pub(super) fn boundary(
     face: usize,
     pieces: &[Vec<Half>],
 ) -> Result<Vec<Vec<Half>>, Stop> {
+    Ok(boundary_uses(solid, face, pieces)?
+        .into_iter()
+        .map(|loop_| loop_.into_iter().map(|(half, _)| half).collect())
+        .collect())
+}
+
+/// [`boundary`], each use with the edge it is a piece of.
+fn boundary_uses(
+    solid: &Solid,
+    face: usize,
+    pieces: &[Vec<Half>],
+) -> Result<Vec<Vec<(Half, EdgeId)>>, Stop> {
     let f = solid.body.faces.get(face).ok_or(Stop::of(LOST))?;
     let mut loops = Vec::with_capacity(f.loops.len());
     for loop_ in f.loops.iter().filter_map(|&l| solid.body.loop_(l)) {
-        let mut halves = Vec::new();
+        let mut halves: Vec<(Half, EdgeId)> = Vec::new();
         for &Coedge { edge, reversed } in &loop_.coedges {
             let of_edge = pieces.get(edge.0 as usize).ok_or(Stop::of(LOST))?;
             if reversed {
-                halves.extend(of_edge.iter().rev().map(|&(arc, flipped)| (arc, !flipped)));
+                halves.extend(
+                    of_edge
+                        .iter()
+                        .rev()
+                        .map(|&(arc, flipped)| ((arc, !flipped), edge)),
+                );
             } else {
-                halves.extend(of_edge.iter().copied());
+                halves.extend(of_edge.iter().map(|&half| (half, edge)));
             }
         }
         loops.push(halves);
     }
     Ok(loops)
+}
+
+/// [`boundary`] without its spikes, the boundary the face's regions are
+/// traced from. Where two edges of a face leave a vertex tangent to each
+/// other, they are within the tolerance of each other for a while, and a
+/// vertex there (a cut across both, or a touch found a little way along one
+/// of them) is on both: their pieces between it and the vertex they share
+/// are one arc (two arcs between the same vertices whose middles are within
+/// the tolerance are one), and the loop runs along that arc and straight
+/// back. Where the two pieces are proven within half the tolerance of each
+/// other all the way ([`apart_nowhere`]: a bound, not samples), the face
+/// has no width there and both uses are left out: the region is what is
+/// left of the face beside the arc, which the face's two neighbours along
+/// those edges share now. Tracing the regions met the arc's one ray twice
+/// and refused the face as one that could not be divided into regions
+/// (random designs 20798692, 20821972, 20817281 and 24 more of the nightly
+/// run 47002440004, the fillets' own booleans most of them, 2026-12-03).
+/// Two pieces not proven so (lobes pinched at the middle and at the far
+/// vertex, or at any number of places between) are not a spike, and the
+/// trace refuses as before. A seam, one edge the loop uses both ways, is
+/// not a spike either; a loop that is nothing but spikes is left as it is.
+/// Also the arcs taken out as spikes: the two neighbours along the edges
+/// share them now, and only a part with such an arc for an edge can be
+/// one `thin.rs` leaves out.
+pub(super) fn boundary_traced(
+    solid: &Solid,
+    face: usize,
+    pieces: &[Vec<Half>],
+    arcs: &Arcs,
+    vertices: &Vertices,
+    tol: f64,
+) -> Result<(Vec<Vec<Half>>, BTreeSet<usize>), Stop> {
+    let mut loops = Vec::new();
+    let mut spiked = BTreeSet::new();
+    for halves in boundary_uses(solid, face, pieces)? {
+        let spikeless = without_spikes(&halves, |arc, x, y| {
+            apart_nowhere(solid, arcs, vertices, arc, (x, y), tol)
+        });
+        let kept = if spikeless.is_empty() {
+            halves
+        } else {
+            if spikeless.len() < halves.len() {
+                let left: BTreeSet<usize> = spikeless.iter().map(|((arc, _), _)| *arc).collect();
+                spiked.extend(
+                    halves
+                        .iter()
+                        .map(|((arc, _), _)| *arc)
+                        .filter(|arc| !left.contains(arc)),
+                );
+            }
+            spikeless
+        };
+        loops.push(kept.into_iter().map(|(half, _)| half).collect());
+    }
+    Ok((loops, spiked))
+}
+
+/// The uses of a loop without its spikes: a use straight back along the
+/// arc of the one before it, from a piece of another edge, where `one`
+/// says that the two edges' pieces along that arc are one curve, is left
+/// out with it, and again where that makes another such pair meet, across
+/// the loop's start too.
+fn without_spikes(
+    halves: &[(Half, EdgeId)],
+    one: impl Fn(usize, EdgeId, EdgeId) -> bool,
+) -> Vec<(Half, EdgeId)> {
+    let back = |p: &(Half, EdgeId), q: &(Half, EdgeId)| {
+        p.0.0 == q.0.0 && p.0.1 != q.0.1 && p.1 != q.1 && one(p.0.0, p.1, q.1)
+    };
+    let mut out: Vec<(Half, EdgeId)> = Vec::with_capacity(halves.len());
+    for half in halves {
+        if out.last().is_some_and(|last| back(last, half)) {
+            out.pop();
+        } else {
+            out.push(*half);
+        }
+    }
+    while out.len() >= 2 {
+        match (out.first(), out.last()) {
+            (Some(first), Some(last)) if back(last, first) => {
+                out.pop();
+                out.remove(0);
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The most pieces the proof that two pieces are one curve may cut them
+/// into ([`apart_nowhere`]).
+const SPIKE_PIECES: usize = 1 << 12;
+
+/// Whether the pieces of the edges `x` and `y` of `solid` between the ends
+/// of `arc` are within half the tolerance of each other all the way, proven
+/// (`craft3d_geom::certify::curves_within`: the distance between the two
+/// pieces bounded from above over every stretch of them, both ways, by
+/// the derivatives' bounds, the stretches halved until each bound is
+/// within half the tolerance, at most [`SPIKE_PIECES`] of them, the line, the
+/// circle and the ellipse in closed form and a spline by its control
+/// net). Samples cannot show it: lobes that touch at every place sampled
+/// would pass them (the review of 2026-12-03, R1: eight lobes 0.075 high,
+/// touching at the seven eighths of each piece, were taken for a spike
+/// and the result built with two edges 69 000 tolerances off their face).
+/// False where it is not proven, and where either piece is not found on
+/// its edge.
+fn apart_nowhere(
+    solid: &Solid,
+    arcs: &Arcs,
+    vertices: &Vertices,
+    arc: usize,
+    (x, y): (EdgeId, EdgeId),
+    tol: f64,
+) -> bool {
+    let Some(arc) = arcs.arcs.get(arc) else {
+        return false;
+    };
+    let (Some(&from), Some(&to)) = (vertices.points.get(arc.start), vertices.points.get(arc.end))
+    else {
+        return false;
+    };
+    // The arc's middle, on both pieces: which way round a closed edge's
+    // piece goes from one end to the other.
+    let middle = arc.curve.eval(0.5 * (arc.range.0 + arc.range.1));
+    // Each piece's curve, its range, and whether it starts at `from`.
+    let piece = |id: EdgeId| -> Option<(&Curve3, (f64, f64), bool)> {
+        let edge = solid.body.edge(id)?;
+        let s = locate(&edge.curve, edge.range, from, tol)?;
+        let t = locate(&edge.curve, edge.range, to, tol)?;
+        let m = locate(&edge.curve, edge.range, middle, tol)?;
+        let (lo, hi) = (s.min(t), s.max(t));
+        if lo < m && m < hi {
+            return Some((&edge.curve, (lo, hi), s < t));
+        }
+        // Across the seam of a closed curve (a rim whose one vertex is an
+        // end of the piece): from the higher end on, a turn round.
+        let period = edge.curve.period()?;
+        (hi < lo + period).then_some((&edge.curve, (hi, lo + period), s > t))
+    };
+    let (Some((first, on_first, a_from)), Some((second, on_second, b_from))) = (piece(x), piece(y))
+    else {
+        return false;
+    };
+    // Within half the tolerance, the band in which the boolean holds two
+    // places one (`Band::same`): what `thin.rs` leaves out as a touch and
+    // what the vertices are merged within. Two pieces further apart than
+    // that, within the tolerance, would leave between them a part that
+    // `thin.rs` keeps: eight lobes 0.9 of a tolerance high were taken for
+    // a spike and the intersection built as two faces with two thirds of
+    // the lobes' volume (the review of 2026-12-04, R6).
+    let within = Within {
+        target: Band::of(tol).same(),
+        most: SPIKE_PIECES,
+    };
+    curves_within(
+        &CurveBound::new(first),
+        on_first,
+        &CurveBound::new(second),
+        on_second,
+        a_from == b_from,
+        within,
+    )
+    .is_ok()
 }
 
 /// What a selection keeps of a region of `own` in the place `class`:
@@ -700,6 +881,9 @@ pub(super) struct FaceRegions<'o> {
     pub whole: bool,
     pub apart: bool,
     pub outline: Option<&'o Outline>,
+    /// The arcs taken out of the face's boundary as spikes
+    /// ([`boundary_traced`]).
+    pub spiked: BTreeSet<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -717,7 +901,7 @@ pub(super) fn face_regions<'o>(
 ) -> Result<FaceRegions<'o>, Stop> {
     let none = BTreeSet::new();
     let named = [own.name(face)];
-    let loops = boundary(own, face, pieces)?;
+    let (loops, spiked) = boundary_traced(own, face, pieces, arcs, vertices, tol)?;
     let across = interior.get(&face).unwrap_or(&none);
     let whole = across.is_empty()
         && own.edges_of(face).iter().all(|edge| {
@@ -770,11 +954,13 @@ pub(super) fn face_regions<'o>(
         whole,
         apart,
         outline,
+        spiked,
     })
 }
 
 /// The regions of every face of `own`, classified against `other`, and of
-/// those the ones the operation keeps by `table`.
+/// those the ones the operation keeps by `table`; in `spiked`, the arcs
+/// taken out of a face's boundary as spikes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select(
     own: &Solid,
@@ -789,6 +975,7 @@ pub(super) fn select(
     table: Table,
     tolerance: &Tolerance,
     kept: &mut Vec<Kept>,
+    spiked: &mut BTreeSet<usize>,
 ) -> Result<(), Stop> {
     let tol = tolerance.linear;
     let other_box = other.bbox();
@@ -802,9 +989,11 @@ pub(super) fn select(
             whole,
             apart,
             outline,
+            spiked: spike_out,
         } = face_regions(
             own, face, pieces, interior, crossing, coincident, arcs, vertices, &other_box, tol,
         )?;
+        spiked.extend(spike_out);
         for loops in regions {
             // A face that nothing divides is its own outline.
             let made = match outline {
@@ -878,6 +1067,53 @@ mod tests {
     fn first_ray() -> Vec3 {
         let (x, y, z) = RAYS[0];
         Vec3::new(x, y, z).normalized().unwrap()
+    }
+
+    #[test]
+    fn a_spike_of_two_edges_is_taken_out_of_a_loop_and_a_seam_is_not() {
+        let e = |n: u32| EdgeId(n);
+        // Arc 7 along edge 1 and straight back along edge 2: out.
+        let loop_ = [
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((7, true), e(2)),
+            ((4, false), e(3)),
+        ];
+        assert_eq!(
+            without_spikes(&loop_, |_, _, _| true),
+            [((3, false), e(0)), ((4, false), e(3))]
+        );
+        // Nested, and across the loop's start.
+        let loop_ = [
+            ((8, true), e(4)),
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((6, false), e(1)),
+            ((6, true), e(2)),
+            ((7, true), e(2)),
+            ((8, false), e(5)),
+        ];
+        assert_eq!(without_spikes(&loop_, |_, _, _| true), [((3, false), e(0))]);
+        // One edge both ways, a seam: kept.
+        let seam = [
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((7, true), e(1)),
+            ((4, false), e(3)),
+        ];
+        assert_eq!(without_spikes(&seam, |_, _, _| true), seam);
+        // Nothing but a spike: nothing left (the boundary keeps the loop
+        // as it was).
+        let all = [((7, false), e(1)), ((7, true), e(2))];
+        assert!(without_spikes(&all, |_, _, _| true).is_empty());
+        // Two pieces said to be one arc that part somewhere between: kept.
+        let loop_ = [
+            ((3, false), e(0)),
+            ((7, false), e(1)),
+            ((7, true), e(2)),
+            ((4, false), e(3)),
+        ];
+        assert_eq!(without_spikes(&loop_, |_, _, _| false), loop_);
     }
 
     #[test]

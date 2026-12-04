@@ -60,10 +60,7 @@ pub(crate) struct Support<'a> {
 
 impl<'a> Support<'a> {
     fn side(self) -> Side<'a> {
-        Side {
-            surface: self.surface,
-            reversed: self.reversed,
-        }
+        Side::on(self.surface, self.reversed)
     }
 }
 
@@ -665,7 +662,7 @@ pub(crate) fn rebuilt(
     let limit = 0.25 * tol;
     let bend = bend(tolerance, radius);
     let made = refine(&solver, &mut params, &mut sections, limit, bend, ring)
-        .ok_or(NoRebuild::Fails(NOT_FITTED))?;
+        .map_err(|_| NoRebuild::Fails(NOT_FITTED))?;
     // In the old surface's `u`: `u = u0 + s (u1 − u0)`.
     in_parameters(&made, u0, width).ok_or_else(unsolved)
 }

@@ -226,6 +226,13 @@ pub(crate) enum Reason {
     Reaches,
     LostNeighbour,
     InPieces,
+    /// [`Reason::Reaches`], [`Reason::LostNeighbour`] and
+    /// [`Reason::InPieces`] where no smaller size tried builds either: their
+    /// words say that the size is too large, which sends the user to a
+    /// smaller one ([`fit`], 2026-12-03).
+    ReachesNoSmaller,
+    LostNeighbourNoSmaller,
+    InPiecesNoSmaller,
     InAFace,
     TooMany,
     NoCorner,
@@ -292,6 +299,32 @@ pub(crate) enum Reason {
     NoBall,
     /// The blend face would fold through itself.
     FreeFolds,
+    /// A border of a ring blend would lie off its face: not inside the
+    /// face's outer loop and outside its holes all along (past a hole, or
+    /// out of the face altogether; `rolling::borders_on_faces`, 2026-12-04;
+    /// until then built, and the body refused only where it could not be
+    /// meshed).
+    FreeOffFace,
+    /// A border of a ring blend crosses or touches itself (two of its
+    /// points that are not neighbours within twenty tolerances), where the
+    /// edge comes back near itself and the borders from its two sides
+    /// meet: the blend would cross itself there
+    /// (`rolling::clear_of_itself`, 2026-12-04).
+    FreeCrossesItself,
+    /// A border could not be shown clear of the other edges of its face,
+    /// or of itself, in the work a proof is allowed: not shown to run over
+    /// them, and not built (`rolling::clear_of_others`,
+    /// `rolling::clear_of_itself`, 2026-12-04; until then said as
+    /// [`Reason::FreeRunsOver`]). Not evidence of no room.
+    FreeNotShownClear,
+    /// The check of the blended body found a face beside a ring blend not
+    /// bounded by its loops, where the blend's own proofs hold its border
+    /// clear of the face's other edges, of itself and inside the face
+    /// (`rolling::unsound`, 2026-12-04; until then said as
+    /// [`Reason::FreeRunsOver`]): the check's rule of regions compares the
+    /// loops' areas from polygons through them, which a border near
+    /// another edge of the face can turn round. Not evidence of no room.
+    FreeCheckNotShown,
     /// The blend's sections across the edge would run back along it,
     /// where the edge bends more tightly than the blend reaches from it
     /// (`rolling::folds`, along), and the fillet is not tried along the
@@ -407,6 +440,15 @@ impl Reason {
             Reason::InPieces => {
                 "the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge"
             }
+            Reason::ReachesNoSmaller => {
+                "the chamfer reaches a face that is neither next to the edge nor at one of its ends, and no smaller distance tried builds either"
+            }
+            Reason::LostNeighbourNoSmaller => {
+                "the chamfer takes away the whole of a face next to the edge, or does not reach it, and no smaller distance tried builds either"
+            }
+            Reason::InPiecesNoSmaller => {
+                "the chamfer face came out in pieces or not at all, and no smaller distance tried builds either"
+            }
             Reason::InAFace => {
                 "the chamfer face lies in the surface of a face of the body and became part of it"
             }
@@ -473,6 +515,18 @@ impl Reason {
             }
             Reason::FreeGoesOn => {
                 "the chamfer does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; chamfer the edges it continues in as well (with chain), or leave this one out"
+            }
+            Reason::FreeCrossesItself => {
+                "the chamfer's cut line on a face beside this edge would cross or touch itself (where the edge comes back near itself, the cut lines from its two sides meet), so the chamfer would cross itself there: the distance is too large for that face"
+            }
+            Reason::FreeNotShownClear => {
+                "the chamfer's border on a face beside this edge could not be shown clear of that face's other edges, or of itself, in the work a proof is allowed, so it is not built (a smaller distance may be shown clear)"
+            }
+            Reason::FreeCheckNotShown => {
+                "the check of the chamfered body could not show that a face beside this edge is still bounded by its edges, the chamfer's cut line on it lying near another of its edges (the chamfer's own proof holds it clear of them), so it is not built (a smaller distance keeps further from that edge)"
+            }
+            Reason::FreeOffFace => {
+                "the chamfer's cut line on a face beside this edge would lie off that face (past its other edges, or out of it altogether): the distance is too large for that face"
             }
             Reason::FreeFolds => {
                 "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet (over the top of a small cap, say): the distance is too large for that face"
@@ -571,6 +625,15 @@ impl Reason {
             Reason::InPieces => {
                 "the fillet face came out in pieces or not at all: the radius is too large for what is near the edge"
             }
+            Reason::ReachesNoSmaller => {
+                "the fillet reaches a face that is neither next to the edge nor at one of its ends, and no smaller radius tried builds either"
+            }
+            Reason::LostNeighbourNoSmaller => {
+                "the fillet takes away the whole of a face next to the edge, or does not reach it, and no smaller radius tried builds either"
+            }
+            Reason::InPiecesNoSmaller => {
+                "the fillet face came out in pieces or not at all, and no smaller radius tried builds either"
+            }
             Reason::InAFace => {
                 "the fillet face lies in the surface of a face of the body and became part of it"
             }
@@ -638,6 +701,18 @@ impl Reason {
             }
             Reason::FreeGoesOn => {
                 "the fillet does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; fillet the edges it continues in as well (with chain), or leave this one out"
+            }
+            Reason::FreeCrossesItself => {
+                "the line where the rolling ball touches a face beside this edge would cross or touch itself (where the edge comes back near itself, the lines from its two sides meet), so the fillet would cross itself there: the radius is too large for that face"
+            }
+            Reason::FreeNotShownClear => {
+                "the fillet's border on a face beside this edge could not be shown clear of that face's other edges, or of itself, in the work a proof is allowed, so it is not built (a smaller radius may be shown clear)"
+            }
+            Reason::FreeCheckNotShown => {
+                "the check of the filleted body could not show that a face beside this edge is still bounded by its edges, the fillet's border on it lying near another of its edges (the fillet's own proof holds it clear of them), so it is not built (a smaller radius keeps further from that edge)"
+            }
+            Reason::FreeOffFace => {
+                "where the rolling ball touches a face beside this edge would lie off that face (past its other edges, or out of it altogether): the radius is too large for that face"
             }
             Reason::FreeFolds => {
                 "the fillet face along this edge would fold through itself: where the ball touches a face beside the edge goes past where the sections across the edge meet (over the top of a small cap, say): the radius is too large for that face"

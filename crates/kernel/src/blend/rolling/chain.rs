@@ -1255,7 +1255,7 @@ fn compute(
         let mut sections: Vec<Section> = list.iter().map(|x| x.1).collect();
         let piece_edge = pieces.get(i).ok_or_else(lost)?.edge;
         let surface = refine(solver, &mut params, &mut sections, limit, bend, false)
-            .ok_or_else(|| refuse(piece_edge, None, Reason::FreeApproximation))?;
+            .map_err(|unfitted| refuse(piece_edge, None, unfitted.reason()))?;
         let outward =
             outward_from(solver, &surface, &params, &sections, convex).ok_or_else(unsolvable)?;
         made.push(PieceMade {
@@ -1775,7 +1775,7 @@ fn splice_chain(
                     .filter_map(|l| body.loop_(*l))
                     .any(|l| l.coedges.iter().any(|c| c.edge == id))
             });
-            if uses && !super::keeps_clear(body, id, *face, &laid, tolerance)? {
+            if uses && super::keeps_clear(body, id, *face, &laid, tolerance)? != super::Clear::Yes {
                 return Err(too_large(*face));
             }
         }
@@ -2462,7 +2462,7 @@ fn along_spine(
         let mut params = samples;
         let piece_edge = pieces.get(i).ok_or_else(lost)?.edge;
         let surface = refine(&solver, &mut params, &mut sections, limit, bend, false)
-            .ok_or_else(|| refuse(piece_edge, None, Reason::FreeApproximation))?;
+            .map_err(|unfitted| refuse(piece_edge, None, unfitted.reason()))?;
         let outward =
             outward_from(&solver, &surface, &params, &sections, convex).ok_or_else(unsolvable)?;
         made.push(PieceMade {

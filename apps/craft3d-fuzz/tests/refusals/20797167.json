@@ -1,0 +1,150 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.sphere",
+     "params": {
+      "name": "N0",
+      "position": [
+       0.01,
+       0.0,
+       0.0025
+      ],
+      "radius": 0.01
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S1",
+      "offset": -0.0075,
+      "plane": "yz"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0075,
+        0.0025
+       ],
+       [
+        0.01,
+        0.0025
+       ],
+       [
+        0.01,
+        0.005
+       ],
+       [
+        0.0075,
+        0.005
+       ]
+      ],
+      "sketch": "S1"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "360 deg",
+      "axis": "y",
+      "join": "N0",
+      "name": "N1",
+      "sketch": "S1"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.edit",
+     "params": {
+      "feature": "N0",
+      "radius": 0.0075
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N3",
+      "open": [
+       "{N1}:copy(0)/{N0}:face(0)"
+      ],
+      "source": "N1",
+      "thickness": 0.00125
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.torus",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       0.0,
+       0.0,
+       -1.0
+      ],
+      "major": 0.01,
+      "minor": 0.0075,
+      "name": "N4",
+      "position": [
+       0.002490250583439226,
+       0.00500046775972136,
+       0.0037500000000000007
+      ]
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N5",
+      "planes": [
+       {
+        "normal": [
+         0.0,
+         3.0,
+         -2.0
+        ],
+        "point": [
+         0.0012330366910292805,
+         4.5689876468964913e-07,
+         0.0025000000000000005
+        ],
+        "side": "above"
+       }
+      ],
+      "target": "N1"
+     }
+    }
+   ],
+   "step": "planeCut"
+  }
+ ],
+ "scale": 0.001,
+ "seed": 20797167
+}
