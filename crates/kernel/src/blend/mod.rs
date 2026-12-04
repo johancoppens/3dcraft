@@ -3572,7 +3572,7 @@ fn build(
     let mut group: Vec<usize> = (0..plans.len()).collect();
     let mut joined = Vec::new();
     if reaches.contains(&true) {
-        joined = join::joints(body, uses, at, &plans)?;
+        joined = join::joints(body, uses, at, &plans, tol)?;
         for _ in 0..plans.len() {
             let mut changed = false;
             for joint in &joined {

@@ -33,6 +33,17 @@ pub(super) struct Joint {
     pub(super) plans: [usize; 2],
 }
 
+/// Whether two fillets' radii are one radius for a chain: within a
+/// hundredth of the document's tolerance `tol` of each other. Radii that
+/// differ in their last digits (1.5 and 1.5 (1 + 1e-11), two computations
+/// of one size) make ends that are one section far inside what [`join`]
+/// pairs, and were joined and built right before a chain asked for one
+/// radius (2026-12-04; for a day the rule was the same number to 1e-12
+/// of it, which refused them). Half a tolerance apart they are two.
+fn one_radius(x: f64, y: f64, tol: f64) -> bool {
+    (x - y).abs() <= 0.01 * tol
+}
+
 /// The vertices at which two fillets continue each other: exactly two
 /// filleted edges of one kind and one size end there, and one leaves
 /// where the other arrives. Their two faces (a cylinder and a torus
@@ -44,6 +55,7 @@ pub(super) fn joints(
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
     plans: &[Plan],
+    tol: f64,
 ) -> Result<Vec<Joint>, BlendError> {
     let planned = by_edge(plans);
     let mut found = Vec::new();
@@ -71,9 +83,8 @@ pub(super) fn joints(
         // Two fillets of one radius: with two radii the tools' ends at
         // the vertex are not one section, and cannot be made one
         // (2026-12-04: a chain with two radii was joined, and ended in
-        // `Reason::Lost`, the words of a bug). The same number, as the
-        // chamfers' distances: radii a little apart are two radii.
-        let same_radius = |x: f64, y: f64| (x - y).abs() <= 1e-12 * x.abs().max(y.abs());
+        // `Reason::Lost`, the words of a bug).
+        let same_radius = |x: f64, y: f64| one_radius(x, y, tol);
         let kinds = match (a.round, b.round) {
             (Some(x), Some(y)) => same_radius(x, y),
             (None, None) => same_chamfer(),
@@ -322,4 +333,31 @@ pub(super) fn join(
         body: joined,
         blends: kept_blends,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_radius;
+
+    /// Radii are one radius for a chain within a hundredth of the
+    /// tolerance, whatever the scale of the model: the tolerance is the
+    /// document's, not a share of the radius.
+    #[test]
+    fn radii_within_a_hundredth_of_the_tolerance_are_one_radius() {
+        for k in [1e-3, 1.0, 1e3, 1e6] {
+            let tol = 1e-6 * k;
+            let r = 1.5 * k;
+            assert!(one_radius(r, r, tol), "the same number, at {k}");
+            assert!(one_radius(r, r * (1.0 + 1e-11), tol), "1e-11 apart, at {k}");
+            assert!(one_radius(r * (1.0 + 1e-11), r, tol), "1e-11 apart, at {k}");
+            assert!(one_radius(r, r + 0.009 * tol, tol), "0.009 of it, at {k}");
+            assert!(!one_radius(r, r + 0.011 * tol, tol), "0.011 of it, at {k}");
+            assert!(!one_radius(r, r + 0.5 * tol, tol), "half of it, at {k}");
+            assert!(!one_radius(r + 0.5 * tol, r, tol), "half of it, at {k}");
+            assert!(!one_radius(r, r + tol, tol), "a tolerance, at {k}");
+            assert!(!one_radius(1.5 * k, 1.4 * k, tol), "two radii, at {k}");
+        }
+        // Not a number is no radius.
+        assert!(!one_radius(f64::NAN, 1.0, 1e-6));
+    }
 }

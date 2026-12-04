@@ -1293,3 +1293,75 @@ fn a_chain_of_more_than_one_radius_is_built_or_refused_in_a_blends_words() {
         }
     }
 }
+
+/// Radii that differ in their last digits are one radius for a chain
+/// (`join::one_radius`: within a hundredth of the document's tolerance):
+/// the box rounded 2 upright, the rim of its top with its arcs rounded
+/// 1.5 and its lines 1.5 (1 + 1e-13) and 1.5 (1 + 1e-11), two
+/// computations of one size, which the kernel's `fillet` can be given
+/// (it takes a radius an edge). Built to the closed form of one radius
+/// at 1e-3 and at 1e6, as before a chain asked for one radius: on
+/// 2026-12-04, for a day, radii had to be the same number to 1e-12 of
+/// it, and the second was refused (*"tangent or nearly coincident over
+/// too large an area"*, the review's second round). At the scale 1 the
+/// boolean refused both before that day too, joined as they were
+/// (*"two points closer together than the tolerance can tell apart"*,
+/// the review's Check 47253788082 on the head before, and the same
+/// words now: owed, docs/design/blends.md): there each is built right
+/// or refused in a fillet's own words, and which is printed.
+#[test]
+fn radii_that_differ_in_their_last_digits_are_one_radius_for_a_chain() {
+    let round = 2.0;
+    let straight = 2.0 * (SIZE[0] + SIZE[1] - 4.0 * round);
+    let r = 1.5;
+    let (taken, area) = ring_of([round, SIZE[2]], [-1.0, 0.0], [0.0, -1.0], r);
+    for k in SCALES {
+        let tol = tolerance(k);
+        let first = rounded_upright(k, round);
+        let before = mass(&first);
+        let chain = top_rim(&first, k, [5.0, 0.0, 6.0], [5.0, 4.0, 6.0], r);
+        assert_eq!(chain.len(), 8, "four lines and four arcs");
+        for apart in [1e-13, 1e-11] {
+            let what = format!("arcs 1.5, lines 1.5 (1 + {apart}), at scale {k}");
+            let request: Vec<FilletEdge> = chain
+                .iter()
+                .map(|e| {
+                    let on_arc = matches!(first.edges[e.edge.0 as usize].curve, Curve3::Circle(_));
+                    FilletEdge {
+                        edge: e.edge,
+                        radius: if on_arc { r } else { r * (1.0 + apart) } * k,
+                    }
+                })
+                .collect();
+            assert!(
+                request.iter().any(|e| e.radius != r * k),
+                "{what}: the radii are two numbers"
+            );
+            match fillet(&first, &request, &tol) {
+                Ok(made) => {
+                    held(
+                        &made,
+                        k,
+                        before.volume / (k * k * k) - (1.0 - PI / 4.0) * r * r * straight - taken,
+                        before.area / (k * k) + (PI * r / 2.0 - 2.0 * r) * straight + area,
+                        &what,
+                    );
+                    assert_eq!(fillet_faces(&made).len(), 8, "{what}");
+                    println!("{what}: built");
+                }
+                Err(error) => {
+                    let said = error.to_string();
+                    assert!(k == 1.0, "{what}: built before, refused: {said}");
+                    for words in ["internal error", "a bug in 3DCraft", "lost track"] {
+                        assert!(!said.contains(words), "{what}: {said}");
+                    }
+                    assert!(
+                        said.contains("fillet"),
+                        "{what}: not a fillet's refusal: {said}"
+                    );
+                    println!("{what}: refused: {said}");
+                }
+            }
+        }
+    }
+}
