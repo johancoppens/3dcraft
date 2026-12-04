@@ -192,6 +192,50 @@ pub(super) fn coincide_within(
     Ok(answer)
 }
 
+/// Whether the pair `a`, `b` is a freeform surface and a plane over
+/// which the freeform surface may stray, more than `near` from it: the
+/// pair whose faces taken as one from a grid of samples are held to each
+/// other ([`coincide_within`], between the samples bounded against the
+/// plane, [`against_plane`]). `false` for any other pair, and for a
+/// freeform surface whose every control point lies within `near` of the
+/// plane: with positive weights it is a convex combination of its control
+/// points at every parameter, so no point of it is further from the
+/// plane than they are, and nothing [`coincide_within`] asks could find
+/// the faces apart.
+///
+/// **Why** (2026-12-04, the cost of the band's mend: four random designs
+/// that take 1 to 4 s on `main` took 83 to 567 s). The faces of every
+/// pair the march took as one surface from its grid, one of them
+/// freeform, were held to each other sample by sample: the foot of each
+/// of 27 000 to 55 000 samples a face on the other surface, and two
+/// winding numbers each, 9 to 32 s a pair of freeform faces that lie on
+/// one surface (copies of one face in a pattern, a body against a part of
+/// itself), twelve to twenty-six such pairs a design, where `main` asks
+/// nothing. Between two freeform faces, or a freeform face and a curved
+/// one, that look is samples only, as the march's grid is (its estimate
+/// between them is no bound): the dearer samples are not asked there; a
+/// bound for those pairs is owed.
+pub(super) fn held_to_plane(a: &Surface, b: &Surface, near: f64) -> bool {
+    let (freeform, plane) = match (a, b) {
+        (Surface::Plane(plane), other) | (other, Surface::Plane(plane)) if is_freeform(other) => {
+            (other, plane)
+        }
+        _ => return false,
+    };
+    let (points, weights) = match freeform {
+        Surface::Nurbs(n) => (n.control_points().to_vec(), n.weights().to_vec()),
+        Surface::Bezier(b) => (b.control_points(), b.weights()),
+        _ => return false,
+    };
+    let (origin, normal) = (plane.frame().origin(), plane.frame().z());
+    let flat = !points.is_empty()
+        && weights.iter().all(|&w| w.is_finite() && w > 0.0)
+        && points
+            .iter()
+            .all(|p| p.is_finite() && (*p - origin).dot(normal).abs() <= near);
+    !flat
+}
+
 enum Found {
     /// Every sample over the other face is on it: how many there are,
     /// and whether the normals agree.

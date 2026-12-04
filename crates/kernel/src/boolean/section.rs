@@ -2,7 +2,7 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, PARTLY, coincide, coincide_within};
+use super::coincide::{Coincidence, PARTLY, coincide, coincide_within, held_to_plane};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -2911,17 +2911,19 @@ fn section_with(
                 Err(error) => return Err(geometry(error, &named)),
             };
             // Surfaces the intersection took as one from a grid of samples
-            // in the box it was asked in, where either face is freeform:
-            // held to the faces themselves (`coincide_within`, each sample
-            // over the other face within half the tolerance of it), and
-            // refused where they lie on one another over part of where one
-            // is over the other and apart over the rest: a ridge between
-            // the grid's samples would be taken as lying on the other face
-            // (docs/design/booleans.md › *A band within the tolerance hid
-            // the crossings beside it*).
+            // in the box it was asked in, a freeform face and a plane face
+            // whose net strays from the plane (`held_to_plane`): held to
+            // the faces themselves (`coincide_within`, each sample over the
+            // other face within half the tolerance of it, between the
+            // samples bounded against the plane), and refused where they
+            // lie on one another over part of where one is over the other
+            // and apart over the rest: a ridge between the grid's samples
+            // would be taken as lying on the other face (docs/design/
+            // booleans.md › *A band within the tolerance hid the crossings
+            // beside it*, and › *The cost of the band's mend*).
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
-                && (is_freeform(&oa.surface) || is_freeform(&ob.surface))
+                && held_to_plane(&oa.surface, &ob.surface, band.same())
                 && coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))?
                     == Coincidence::Partly
             {
