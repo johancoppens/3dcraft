@@ -2986,12 +2986,13 @@ impl Fold {
 /// [`Reason::FreeOffFace`] where one does not. A border has to lie inside
 /// its face all along: inside the face's outer loop and outside its
 /// holes. Held so: clear of the face's other edges by ten tolerances
-/// ([`stays_on`], after the splice), clear of the edge it is laid beside
-/// (which the splice takes out of the face) by half the least distance it
-/// keeps from its own place on that edge (`own`, from the march's
-/// sections; ten tolerances at least), proven (`curves_apart`, as
-/// `stays_on` proves the others): nearer than that to a part of the edge
-/// it is nearer that part than its own place, where the edge comes back
+/// ([`stays_on`], after the splice); on a flat face, not seen nearer the
+/// edge it is laid beside (which the splice takes out of the face) than
+/// half the least distance it keeps from its own place on that edge
+/// (`own`, from the march's sections; ten tolerances at least;
+/// `curves_apart`, refused where it sees two points that near, not where
+/// it cannot tell): nearer than that to a part of the edge it is nearer
+/// that part than its own place, where the edge comes back
 /// near itself (a torus cut by a plane just past its hole's edge, a
 /// section with a waist: the cut lines from the waist's two sides cross),
 /// and the blend crosses itself ([`Reason::FreeCrossesItself`], random
@@ -3022,21 +3023,32 @@ fn borders_on_faces(
     for (curve, face, own) in borders {
         let off = || refuse(edge, Some(face), Reason::FreeOffFace);
         let range = curve.domain();
-        // Clear of the edge by half the least distance it keeps from its
-        // own place on it (ten tolerances at least): nearer than that to
-        // a part of the edge, it is nearer that part than its own place,
-        // and the blend crosses itself there.
-        let clear = (0.5 * own).max(10.0 * tol);
-        let apart = curves_apart(
-            &CurveBound::nurbs(curve),
-            ordered(range),
-            &rim,
-            ordered(data.range),
-            if clear.is_finite() { clear } else { 10.0 * tol },
-            PROOF_PIECES,
-        );
-        if apart != Apart::Yes {
-            return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
+        // On a flat face, clear of the edge by half the least distance it
+        // keeps from its own place on it (ten tolerances at least): nearer
+        // than that to a part of the edge, it is nearer that part than its
+        // own place, past where the lines across the edge from the two
+        // parts meet, and the blend crosses itself there. Only on a flat
+        // face, where a distance in space is a distance on the face: on a
+        // curved one a border may come near another part of the edge in
+        // space, across the face's curl, and lie far from it on the face
+        // (a fillet where a torus rises from a plate, `blend_monotone.rs`
+        // case 373, built since 0.1.0 and held right there).
+        let flat = body
+            .face(face)
+            .is_some_and(|f| matches!(f.surface, Surface::Plane(_)));
+        if flat {
+            let clear = (0.5 * own).max(10.0 * tol);
+            let apart = curves_apart(
+                &CurveBound::nurbs(curve),
+                ordered(range),
+                &rim,
+                ordered(data.range),
+                if clear.is_finite() { clear } else { 10.0 * tol },
+                PROOF_PIECES,
+            );
+            if apart == Apart::No {
+                return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
+            }
         }
         let middle = curve.eval(0.5 * (range.0 + range.1));
         if let Some(probe) = &probe
