@@ -248,6 +248,12 @@ pub(crate) enum Reason {
     NoBall,
     /// The blend face would fold through itself.
     FreeFolds,
+    /// A border of a ring blend would lie off its face: not inside the
+    /// face's outer loop and outside its holes all along (past a hole, or
+    /// out of the face altogether), or come back to the edge it is laid
+    /// beside (`rolling::borders_on_faces`, 2026-12-04; until then built,
+    /// and the body refused only where it could not be meshed).
+    FreeOffFace,
     /// The blend's sections across the edge would run back along it,
     /// where the edge bends more tightly than the blend reaches from it
     /// (`rolling::folds`, along), and the fillet is not tried along the
@@ -404,6 +410,9 @@ impl Reason {
             Reason::FreeGoesOn => {
                 "the chamfer does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; chamfer the edges it continues in as well (with chain), or leave this one out"
             }
+            Reason::FreeOffFace => {
+                "the chamfer's cut line on a face beside this edge would lie off that face (past its other edges, or out of it altogether): the distance is too large for that face"
+            }
             Reason::FreeFolds => {
                 "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet (over the top of a small cap, say): the distance is too large for that face"
             }
@@ -550,6 +559,9 @@ impl Reason {
             }
             Reason::FreeGoesOn => {
                 "the fillet does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; fillet the edges it continues in as well (with chain), or leave this one out"
+            }
+            Reason::FreeOffFace => {
+                "where the rolling ball touches a face beside this edge would lie off that face (past its other edges, or out of it altogether): the radius is too large for that face"
             }
             Reason::FreeFolds => {
                 "the fillet face along this edge would fold through itself: where the ball touches a face beside the edge goes past where the sections across the edge meet (over the top of a small cap, say): the radius is too large for that face"

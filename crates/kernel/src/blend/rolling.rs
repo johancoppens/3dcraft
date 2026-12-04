@@ -491,9 +491,19 @@ impl Solver<'_> {
 
     /// Whether `found`, the section at `to` found from `near` (the section
     /// at `from`), is the one `near` goes on into: each of its feet, and a
-    /// ball's centre, on the side of the edge (of the plane's point) it was
-    /// on in `near`, the two offsets from the planes' points less than a
-    /// right angle apart. A step's search settles on the nearest section
+    /// ball's centre, offset from the plane's point less than a right angle
+    /// from where it was in `near`; and the turn from the first foot's
+    /// offset to the second's the same way round in both (the triangle of
+    /// the plane's point and the feet keeps its orientation about the
+    /// plane's normal). The second holds where the first cannot: a foot
+    /// and its mirror across the other face's trace (a torus's cut point
+    /// above the cap's plane and below it) are less than a right angle
+    /// apart once the cut lies less than 45 degrees above that plane (a
+    /// chamfer longer than the tube's radius times the square root of two
+    /// along it), and the triangle turns over all the same; a family of
+    /// sections turns its triangle only through a pinch, where the two
+    /// feet lie on one line from the edge (and a turn under a twentieth of
+    /// a radian says nothing). A step's search settles on the nearest section
     /// its start lies in the pull of, and where a face's trace across the
     /// edge holds a second point the distance from the edge (the torus
     /// beside a revolved circle's rim, on both sides of the cap's plane: a
@@ -521,7 +531,18 @@ impl Solver<'_> {
             let (x, y) = (a - was.point, b - is.point);
             !(x.length() > short && y.length() > short) || x.dot(y) > 0.0
         };
-        near.feet.iter().zip(&found.feet).all(|(a, b)| same(*a, *b))
+        // The sine of the turn from the first foot's offset to the second's,
+        // about the plane's normal (`None`: an offset too short to say).
+        let turn = |x: &Section, at: &Across| {
+            let [a, b] = x.feet.map(|f| f - at.point);
+            let (la, lb) = (a.length(), b.length());
+            (la > short && lb > short).then(|| a.cross(b).dot(at.normal) / (la * lb))
+        };
+        let kept = match (turn(near, &was), turn(found, &is)) {
+            (Some(x), Some(y)) if x.abs() > 0.05 && y.abs() > 0.05 => x * y > 0.0,
+            _ => true,
+        };
+        kept && near.feet.iter().zip(&found.feet).all(|(a, b)| same(*a, *b))
             && match (near.centre, found.centre) {
                 (Some(a), Some(b)) => same(a, b),
                 _ => true,
@@ -1611,6 +1632,15 @@ fn blend_one(
         if let Some(fold) = fold {
             return Err(fold.refusal(edge, [first, second]));
         }
+        // Each border on its face, asked of the body as it is before.
+        let firsts = border(&surface, false).ok_or_else(lost)?;
+        let seconds = border(&surface, true).ok_or_else(lost)?;
+        borders_on_faces(
+            body,
+            edge,
+            [(&firsts, first), (&seconds, second)],
+            tolerance,
+        )?;
         let (blend_face, second_border) =
             splice_ring(body, edge, [first, second], surface, outward)?;
         // A border that runs off its face first (the more telling reason),
@@ -2870,6 +2900,61 @@ impl Fold {
     }
 }
 
+/// Whether the borders of a ring blend (each a curve with the face it is
+/// to lie on) lie on their faces, in `body` as it is before the blend:
+/// [`Reason::FreeOffFace`] where one does not. A border has to lie inside
+/// its face all along: inside the face's outer loop and outside its
+/// holes. Held so: clear of the face's other edges by ten tolerances
+/// ([`stays_on`], after the splice), clear of the edge it is laid beside
+/// (which the splice takes out of the face) by ten tolerances too
+/// (proven, `curves_apart`, as `stays_on` proves the others), and with one
+/// point inside the face, its middle (`Probe::on_face`: the boolean's own
+/// outline of the face). A connected curve that comes near none of the
+/// face's edges and has one point inside it lies inside it all along.
+/// (Found on spheres with a small cap cut off, the cap's rim chamfered by
+/// the sphere's diameter: the cut line on the cap lay in the cap's plane
+/// far past the cap, the body passed `topo::check` and could not be
+/// meshed, random designs 20838686, 20842299, 20842508.) A face the probe
+/// cannot outline says nothing here; the other checks hold what they
+/// hold. Apart from `shown::shown_wrong`, which holds a chamfer's line
+/// against the faces beside the edge in planes across it; this holds the
+/// border, the line's end, against its own face.
+fn borders_on_faces(
+    body: &Body,
+    edge: EdgeId,
+    borders: [(&NurbsCurve, FaceId); 2],
+    tolerance: &Tolerance,
+) -> Result<(), BlendError> {
+    let tol = tolerance.linear;
+    let data = body.edge(edge).ok_or_else(lost)?;
+    let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
+    let rim = CurveBound::new(&data.curve);
+    let probe = crate::boolean::probe::Probe::new(body, tolerance).ok();
+    for (curve, face) in borders {
+        let off = || refuse(edge, Some(face), Reason::FreeOffFace);
+        let range = curve.domain();
+        let apart = curves_apart(
+            &CurveBound::nurbs(curve),
+            ordered(range),
+            &rim,
+            ordered(data.range),
+            10.0 * tol,
+            PROOF_PIECES,
+        );
+        if apart != Apart::Yes {
+            return Err(off());
+        }
+        let middle = curve.eval(0.5 * (range.0 + range.1));
+        if let Some(probe) = &probe
+            && let Ok(place) = probe.on_face(face.0 as usize, middle)
+            && place != crate::boolean::probe::OnFace::In
+        {
+            return Err(off());
+        }
+    }
+    Ok(())
+}
+
 /// The border `border` of a blend face lies on `face` and stays on it:
 /// it comes within ten tolerances of no other edge of that face but the
 /// ones at its own ends. Proven (`geom::certify::curves_apart`): both
@@ -3757,9 +3842,11 @@ fn going_on(
 ) -> Option<(Curve3, (f64, f64))> {
     let [fa, fb] = faces;
     let surfaces = [&body.face(fa)?.surface, &body.face(fb)?.surface];
+    // (Each surface's closure read once, not at every foot.)
+    let sides = surfaces.map(|s| Side::on(s, false));
     let limit = 0.25 * tol;
     let near = |p: Vec3| {
-        surfaces
+        sides
             .iter()
             .all(|s| foot_past(s, p).is_some_and(|f| f.distance(p) <= limit))
     };
@@ -3777,7 +3864,7 @@ fn going_on(
         let mut points = vec![from];
         for j in 1..n {
             let guess = from + (to - from) * (f64::from(j) / f64::from(n));
-            points.push(onto_both(surfaces, guess, limit)?);
+            points.push(onto_both(&sides, guess, limit)?);
         }
         points.push(to);
         let mut params = vec![0.0];
@@ -3905,29 +3992,29 @@ fn widen_to(body: &mut Body, face: FaceId, edge: &Edge, tol: f64) -> Option<()> 
 
 /// The nearest point to `p` on both `surfaces` (where they cross), by
 /// alternating projections; `None` unless it lies within `limit` of both.
-fn onto_both(surfaces: [&Surface; 2], p: Vec3, limit: f64) -> Option<Vec3> {
+fn onto_both(sides: &[Side<'_>; 2], p: Vec3, limit: f64) -> Option<Vec3> {
     let mut q = p;
     for _ in 0..200 {
         let before = q;
-        for s in surfaces {
+        for s in sides {
             q = foot_past(s, q)?;
         }
         if q.distance(before) <= 1e-3 * limit {
             break;
         }
     }
-    surfaces
+    sides
         .iter()
         .all(|s| foot_past(s, q).is_some_and(|f| f.distance(q) <= limit))
         .then_some(q)
 }
 
-/// The nearest point to `p` of `surface`, a spline surface continued past
-/// its domain as the polynomials its end spans are (where a face's edge is
-/// lengthened beyond it).
-fn foot_past(surface: &Surface, p: Vec3) -> Option<Vec3> {
-    let start = surface.project(p).ok()?;
-    let side = Side::on(surface, false);
+/// The nearest point to `p` of `side`'s surface, a spline surface
+/// continued past its domain as the polynomials its end spans are (where a
+/// face's edge is lengthened beyond it), round its seam where it closes on
+/// itself ([`Side::wrapped`]).
+fn foot_past(side: &Side<'_>, p: Vec3) -> Option<Vec3> {
+    let start = side.surface.project(p).ok()?;
     side.foot(p, start).map(|(_, f)| f)
 }
 
