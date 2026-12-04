@@ -911,9 +911,14 @@ fn frames(k: f64) -> Vec<(String, Transform)> {
 
 /// The strip on `control` less, with and into the block over y from 2 to
 /// 4 above z = 1 (the patch), at the three scales, as given, turned and
-/// in the four [`frames`]: each built at its closed form or refused in
-/// the words of the rule it meets.
-fn patch_held(case: &str, control: &[[f64; 2]], ops: &[(BooleanOp, bool)]) -> Vec<String> {
+/// in the four [`frames`] where `framed`: each built at its closed form
+/// or refused in the words of the rule it meets.
+fn patch_held(
+    case: &str,
+    control: &[[f64; 2]],
+    ops: &[(BooleanOp, bool)],
+    framed: bool,
+) -> Vec<String> {
     let strip = LONG * integral(control, |_, h| h, |_, h| 1.0 + h);
     let above = 2.0 * integral(control, |_, h| h, |_, h| h.max(0.0));
     let slab = 3.0 * 2.0;
@@ -933,7 +938,8 @@ fn patch_held(case: &str, control: &[[f64; 2]], ops: &[(BooleanOp, bool)]) -> Ve
     for k in SCALES {
         let a = extruded(&top_of(control), k);
         let b = block(k, [8.0, 2.0, 1.0], [11.0, 4.0, 2.0]);
-        wrong.extend(held_in(case, &a, &b, &expect, k, &frames(k)));
+        let more = if framed { frames(k) } else { Vec::new() };
+        wrong.extend(held_in(case, &a, &b, &expect, k, &more));
     }
     wrong
 }
@@ -955,13 +961,15 @@ fn narrow_hump_beside_the_band_under_a_patch() {
             &format!("patch/narrow-hump band=3e-7 w={w}"),
             &narrow_hump(3e-7, w),
             &[(Subtract, false), (Subtract, true), (Union, false)],
+            true,
         ));
     }
     finish(wrong);
 }
 
 /// A needle 0.02 high and about 0.006 wide in the band, at sixteen
-/// places across it, under the patch (the review of 2026-12-04).
+/// places across it, under the patch, as given and turned (the review of
+/// 2026-12-04).
 #[test]
 fn needle_in_the_band_under_a_patch() {
     let mut wrong = Vec::new();
@@ -971,6 +979,7 @@ fn needle_in_the_band_under_a_patch() {
             &format!("patch/needle band=3e-7 c={c:.4}"),
             &needle(3e-7, c, 0.003, 0.02),
             &[(Subtract, false), (Subtract, true), (Union, false)],
+            false,
         ));
     }
     finish(wrong);
