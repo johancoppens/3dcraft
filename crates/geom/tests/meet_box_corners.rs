@@ -424,8 +424,11 @@ fn run(
 /// The refusals a march may give where a box cuts a crossing near where
 /// its curves nearly touch (docs/design/geometry.md, *Owed* of *A curve
 /// through a corner of the box between two of its points*): each in
-/// these words, and in at most one box of twenty.
-fn refusals_hold(refused: &BTreeMap<String, usize>, boxes: usize, what: &str) {
+/// these words, and in at most `most` boxes. Measured on 2026-12-03 (probe
+/// Check 47211541449, the code these tests hold): one of the ring pairs'
+/// 720 boxes refused at the cap, none of the other pairs' 480; `most` is
+/// that and two boxes more for the ring pairs, none for the others.
+fn refusals_hold(refused: &BTreeMap<String, usize>, most: usize, what: &str) {
     let allowed = [
         "an intersection curve could not be fitted within the tolerance",
         "an intersection curve needs more points than the cap allows",
@@ -439,8 +442,8 @@ fn refusals_hold(refused: &BTreeMap<String, usize>, boxes: usize, what: &str) {
         count += n;
     }
     assert!(
-        20 * count <= boxes,
-        "{what}: refused in {count} of {boxes} boxes: {refused:?}"
+        count <= most,
+        "{what}: refused in {count} boxes, at most {most}: {refused:?}"
     );
 }
 
@@ -538,8 +541,11 @@ fn ring_pairs_in_boxes_that_cut_their_curves() {
     let boxes = 12 * pairs.len();
     let (whole, asked, refused) = run(pairs, 12);
     println!("ring pairs: {whole} boxes whole, {asked} crossings asked; refused {refused:?}");
-    assert!(whole > 0 && asked > 0);
-    refusals_hold(&refused, boxes, "ring pairs");
+    assert!(
+        whole + 3 >= boxes && asked > 0,
+        "{whole} of {boxes} boxes whole"
+    );
+    refusals_hold(&refused, 3, "ring pairs");
 }
 
 /// Pairs of other kinds whose curves the boxes cut the same way.
@@ -556,6 +562,9 @@ fn other_pairs_in_boxes_that_cut_their_curves() {
     let boxes = 16 * pairs.len();
     let (whole, asked, refused) = run(pairs, 16);
     println!("other pairs: {whole} boxes whole, {asked} crossings asked; refused {refused:?}");
-    assert!(whole > 0 && asked > 0);
-    refusals_hold(&refused, boxes, "other pairs");
+    assert!(
+        whole == boxes && asked > 0,
+        "{whole} of {boxes} boxes whole"
+    );
+    refusals_hold(&refused, 0, "other pairs");
 }

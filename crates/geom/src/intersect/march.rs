@@ -3479,8 +3479,7 @@ impl Marcher {
                 // cut off, and a curve that comes back into the box has
                 // seeds of its own there (docs/design/geometry.md › *A run
                 // past the box that comes to the cap on points*).
-                if let Some(k) = self.first_left(&first, &pts) {
-                    pts.truncate(k + 1);
+                if self.cut_where_it_left(&first, &mut pts) {
                     return Ok((pts, End::Open));
                 }
                 return Err(GeomError::NoConvergence(
@@ -3712,6 +3711,25 @@ impl Marcher {
                 h = (1.5 * h).min(most);
             }
         }
+    }
+
+    /// A run that came to the cap on points, from `first` through `pts`:
+    /// cut after its first point outside the box where it left the box
+    /// after being in it ([`Marcher::first_left`]), true; and the notes of
+    /// the arms it went out along round the points of zones
+    /// (`went_round`) that keep more points than are left dropped: they
+    /// were made on what is cut off, and the trace would end the run at
+    /// such a point from where it no longer reaches (the review of
+    /// 2026-12-04, finding 2). False, nothing changed, where it never was
+    /// inside, or never left.
+    fn cut_where_it_left(&mut self, first: &Pt, pts: &mut Vec<Pt>) -> bool {
+        let Some(k) = self.first_left(first, pts) else {
+            return false;
+        };
+        pts.truncate(k + 1);
+        let kept = pts.len();
+        self.went_round.retain(|&(_, keep, _)| keep <= kept);
+        true
     }
 
     /// Where a run that went on from `first` through `pts` first left the
@@ -5181,6 +5199,13 @@ impl Marcher {
     /// point between can be found, refused: the curve may pass through the
     /// box there, and leaving it out could leave out a piece of the
     /// crossing.
+    ///
+    /// The quarter tolerance is the hull's: the curve, within a fraction of
+    /// the tolerance of its fitted span, can still pass through a corner of
+    /// the box up to about 0.3 to 0.4 tolerances deep and be left out (the
+    /// review of 2026-12-04 found every dip 0.45 tolerances deep or more,
+    /// and left out 48 of 54 corner dips 0.15 deep and 15 of 54 at 0.3):
+    /// below the tolerance, as the ends of a piece are.
     ///
     /// A span the box keeps clear of is not looked at: a branch with no
     /// such span keeps its points, bit for bit, as before this was looked
@@ -7382,6 +7407,36 @@ mod tests {
             let (more, end) = m.run_on(&start, 1.0, &[], true, Some(again)).unwrap();
             assert_eq!(end, End::Closed, "{k}");
             assert!(more.is_empty(), "{k}: {} points past the start", more.len());
+        }
+    }
+
+    /// A run cut where it first left the box after coming to the cap keeps
+    /// only the notes of arms gone round that keep no more points than are
+    /// left; a run that never was inside the box, or never left it, is
+    /// not cut and its notes stand (the review of 2026-12-04, finding 2).
+    #[test]
+    fn a_run_cut_at_the_cap_drops_the_notes_made_past_its_cut() {
+        for k in [1e-3, 1.0, 1e6] {
+            let mut m = marcher(k);
+            let t = Vec3::new(1.0, 0.0, 0.0);
+            let at = |x: f64| placed_at(x, Vec3::new(x * k, 0.0, 0.0), t);
+            let first = at(-2.0);
+            // In, in, out (the first exit, index 2), back in, out again.
+            let mut pts = vec![at(-1.0), at(2.0), at(4.0), at(1.0), at(5.0)];
+            m.went_round = vec![(0, 2, 1), (0, 3, 2), (1, 4, 0), (0, 5, 3)];
+            assert!(m.cut_where_it_left(&first, &mut pts));
+            assert_eq!(pts.len(), 3, "cut after its first point outside, at {k}");
+            assert_eq!(m.went_round, vec![(0, 2, 1), (0, 3, 2)], "at {k}");
+            // Never inside: nothing cut, the notes stand.
+            let mut outside = vec![at(4.0), at(5.0)];
+            m.went_round = vec![(0, 9, 1)];
+            assert!(!m.cut_where_it_left(&at(6.0), &mut outside));
+            assert_eq!(outside.len(), 2);
+            assert_eq!(m.went_round, vec![(0, 9, 1)]);
+            // Inside all the while: nothing cut either.
+            let mut inside = vec![at(-1.0), at(1.0)];
+            assert!(!m.cut_where_it_left(&first, &mut inside));
+            assert_eq!((inside.len(), m.went_round.len()), (2, 1));
         }
     }
 }
