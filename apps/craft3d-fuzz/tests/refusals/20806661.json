@@ -1,0 +1,206 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.sphere",
+     "params": {
+      "name": "N0",
+      "position": [
+       -0.00625,
+       -0.00125,
+       -0.00625
+      ],
+      "radius": 0.0075
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N1",
+      "planes": [
+       {
+        "normal": [
+         0.0,
+         0.0,
+         1.0
+        ],
+        "point": [
+         -0.006243425136595785,
+         -0.010739741206241986,
+         0.0012499999999999994
+        ]
+       },
+       {
+        "normal": [
+         0.0,
+         1.0,
+         0.0
+        ],
+        "point": [
+         -0.013724161460226082,
+         0.002492011516656935,
+         -0.01387
+        ],
+        "side": "below"
+       }
+      ],
+      "target": "N0"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S2",
+      "offset": -0.005,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0025,
+        0.0025
+       ],
+       [
+        0.0125,
+        0.0025
+       ],
+       [
+        0.0125,
+        0.005
+       ],
+       [
+        0.0025,
+        0.005
+       ]
+      ],
+      "sketch": "S2"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "360 deg",
+      "axis": "y",
+      "cut": "N1",
+      "name": "N2",
+      "sketch": "S2"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.mirror",
+     "params": {
+      "keep": true,
+      "name": "N3",
+      "normal": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "point": [
+       0.0012377247735439441,
+       -0.008749999999999999,
+       -0.013725056728318804
+      ],
+      "source": "N2"
+     }
+    }
+   ],
+   "step": "mirror"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N4",
+      "planes": [
+       {
+        "normal": [
+         0.0,
+         1.0,
+         0.0
+        ],
+        "offset": 0.000625,
+        "point": [
+         -0.017259995319236564,
+         -0.008749999999999999,
+         -8.44096276270169e-05
+        ],
+        "side": "below"
+       }
+      ],
+      "target": "N2"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "face": "{N4}:copy(0)/{N0}:face(0)",
+      "name": "S5"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       -0.0075,
+       -0.0025
+      ],
+      "radius": 0.0025,
+      "sketch": "S5"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 0.015,
+      "name": "N5",
+      "sketch": "S5"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N6",
+      "open": [],
+      "source": "N4",
+      "thickness": 0.0003125
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 0.001,
+ "seed": 20806661
+}

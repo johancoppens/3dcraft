@@ -1,0 +1,137 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.sphere",
+     "params": {
+      "name": "N0",
+      "position": [
+       5.0,
+       -5.0,
+       -7.5
+      ],
+      "radius": 5.0
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.mirror",
+     "params": {
+      "keep": false,
+      "name": "N1",
+      "normal": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "point": [
+       9.991540791356341,
+       -9.989348688875914,
+       -12.5
+      ],
+      "source": "N0"
+     }
+    }
+   ],
+   "step": "mirror"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.edit",
+     "params": {
+      "feature": "N0",
+      "radius": 5.0
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "count": "if(3 > 2, 3, 1 / 0)",
+      "name": "N3",
+      "source": "N1",
+      "step": [
+       0.0,
+       5.0,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N4",
+      "planes": [
+       {
+        "offset": -15.00152293245226,
+        "plane": "xy",
+        "side": "below"
+       },
+       {
+        "normal": [
+         0.0,
+         1.0,
+         1.0
+        ],
+        "point": [
+         7.50304493717522,
+         -0.5800000000000001,
+         -16.64052388876358
+        ],
+        "side": "below"
+       },
+       "xy",
+       {
+        "normal": [
+         -2.0,
+         2.0,
+         -2.0
+        ],
+        "offset": -0.625,
+        "point": [
+         4.007307849220528,
+         10.0,
+         -19.99847706754774
+        ],
+        "side": "above"
+       }
+      ],
+      "target": "N3"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N5",
+      "open": [],
+      "source": "N3",
+      "thickness": 2.5
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20834195
+}

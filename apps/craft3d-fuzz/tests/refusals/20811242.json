@@ -1,0 +1,85 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": -2.5,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0,
+        -7.5
+       ],
+       [
+        10.0,
+        -7.5
+       ],
+       [
+        10.0,
+        -2.5
+       ],
+       [
+        2.5,
+        -2.5
+       ],
+       [
+        2.5,
+        2.5
+       ],
+       [
+        0.0,
+        2.5
+       ]
+      ],
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "180 deg",
+      "axis": "y",
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "angle": "360 deg / 5",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "count": 5,
+      "name": "N1",
+      "point": [
+       7.5,
+       0.0,
+       -7.5
+      ],
+      "source": "N0"
+     }
+    }
+   ],
+   "step": "pattern"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20811242
+}

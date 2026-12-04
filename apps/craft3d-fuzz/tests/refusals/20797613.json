@@ -1,0 +1,215 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       -5.0,
+       -5.0
+      ],
+      "radius": 7.5,
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 20.0,
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": false,
+      "distance": 2.5,
+      "edges": [
+       [
+        "{N0}:side(e2)",
+        "{N0}:startCap(e2)"
+       ],
+       [
+        "{N0}:side(e2)",
+        "{N0}:endCap(e2)"
+       ]
+      ],
+      "name": "N1"
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": false,
+      "distance": 2.5,
+      "edges": [
+       [
+        "{N1}:copy(0)/{N0}:endCap(e2)",
+        "{N1}:chamfer(1)"
+       ]
+      ],
+      "name": "N2",
+      "second": 0.625
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N3",
+      "planes": [
+       {
+        "offset": -1.25,
+        "plane": "yz",
+        "side": "below"
+       },
+       {
+        "offset": -12.468006322212759,
+        "plane": "zx",
+        "side": "below"
+       },
+       {
+        "offset": -5.6,
+        "plane": "yz",
+        "side": "below"
+       }
+      ],
+      "target": "N2"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": -2.5,
+      "faces": [
+       "{N3}:cut(2)"
+      ],
+      "name": "N4"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.cylinder",
+     "params": {
+      "height": 20.0,
+      "name": "N5",
+      "position": [
+       4.307987304025229,
+       -12.475961476626267,
+       2.492070369971825
+      ],
+      "radius": 10.0
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N6",
+      "op": "union",
+      "target": "N5",
+      "tool": "N3"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N5}:face(0)",
+        "{N5}:face(1)"
+       ]
+      ],
+      "name": "N7",
+      "radius": 2.5
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N7}:copy(0)/{N5}:face(0)",
+        "{N7}:copy(0)/{N5}:face(2)"
+       ],
+       [
+        "{N7}:copy(0)/{N5}:face(1)",
+        "{N7}:fillet(0)"
+       ]
+      ],
+      "name": "N8",
+      "radius": 1.25
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N9",
+      "op": "union",
+      "target": "N7",
+      "tool": "N3"
+     }
+    }
+   ],
+   "step": "boolean"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20797613
+}

@@ -1,0 +1,229 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0,
+        -5000.0
+       ],
+       [
+        7500.0,
+        -5000.0
+       ],
+       [
+        7500.0,
+        2500.0
+       ],
+       [
+        0.0,
+        2500.0
+       ]
+      ],
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "180 deg",
+      "axis": "y",
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.block",
+     "params": {
+      "angle": "90 deg",
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "name": "N1",
+      "position": [
+       0.0,
+       2500.0,
+       0.0
+      ],
+      "size": [
+       10000.0,
+       15000.0,
+       7500.0
+      ]
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N2",
+      "op": "intersect",
+      "target": "N0",
+      "tool": "N1"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.mirror",
+     "params": {
+      "keep": true,
+      "name": "N3",
+      "normal": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "point": [
+       0.0,
+       7500.0,
+       -2500.0
+      ],
+      "source": "N1"
+     }
+    }
+   ],
+   "step": "mirror"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N4",
+      "planes": [
+       {
+        "normal": [
+         1.0,
+         0.0,
+         1.0
+        ],
+        "point": [
+         7499.999999999999,
+         6250.0,
+         -10000.000000000002
+        ],
+        "side": "above"
+       },
+       {
+        "normal": [
+         0.0,
+         0.0,
+         -1.0
+        ],
+        "point": [
+         15000.0,
+         2500.0,
+         -10000.000000000002
+        ]
+       }
+      ],
+      "target": "N3"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": -5000.0,
+      "faces": [
+       "{N1}:face(3)"
+      ],
+      "name": "N5"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N6",
+      "planes": [
+       {
+        "normal": [
+         0.0,
+         -1.0,
+         0.0
+        ],
+        "point": [
+         7545.0,
+         10000.0,
+         -8180.000000000002
+        ],
+        "side": "above"
+       }
+      ],
+      "target": "N4"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N7",
+      "op": "union",
+      "target": "N5",
+      "tool": "N0"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N8",
+      "op": "union",
+      "target": "N7",
+      "tool": "N6"
+     }
+    }
+   ],
+   "step": "boolean"
+  }
+ ],
+ "scale": 1000.0,
+ "seed": 20845184
+}

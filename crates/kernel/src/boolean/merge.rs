@@ -28,7 +28,20 @@
 //! continue each other along one curve, is not needed: the edges become
 //! one, with the lesser of their sources. The exception is a vertex that
 //! its operand already had like that (between two edges of that operand
-//! along one curve): the operand's own design is not tidied up.
+//! along one curve): the operand's own design is not tidied up. Nor is a
+//! vertex on a face of an operand that the other operand does not reach
+//! (the face's box further than the tolerance from the other's box): the
+//! face is in the result as it was, every edge of it, which is what the
+//! boolean's own check holds such a face to (`verify.rs`, rule 3). The two
+//! caps of a half cylinder (a revolve of half a turn, its caps on one
+//! plane either side of the axis), joined with the face of another body
+//! on that plane beside both, are one face; the axis between them goes,
+//! and the vertex where it ended on the half cylinder's far end was left
+//! with two edges along one line and taken out, so the far end the other
+//! body never reaches lost a vertex and the check refused the union
+//! (random designs 20835318, 20811242, 20846790, 20790545, 20817664 and
+//! 20845184, 2026-12-03). Turned out of the axes the vertex stayed by
+//! rounding, and the same union was built: it is kept now as given too.
 //!
 //! Nothing here looks at positions to decide what is connected: faces,
 //! loops and edges are spliced by their uses of each other, and positions
@@ -360,7 +373,52 @@ fn joined(
     Some(range)
 }
 
+/// The edges of the faces of the result that are faces of an operand the
+/// other operand does not reach: a face of one, whole, whose box is further
+/// than the tolerance from the other's box (the boolean's own check holds
+/// such a face to be in the result as it was, every edge of it: `verify.rs`
+/// rule 3).
+fn edges_of_faces_out_of_reach(work: &Work, a: &Body, b: &Body, tol: f64) -> BTreeSet<usize> {
+    let whole = |body: &Body| {
+        let mut bbox = craft3d_math::Bbox3::EMPTY;
+        for vertex in &body.vertices {
+            bbox.add(vertex.point);
+        }
+        for index in 0..body.faces.len() {
+            if let Ok(face) = body.face_bbox(craft3d_topo::FaceId(
+                u32::try_from(index).unwrap_or(u32::MAX),
+            )) && let Some((lo, hi)) = face.corners()
+            {
+                bbox.add(lo);
+                bbox.add(hi);
+            }
+        }
+        bbox
+    };
+    let (box_a, box_b) = (whole(a), whole(b));
+    let mut edges = BTreeSet::new();
+    for face in work.faces.iter().flatten() {
+        let (of, other) = match face.source.operand {
+            Operand::A => (a, &box_b),
+            Operand::B => (b, &box_a),
+        };
+        if face.contributors.len() != 1 {
+            continue;
+        }
+        let far = of
+            .face_bbox(face.source.face)
+            .is_ok_and(|bbox| bbox.gap(other) > tol);
+        if far {
+            edges.extend(face.loops.iter().flatten().map(|&(edge, _)| edge));
+        }
+    }
+    edges
+}
+
 fn merge_vertices(work: &mut Work, a: &Body, b: &Body, tol: f64) -> Result<(), Stop> {
+    // Edges a vertex between which is kept: those of faces out of the
+    // other operand's reach.
+    let out_of_reach = edges_of_faces_out_of_reach(work, a, b, tol);
     // How many edge ends each vertex of the operands has.
     let valence = |body: &Body| {
         let mut ends = vec![0_usize; body.vertices.len()];
@@ -392,6 +450,8 @@ fn merge_vertices(work: &mut Work, a: &Body, b: &Body, tol: f64) -> Result<(), S
             if first_index == second_index
                 || touched.contains(&first_index)
                 || touched.contains(&second_index)
+                || out_of_reach.contains(&first_index)
+                || out_of_reach.contains(&second_index)
             {
                 continue;
             }

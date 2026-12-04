@@ -1,0 +1,96 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.torus",
+     "params": {
+      "angle": "45 deg",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "major": 15.0,
+      "minor": 10.0,
+      "name": "N0",
+      "position": [
+       0.0,
+       -10.0,
+       10.0
+      ]
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.sphere",
+     "params": {
+      "name": "N1",
+      "position": [
+       -24.978643959682522,
+       14.997626806264975,
+       0.0
+      ],
+      "radius": 10.0
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N2",
+      "op": "union",
+      "target": "N0",
+      "tool": "N1"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "count": 4,
+      "name": "N3",
+      "source": "N2",
+      "step": [
+       0.0,
+       0.0,
+       15.0
+      ]
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N4",
+      "open": [
+       "{N3}:copy(2)/{N0}:face(0)"
+      ],
+      "source": "N3",
+      "thickness": 2.5
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20808679
+}
