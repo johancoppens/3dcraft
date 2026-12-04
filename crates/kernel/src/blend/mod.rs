@@ -250,9 +250,9 @@ pub(crate) enum Reason {
     FreeFolds,
     /// A border of a ring blend would lie off its face: not inside the
     /// face's outer loop and outside its holes all along (past a hole, or
-    /// out of the face altogether), or come back to the edge it is laid
-    /// beside (`rolling::borders_on_faces`, 2026-12-04; until then built,
-    /// and the body refused only where it could not be meshed).
+    /// out of the face altogether; `rolling::borders_on_faces`, 2026-12-04;
+    /// until then built, and the body refused only where it could not be
+    /// meshed).
     FreeOffFace,
     /// A border of a ring blend crosses or touches itself (two of its
     /// points that are not neighbours within twenty tolerances), where the
