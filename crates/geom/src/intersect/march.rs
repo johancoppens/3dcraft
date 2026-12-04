@@ -4988,6 +4988,19 @@ impl Marcher {
     /// last place of the coordinates that difference is rounding (at two
     /// units the inner points are the ends themselves, and the curve has
     /// no direction there at all). Held to [`CARRIED`] of the handle.
+    ///
+    /// The measure is of the coordinates, not of the tolerance: a handle
+    /// is carried from some ten thousand units in the last place of the
+    /// coordinates on, wherever the tolerance lies. Near the origin every
+    /// span is carried; at the largest sizes the marcher takes (a box
+    /// 1.4e12 tolerances from the origin, [`Marcher::new`]) a span up to
+    /// about two tolerances long is not, and leaving it out moves the
+    /// curve by under a hundredth of a tolerance and no end of it
+    /// (measured by the review of 2026-12-04 at a tolerance of 1e-6:
+    /// spans left out at 1e5 from the origin from a tenth of a tolerance
+    /// down, at 1e6 from one tolerance down, none at 1e3; the curve
+    /// within 8.5e-3 tolerances of the circle it follows, left out or
+    /// not).
     fn carried(a: &Pt, b: &Pt, c: &[Vec3; 4]) -> bool {
         let l = a.p.distance(b.p) * Self::handle(a, b);
         let [c0, c1, c2, c3] = *c;
