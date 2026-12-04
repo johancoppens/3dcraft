@@ -1114,11 +1114,12 @@ enum Along {
 /// every part of them, both ways, by the bounds of their derivatives, the
 /// parts halved until each bound is within twice the tolerance, at most
 /// [`ALONG_PIECES`] of them), the piece's range the feet of the stretch's
-/// ends on it ([`footprint`]). Where the proof stops, the stretch is
-/// measured there too ([`Along::Leaves`] where it is off the boundary);
-/// where no piece is proven, the stretch is [`Along::Unproven`]. A stretch
-/// that leaves the boundary between two places measured, by more than
-/// twice the tolerance, is never taken as along it.
+/// ends on it ([`footprint`]). Where no piece is proven, the stretch is
+/// measured where the proof stopped and at its own knots
+/// ([`Along::Leaves`] where it is off the boundary at one of them), and
+/// is [`Along::Unproven`] where it is not. A stretch that leaves the
+/// boundary between two places measured, by more than twice the
+/// tolerance, is never taken as along it.
 ///
 /// **Why** (2026-12-04, docs/design/booleans.md › *A band within the
 /// tolerance hid the crossings beside it*). [`clip`] took a stretch as
@@ -1159,6 +1160,10 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
         most: ALONG_PIECES,
     };
     let middle = curve.eval(0.5 * t0 + 0.5 * t1);
+    // Where a proof stopped, and the stretch's own knots (where the fit of
+    // a meeting curve put the points the march found, closer where it
+    // bends): the places measured again where no piece is proven.
+    let mut stopped: Vec<f64> = Vec::new();
     for (l, k) in outline.pieces_near(middle, reach) {
         let Some(seg) = outline.loops.get(l).and_then(|lp| lp.get(k)) else {
             continue;
@@ -1169,17 +1174,21 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
         let piece = CurveBound::new(&seg.curve);
         match curves_within(&piece, range, &stretch, (t0, t1), same_way, within) {
             Ok(_) => return Along::Held,
-            // Where the proof stopped, measured: off the boundary there,
-            // the stretch leaves it.
-            Err(NotProven { at }) => {
-                let p = curve.eval(at);
-                if p.is_finite() && !outline.within(p, reach) {
-                    return Along::Leaves;
-                }
-            }
+            Err(NotProven { at }) => stopped.push(at),
         }
     }
-    Along::Unproven
+    let knots: &[f64] = match curve {
+        Curve3::Nurbs(spline) => spline.knots(),
+        Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => &[],
+    };
+    let off = stopped
+        .into_iter()
+        .chain(knots.iter().copied().filter(|&t| t > t0 && t < t1))
+        .any(|t| {
+            let p = curve.eval(t);
+            p.is_finite() && !outline.within(p, reach)
+        });
+    if off { Along::Leaves } else { Along::Unproven }
 }
 
 /// The range of the boundary piece `seg` that the stretch `(t0, t1)` of

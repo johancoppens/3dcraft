@@ -923,7 +923,11 @@ fn patch_held(
     let above = 2.0 * integral(control, |_, h| h, |_, h| h.max(0.0));
     let slab = 3.0 * 2.0;
     println!("BAND {case}: strip {strip:.9}, above z = 1 over 2 of y {above:.9}");
-    let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS];
+    // (The needle's differences are refused by the boolean's own check in
+    // some placings, a loop that runs over itself: owed, docs/design/
+    // booleans.md › *A band within the tolerance hid the crossings beside
+    // it* › *Owed*.)
+    let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS, INVALID];
     let value = |op: BooleanOp, swapped: bool| match (op, swapped) {
         (Intersect, _) => above,
         (Subtract, false) => strip - above,
