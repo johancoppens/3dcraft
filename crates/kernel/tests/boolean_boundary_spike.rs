@@ -65,6 +65,14 @@
 //!   proves them within the tolerance all along, whatever is sampled.
 //!   Every result built is held, besides the checks, to have each edge
 //!   within the tolerance of each of its faces at 200 places.
+//! - **Lobes a fraction of a tolerance high.** Eight lobes 0.9 and 0.4 of
+//!   a tolerance high: the pieces are one curve only where they are
+//!   proven within half the tolerance, the band `thin.rs` leaves a part
+//!   out in (the review's R6: with the whole tolerance the 0.9 lobes were
+//!   taken out and the intersection built as two faces with two thirds of
+//!   their volume). At 0.9 the face is refused as main refuses it; at 0.4
+//!   the spike is taken out, the lobes' part is left out (empty) and the
+//!   rest built at its closed form.
 //!
 //! Every body is held to `topo::check` and the boolean's own check in
 //! full (volumes and 256 seeded points), its volume in closed form within
@@ -463,12 +471,18 @@ fn lobes_pinched_at_a_cut_are_not_taken_for_a_spike() {
 /// x = 4 − 2j / n for j = 1 … n through a pair of control points on it
 /// 0.02 either side, rises to 0.1 between, and ends at (0, 1).
 fn lobed_control(n: usize, k: f64) -> Vec<[f64; 2]> {
+    lobed_control_at(n, 0.1, k)
+}
+
+/// [`lobed_control`] with the control points between the touches at
+/// `apex` (the lobes rise to three quarters of it).
+fn lobed_control_at(n: usize, apex: f64, k: f64) -> Vec<[f64; 2]> {
     let delta = 0.02;
     let w = 2.0 / n as f64;
     let mut c = vec![[4.0, 0.0], [4.0 - delta, 0.0]];
     for j in 1..=n {
         let x = 4.0 - w * j as f64;
-        c.push([x + 0.5 * w, 0.1]);
+        c.push([x + 0.5 * w, apex]);
         c.push([x + delta, 0.0]);
         c.push([x - delta, 0.0]);
     }
@@ -532,7 +546,12 @@ fn area_under(pieces: &[[[f64; 2]; 3]]) -> f64 {
 /// the lobes (x from 2 to 4, the pieces up to the knot at (2, 0)) and the
 /// rest.
 fn lobed_areas(n: usize) -> (f64, f64) {
-    let pieces = quadratic_pieces(&lobed_control(n, 1.0));
+    lobed_areas_at(n, 0.1)
+}
+
+/// [`lobed_areas`] with the lobes' control points at `apex`.
+fn lobed_areas_at(n: usize, apex: f64) -> (f64, f64) {
+    let pieces = quadratic_pieces(&lobed_control_at(n, apex, 1.0));
     // The pieces up to the middle of the pair about x = 2, control
     // points 3n and 3n + 1: the first 3n.
     let cut = 3 * n;
@@ -543,8 +562,13 @@ fn lobed_areas(n: usize) -> (f64, f64) {
 /// spline with `n` lobes, closed by x = 0 (times `k`), made from its
 /// profile directly.
 fn lobed_n_prism(n: usize, k: f64) -> Body {
+    lobed_prism_at(n, 0.1, k)
+}
+
+/// [`lobed_n_prism`] with the lobes' control points at `apex`.
+fn lobed_prism_at(n: usize, apex: f64, k: f64) -> Body {
     let tol = tolerance(k);
-    let control = lobed_control(n, k);
+    let control = lobed_control_at(n, apex, k);
     let spline = Spline2 {
         degree: 2,
         knots: quadratic_knots(control.len()),
@@ -601,4 +625,119 @@ fn lobes_touching_at_the_places_sampled_are_not_taken_for_a_spike() {
             }
         }
     }
+}
+
+/// The eight lobes as high as a fraction of the tolerance (the review of
+/// 2026-12-04, R6). The spike is taken out only where the two pieces are
+/// proven within half the tolerance, the band `thin.rs` leaves a part out
+/// in: 0.9 of a tolerance high, the face is refused as main refuses it
+/// (with the whole tolerance it was taken out and the intersection built
+/// as two faces with two thirds of the lobes' volume); 0.4 high, the
+/// spike is taken out, the lobes' part between the line and the spline,
+/// thinner than half the tolerance, is left out (the intersection with
+/// the block over them and the prism less the block over the rest are
+/// empty), and the rest is built at its closed form.
+#[test]
+fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        for (high, divided) in [(0.9, false), (0.4, true)] {
+            // The lobes rise to three quarters of the control points'
+            // height: `high` tolerances (1e-6 at scale 1).
+            let apex = high * 1e-6 / 0.75;
+            let (lobes, rest) = lobed_areas_at(8, apex);
+            let prism = lobed_prism_at(8, apex, k);
+            assert_eq!(check(&prism, &tol), [], "{high} at scale {k}");
+            let over_lobes = boxed(k, [2.0, -1.0, -1.0], [5.0, 2.0, 2.0]);
+            let over_rest = boxed(k, [-1.0, -1.0, -1.0], [2.0, 2.0, 2.0]);
+            for (block, inside, label) in [
+                (over_lobes, lobes, "over the lobes"),
+                (over_rest, rest, "over the rest"),
+            ] {
+                for (a, b, how) in placed(&prism, &block, k) {
+                    let what = format!(
+                        "lobes {high} tolerances high, the block {label}, at scale {k}, {how}"
+                    );
+                    if !divided {
+                        for op in [Subtract, Intersect, Union] {
+                            refused_as_main(&a, &b, op, &tol, &what);
+                        }
+                        continue;
+                    }
+                    let whole = lobes + rest;
+                    for (op, exact) in [(Subtract, whole - inside), (Intersect, inside)] {
+                        if exact < 1e-3 {
+                            // The lobes' part alone, thinner than half the
+                            // tolerance.
+                            match boolean(&a, &b, op, &tol) {
+                                Err(KernelError::EmptyResult { .. }) => {
+                                    println!("{what}, {op:?}: empty");
+                                }
+                                other => panic!("{what}, {op:?}: not empty: {other:?}"),
+                            }
+                        } else {
+                            right(&a, &b, op, &tol, k, exact, &what);
+                        }
+                    }
+                    // The rest touches the block only along the line
+                    // x = 2, y = 0 (the spline touches the line there).
+                    match boolean(&a, &b, Union, &tol) {
+                        Err(KernelError::ZeroThickness { .. }) => {
+                            println!("{what}, Union: zero thickness");
+                        }
+                        Ok(_) => right(&a, &b, Union, &tol, k, 27.0 + whole - inside, &what),
+                        Err(e) => panic!("{what}, Union: {e}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Refused as main refuses it: the face cannot be divided into regions
+/// (for the union, parts that touch).
+#[track_caller]
+fn refused_as_main(a: &Body, b: &Body, op: BooleanOp, tol: &Tolerance, what: &str) {
+    match boolean(a, b, op, tol) {
+        Err(KernelError::Unsupported { reason, .. })
+            if reason.starts_with("an imprinted face could not be divided into regions") =>
+        {
+            println!("{what}, {op:?}: refused, as main");
+        }
+        Err(KernelError::ZeroThickness { .. }) if op == Union => {
+            println!("{what}, {op:?}: zero thickness");
+        }
+        other => panic!("{what}, {op:?}: {other:?}"),
+    }
+}
+
+/// Built, held to the checks, every edge on its faces, and to `exact` (at
+/// scale 1).
+#[track_caller]
+fn right(a: &Body, b: &Body, op: BooleanOp, tol: &Tolerance, k: f64, exact: f64, what: &str) {
+    let result = boolean(a, b, op, tol).unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"));
+    println!("{what}, {op:?}: built");
+    assert_eq!(check(&result.body, tol), [], "{what}, {op:?}");
+    let full = VerifyOptions {
+        volumes: true,
+        points: 256,
+    };
+    let found = verify(a, b, op, &result.body, tol, &full).unwrap();
+    assert!(
+        found.violations.is_empty(),
+        "{what}, {op:?}: {:?}",
+        found.violations
+    );
+    let off = farthest_edge_off_its_faces(&result.body);
+    assert!(
+        off <= tol.linear,
+        "{what}, {op:?}: an edge {off} off a face of it"
+    );
+    let v = mass_properties(&result.body).unwrap().volume;
+    let band = 2.0 * tol.linear * (area(a) + area(b));
+    assert!(
+        (v - exact * k * k * k).abs() <= band,
+        "{what}, {op:?}: volume {v}, not {} within {band}",
+        exact * k * k * k
+    );
 }

@@ -639,22 +639,22 @@ fn boundary_uses(
 /// [`boundary`] without its spikes, the boundary the face's regions are
 /// traced from. Where two edges of a face leave a vertex tangent to each
 /// other, they are within the tolerance of each other for a while, and a
-/// vertex there (a cut across both, or a touch found a little way along
-/// one of them) is on both: their pieces between it and the vertex they
-/// share are one arc (two arcs between the same vertices whose middles
-/// are within the tolerance are one), and the loop runs along that arc and
-/// straight back. Where the two pieces are proven within the tolerance of
-/// each other all the way ([`apart_nowhere`]: a bound, not samples), the
-/// face has no width there and both uses are left out: the region is what
-/// is left of the face beside the arc, which the face's two neighbours
-/// along those edges share now. Tracing the regions met the arc's one ray
-/// twice and refused the face as one that could not be divided into
-/// regions (random designs 20798692, 20821972, 20817281 and 24 more of
-/// the nightly run 47002440004, the fillets' own booleans most of them,
-/// 2026-12-03). Two pieces not proven so (lobes pinched at the middle and
-/// at the far vertex, or at any number of places between) are not a
-/// spike, and the trace refuses as before. A seam, one edge the loop uses both ways, is not a
-/// spike either; a loop that is nothing but spikes is left as it is.
+/// vertex there (a cut across both, or a touch found a little way along one
+/// of them) is on both: their pieces between it and the vertex they share
+/// are one arc (two arcs between the same vertices whose middles are within
+/// the tolerance are one), and the loop runs along that arc and straight
+/// back. Where the two pieces are proven within half the tolerance of each
+/// other all the way ([`apart_nowhere`]: a bound, not samples), the face
+/// has no width there and both uses are left out: the region is what is
+/// left of the face beside the arc, which the face's two neighbours along
+/// those edges share now. Tracing the regions met the arc's one ray twice
+/// and refused the face as one that could not be divided into regions
+/// (random designs 20798692, 20821972, 20817281 and 24 more of the nightly
+/// run 47002440004, the fillets' own booleans most of them, 2026-12-03).
+/// Two pieces not proven so (lobes pinched at the middle and at the far
+/// vertex, or at any number of places between) are not a spike, and the
+/// trace refuses as before. A seam, one edge the loop uses both ways, is
+/// not a spike either; a loop that is nothing but spikes is left as it is.
 pub(super) fn boundary_traced(
     solid: &Solid,
     face: usize,
@@ -715,11 +715,11 @@ fn without_spikes(
 const SPIKE_PIECES: usize = 1 << 12;
 
 /// Whether the pieces of the edges `x` and `y` of `solid` between the ends
-/// of `arc` are within the tolerance of each other all the way, proven
+/// of `arc` are within half the tolerance of each other all the way, proven
 /// (`craft3d_geom::certify::curves_within`: the distance between the two
 /// pieces bounded from above over every stretch of them, both ways, by
 /// the derivatives' bounds, the stretches halved until each bound is
-/// within the tolerance, at most [`SPIKE_PIECES`] of them, the line, the
+/// within half the tolerance, at most [`SPIKE_PIECES`] of them, the line, the
 /// circle and the ellipse in closed form and a spline by its control
 /// net). Samples cannot show it: lobes that touch at every place sampled
 /// would pass them (the review of 2026-12-03, R1: eight lobes 0.075 high,
@@ -764,8 +764,15 @@ fn apart_nowhere(
     else {
         return false;
     };
+    // Within half the tolerance, the band in which the boolean holds two
+    // places one (`Band::same`): what `thin.rs` leaves out as a touch and
+    // what the vertices are merged within. Two pieces further apart than
+    // that, within the tolerance, would leave between them a part that
+    // `thin.rs` keeps: eight lobes 0.9 of a tolerance high were taken for
+    // a spike and the intersection built as two faces with two thirds of
+    // the lobes' volume (the review of 2026-12-04, R6).
     let within = Within {
-        target: tol,
+        target: Band::of(tol).same(),
         most: SPIKE_PIECES,
     };
     curves_within(
