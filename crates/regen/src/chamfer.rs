@@ -85,6 +85,18 @@ fn explain(
                     face_name(face),
                     craft3d_kernel::short_number(largest)
                 ),
+                // The face's trace in one plane across the edge comes no
+                // farther (worked out from the face there): not a bound on
+                // what fits.
+                Shown::Across => {
+                    let most = craft3d_kernel::most_number(largest);
+                    format!(
+                        "{parameter}: not built for {}: in a plane across the edge the face {}, or the surface it lies on, comes no farther from the edge than {most} {unit} on its way out from it, short of the {} {unit} asked; that is what one plane shows, and a distance that builds may be well below {most} {unit}",
+                        role(edge),
+                        face_name(face),
+                        craft3d_kernel::short_number(distance),
+                    )
+                }
             }
         }
         KernelError::Chamfer { edge, face, reason } => {

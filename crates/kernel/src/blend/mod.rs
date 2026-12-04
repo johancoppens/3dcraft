@@ -225,6 +225,11 @@ pub(crate) enum Reason {
     FreeClosed,
     FreeAngle,
     FreeSurface,
+    /// The blend's sections were followed to the end of its edge but not
+    /// on past it (along the edge and its faces continued) as far as they
+    /// have to go to be cut by the face at that end (2026-12-03; until
+    /// then said as [`Reason::FreeSurface`]): the construction's limit.
+    FreePastEnd,
     FreeApproximation,
     FreeTooLarge,
     FreeMeet,
@@ -265,6 +270,17 @@ pub(crate) enum Reason {
     /// the chamfer's line. A fillet face would: a face's trace from the
     /// edge to the ball's foot is shown inside the ball, behind its arc.
     Through,
+    /// A chamfer face or a fillet face would pass through a face beside its
+    /// edge beyond its cut line or the ball's foot: that face, going on
+    /// past it, comes back across the chamfer's line (the ball's arc) into
+    /// what the blend changes (a face that curls back towards the edge;
+    /// 2026-12-04, `rolling::shown::passes_through`).
+    ThroughBeyond,
+    /// Whether a chamfer's line or a fillet's arc keeps clear of a face
+    /// beside its edge beyond the foot could not be settled in a plane
+    /// across the edge: the look at the face beyond the foot went past its
+    /// bounds (2026-12-04, `rolling::shown::passes_through`).
+    Unheld,
     /// A chamfer in place whose cut line is carried across a smooth edge
     /// of a face beside the edge onto the face beyond, where that face's
     /// trace across the edge is not worked out (a cone, a spline face
@@ -377,6 +393,9 @@ impl Reason {
             Reason::FreeSurface => {
                 "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
             }
+            Reason::FreePastEnd => {
+                "the chamfer face along this edge is not built: past the end of the edge 3DCraft follows it along the edge and the faces beside it continued, and there it could not be followed as far as it has to go to be cut by the face at that end; an end such as this is not built yet"
+            }
             Reason::FreeApproximation => {
                 "the chamfer face along this edge could not be approximated within the tolerance"
             }
@@ -416,6 +435,12 @@ impl Reason {
             }
             Reason::Through => {
                 "the chamfer face would pass through a face beside the edge (its line across the edge runs through that face, as through a pipe chamfered far along it): the distance is too large for that face"
+            }
+            Reason::Unheld => {
+                "whether the chamfer face keeps clear of a face beside the edge that goes on past the cut line could not be settled in a plane across the edge (the look along that face went past its bounds: 16 stretches come back across the chamfer's line, 256 in all, 4096 pieces): the chamfer is not built"
+            }
+            Reason::ThroughBeyond => {
+                "the chamfer face would pass through a face beside the edge: beyond the cut line on it that face curls back across the chamfer's line, into what the chamfer cuts away or fills: give another distance, a smaller one or one that takes the cut line past where the face comes back"
             }
             Reason::CarriedUnheld => {
                 "the cut line on a face beside the edge would run on across a smooth edge of that face onto this face, and whether the chamfer's line keeps clear of the faces there is not worked out for this face (a cone; a freeform face whose control net is not that of an extrusion along the edge, such as one whose section changes along it; a section that lies at the cut line's distance from the edge more than once, or is too intricate to decide; or a face that runs on past the cut line towards the chamfer and is not ended by an edge along this edge, where what ends it does not show whether it reaches into the chamfer): the chamfer is not built; give a distance that keeps the cut line on the face beside the edge"
@@ -524,6 +549,9 @@ impl Reason {
             Reason::FreeSurface => {
                 "the rolling ball along this edge could not be followed: the radius does not fit between the faces somewhere along it, or a face turns too sharply under it"
             }
+            Reason::FreePastEnd => {
+                "the fillet along this edge is not built: past the end of the edge 3DCraft follows the rolling ball along the edge and the faces beside it continued, and there it could not be followed as far as it has to go to be cut by the face at that end; an end such as this is not built yet"
+            }
             Reason::FreeApproximation => {
                 "the fillet face along this edge could not be approximated within the tolerance"
             }
@@ -562,6 +590,12 @@ impl Reason {
             }
             Reason::Through => {
                 "the fillet face would pass through a face beside the edge: between the edge and where the rolling ball touches that face, the face bulges into the ball (a bead beside a groove's rim, say); a fillet whose ball rests on the bulge instead is not built yet: give another radius"
+            }
+            Reason::Unheld => {
+                "whether the fillet face keeps clear of a face beside the edge that goes on past where the rolling ball touches it could not be settled in a plane across the edge (the look along that face went past its bounds: 16 stretches come back across the fillet face, 256 in all, 4096 pieces): the fillet is not built"
+            }
+            Reason::ThroughBeyond => {
+                "the fillet face would pass through a face beside the edge: beyond where the rolling ball touches that face, the face curls back across the fillet face, into what the fillet rounds off or fills: give another radius"
             }
             // Only a chamfer's cut line is held so.
             Reason::CarriedUnheld => {
