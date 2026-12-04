@@ -458,6 +458,10 @@ const DISC_LEVELS: [usize; 3] = [512, 64, 8];
 /// bucket included (a disc a bucket or two across).
 const DISC_REACH: usize = 16;
 
+/// Up to this many discs, a cell asks every one of them, as before the
+/// buckets: fewer than the buckets' lookups would cost.
+const DISC_FEW: usize = 32;
+
 /// One parameter of the chart as a level of [`Discs`] buckets it: from
 /// `start`, of `width`, in `count` buckets, round and round where
 /// `periodic`.
@@ -565,8 +569,26 @@ impl Discs {
     }
 
     fn push(&mut self, disc: Disc) {
-        let index = self.all.len();
         self.all.push(disc);
+        // The buckets are made once there are more than a few discs, for
+        // all of them; after that each disc goes in as it comes.
+        match self.all.len() {
+            n if n <= DISC_FEW => {}
+            n if n == DISC_FEW + 1 => {
+                for index in 0..n {
+                    self.bucket(index);
+                }
+            }
+            n => self.bucket(n - 1),
+        }
+    }
+
+    /// Puts the disc `index` in the buckets its box reaches, in the finest
+    /// level where they are a few, or among those asked everywhere.
+    fn bucket(&mut self, index: usize) {
+        let Some(&disc) = self.all.get(index) else {
+            return;
+        };
         let (ru, rv) = (disc.radius / disc.lu, disc.radius / disc.lv);
         for (level, (u, v)) in self.axes.iter().enumerate() {
             let spans = u
@@ -590,9 +612,12 @@ impl Discs {
     }
 
     /// Whether a disc for which `covers` holds may cover the cell around
-    /// `(u, v)`: the discs of the cell centre's bucket in every level and
-    /// those everywhere are asked.
+    /// `(u, v)`: every disc where they are a few; else the discs of the
+    /// cell centre's bucket in every level and those everywhere.
     fn any(&self, u: f64, v: f64, covers: impl Fn(&Disc) -> bool) -> bool {
+        if self.all.len() <= DISC_FEW {
+            return self.all.iter().any(&covers);
+        }
         let asked = |i: &usize| self.all.get(*i).is_some_and(&covers);
         self.everywhere.iter().any(asked)
             || self.axes.iter().enumerate().any(|(level, (au, av))| {
