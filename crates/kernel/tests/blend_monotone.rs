@@ -33,7 +33,8 @@
 //! seen wrong here has to be built still (a chamfer it built right may not
 //! be refused now), one it built that is seen wrong may be refused, one it
 //! refused has to be refused still, but for the ones built right since
-//! (listed in [`BUILT_SINCE`], which have to be built). The cases that set up no blend
+//! (listed with their measures in [`BUILT_SINCE`], which have to be built,
+//! and the same bodies). The cases that set up no blend
 //! (the boolean refused, or no edge between the top and the other face is
 //! convex or concave all along) are counted and pinned as well.
 
@@ -1570,15 +1571,21 @@ fn hold(cases: std::ops::Range<usize>) {
             println!("case {}: built wrong with 0.1.0 and now, known", start + i);
             continue;
         }
+        let since = BUILT_SINCE
+            .iter()
+            .find(|(case, _)| *case == start + i)
+            .map(|(_, measured)| *measured);
         let fine = match then {
             // Set up the same way, or not at all.
             'S' | 'N' => now == then,
             // Built and not seen wrong: built still.
             'B' => now == 'B',
-            // Refused: refused still, but the cases built right since
-            // (`BUILT_SINCE`), which have to be built.
-            'R' if BUILT_SINCE.contains(&(start + i)) => now == 'B',
-            'R' => now == 'R',
+            // Refused: refused still, or built since (right, by this
+            // test's oracles) and the same body.
+            'R' => match since {
+                Some(measured) => now == 'B' && is == measured,
+                None => now == 'R',
+            },
             // Built wrong: refused, or built right.
             _ => now != 'S' && now != 'N',
         };
@@ -1636,20 +1643,21 @@ const SEED: u64 = 0x00C4_A3F3_2026_1113;
 /// fillet through a face beside it*.)
 const KNOWN: [usize; 1] = [377];
 
-/// Cases the released kernel (0.1.0) refused that are built right since
-/// 2026-12-03, by the test's own oracles (material taken only near the
-/// edge, nothing added, the volumes; points classified by rays): chamfers
-/// along the edge where a lying ring (torus) taken out of the block or
-/// united with it meets the top, 482 (taken out, convex, 1.5188 and
-/// 0.1678), 530 (united, concave, 1.5188 and 0.1440) and 581 (taken out,
-/// convex, 0.45 and 0.0243). The construction in place had lost their
-/// sections on the torus: its search for a cut point settled on the
-/// point's mirror on the torus's far side, or walked the torus's angle
-/// so far round that its sines lost the digits it settles to
-/// (docs/design/blends.md › *Rings refused as not approximated*). An
-/// expectation changed in the test's favour, logged in the dev log; each
-/// has to be built.
-const BUILT_SINCE: [usize; 3] = [482, 530, 581];
+/// Cases the released kernel (0.1.0) refused that are built since, right by
+/// this test's own oracles (material taken only near the edge, nothing
+/// added, the volumes; points classified by rays), with the volume and area
+/// of each body as [`MEASURES`] holds those 0.1.0 built. Since 2026-12-03:
+/// chamfers along the edge where a lying ring (torus) taken out of the
+/// block or united with it meets the top, 482 (taken out, convex, 1.5188
+/// and 0.1678), 530 (united, concave, 1.5188 and 0.1440) and 581 (taken
+/// out, convex, 0.45 and 0.0243). The construction in place had lost their
+/// sections on the torus: its search for a cut point settled on the point's
+/// mirror on the torus's far side, or walked the torus's angle so far round
+/// that its sines lost the digits it settles to (docs/design/blends.md ›
+/// *Rings refused as not approximated*). An expectation changed in the
+/// test's favour, logged in the dev log; each has to be built, and the
+/// same body.
+const BUILT_SINCE: [(usize, &str); 3] = [(482, "ac8f6814"), (530, "a2594234"), (581, "751de9f8")];
 
 /// The volume and area of each body the released kernel built, in the
 /// digits of [`Tally::measures`], ten cases to a line. Recorded from
