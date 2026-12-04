@@ -177,10 +177,22 @@ pub(super) fn shown_wrong(
         }
         Size::Chamfer(_) => {}
     }
-    let Size::Chamfer(ChamferSize::Distances { first, second }) = item.request.size else {
-        return Ok(());
-    };
     let edge = item.request.edge;
+    let shape = match item.request.size {
+        Size::Chamfer(ChamferSize::Distances { first, second }) => Shape::Cut {
+            distances: [first, second],
+        },
+        // Its sections as the construction finds them: the second cut point
+        // where the line at the angle meets the second face. An angle the
+        // construction refuses leaves nothing to look at here.
+        Size::Chamfer(ChamferSize::DistanceAngle { distance, angle }) => {
+            match Shape::angled(edge, distance, angle, item.into, item.convex) {
+                Ok(shape) => shape,
+                Err(_) => return Ok(()),
+            }
+        }
+        Size::Radius(_) | Size::Law(_) => return Ok(()),
+    };
     let tol = tolerance.linear;
     let Some(data) = body.edge(edge) else {
         return Ok(());
@@ -190,9 +202,6 @@ pub(super) fn shown_wrong(
         return Ok(());
     };
     let sides = [side_a, side_b];
-    let shape = Shape::Cut {
-        distances: [first, second],
-    };
     let solver = Solver {
         spine: Spine {
             curve: &data.curve,
@@ -239,7 +248,7 @@ pub(super) fn shown_wrong(
             let found = if j == 0 {
                 Some(seed)
             } else {
-                follow(&solver, at.0, &at.1, s, FOLLOW, [first, second])
+                follow(&solver, at.0, &at.1, s, FOLLOW)
                     .or_else(|| settled_section(&solver, s, item.into, edge).ok())
             };
             // Passed over: no section found in this plane.
@@ -247,9 +256,7 @@ pub(super) fn shown_wrong(
                 continue;
             };
             at = (s, section);
-            if let Some((face, reason)) =
-                wrong_in(&solver, s, &section, [first, second], tol, &place)
-            {
+            if let Some((face, reason)) = wrong_in(&solver, s, &section, tol, &place) {
                 let face = item.faces.get(face).copied();
                 return Err(refuse(edge, face, reason));
             }
@@ -261,24 +268,17 @@ pub(super) fn shown_wrong(
 /// The section at `to`, from `near` (the one at `from`), as the
 /// construction follows its own: directly, or through sections between,
 /// halving the step up to `depth` times.
-fn follow(
-    solver: &Solver<'_>,
-    from: f64,
-    near: &Section,
-    to: f64,
-    depth: u32,
-    distances: [f64; 2],
-) -> Option<Section> {
+fn follow(solver: &Solver<'_>, from: f64, near: &Section, to: f64, depth: u32) -> Option<Section> {
     let across = solver.spine.at(to)?;
-    if let Some(found) = solver.cut(across, near, distances) {
+    if let Some(found) = solver.chord(across, near) {
         return Some(found);
     }
     if depth == 0 {
         return None;
     }
     let middle = 0.5 * (from + to);
-    let half = follow(solver, from, near, middle, depth - 1, distances)?;
-    follow(solver, middle, &half, to, depth - 1, distances)
+    let half = follow(solver, from, near, middle, depth - 1)?;
+    follow(solver, middle, &half, to, depth - 1)
 }
 
 /// The segment between a section's feet in its plane, and the side of it
@@ -334,13 +334,19 @@ fn wrong_in(
     solver: &Solver<'_>,
     s: f64,
     section: &Section,
-    distances: [f64; 2],
     tol: f64,
     place: &dyn Fn(usize, Vec3) -> Option<OnFace>,
 ) -> Option<(usize, Reason)> {
     let across = solver.spine.at(s)?;
     let (e, normal) = (across.point, across.normal);
     let [g1, g2] = section.feet;
+    // How far each cut point lies from the edge's point in the plane: the
+    // distances a trace held by points is walked by.
+    let distances = match solver.shape {
+        Shape::Cut { distances } => distances,
+        Shape::Angle { distance, .. } => [distance, g2.distance(e)],
+        Shape::Ball { .. } => return None,
+    };
     let along = (g2 - g1).normalized()?;
     let off = e - g1;
     // The line through the edge's point: nothing to hold against.

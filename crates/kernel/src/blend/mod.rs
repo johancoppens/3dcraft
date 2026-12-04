@@ -247,7 +247,13 @@ pub(crate) enum Reason {
     Lost,
     FreeEnd,
     FreeClosed,
-    FreeAngle,
+    /// Edges that go on into each other chamfered by a distance and an
+    /// angle measured from faces on opposite sides of the chain.
+    FreeChainAngle,
+    /// A chamfer by a distance and an angle whose cut on the second face
+    /// lies within sixteen tolerances of the edge at the middle of the
+    /// edge (`rolling::narrow`).
+    AngleNarrow,
     FreeSurface,
     /// The blend's sections were followed to the end of its edge but not
     /// on past it (along the edge and its faces continued) as far as they
@@ -414,8 +420,11 @@ impl Reason {
             Reason::FreeClosed => {
                 "a chamfer along a closed freeform edge whose vertex other edges pass through (a seam) is not built yet"
             }
-            Reason::FreeAngle => {
-                "a chamfer of a freeform edge by a distance and an angle is not built yet: give two distances"
+            Reason::FreeChainAngle => {
+                "edges that go on smoothly into each other are chamfered by a distance and an angle measured from faces on opposite sides of the chain: a chamfer along such a chain measures its angle from one face all along; give them the same first face, or chamfer them in separate features"
+            }
+            Reason::AngleNarrow => {
+                "the angle is so small that the chamfer's cut along the second face lies within sixteen times the tolerance of the edge at the middle of the edge, a face too narrow to be told apart: give a larger angle"
             }
             Reason::FreeSurface => {
                 "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
@@ -578,7 +587,7 @@ impl Reason {
             Reason::FreeClosed => {
                 "a fillet along a closed freeform edge whose vertex other edges pass through (a seam) is not built yet"
             }
-            Reason::FreeAngle => "a fillet has no angle",
+            Reason::FreeChainAngle | Reason::AngleNarrow => "a fillet has no angle",
             Reason::FreeSurface => {
                 "the rolling ball along this edge could not be followed: the radius does not fit between the faces somewhere along it, or a face turns too sharply under it"
             }

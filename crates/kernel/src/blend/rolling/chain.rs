@@ -47,8 +47,8 @@ use super::super::{
 use super::{
     Across, End, FOLLOW_DEPTH, Item, MAX_SAMPLES, Section, Shape, Side, Solver, Spine, Steps, Stop,
     add_edge, add_face, add_vertex, bend, beyond_by, blend_loop, border, cut_back, cut_curve,
-    edge_length, end_at, end_cut, first_section, hang_borders, insert_cut, march_out, outward_from,
-    refine, refuse, scale_of, tangent_along,
+    edge_length, end_at, end_cut, first_section, hang_borders, insert_cut, march_out, narrow,
+    outward_from, refine, refuse, scale_of, tangent_along,
 };
 use crate::chamfer::ChamferSize;
 use craft3d_geom::{Curve3, NurbsCurve, NurbsSurface, Surface};
@@ -129,9 +129,13 @@ pub(super) struct Meet {
     pub third: EdgeId,
 }
 
-/// The shape of a request's blend, with a chamfer's distances in the
-/// order of the faces given (`swapped`: the other way round).
-fn shape_of(size: Size, convex: bool, swapped: bool, edge: EdgeId) -> Result<Shape, BlendError> {
+/// The shape of the blend of `item`, with a chamfer's distances in the
+/// order of the faces given (`swapped`: the other way round). A chamfer by
+/// a distance and an angle is measured from the first face of its request,
+/// which along a chain is the chain's first side: one whose first face is
+/// the other side is refused.
+fn shape_of(item: &Item, swapped: bool) -> Result<Shape, BlendError> {
+    let (size, convex, edge) = (item.request.size, item.convex, item.request.edge);
     match size {
         Size::Radius(radius) => Ok(Shape::Ball { radius, convex }),
         // By its largest radius: a law is built along an edge on its own
@@ -147,7 +151,12 @@ fn shape_of(size: Size, convex: bool, swapped: bool, edge: EdgeId) -> Result<Sha
                 [first, second]
             },
         }),
-        Size::Chamfer(ChamferSize::DistanceAngle { .. }) => Err(refused(edge, Reason::FreeAngle)),
+        Size::Chamfer(ChamferSize::DistanceAngle { .. }) if swapped => {
+            Err(refused(edge, Reason::FreeChainAngle))
+        }
+        Size::Chamfer(ChamferSize::DistanceAngle { distance, angle }) => {
+            Shape::angled(edge, distance, angle, item.into, convex)
+        }
     }
 }
 
@@ -172,6 +181,22 @@ fn same_shape(a: Shape, b: Shape) -> bool {
                 distances: [b1, b2],
             },
         ) => close(a1, b1) && close(a2, b2),
+        // (Each piece's second distance at its own middle aside: it is
+        // what the angle gives there.)
+        (
+            Shape::Angle {
+                distance: d1,
+                angle: a1,
+                convex: c1,
+                ..
+            },
+            Shape::Angle {
+                distance: d2,
+                angle: a2,
+                convex: c2,
+                ..
+            },
+        ) => c1 == c2 && close(d1, d2) && close(a1, a2),
         _ => false,
     }
 }
@@ -274,11 +299,11 @@ impl Around<'_> {
             if !(p.faces.contains(&qa) && p.faces.contains(&qb)) || data.start == data.end {
                 return Err(joint_refused());
             }
-            let shape = shape_of(item.request.size, item.convex, p.faces[0] != qa, edge)?;
+            let shape = shape_of(item, p.faces[0] != qa)?;
             if !same_shape(shape, p.shape) {
                 return Err(refused(edge, Reason::FreeChainSize));
             }
-            if matches!(shape, Shape::Cut { .. }) {
+            if matches!(shape, Shape::Cut { .. } | Shape::Angle { .. }) {
                 return Err(joint_refused());
             }
             return Ok((
@@ -351,11 +376,11 @@ impl Around<'_> {
             _ => return Err(joint_refused()),
         };
         let swapped = faces[0] != qa;
-        let shape = shape_of(item.request.size, item.convex, swapped, edge)?;
+        let shape = shape_of(item, swapped)?;
         if !same_shape(shape, p.shape) {
             return Err(refused(edge, Reason::FreeChainSize));
         }
-        if switch.is_some() && matches!(shape, Shape::Cut { .. }) {
+        if switch.is_some() && matches!(shape, Shape::Cut { .. } | Shape::Angle { .. }) {
             return Err(joint_refused());
         }
         Ok((
@@ -480,7 +505,7 @@ pub(super) fn group(
             edge: item.request.edge,
             faces: item.faces,
             forward,
-            shape: shape_of(item.request.size, item.convex, false, item.request.edge)?,
+            shape: shape_of(item, false)?,
         };
         let start = piece;
         let mut pieces = Vec::new();
@@ -1121,6 +1146,7 @@ fn compute(
     let solver0 = solvers.first().ok_or_else(lost)?;
     let into = items.get(first.item).ok_or_else(lost)?.into;
     let seed = first_section(solver0, 0.5, into, edge, (first.faces, body), tolerance)?;
+    narrow(solver0, 0.5, &seed, edge, tol)?;
     let mut solved: Vec<Vec<(f64, Section)>> = vec![Vec::new(); n];
     let mut joint_sections: Vec<Section> = Vec::with_capacity(chain.joints.len());
     let mut reach = [0.0_f64; 2];
@@ -1294,7 +1320,7 @@ fn prepare(
 ) -> Result<Computed, BlendError> {
     match chain.pieces.first().ok_or_else(lost)?.shape {
         Shape::Ball { .. } => along_spine(body, chain, items, meets, false, tolerance),
-        Shape::Cut { .. } => compute(body, chain, items, tolerance),
+        Shape::Cut { .. } | Shape::Angle { .. } => compute(body, chain, items, tolerance),
     }
 }
 
