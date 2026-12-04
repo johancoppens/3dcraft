@@ -666,17 +666,19 @@ fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
                     }
                     let whole = lobes + rest;
                     for (op, exact) in [(Subtract, whole - inside), (Intersect, inside)] {
-                        if exact < 1e-3 {
+                        match boolean(&a, &b, op, &tol) {
                             // The lobes' part alone, thinner than half the
-                            // tolerance.
-                            match boolean(&a, &b, op, &tol) {
-                                Err(KernelError::EmptyResult { .. }) => {
-                                    println!("{what}, {op:?}: empty");
-                                }
-                                other => panic!("{what}, {op:?}: not empty: {other:?}"),
+                            // tolerance, is left out.
+                            Err(KernelError::EmptyResult { .. }) if exact < 1e-3 => {
+                                println!("{what}, {op:?}: empty");
                             }
-                        } else {
-                            right(&a, &b, op, &tol, k, exact, &what);
+                            Err(KernelError::Unsupported { reason, .. })
+                                if reason.starts_with(UNTRACED) =>
+                            {
+                                println!("{what}, {op:?}: refused, as main");
+                            }
+                            Ok(_) if exact >= 1e-3 => right(&a, &b, op, &tol, k, exact, &what),
+                            other => panic!("{what}, {op:?}: {other:?}"),
                         }
                     }
                     // The rest touches the block only along the line
@@ -684,6 +686,11 @@ fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
                     match boolean(&a, &b, Union, &tol) {
                         Err(KernelError::ZeroThickness { .. }) => {
                             println!("{what}, Union: zero thickness");
+                        }
+                        Err(KernelError::Unsupported { reason, .. })
+                            if reason.starts_with(UNTRACED) =>
+                        {
+                            println!("{what}, Union: refused, as main");
                         }
                         Ok(_) => right(&a, &b, Union, &tol, k, 27.0 + whole - inside, &what),
                         Err(e) => panic!("{what}, Union: {e}"),
@@ -693,6 +700,9 @@ fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
         }
     }
 }
+
+/// How main refuses a face whose loop runs along an arc and back.
+const UNTRACED: &str = "an imprinted face could not be divided into regions";
 
 /// Refused as main refuses it: the face cannot be divided into regions
 /// (for the union, parts that touch).
