@@ -555,24 +555,40 @@ fn a_chamfer_of_the_border_of_a_chamfered_rim() {
     }
 }
 
+/// What a chamfer that folds through itself is refused with: its cut line
+/// on a face beside the edge goes past where the lines across the edge meet.
+const FOLDS: &str = "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet";
+
+/// What a chamfer whose cut point is not found somewhere along the edge is
+/// refused with.
+const NOT_FOLLOWED: &str = "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it";
+
 /// The rim's chamfers that do not exist, with the words they are refused
 /// in. Random design 20819213 (at scale 1): a circle of radius 5 about
 /// (7.5, -7.5) turned half a turn, the rim of the start cap chamfered 0.625
 /// along the torus and 5 along the cap: 5 is the cap's radius, so every
 /// line across the rim ends at the cap's centre, where the planes across
 /// the rim (each holding the axis of the sketch's circle) meet, and the
-/// face folds through itself there. Random design 20811587: a circle of
-/// radius 2.5 about (5, 0), half a turn, chamfered 5 along the torus (and
-/// 1.25 along the cap): where the rim comes nearest the axis (2.5 from it)
-/// the plane across the rim is square to the axis and holds of the torus
-/// only the circle of radius 2.5 about it, no point of which is more than 5
-/// from the rim, and that one at the far end of the half turn: past it no
-/// point of the face lies 5 from the rim, so no chamfer line of the ring
-/// is found there. Both were refused as not approximated. (The words are
-/// the kernel's; that neither face exists is the closed forms above.)
+/// face folds through itself there: folding, and only that (every cut
+/// point exists). Random designs 20805762, 20808358, 20819789 (the review
+/// of 2026-12-04 found their cut points on both faces at every station it
+/// looked at): a circle of radius 2.5, its rim chamfered by its diameter
+/// along both faces: each cut point is the rim's opposite point, every cut
+/// line a diameter of the cap through its centre: folding (until the
+/// review, said as not followed, where the march stopped at a section
+/// drawn into one point). Random design 20811587: a circle of radius 2.5
+/// about (5, 0), half a turn, chamfered 5 along the torus (and 1.25 along
+/// the cap): where the rim comes nearest the axis (2.5 from it) the plane
+/// across the rim is square to the axis and holds of the torus only the
+/// circle of radius 2.5 about it, no point of which is more than 5 from
+/// the rim but the far end of the half turn; nearer the rim's far side the
+/// torus's cut point is the rim's opposite point, past the cap's centre
+/// where the lines across the rim meet: either words are true of it (the
+/// first the kernel comes to). All were refused as not approximated. (The
+/// words are the kernel's; that no face exists is the closed forms above.)
 #[test]
 fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
-    let cases = [
+    let cases: [(Ring, [f64; 2], &[&str]); 3] = [
         (
             Ring {
                 a: 7.5,
@@ -581,7 +597,17 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: PI,
             },
             [0.625, 5.0],
-            "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet",
+            &[FOLDS],
+        ),
+        (
+            Ring {
+                a: 7.5,
+                b: -5.0,
+                m: 2.5,
+                turn: 1.5 * PI,
+            },
+            [5.0, 5.0],
+            &[FOLDS],
         ),
         (
             Ring {
@@ -591,7 +617,7 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: PI,
             },
             [5.0, 1.25],
-            "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it",
+            &[FOLDS, NOT_FOLLOWED],
         ),
     ];
     for (ring, [on_torus, on_cap], words) in cases {
@@ -617,7 +643,8 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                     .err()
                     .unwrap_or_else(|| panic!("{what}: built"))
                     .to_string();
-                assert!(error.contains(words), "{what}: {error}");
+                eprintln!("{what}: {error}");
+                assert!(words.iter().any(|w| error.contains(w)), "{what}: {error}");
             }
         }
     }
@@ -771,13 +798,18 @@ fn a_chamfer_of_a_rim_whose_cut_has_a_mirror_on_the_torus() {
 /// axis, is chamfered by the ball's diameter along both faces (random
 /// designs 20838686 at scale 1, 20842299 and 20842508 at 1e3: there the
 /// planes were cut by `feature.planeCut`). In each plane across the rim the
-/// cut point on the plane lies 5 in from the rim, past the far side of the
-/// cap's disc (0.49 across) and off the face; the kernel built a body that
-/// passed `topo::check` and could not be meshed or measured. Refused now,
-/// as off its face, too large for it. (The words are the kernel's; that the
-/// cut line leaves the face is the disc's radius against the distance.)
+/// cut point on the plane lies 5 in from the rim, far past the cap's centre
+/// and off the disc (0.49 across); the cut point on the ball, its diameter
+/// from the rim, is the one point the circle of that radius about the rim
+/// touches. The kernel built a body that passed `topo::check` and could not
+/// be meshed or measured (the review of 2026-12-04). Refused now: as
+/// folding (the cut line on the plane past the cap's centre, where the
+/// lines across the rim meet), as off its face, or, where the ball's cut
+/// point is not settled, as not followed; true of it all three. (The words
+/// are the kernel's; that no face exists is the disc's radius against the
+/// distance.)
 #[test]
-fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused_as_off_its_face() {
+fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused() {
     for k in SCALES {
         for (f, plane) in frames(k).iter().enumerate() {
             let tol = tolerance(k);
@@ -830,8 +862,14 @@ fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused_as_off_its_face() {
                 .unwrap_or_else(|| panic!("{what}: built"))
                 .to_string();
             eprintln!("{what}: {error}");
+            // Off its face; folding where the cut line on the plane is seen
+            // past the cap's centre first; not followed where the cut
+            // point on the ball, its diameter from the rim, is a point the
+            // circle of that radius only touches: true of it all three.
             assert!(
-                error.contains("would lie off that face") || error.contains("too large"),
+                error.contains("would lie off that face")
+                    || error.contains(FOLDS)
+                    || error.contains(NOT_FOLLOWED),
                 "{what}: {error}"
             );
         }

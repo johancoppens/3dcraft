@@ -1042,6 +1042,17 @@ impl Unfitted {
 /// the cap's radius along the cap, every cut line ending at the cap's
 /// centre). Only a chamfer's (a fillet's sections are held by `folds`).
 fn past_the_meeting(solver: &Solver<'_>, s: f64, section: &Section, tol: f64) -> Option<usize> {
+    past_the_meeting_of(solver, s, section, tol, &|_| true)
+}
+
+/// [`past_the_meeting`], of the sides `asked` says.
+fn past_the_meeting_of(
+    solver: &Solver<'_>,
+    s: f64,
+    section: &Section,
+    tol: f64,
+    asked: &dyn Fn(usize) -> bool,
+) -> Option<usize> {
     if !matches!(solver.shape, Shape::Cut { .. }) {
         return None;
     }
@@ -1051,10 +1062,13 @@ fn past_the_meeting(solver: &Solver<'_>, s: f64, section: &Section, tol: f64) ->
     if !(kappa > 0.0 && kappa.is_finite()) {
         return None;
     }
-    section
-        .feet
-        .iter()
-        .position(|f| (*f - point).dot(k) >= 1.0 - kappa * tol)
+    (0..2).find(|side| {
+        asked(*side)
+            && section
+                .feet
+                .get(*side)
+                .is_some_and(|f| (*f - point).dot(k) >= 1.0 - kappa * tol)
+    })
 }
 
 /// Fills `params`/`sections` until the surface through them is within
@@ -2609,9 +2623,22 @@ fn first_section(
     edge: EdgeId,
 ) -> Result<Section, BlendError> {
     let seed = flat_seed(solver, s, into, edge)?;
-    solver
-        .section(s, &seed)
-        .ok_or_else(|| refuse(edge, None, Reason::FreeSurface))
+    solver.section(s, &seed).ok_or_else(|| {
+        // A chamfer's flat estimate is its cut point itself on a plane:
+        // one there where the planes across the edge meet, or past it, is
+        // a fold (a small cap chamfered by more than its width), not a
+        // section not found.
+        let on_plane = |k: usize| {
+            solver
+                .sides
+                .get(k)
+                .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
+        };
+        match past_the_meeting_of(solver, s, &seed, 0.0, &on_plane) {
+            Some(_) => refuse(edge, None, Reason::FreeFolds),
+            None => refuse(edge, None, Reason::FreeSurface),
+        }
+    })
 }
 
 /// What [`first_section`] settles from: the flat estimate in the plane at
