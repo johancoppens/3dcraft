@@ -58,6 +58,7 @@ fn replayed(seed: &str) -> (String, u64, u64) {
         scratch: PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("dear-{seed}")),
     };
     let before = craft3d_geom::allowance::asked();
+    let counted = craft3d_geom::allowance::spent();
     let mut runner = Runner::new(design.setup, options).unwrap();
     let mut last = Applied::Accepted;
     let mut at_last = before;
@@ -83,7 +84,10 @@ fn replayed(seed: &str) -> (String, u64, u64) {
         .rfind(|r| r.group + 1 == design.groups.len())
         .map(|r| r.reason.clone())
         .expect("the last group's refusal");
-    println!("{seed}: work {work}, of its last group {of_last}: {reason}");
+    // The count beside the ledger, to be read in a run's output: it is
+    // not held to anything.
+    let counted = craft3d_geom::allowance::spent() - counted;
+    println!("{seed}: work {work} (counted {counted}), of its last group {of_last}: {reason}");
     (reason, work, of_last)
 }
 
@@ -124,28 +128,43 @@ fn a_search_among_rounds_that_nearly_meet_stops_at_its_bound_and_says_so() {
 }
 
 /// The same search stops at the same build whatever ran before it in the
-/// process: 20795747, whose search ends at its bound on work, replayed
-/// three times in a row, as it comes (cold, where this test is the
-/// process's first), again with the caches of the first replay warm, and
-/// again after the caches of intersections and projections are let go.
-/// The refusal is the same words each time, and the fillet asked for the
-/// same work to the unit: a search that stopped a build sooner or later
-/// would have asked for a build less or more. The bound read the count
-/// (`allowance::spent`) for a day, in which a cache's hit is not counted
-/// (the review of 2026-12-04: the same fillet 4 to 40 % less the second
-/// time), so that a search near its bound could name a size in one run
-/// and none in the next.
+/// process: 20795747, whose search ends at its bound on work (ring tori
+/// alone), and 20794433, whose search passes the bound in its last build
+/// (on a body with spline faces, where the caches answer most), each
+/// replayed three times in a row, as it comes (cold, where this test is
+/// the process's first), again with the caches of the first replay warm,
+/// and again after the caches of intersections and projections are let
+/// go. The refusal is the same words each time, and the fillet asked for
+/// the same work to the unit: a search that stopped a build sooner or
+/// later would have asked for a build less or more. The bound read the
+/// count (`allowance::spent`) for a day, in which a cache's hit is not
+/// counted (the review of 2026-12-04: the same fillet 4 to 40 % less the
+/// second time), so that a search near its bound could name a size in
+/// one run and none in the next.
 #[test]
 fn the_same_search_stops_at_the_same_build_cold_and_warm() {
-    let first = replayed("20795747");
-    let warm = replayed("20795747");
-    craft3d_geom::intersect::forget_kept();
-    craft3d_geom::forget_projections();
-    let forgotten = replayed("20795747");
-    assert!(first.0.contains(UNSEARCHED), "{}", first.0);
-    for (pass, again) in [("warm", &warm), ("forgotten", &forgotten)] {
-        assert_eq!(again.0, first.0, "{pass}: the refusal");
-        assert_eq!(again.2, first.2, "{pass}: the work the fillet asked for");
-        assert_eq!(again.1, first.1, "{pass}: the work the replay asked for");
+    for seed in ["20795747", "20794433"] {
+        let first = replayed(seed);
+        let warm = replayed(seed);
+        craft3d_geom::intersect::forget_kept();
+        craft3d_geom::forget_projections();
+        let forgotten = replayed(seed);
+        assert_eq!(
+            first.0.contains(UNSEARCHED),
+            seed == "20795747",
+            "{seed}: {}",
+            first.0
+        );
+        for (pass, again) in [("warm", &warm), ("forgotten", &forgotten)] {
+            assert_eq!(again.0, first.0, "{seed}, {pass}: the refusal");
+            assert_eq!(
+                again.2, first.2,
+                "{seed}, {pass}: the work the fillet asked for"
+            );
+            assert_eq!(
+                again.1, first.1,
+                "{seed}, {pass}: the work the replay asked for"
+            );
+        }
     }
 }
