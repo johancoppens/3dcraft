@@ -1205,13 +1205,26 @@ fn judge_random(
     (deep, area): (f64, f64),
     (before, k, sign): (f64, f64, f64),
     wrong: &mut Vec<String>,
-    tally: &mut [usize; 4],
+    tally: &mut [usize; 5],
 ) {
     match made {
-        Err(_) => {
+        Err(e) => {
             tally[0] += 1;
             if deep > 3e-6 {
                 tally[1] += 1;
+            }
+            // The look beyond the foot refuses nothing the section shows
+            // clear: neither as passing through nor as unsettled.
+            let text = e.to_string();
+            let through = text.contains("curls back across");
+            let unsettled = text.contains("could not be settled");
+            if unsettled {
+                tally[4] += 1;
+            }
+            if deep < 0.5e-6 && (through || unsettled) {
+                wrong.push(format!(
+                    "{what}: refused by the look though clear ({deep:.3e}): {text}"
+                ));
             }
         }
         Ok(body) => {
@@ -1285,7 +1298,7 @@ fn a_curl_that_comes_back_near_its_cut_point() {
                             Ok(_) => println!("CURL {what}: built, clear"),
                             Err(e) => println!("CURL {what}: refused ({deep:.3e} across): {e}"),
                         }
-                        let mut tally = [0; 4];
+                        let mut tally = [0; 5];
                         judge_random(
                             &what,
                             made.map(|m| m.body),
@@ -1310,7 +1323,7 @@ fn a_curl_that_comes_back_near_its_cut_point() {
 #[test]
 fn random_curled_walls_are_never_built_through() {
     let mut wrong = Vec::new();
-    let mut tally = [0_usize; 4];
+    let mut tally = [0_usize; 5];
     let (mut found, mut seed) = (0, 0_u64);
     while found < 200 && seed < 20_000 {
         seed += 1;
@@ -1392,8 +1405,8 @@ fn random_curled_walls_are_never_built_through() {
         }
     }
     println!(
-        "CURL random walls: {found} designs to seed {seed}; refused {} ({} of them across), built {}, cut elsewhere {}",
-        tally[0], tally[1], tally[2], tally[3]
+        "CURL random walls: {found} designs to seed {seed}; refused {} ({} of them across, {} unsettled), built {}, cut elsewhere {}",
+        tally[0], tally[1], tally[4], tally[2], tally[3]
     );
     assert!(found >= 200, "{found} walls");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
