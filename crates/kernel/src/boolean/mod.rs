@@ -306,10 +306,6 @@ const NEARLY_COINCIDENT: Reason = "two faces between half and twice the toleranc
 const NEARLY_TOUCHING: Reason = "two faces that go through each other by between half and twice the tolerance: neither touching nor safely crossing (at the edge of tolerance)";
 const AMBIGUOUS: Reason =
     "a curve that is partly on and partly off a face boundary (at the edge of tolerance)";
-/// A stretch within twice the tolerance of a face's boundary at every
-/// place it was measured at, and not proven to be so between them
-/// (`section::along_boundary`).
-const ALONG_UNPROVEN: Reason = "a curve that keeps to a face boundary at every place measured but could not be proven to keep to it between them (at the edge of tolerance)";
 const INCONSISTENT: Reason = "an imprinted curve that does not fit the edges it should coincide with (at the edge of tolerance)";
 const NON_MANIFOLD: Reason = "the result would have an edge shared by faces that do not pair up around it (at the edge of tolerance)";
 const TANGENT_EDGE: Reason = "more than two faces meet along an edge and two of them are tangent there (tangent contact along an edge)";

@@ -12,8 +12,8 @@ use super::outline::{
     surface_distance,
 };
 use super::{
-    ALONG_UNPROVEN, AMBIGUOUS, LOST, Meeting, NEAR, NEARLY_COINCIDENT, NEARLY_TOUCHING, Operand,
-    Reason, Stop, Vertices, face_id, geometry,
+    AMBIGUOUS, LOST, Meeting, NEAR, NEARLY_COINCIDENT, NEARLY_TOUCHING, Operand, Reason, Stop,
+    Vertices, face_id, geometry,
 };
 use crate::{KernelError, MAX_REPORTED};
 use craft3d_geom::certify::{
@@ -1098,8 +1098,11 @@ enum Along {
     Held,
     /// Further than that from the boundary at a place measured.
     Leaves,
-    /// Within it at every place measured, and not proven between them.
-    Unproven,
+    /// Within it at every place measured (every 64th, each of its knots,
+    /// where each proof stopped), and not proven between them: taken as
+    /// along it, as before the proof (the bounds of some pieces are too
+    /// loose for it: rational splines, a spline read past its domain).
+    Measured,
 }
 
 /// Whether the stretch `range` of `curve`, within the tolerance of the
@@ -1119,9 +1122,9 @@ enum Along {
 /// ([`along_pieces`]). Where no piece is proven, the stretch is
 /// measured where the proof stopped and at its own knots
 /// ([`Along::Leaves`] where it is off the boundary at one of them), and
-/// is [`Along::Unproven`] where it is not. A stretch that leaves the
-/// boundary between two places measured, by more than twice the
-/// tolerance, is never taken as along it.
+/// is [`Along::Measured`] where it is not: taken as along it, not proven.
+/// A stretch the proof holds is never off the boundary by more than twice
+/// the tolerance; one it cannot hold is off it nowhere it was measured.
 ///
 /// **Why** (2026-12-04, docs/design/booleans.md › *A band within the
 /// tolerance hid the crossings beside it*). [`clip`] took a stretch as
@@ -1147,6 +1150,14 @@ enum Along {
 /// that closes too): the range, not the bound; and 102 lie between one
 /// and two tolerances from their pieces, fitted curves along exact edges
 /// in booleans that agree, which a band of the tolerance would refuse.
+/// Refused where unproven, stretches that lie on their pieces at every
+/// place looked at were refused in five tests `main` builds right (a
+/// closed rational can and ring against tools, the tool a rolling fillet
+/// takes away: rational splines, a spline read past its domain, whose
+/// bounds the proof cannot bring within twice the tolerance in its
+/// pieces), so those are measured instead: the 64ths and the knots, the
+/// knots of a fitted meeting curve being the points the march found,
+/// closer where it bends, which found every narrow hump of the review.
 fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: f64) -> Along {
     let reach = Band::of(tol).apart();
     let held = (1..ALONG_PLACES).all(|k| {
@@ -1214,7 +1225,7 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
             let p = curve.eval(t);
             p.is_finite() && !outline.within(p, reach)
         });
-    if off { Along::Leaves } else { Along::Unproven }
+    if off { Along::Leaves } else { Along::Measured }
 }
 
 /// The pieces of the boundary that the stretch `(t0, t1)` of `curve` runs
@@ -1843,15 +1854,14 @@ fn clip(
                         break;
                     }
                     Some(Side::In) if all_along(Side::In) => *inside = true,
-                    // Along the boundary: proven all its length, not
-                    // taken at its three places (`along_boundary`); a
-                    // stretch on the boundary there and off it elsewhere,
-                    // with no cut between, is refused, and one that
-                    // cannot be proven either way too.
+                    // Along the boundary: proven all its length, or
+                    // measured at its 64ths and its own knots, not taken
+                    // at its three places (`along_boundary`); a stretch
+                    // on the boundary there and off it elsewhere, with no
+                    // cut between, is refused.
                     _ => match along_boundary(outline, curve, (t0, t1), tol) {
-                        Along::Held => {}
+                        Along::Held | Along::Measured => {}
                         Along::Leaves => return Err(Stop::of(AMBIGUOUS).at(&named)),
-                        Along::Unproven => return Err(Stop::of(ALONG_UNPROVEN).at(&named)),
                     },
                 }
             }
