@@ -12,11 +12,13 @@ use super::outline::{
     surface_distance,
 };
 use super::{
-    AMBIGUOUS, LOST, Meeting, NEAR, NEARLY_COINCIDENT, NEARLY_TOUCHING, Operand, Reason, Stop,
-    Vertices, face_id, geometry,
+    ALONG_UNPROVEN, AMBIGUOUS, LOST, Meeting, NEAR, NEARLY_COINCIDENT, NEARLY_TOUCHING, Operand,
+    Reason, Stop, Vertices, face_id, geometry,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
+use craft3d_geom::certify::{
+    CurveBound, NotProven, Within, curve_on_surface, curves_within, pieces_apart,
+};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
@@ -1080,14 +1082,43 @@ fn flat_face_clear_of(
     })
 }
 
-/// Places along a stretch at which [`along_boundary`] asks: every 64th
-/// of it.
+/// Places along a stretch at which [`along_boundary`] measures its
+/// distance from the boundary: every 64th of it.
 const ALONG_PLACES: u32 = 64;
 
+/// The most pieces [`along_boundary`]'s proof may cut a stretch and its
+/// piece of the boundary into.
+const ALONG_PIECES: usize = 1 << 12;
+
+/// What [`along_boundary`] found of a stretch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Along {
+    /// Within twice the tolerance of one piece of the boundary all its
+    /// length, and that piece within as much of it: proven.
+    Held,
+    /// Further than that from the boundary at a place measured.
+    Leaves,
+    /// Within it at every place measured, and not proven between them.
+    Unproven,
+}
+
 /// Whether the stretch `range` of `curve`, within the tolerance of the
-/// boundary of `outline` at its middle and its quarter points, is so at
-/// every 64th of its length too, within twice the tolerance (the curve and
+/// boundary of `outline` at its middle and its quarter points, keeps to
+/// the boundary all its length, within twice the tolerance (the curve and
 /// the boundary each within the tolerance of what they stand for).
+///
+/// First measured at every 64th of the stretch ([`Along::Leaves`] where a
+/// place is further than that); then proven against a piece of the
+/// boundary near its middle (`craft3d_geom::certify::curves_within`: the
+/// distance between the stretch and the piece bounded from above over
+/// every part of them, both ways, by the bounds of their derivatives, the
+/// parts halved until each bound is within twice the tolerance, at most
+/// [`ALONG_PIECES`] of them), the piece's range the feet of the stretch's
+/// ends on it ([`footprint`]). Where the proof stops, the stretch is
+/// measured there too ([`Along::Leaves`] where it is off the boundary);
+/// where no piece is proven, the stretch is [`Along::Unproven`]. A stretch
+/// that leaves the boundary between two places measured, by more than
+/// twice the tolerance, is never taken as along it.
 ///
 /// **Why** (2026-12-04, docs/design/booleans.md › *A band within the
 /// tolerance hid the crossings beside it*). [`clip`] took a stretch as
@@ -1098,19 +1129,110 @@ const ALONG_PLACES: u32 = 64;
 /// meets the spline ran within the tolerance of the side's bottom edge
 /// over the band and rose 0.005 above it over the hump, the last tenth of
 /// the stretch, and with no cut where it left the band the stretch over
-/// both was taken as that edge: the hump's side walls left out and an
-/// edge 5000 tolerances off the spline face kept (`main` 9a803381, one
-/// placing of six: the difference 2.1e-4 off its closed form, `topo::check`
-/// clean). A proof against the boundary piece near the middle
-/// (`craft3d_geom::certify::curves_within`) was tried and refused 789
-/// booleans of the corpus that agree with the reference kernel; a bound
-/// that holds for the boundary's and the curve's own deviations is owed.
-fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: f64) -> bool {
+/// both was taken as that edge (`main` 9a803381, one placing of six: the
+/// difference 2.1e-4 off its closed form, `topo::check` clean). Measured
+/// at every 64th, a hump narrowed to 0.004 lay between two places in one
+/// placing of eighteen and the difference was built 1.3e-3 off (the
+/// review of 2026-12-04, finding 1). A proof against the piece near the
+/// middle, at the tolerance and with the piece's range taken from the
+/// feet as they come, refused 789 booleans of the corpus that agree with
+/// the reference kernel. Measured (2026-12-04, the corpus and this
+/// family): of the 13 428 stretches the 64 places hold, 1 626 were not
+/// proven so at twice the tolerance, every one within the tolerance of
+/// its piece at 513 places, along a circle whose one edge closes on
+/// itself, the feet on either side of its seam or both on it (a stretch
+/// that closes too): the range, not the bound; and 102 lie between one
+/// and two tolerances from their pieces, fitted curves along exact edges
+/// in booleans that agree, which a band of the tolerance would refuse.
+fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: f64) -> Along {
     let reach = Band::of(tol).apart();
-    (1..ALONG_PLACES).all(|k| {
+    let held = (1..ALONG_PLACES).all(|k| {
         let p = curve.eval(t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG_PLACES));
         p.is_finite() && outline.within(p, reach)
-    })
+    });
+    if !held {
+        return Along::Leaves;
+    }
+    let stretch = CurveBound::new(curve);
+    let within = Within {
+        target: reach,
+        most: ALONG_PIECES,
+    };
+    let middle = curve.eval(0.5 * t0 + 0.5 * t1);
+    for (l, k) in outline.pieces_near(middle, reach) {
+        let Some(seg) = outline.loops.get(l).and_then(|lp| lp.get(k)) else {
+            continue;
+        };
+        let Some((range, same_way)) = footprint(seg, curve, (t0, t1), reach) else {
+            continue;
+        };
+        let piece = CurveBound::new(&seg.curve);
+        match curves_within(&piece, range, &stretch, (t0, t1), same_way, within) {
+            Ok(_) => return Along::Held,
+            // Where the proof stopped, measured: off the boundary there,
+            // the stretch leaves it.
+            Err(NotProven { at }) => {
+                let p = curve.eval(at);
+                if p.is_finite() && !outline.within(p, reach) {
+                    return Along::Leaves;
+                }
+            }
+        }
+    }
+    Along::Unproven
+}
+
+/// The range of the boundary piece `seg` that the stretch `(t0, t1)` of
+/// `curve` runs along, and whether the stretch starts at the range's
+/// start: from the feet on the piece of the stretch's ends and middle,
+/// each within `reach` of it, the range from end to end through the
+/// middle's; across the seam of a piece that closes on itself (a circle's
+/// one edge), from the higher foot round; once round such a piece for a
+/// stretch that closes on itself too, the way its tangent goes. `None`
+/// where a foot is further than `reach` or the feet run no way through
+/// the middle's. The range only steers the proof: any pairing of the two
+/// that runs from end to end gives a true bound.
+fn footprint(
+    seg: &Seg,
+    curve: &Curve3,
+    (t0, t1): (f64, f64),
+    reach: f64,
+) -> Option<((f64, f64), bool)> {
+    let (start, end) = (curve.eval(t0), curve.eval(t1));
+    let middle = curve.eval(0.5 * t0 + 0.5 * t1);
+    let foot = |p: Vec3| {
+        nearest(&seg.curve, seg.range, p)
+            .filter(|&(_, d)| d <= reach)
+            .map(|(s, _)| s)
+    };
+    let (s0, s1, sm) = (foot(start)?, foot(end)?, foot(middle)?);
+    // The piece goes once round (a whole circle or ellipse): a range of
+    // up to a turn from anywhere on it is on the boundary. (A piece of
+    // less than a turn is never read beyond its own range.)
+    let round = seg.curve.period().filter(|&period| {
+        seg.range.1 - seg.range.0 >= period * (1.0 - 1e-12) && seg.a.distance(seg.b) <= reach
+    });
+    if start.distance(end) <= reach && middle.distance(start) > reach {
+        let (_, along) = curve.derivatives(t0);
+        let (_, own) = seg.curve.derivatives(s0);
+        let same_way = along.dot(own) > 0.0;
+        let range = match round {
+            Some(period) if same_way => (s0, s0 + period),
+            Some(period) => (s0 - period, s0),
+            // A spline piece whose ends are one vertex: from it round.
+            None if seg.curve.period().is_none() && seg.a.distance(seg.b) <= reach => seg.range,
+            None => return None,
+        };
+        return Some((range, same_way));
+    }
+    let (lo, hi) = (s0.min(s1), s0.max(s1));
+    if lo < sm && sm < hi {
+        return Some(((lo, hi), s0 < s1));
+    }
+    let period = round?;
+    let range = (hi, lo + period);
+    let sm = seg.curve.lift(range, sm);
+    (range.0 < sm && sm < range.1).then_some((range, s0 > s1))
 }
 
 /// The stretches of `meeting`, a curve in which the surfaces of face `fa`
@@ -1567,15 +1689,16 @@ fn clip(
                         break;
                     }
                     Some(Side::In) if all_along(Side::In) => *inside = true,
-                    // Along the boundary: proven all its length, not at
-                    // its three places (`along_boundary`); a stretch on
-                    // the boundary there and off it elsewhere, with no
-                    // cut between, is refused.
-                    _ => {
-                        if !along_boundary(outline, curve, (t0, t1), tol) {
-                            return Err(Stop::of(AMBIGUOUS).at(&named));
-                        }
-                    }
+                    // Along the boundary: proven all its length, not
+                    // taken at its three places (`along_boundary`); a
+                    // stretch on the boundary there and off it elsewhere,
+                    // with no cut between, is refused, and one that
+                    // cannot be proven either way too.
+                    _ => match along_boundary(outline, curve, (t0, t1), tol) {
+                        Along::Held => {}
+                        Along::Leaves => return Err(Stop::of(AMBIGUOUS).at(&named)),
+                        Along::Unproven => return Err(Stop::of(ALONG_UNPROVEN).at(&named)),
+                    },
                 }
             }
         }
@@ -3896,6 +4019,10 @@ fn lying_edges(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "section_along_review.rs"]
+mod along_review;
 
 #[cfg(test)]
 pub(super) mod tests {
