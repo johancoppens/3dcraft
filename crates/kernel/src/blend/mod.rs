@@ -3630,23 +3630,33 @@ fn build(
                 .iter()
                 .filter(|j| j.plans.iter().any(|p| members.contains(p)))
                 .collect();
-            let made = join::join(body, &tools, &between, tolerance).map_err(at_edge(plan.edge))?;
-            let marks: BTreeMap<FaceId, Made> = made
-                .blends
-                .iter()
-                .enumerate()
-                .filter_map(|(face, plan)| Some((FaceId(index_u32(face)), blend_of((*plan)?))))
-                .collect();
             let before = state.clone();
-            let as_one = combine(
-                &mut state,
-                &made.body,
-                !plan.convex,
-                &marks,
-                first,
-                (index, plan.edge),
-                tolerance,
-            );
+            // The joined tool cut in; `Err(None)` where the tools could
+            // not be made one (their ends at a joint are not one
+            // section: no refusal of the blend, the tools go one by one).
+            let as_one = match join::join(body, &tools, &between, tolerance) {
+                Ok(made) => {
+                    let marks: BTreeMap<FaceId, Made> = made
+                        .blends
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(face, plan)| {
+                            Some((FaceId(index_u32(face)), blend_of((*plan)?)))
+                        })
+                        .collect();
+                    combine(
+                        &mut state,
+                        &made.body,
+                        !plan.convex,
+                        &marks,
+                        first,
+                        (index, plan.edge),
+                        tolerance,
+                    )
+                    .map_err(Some)
+                }
+                Err(_) => Err(None),
+            };
             // Where the boolean refuses the joined tool (at the edge of
             // tolerance, where the chain's borders end on smooth edges
             // of the body), the tools one by one, as every other chain's
@@ -3654,6 +3664,8 @@ fn build(
             // ball's centre is within `spindle::SHALLOW` of its radius
             // from the axis: there the boolean of two separate tools
             // spends its whole allowance on their contact and fails.
+            // Where the tools could not be joined at all they go one by
+            // one whatever the centre, and a refusal is that tool's own.
             if let Err(refusal) = as_one {
                 let shallow = members.iter().any(|member| {
                     sections
@@ -3662,8 +3674,8 @@ fn build(
                         .flatten()
                         .is_some_and(|section| section.shallow())
                 });
-                if shallow {
-                    return Err(refusal.into());
+                if let (true, Some(refusal)) = (shallow, &refusal) {
+                    return Err(refusal.clone().into());
                 }
                 state = before;
                 let mut each_first = first;
@@ -3678,8 +3690,8 @@ fn build(
                         (*member, plan.edge),
                         tolerance,
                     );
-                    if cut.is_err() {
-                        return Err(refusal.into());
+                    if let Err(own) = cut {
+                        return Err(refusal.clone().unwrap_or(own).into());
                     }
                     each_first = false;
                 }

@@ -1201,3 +1201,95 @@ fn a_blend_past_the_rims_axis_is_refused_in_its_own_words() {
         }
     }
 }
+
+/// A chain with more than one radius in it (the kernel's `fillet` takes a
+/// radius an edge; `feature.fillet` gives a feature one): the box rounded
+/// 2 upright, the rim of its top with its arcs rounded 1.5 (faces on tori
+/// that reach their axes) and its lines 1.4, the other way round, the
+/// lines a little off the arcs (half a tolerance, and a thousandth), and
+/// three radii. Fillets of two radii do not continue each other in one
+/// section: their tools are not joined (`join::joints`), and where tools
+/// cannot be made one they go one by one. On 2026-12-04 the review found
+/// the first two refused as *"internal error (a bug in 3DCraft …): the
+/// fillet lost track of an entity"* at three scales: joined whatever
+/// their radii, and nothing to fall back on where the join itself failed.
+/// Each is built (a valid solid whose volume lies between what the
+/// smallest and the largest of its radii would take all round, by
+/// Pappus) or refused in a blend's own words.
+#[test]
+fn a_chain_of_more_than_one_radius_is_built_or_refused_in_a_blends_words() {
+    let round = 2.0;
+    let straight = 2.0 * (SIZE[0] + SIZE[1] - 4.0 * round);
+    for k in SCALES {
+        let tol = tolerance(k);
+        let first = rounded_upright(k, round);
+        let before = mass(&first);
+        let chain = top_rim(&first, k, [5.0, 0.0, 6.0], [5.0, 4.0, 6.0], 1.0);
+        assert_eq!(chain.len(), 8, "four lines and four arcs");
+        // What one radius all round leaves, by Pappus (as the test of one
+        // radius has it).
+        let left = |r: f64| {
+            let (taken, _) = ring_of([round, SIZE[2]], [-1.0, 0.0], [0.0, -1.0], r);
+            (before.volume / (k * k * k) - (1.0 - PI / 4.0) * r * r * straight - taken) * k * k * k
+        };
+        let near = 0.5 * tol.linear / k;
+        for (name, arcs, lines) in [
+            ("arcs 1.5, lines 1.4", 1.5, [1.4, 1.4]),
+            ("arcs 1.4, lines 1.5", 1.4, [1.5, 1.5]),
+            (
+                "arcs 1.5, lines half a tolerance more",
+                1.5,
+                [1.5 + near, 1.5 + near],
+            ),
+            ("arcs 1.5, lines a thousandth less", 1.5, [1.499, 1.499]),
+            ("arcs 1.5, lines 1.4 and 1.3", 1.5, [1.4, 1.3]),
+        ] {
+            let what = format!("{name}, at scale {k}");
+            let mut straight_ones = 0;
+            let request: Vec<FilletEdge> = chain
+                .iter()
+                .map(|e| {
+                    let on_arc = matches!(first.edges[e.edge.0 as usize].curve, Curve3::Circle(_));
+                    let radius = if on_arc {
+                        arcs
+                    } else {
+                        straight_ones += 1;
+                        lines[straight_ones % 2]
+                    };
+                    FilletEdge {
+                        edge: e.edge,
+                        radius: radius * k,
+                    }
+                })
+                .collect();
+            match fillet(&first, &request, &tol) {
+                Ok(made) => {
+                    assert_eq!(check(&made.body, &tol), [], "{what}");
+                    let m = mass(&made.body);
+                    let smallest = arcs.min(lines[0]).min(lines[1]);
+                    let largest = arcs.max(lines[0]).max(lines[1]);
+                    let slack = tol.linear * m.area;
+                    assert!(
+                        m.volume <= left(smallest) + slack && m.volume >= left(largest) - slack,
+                        "{what}: {} is not between {} and {}",
+                        m.volume,
+                        left(largest),
+                        left(smallest)
+                    );
+                    println!("{what}: built, {}", m.volume);
+                }
+                Err(error) => {
+                    let said = error.to_string();
+                    for words in ["internal error", "a bug in 3DCraft", "lost track"] {
+                        assert!(!said.contains(words), "{what}: {said}");
+                    }
+                    assert!(
+                        said.contains("fillet"),
+                        "{what}: not a fillet's refusal: {said}"
+                    );
+                    println!("{what}: refused: {said}");
+                }
+            }
+        }
+    }
+}

@@ -34,8 +34,8 @@ pub(super) struct Joint {
 }
 
 /// The vertices at which two fillets continue each other: exactly two
-/// filleted edges of one kind end there, and one leaves where the other
-/// arrives. Their two faces (a cylinder and a torus along the rim of a
+/// filleted edges of one kind and one size end there, and one leaves
+/// where the other arrives. Their two faces (a cylinder and a torus along the rim of a
 /// slot) are tangent along the border they share, which no boolean
 /// between two separate tools is asked to find: the tools are joined
 /// into one first ([`join`]).
@@ -68,8 +68,14 @@ pub(super) fn joints(
                 .flatten()
                 .all(|x| (x - d).abs() <= 1e-12 * d.abs())
         };
+        // Two fillets of one radius: with two radii the tools' ends at
+        // the vertex are not one section, and cannot be made one
+        // (2026-12-04: a chain with two radii was joined, and ended in
+        // `Reason::Lost`, the words of a bug). The same number, as the
+        // chamfers' distances: radii a little apart are two radii.
+        let same_radius = |x: f64, y: f64| (x - y).abs() <= 1e-12 * x.abs().max(y.abs());
         let kinds = match (a.round, b.round) {
-            (Some(_), Some(_)) => true,
+            (Some(x), Some(y)) => same_radius(x, y),
             (None, None) => same_chamfer(),
             _ => false,
         };
