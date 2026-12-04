@@ -559,10 +559,6 @@ fn a_chamfer_of_the_border_of_a_chamfered_rim() {
 /// on a face beside the edge goes past where the lines across the edge meet.
 const FOLDS: &str = "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet";
 
-/// What a chamfer whose cut point is not found somewhere along the edge is
-/// refused with.
-const NOT_FOLLOWED: &str = "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it";
-
 /// The rim's chamfers that do not exist, with the words they are refused
 /// in. Random design 20819213 (at scale 1): a circle of radius 5 about
 /// (7.5, -7.5) turned half a turn, the rim of the start cap chamfered 0.625
@@ -583,8 +579,8 @@ const NOT_FOLLOWED: &str = "the chamfer face along this edge could not be follow
 /// circle of radius 2.5 about it, no point of which is more than 5 from
 /// the rim but the far end of the half turn; nearer the rim's far side the
 /// torus's cut point is the rim's opposite point, past the cap's centre
-/// where the lines across the rim meet: either words are true of it (the
-/// first the kernel comes to). All were refused as not approximated. (The
+/// where the lines across the rim meet, which the march meets first: a
+/// fold. All were refused as not approximated. (The
 /// words are the kernel's; that no face exists is the closed forms above.)
 #[test]
 fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
@@ -617,7 +613,7 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: PI,
             },
             [5.0, 1.25],
-            &[FOLDS, NOT_FOLLOWED],
+            &[FOLDS],
         ),
     ];
     for (ring, [on_torus, on_cap], words) in cases {
@@ -802,11 +798,11 @@ fn a_chamfer_of_a_rim_whose_cut_has_a_mirror_on_the_torus() {
 /// and off the disc (0.49 across); the cut point on the ball, its diameter
 /// from the rim, is the one point the circle of that radius about the rim
 /// touches. The kernel built a body that passed `topo::check` and could not
-/// be meshed or measured (the review of 2026-12-04). Refused now: as
-/// folding (the cut line on the plane past the cap's centre, where the
-/// lines across the rim meet), as off its face, or, where the ball's cut
-/// point is not settled, as not followed; true of it all three. (The words
-/// are the kernel's; that no face exists is the disc's radius against the
+/// be meshed or measured (the review of 2026-12-04). Refused now as
+/// folding: the cut line on the plane lies past the cap's centre, where the
+/// lines across the rim meet (seen on the march's sections, or on the flat
+/// estimate where the first section is not settled). (The words are the
+/// kernel's; that no face exists is the disc's radius against the
 /// distance.)
 #[test]
 fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused() {
@@ -862,16 +858,7 @@ fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused() {
                 .unwrap_or_else(|| panic!("{what}: built"))
                 .to_string();
             eprintln!("{what}: {error}");
-            // Off its face; folding where the cut line on the plane is seen
-            // past the cap's centre first; not followed where the cut
-            // point on the ball, its diameter from the rim, is a point the
-            // circle of that radius only touches: true of it all three.
-            assert!(
-                error.contains("would lie off that face")
-                    || error.contains(FOLDS)
-                    || error.contains(NOT_FOLLOWED),
-                "{what}: {error}"
-            );
+            assert!(error.contains(FOLDS), "{what}: {error}");
         }
     }
 }
@@ -976,8 +963,7 @@ fn a_chamfer_of_a_rim_far_up_the_torus_is_never_mirrored() {
 /// side, cross past the waist's middle line, and the chamfer would cross
 /// itself. The kernel built it, `topo::check` clean, and only the mesh
 /// check refused it ("a whole torus but for holes …"); refused now, as
-/// crossing itself, too large for the face (where the search for what
-/// fits shows a size, said with it). (The words are the kernel's; that the
+/// crossing itself, too large for the face. (The words are the kernel's; that the
 /// chamfer crosses itself is the waist's half width against the
 /// distance.)
 #[test]
@@ -1045,8 +1031,7 @@ fn a_chamfer_of_a_rim_with_a_waist_narrower_than_twice_it_is_refused() {
                 .to_string();
             eprintln!("{what}: {error}");
             assert!(
-                error.contains("so the chamfer would cross itself there")
-                    || error.contains("too large"),
+                error.contains("so the chamfer would cross itself there"),
                 "{what}: {error}"
             );
         }
