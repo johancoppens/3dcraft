@@ -1664,13 +1664,13 @@ const KNOWN: [usize; 1] = [377];
 const BUILT_SINCE: [(usize, &str); 9] = [
     (682, "3768a518"),
     (684, "267033a5"),
-    (735, "????????"),
+    (735, "5486d8a9"),
     (759, "e5c7e643"),
-    (773, "????????"),
-    (789, "????????"),
+    (773, "b28abca0"),
+    (789, "47a9ee8e"),
     (795, "1d5dc30e"),
     (803, "9f4dceda"),
-    (809, "????????"),
+    (809, "2eb78f56"),
 ];
 
 /// The volume and area of each body the released kernel built, in the

@@ -145,8 +145,9 @@ enum Followed<H> {
     /// A share of one, where the curve rises through it; whether past a
     /// turn.
     Reached(Vec3, H, bool),
-    /// The curve came back to a share of nothing without reaching one:
-    /// the point of its largest share.
+    /// The curve came back to a share of the tolerance over the size
+    /// without reaching one (its section a point of both faces' traces,
+    /// within the tolerance): the point of its largest share.
     Ends(Vec3, H),
     /// Not followed past `last`; the point of the largest share up to it.
     Lost {
