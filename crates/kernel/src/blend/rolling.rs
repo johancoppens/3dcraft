@@ -2614,9 +2614,10 @@ fn narrow(
 
 /// `Ok` unless `seed`, the first section of a chamfer by a distance and an
 /// angle (at the middle of its edge), has its cut point on the second face
-/// outside that face `face`, by the boolean probe's outline test: the line
-/// at the angle from the cut on the first face meets the second face's
-/// surface (continued) beyond one of the face's other edges there
+/// outside that face `face` (past a spline face's surface parameters, or
+/// by the boolean probe's outline test): the line at the angle from the
+/// cut on the first face meets the second face's surface (continued)
+/// beyond one of the face's other edges there
 /// ([`Reason::AngleBeyond`]), where the construction would find its
 /// sections on that surface and fail later in words that are not about it
 /// (an angle near what the faces leave of half a turn sends the cut far
@@ -2636,6 +2637,23 @@ fn beyond(
         return Ok(());
     }
     let [_, second] = seed.feet;
+    // On a spline face's surface continued past its parameters (the end
+    // spans as the polynomials they are), which no face reaches: farther
+    // than the tolerance from the surface's own point nearest in its
+    // parameters. (The outline test takes such a point to the face's
+    // edge.)
+    let [_, surface] = solver.sides.map(|side| side.surface);
+    if surface.is_freeform() {
+        let [_, (u, v)] = seed.params;
+        let ((u0, u1), (v0, v1)) = surface.domain();
+        let inside = surface.eval(
+            u.max(u0.min(u1)).min(u0.max(u1)),
+            v.max(v0.min(v1)).min(v0.max(v1)),
+        );
+        if second.distance(inside) > tolerance.linear {
+            return Err(refuse(edge, Some(face), Reason::AngleBeyond));
+        }
+    }
     let Ok(probe) = Probe::new(body, tolerance) else {
         return Ok(());
     };
