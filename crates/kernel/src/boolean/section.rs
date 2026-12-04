@@ -1151,13 +1151,16 @@ enum Along {
 /// and two tolerances from their pieces, fitted curves along exact edges
 /// in booleans that agree, which a band of the tolerance would refuse.
 /// Refused where unproven, stretches that lie on their pieces at every
-/// place looked at were refused in five tests `main` builds right (a
+/// place looked at were refused in four tests `main` builds right (a
 /// closed rational can and ring against tools, the tool a rolling fillet
-/// takes away: rational splines, a spline read past its domain, whose
-/// bounds the proof cannot bring within twice the tolerance in its
-/// pieces), so those are measured instead: the 64ths and the knots, the
-/// knots of a fitted meeting curve being the points the march found,
-/// closer where it bends, which found every narrow hump of the review.
+/// takes away, a fillet on a face that lies on the other body: rational
+/// splines and a spline read past its domain, whose bounds the proof
+/// cannot bring within twice the tolerance in its pieces, and a fillet's
+/// border of arcs the pairing does not follow; probe Checks 47275541752
+/// and 47275545916), so those are measured instead: the 64ths and the
+/// knots, the knots of a fitted meeting curve being the points the march
+/// found, closer where it bends, which found every narrow hump of the
+/// review.
 fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: f64) -> Along {
     let reach = Band::of(tol).apart();
     let held = (1..ALONG_PLACES).all(|k| {
