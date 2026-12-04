@@ -224,7 +224,8 @@ pub(super) fn held_to_plane(a: &Surface, b: &Surface, near: f64) -> bool {
     };
     let (points, weights) = match freeform {
         Surface::Nurbs(n) => (n.control_points().to_vec(), n.weights().to_vec()),
-        Surface::Bezier(b) => (b.control_points(), b.weights()),
+        // (A Bézier patch is polynomial: every weight one.)
+        Surface::Bezier(b) => (b.control_points().to_vec(), Vec::new()),
         _ => return false,
     };
     let (origin, normal) = (plane.frame().origin(), plane.frame().z());
