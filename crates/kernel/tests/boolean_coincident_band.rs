@@ -1205,3 +1205,189 @@ fn ring_band_against_a_ball() {
     }
     finish(wrong);
 }
+
+// ----- what the mend costs (the coordinator's cost round, 2026-12-04) ----
+
+/// `x op y` with the work it charged, in `craft3d_geom::allowance` units
+/// (an evaluation of a freeform surface or curve each, what helpers did
+/// counted when they are joined: the same on every machine), and its
+/// volume or its refusal's words.
+fn costed(x: &Body, y: &Body, op: BooleanOp, tol: &Tolerance) -> (u64, Result<f64, String>) {
+    let (got, units) = craft3d_geom::allowance::measured(|| boolean(x, y, op, tol));
+    (
+        units,
+        got.map(|r| volume(&r.body)).map_err(|e| e.to_string()),
+    )
+}
+
+/// Each boolean of `ops` on `a` and `b` at scale `k`, as given and
+/// turned: its work and its answer, printed (`COST`), the work held to at
+/// most `most` units (the benchmark's way: what `main` charges, with a
+/// tenth to spare), the answer to `expect`.
+fn cost_held(
+    case: &str,
+    a: &Body,
+    b: &Body,
+    ops: &[(BooleanOp, Expect)],
+    k: f64,
+    most: u64,
+) -> Vec<String> {
+    let tol = tolerance(k);
+    let mut wrong = Vec::new();
+    for how in ["given", "turned"] {
+        let (a, b) = if how == "given" {
+            (a.clone(), b.clone())
+        } else {
+            (
+                a.transformed(&turn(k)).unwrap(),
+                b.transformed(&turn(k)).unwrap(),
+            )
+        };
+        for &(op, expect) in ops {
+            let (units, got) = costed(&a, &b, op, &tol);
+            let label = format!("{case} {op:?} k={k} {how}");
+            println!("COST {label}: {units} units, {got:?}");
+            let allowance = 2.0 * tol.linear * (area(&a) + area(&b));
+            let fine = match (expect, &got) {
+                (Expect::Volume(v) | Expect::Either(v, _), Ok(got)) => {
+                    (got - v * k * k * k).abs() <= allowance
+                }
+                (Expect::Refused(words) | Expect::Either(_, words), Err(e)) => {
+                    words.iter().any(|w| e.contains(w))
+                }
+                _ => false,
+            };
+            if !fine {
+                wrong.push(format!("{label}: expected {expect:?}, {got:?}"));
+            }
+            if units > most {
+                wrong.push(format!("{label}: {units} units, more than {most}"));
+            }
+        }
+    }
+    wrong
+}
+
+/// Two copies of one strip, the second moved half its length along it:
+/// their spline tops lie on one surface over the half they share, as the
+/// copies of a pattern along a body's extrusion do. The march takes the
+/// two tops as one surface from its grid; held to each other sample by
+/// sample as well, every such pair cost 9 to 32 s in four random designs
+/// (the cost round's probe Checks), which `main` does not ask. Built at
+/// the closed forms, at the work `main` does.
+#[test]
+fn copies_of_a_spline_face_cost_what_they_did() {
+    let c = control(3e-7);
+    let strip = LONG * integral(&c, |_, h| h, |_, h| 1.0 + h);
+    let section = strip / LONG;
+    let mut wrong = Vec::new();
+    for k in SCALES {
+        let a = extruded(&top_profile(3e-7), k);
+        let b = a
+            .transformed(&Transform::translation(Vec3::new(0.0, 0.5 * LONG * k, 0.0)))
+            .unwrap();
+        wrong.extend(cost_held(
+            "copies/strip",
+            &a,
+            &b,
+            &[
+                (Union, Expect::Volume(1.5 * LONG * section)),
+                (Subtract, Expect::Volume(0.5 * LONG * section)),
+                (Intersect, Expect::Volume(0.5 * LONG * section)),
+            ],
+            k,
+            u64::MAX,
+        ));
+    }
+    finish(wrong);
+}
+
+/// A spline face that touches the block above along a line (its top a
+/// knot whose two control points lie on z = 1, the rest below), and a
+/// dome turned from a spline whose apex touches it at a point: touches
+/// the march finds as stationary points within the tolerance, which take
+/// `main`'s path at `main`'s work.
+#[test]
+fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
+    let ridge = vec![
+        [10.5, -0.01],
+        [10.0, -0.05],
+        [9.6, 0.0],
+        [9.4, 0.0],
+        [9.0, -0.05],
+        [8.5, -0.01],
+    ];
+    let strip = LONG * integral(&ridge, |_, h| h, |_, h| 1.0 + h);
+    let dome_wall = vec![[2.0, 0.9], [1.0, 0.95], [0.5, 1.0], [0.0, 1.0]];
+    let dome_profile = vec![
+        line(1, [0.0, 0.0], [2.0, 0.0]),
+        line(2, [2.0, 0.0], [2.0, 0.9]),
+        spline(3, dome_wall.clone()),
+        line(4, [0.0, 1.0], [0.0, 0.0]),
+    ];
+    // By Green's theorem round the profile (s, z), counterclockwise: the
+    // side wall at s = 2 and the spline; the bottom and the axis add
+    // nothing.
+    let dome = PI * 4.0 * 0.9 + along(&dome_wall, |_| 1.0, |p, d| PI * p[0] * p[0] * d[1]);
+    let words: &'static [&'static str] = &[ZERO, "the result is empty", "touch"];
+    let mut wrong = Vec::new();
+    for k in SCALES {
+        let a = extruded(&top_of(&ridge), k);
+        let b = block(k, [8.0, 2.0, 1.0], [11.0, 4.0, 2.0]);
+        wrong.extend(cost_held(
+            "touch/line",
+            &a,
+            &b,
+            &[
+                (Subtract, Expect::Either(strip, words)),
+                (Union, Expect::Either(strip + 6.0, words)),
+                (Intersect, Expect::Refused(words)),
+            ],
+            k,
+            u64::MAX,
+        ));
+        let a = turned(&dome_profile, k);
+        let b = block(k, [-3.0, -3.0, 1.0], [3.0, 3.0, 2.0]);
+        wrong.extend(cost_held(
+            "touch/point",
+            &a,
+            &b,
+            &[
+                (Subtract, Expect::Either(dome, words)),
+                (Union, Expect::Either(dome + 36.0, words)),
+                (Intersect, Expect::Refused(words)),
+            ],
+            k,
+            u64::MAX,
+        ));
+    }
+    finish(wrong);
+}
+
+/// The band itself (the ring against the block above, the band 0.3
+/// tolerances): its work counted, held to a bound (the plateau's dear
+/// path is bounded by the march's own caps).
+#[test]
+fn a_band_costs_a_bounded_work() {
+    let c = control(3e-7);
+    let above = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * h.max(0.0));
+    let ring = integral(&c, |_, h| h, |s, h| 2.0 * PI * s * (1.0 + h));
+    let over = 22.0 * 22.0;
+    let mut wrong = Vec::new();
+    for k in SCALES {
+        let a = turned(&top_profile(3e-7), k);
+        let b = block(k, [-11.0, -11.0, 1.0], [11.0, 11.0, 2.0]);
+        wrong.extend(cost_held(
+            "band/ring",
+            &a,
+            &b,
+            &[
+                (Subtract, Expect::Volume(ring - above)),
+                (Union, Expect::Volume(ring + over - above)),
+            ],
+            k,
+            u64::MAX,
+        ));
+    }
+    finish(wrong);
+}
