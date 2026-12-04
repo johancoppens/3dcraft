@@ -258,13 +258,7 @@ fn scaled(curves: &[SketchCurve], k: f64) -> Vec<SketchCurve> {
 
 /// The profile under the spline as a top (x = s, y = 1 + h), from y = 0.
 fn top_profile(band: f64) -> Vec<SketchCurve> {
-    let top: Vec<[f64; 2]> = control(band).iter().map(|&[s, h]| [s, 1.0 + h]).collect();
-    vec![
-        line(1, [8.5, 0.0], [10.5, 0.0]),
-        line(2, [10.5, 0.0], [10.5, 0.99]),
-        spline(3, top),
-        line(4, [8.5, 0.99], [8.5, 0.0]),
-    ]
+    top_of(&control(band))
 }
 
 /// The tube's radius, the cylinder's and the cone's at z = 0.
@@ -427,16 +421,29 @@ const AMBIGUOUS: &str = "a curve that is partly on and partly off a face boundar
 /// Runs `a op b` at scale `k` in both placings; returns a line per
 /// boolean that is not as expected.
 fn held(case: &str, a: &Body, b: &Body, ops: &[(BooleanOp, bool, Expect)], k: f64) -> Vec<String> {
+    held_in(case, a, b, ops, k, &[])
+}
+
+/// [`held`] in the placings `more` too.
+fn held_in(
+    case: &str,
+    a: &Body,
+    b: &Body,
+    ops: &[(BooleanOp, bool, Expect)],
+    k: f64,
+    more: &[(String, Transform)],
+) -> Vec<String> {
     let tol = tolerance(k);
     let mut wrong = Vec::new();
-    for how in ["given", "turned"] {
-        let (a, b) = if how == "given" {
-            (a.clone(), b.clone())
-        } else {
-            (
-                a.transformed(&turn(k)).unwrap(),
-                b.transformed(&turn(k)).unwrap(),
-            )
+    let mut placings: Vec<(String, Option<Transform>)> = vec![
+        ("given".to_string(), None),
+        ("turned".to_string(), Some(turn(k))),
+    ];
+    placings.extend(more.iter().map(|(how, t)| (how.clone(), Some(*t))));
+    for (how, placing) in &placings {
+        let (a, b) = match placing {
+            None => (a.clone(), b.clone()),
+            Some(t) => (a.transformed(t).unwrap(), b.transformed(t).unwrap()),
         };
         for &(op, swapped, expect) in ops {
             let (x, y) = if swapped { (&b, &a) } else { (&a, &b) };
@@ -834,6 +841,137 @@ fn narrow_ridge_under_a_tool_over_the_band() {
                 k,
             ));
         }
+    }
+    finish(wrong);
+}
+
+/// The hump beside the band's end narrowed to about `2 w` wide, its
+/// crossing of the reference at s ≈ 10 + w / 2 (the review of
+/// 2026-12-04, finding 1).
+fn narrow_hump(band: f64, w: f64) -> Vec<[f64; 2]> {
+    vec![
+        [10.5, -0.01],
+        [10.0 + w, -0.01],
+        [10.0, 0.01],
+        [10.0 - w, band],
+        [10.0 - 2.0 * w, band],
+        [9.50, band],
+        [9.12, band],
+        [9.06, band],
+        [9.02, 0.02],
+        [8.98, -0.02],
+        [8.5, -0.01],
+    ]
+}
+
+/// A needle about `2 w` wide whose control point is `h` high, at `c` in
+/// the band (the review of 2026-12-04).
+fn needle(band: f64, c: f64, w: f64, h: f64) -> Vec<[f64; 2]> {
+    control(band)
+        .into_iter()
+        .flat_map(|p| {
+            if p[0] == 9.50 {
+                vec![[c + w, band], [c, h], [c - w, band]]
+            } else {
+                vec![p]
+            }
+        })
+        .collect()
+}
+
+/// The profile under the spline on `control` as a top, from y = 0.
+fn top_of(control: &[[f64; 2]]) -> Vec<SketchCurve> {
+    let top: Vec<[f64; 2]> = control.iter().map(|&[s, h]| [s, 1.0 + h]).collect();
+    vec![
+        line(1, [8.5, 0.0], [10.5, 0.0]),
+        line(2, [10.5, 0.0], [10.5, 0.99]),
+        spline(3, top),
+        line(4, [8.5, 0.99], [8.5, 0.0]),
+    ]
+}
+
+/// The placings of [`held_in`] beside the given one and [`turn`]: turned
+/// about the same axis by four more angles.
+fn frames(k: f64) -> Vec<(String, Transform)> {
+    [0.3, 1.1, 2.0, 2.9]
+        .into_iter()
+        .map(|angle| {
+            (
+                format!("turned by {angle}"),
+                Transform::rotation_about(
+                    Vec3::new(1.0, -2.0, 0.5) * k,
+                    Vec3::new(1.0, 2.0, 3.0),
+                    angle,
+                )
+                .unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The strip on `control` less, with and into the block over y from 2 to
+/// 4 above z = 1 (the patch), at the three scales, as given, turned and
+/// in the four [`frames`]: each built at its closed form or refused in
+/// the words of the rule it meets.
+fn patch_held(case: &str, control: &[[f64; 2]], ops: &[(BooleanOp, bool)]) -> Vec<String> {
+    let strip = LONG * integral(control, |_, h| h, |_, h| 1.0 + h);
+    let above = 2.0 * integral(control, |_, h| h, |_, h| h.max(0.0));
+    let slab = 3.0 * 2.0;
+    println!("BAND {case}: strip {strip:.9}, above z = 1 over 2 of y {above:.9}");
+    let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS];
+    let value = |op: BooleanOp, swapped: bool| match (op, swapped) {
+        (Intersect, _) => above,
+        (Subtract, false) => strip - above,
+        (Subtract, true) => slab - above,
+        (Union, _) => strip + slab - above,
+    };
+    let expect: Vec<(BooleanOp, bool, Expect)> = ops
+        .iter()
+        .map(|&(op, swapped)| (op, swapped, Expect::Either(value(op, swapped), words)))
+        .collect();
+    let mut wrong = Vec::new();
+    for k in SCALES {
+        let a = extruded(&top_of(control), k);
+        let b = block(k, [8.0, 2.0, 1.0], [11.0, 4.0, 2.0]);
+        wrong.extend(held_in(case, &a, &b, &expect, k, &frames(k)));
+    }
+    wrong
+}
+
+/// The patch with the hump beside the band narrowed, from 0.02 to 0.001
+/// (about 0.04 to 0.002 wide), at the band 0.3 tolerances above the
+/// block's face (the review of 2026-12-04, finding 1). The stretch in
+/// which the block's side meets the strip runs within the tolerance of
+/// the side's bottom edge over the band and leaves it over the hump; on
+/// `main` 9a803381, and on the branch while a stretch along a boundary
+/// was asked at 64 places, w = 0.002 at 1 as given was built with the
+/// hump's walls left out: the difference 11.944006473 where 11.942724483
+/// is true, ten times the allowance, every check clean.
+#[test]
+fn narrow_hump_beside_the_band_under_a_patch() {
+    let mut wrong = Vec::new();
+    for w in [0.02, 0.006, 0.003, 0.002, 0.0015, 0.001] {
+        wrong.extend(patch_held(
+            &format!("patch/narrow-hump band=3e-7 w={w}"),
+            &narrow_hump(3e-7, w),
+            &[(Subtract, false), (Subtract, true), (Union, false)],
+        ));
+    }
+    finish(wrong);
+}
+
+/// A needle 0.02 high and about 0.006 wide in the band, at sixteen
+/// places across it, under the patch (the review of 2026-12-04).
+#[test]
+fn needle_in_the_band_under_a_patch() {
+    let mut wrong = Vec::new();
+    for i in 0..16 {
+        let c = 9.2 + 0.6 * f64::from(i) / 15.0;
+        wrong.extend(patch_held(
+            &format!("patch/needle band=3e-7 c={c:.4}"),
+            &needle(3e-7, c, 0.003, 0.02),
+            &[(Subtract, false), (Subtract, true), (Union, false)],
+        ));
     }
     finish(wrong);
 }
