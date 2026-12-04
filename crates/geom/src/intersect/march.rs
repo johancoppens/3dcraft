@@ -449,6 +449,143 @@ impl Disc {
     }
 }
 
+/// Buckets of [`Discs`] along each parameter of the chart.
+const DISC_BUCKETS: usize = 64;
+
+/// One parameter of the chart as [`Discs`] buckets it: from `start`, of
+/// `width`, round and round where `periodic`.
+#[derive(Clone, Copy, Debug)]
+struct DiscAxis {
+    start: f64,
+    width: f64,
+    periodic: bool,
+}
+
+impl DiscAxis {
+    /// The bucket of `x`: never decreasing in `x` along a parameter that
+    /// is not periodic (clamped to the first and the last), its place in
+    /// the turn along one that is.
+    fn bucket(&self, x: f64) -> usize {
+        let t = (x - self.start) / self.width;
+        let t = if self.periodic { t.rem_euclid(1.0) } else { t };
+        let k = (t * DISC_BUCKETS as f64).floor();
+        if k >= 0.0 {
+            // (A NaN or a number past the last is the last; the cast of a
+            // number at most DISC_BUCKETS cannot overflow.)
+            (k.min((DISC_BUCKETS - 1) as f64)) as usize
+        } else {
+            0
+        }
+    }
+
+    /// The buckets of every place from `lo` to `hi`, with one more on
+    /// each side (for rounding at a bucket's edge); `None` where the
+    /// places are not numbers or go round the whole turn.
+    fn span(&self, lo: f64, hi: f64) -> Option<Vec<usize>> {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi && self.width > 0.0) {
+            return None;
+        }
+        let (first, last) = (self.bucket(lo), self.bucket(hi));
+        if !self.periodic {
+            let first = first.saturating_sub(1);
+            let last = (last + 1).min(DISC_BUCKETS - 1);
+            return Some((first..=last).collect());
+        }
+        if hi - lo >= self.width * (1.0 - 4.0 / DISC_BUCKETS as f64) {
+            return None;
+        }
+        let count = (last + DISC_BUCKETS - first) % DISC_BUCKETS + 3;
+        Some(
+            (0..count)
+                .map(|k| (first + DISC_BUCKETS - 1 + k) % DISC_BUCKETS)
+                .collect(),
+        )
+    }
+}
+
+/// The discs of the cells of one march ([`Marcher::seeds`]), each also in
+/// the buckets of the chart its box in the parameters reaches, so that a
+/// cell asks only the discs whose box holds its centre, not every disc.
+/// A disc that covers a cell holds the cell's centre (an ellipse is
+/// convex), so it is among those asked: which cells are covered is what
+/// asking every disc gives, the same cells, at the cost of a few.
+///
+/// **Why** (2026-12-04, the review of check/coincident-band, finding 2).
+/// A ring turned from a spline lying within the tolerance of a block's
+/// face over two bands with a dip between them: the march found a touch,
+/// and its disc, in each of 14 000 to 15 000 cells of the bands until it
+/// ran out of its million cells, and asked every disc at every cell, 23 to
+/// 31 s of each 25 to 33 s march; the intersection was refused after 226
+/// s, where the march's evaluations took about 13 s.
+struct Discs {
+    all: Vec<Disc>,
+    u: DiscAxis,
+    v: DiscAxis,
+    /// Per bucket, `u`'s first: the discs whose box reaches it. Made with
+    /// the first disc.
+    buckets: Vec<Vec<usize>>,
+    /// The discs whose box is not bucketed: not numbers, round the whole
+    /// turn, or over a quarter of the buckets.
+    everywhere: Vec<usize>,
+}
+
+impl Discs {
+    /// For a chart over `u` and `v`, each periodic or not.
+    fn new((u, periodic_u): ((f64, f64), bool), (v, periodic_v): ((f64, f64), bool)) -> Discs {
+        let axis = |range: (f64, f64), periodic: bool| DiscAxis {
+            start: range.0,
+            width: range.1 - range.0,
+            periodic,
+        };
+        Discs {
+            all: Vec::new(),
+            u: axis(u, periodic_u),
+            v: axis(v, periodic_v),
+            buckets: Vec::new(),
+            everywhere: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, disc: Disc) {
+        let index = self.all.len();
+        self.all.push(disc);
+        let (ru, rv) = (disc.radius / disc.lu, disc.radius / disc.lv);
+        let spans = self
+            .u
+            .span(disc.u - ru, disc.u + ru)
+            .zip(self.v.span(disc.v - rv, disc.v + rv))
+            .filter(|(us, vs)| us.len() * vs.len() <= DISC_BUCKETS * DISC_BUCKETS / 4);
+        let Some((us, vs)) = spans else {
+            self.everywhere.push(index);
+            return;
+        };
+        if self.buckets.is_empty() {
+            self.buckets = vec![Vec::new(); DISC_BUCKETS * DISC_BUCKETS];
+        }
+        for &iu in &us {
+            for &iv in &vs {
+                if let Some(bucket) = self.buckets.get_mut(iu * DISC_BUCKETS + iv) {
+                    bucket.push(index);
+                }
+            }
+        }
+    }
+
+    /// Whether a disc for which `covers` holds may cover the cell around
+    /// `(u, v)`: the discs of the cell centre's bucket and those
+    /// everywhere are asked.
+    fn any(&self, u: f64, v: f64, covers: impl Fn(&Disc) -> bool) -> bool {
+        let near = self
+            .buckets
+            .get(self.u.bucket(u) * DISC_BUCKETS + self.v.bucket(v))
+            .map_or(&[][..], Vec::as_slice);
+        self.everywhere
+            .iter()
+            .chain(near)
+            .any(|&i| self.all.get(i).is_some_and(&covers))
+    }
+}
+
 /// A stretch of a border of the chart (side 0 to 3: u start, u end,
 /// v start, v end) that lies on the field: from `from` to `to` in the
 /// border's parameter, the border's iso-curve (`None` for a border that is
@@ -2139,7 +2276,10 @@ impl Marcher {
         let merge = 8.0 * self.tol.linear;
         // The size of a floor cell in space.
         let finest = 0.5 * (b.lu * grid.du + b.lv * grid.dv);
-        let mut discs: Vec<Disc> = Vec::new();
+        let mut discs = Discs::new(
+            (self.chart.u, self.chart.periodic_u),
+            (self.chart.v, self.chart.periodic_v),
+        );
         // Stationary points already looked at, in space.
         let mut looked: Vec<Vec3> = Vec::new();
         let (mut waiting, mut patience) = (0_usize, FIRST_LOOK);
@@ -2153,7 +2293,7 @@ impl Marcher {
                 grid.u0 + grid.du * i as f64 + hu,
                 grid.v0 + grid.dv * j as f64 + hv,
             );
-            if discs.iter().any(|d| self.disc_covers(d, u, v, hu, hv)) {
+            if discs.any(u, v, |d| self.disc_covers(d, u, v, hu, hv)) {
                 continue;
             }
             let b = self.chart.bounds_in((u - hu, u + hu), (v - hv, v + hv));
@@ -5999,6 +6139,86 @@ mod tests {
     use super::*;
     use crate::{BezierPatch, Cylinder, Plane, Torus};
     use craft3d_math::Frame;
+
+    /// The discs a cell asks through their buckets (`Discs::any`) cover
+    /// the cells asking every disc covers, and no others: discs of many
+    /// sizes (from a speck to past the whole chart),
+    /// centres on and past the chart's ends, speeds that stretch one
+    /// parameter a thousand times, charts periodic in neither, one or
+    /// both parameters, over ranges from a thousandth to millions, off
+    /// the origin.
+    #[test]
+    fn discs_in_buckets_cover_what_every_disc_covers() {
+        // A fixed sequence (an LCG), the same on every platform.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for (lo, width) in [
+            (0.0, 1e-3),
+            (-0.5, 1.0),
+            (3.0, std::f64::consts::TAU),
+            (-2e6, 4e6),
+        ] {
+            for (pu, pv) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (u, v) = ((lo, lo + width), (2.0 * lo, 2.0 * lo + 0.5 * width));
+                let mut discs = Discs::new((u, pu), (v, pv));
+                let mut every: Vec<Disc> = Vec::new();
+                let covers = |d: &Disc, cu: f64, cv: f64, hu: f64, hv: f64| {
+                    let cu = Marcher::unwrap(cu, d.u, pu, u.1 - u.0);
+                    let cv = Marcher::unwrap(cv, d.v, pv, v.1 - v.0);
+                    d.covers(cu, cv, hu, hv)
+                };
+                for round in 0..400 {
+                    let scale = [1e-4, 1e-2, 0.1, 0.4, 2.0][round % 5];
+                    let (lu, lv) = if round % 3 == 0 {
+                        (1.0, 1e3)
+                    } else {
+                        (1.0 + next(), 1.0 + next())
+                    };
+                    let disc = Disc {
+                        u: u.0 + (u.1 - u.0) * (1.4 * next() - 0.2),
+                        v: v.0 + (v.1 - v.0) * (1.4 * next() - 0.2),
+                        lu,
+                        lv,
+                        radius: scale * width * next(),
+                    };
+                    discs.push(disc);
+                    every.push(disc);
+                    for _ in 0..25 {
+                        let (cu, cv) = (u.0 + (u.1 - u.0) * next(), v.0 + (v.1 - v.0) * next());
+                        let size = [1e-5, 1e-3, 1e-2][round % 3] * width * next();
+                        let (hu, hv) = (size, 0.5 * size);
+                        let all = every.iter().any(|d| covers(d, cu, cv, hu, hv));
+                        let some = discs.any(cu, cv, |d| covers(d, cu, cv, hu, hv));
+                        assert_eq!(
+                            all, some,
+                            "lo {lo} width {width} periodic {pu} {pv} round {round}"
+                        );
+                    }
+                    // A cell at the disc's own centre, smaller than it, is
+                    // covered, and found so through the buckets.
+                    let (cu, cv) = (
+                        Marcher::unwrap(disc.u, u.0 + 0.5 * width, pu, u.1 - u.0),
+                        Marcher::unwrap(disc.v, v.0 + 0.25 * width, pv, v.1 - v.0),
+                    );
+                    let (hu, hv) = (0.1 * disc.radius / lu, 0.1 * disc.radius / lv);
+                    if (u.0..=u.1).contains(&cu)
+                        && (v.0..=v.1).contains(&cv)
+                        && covers(&disc, cu, cv, hu, hv)
+                    {
+                        assert!(
+                            discs.any(cu, cv, |d| covers(d, cu, cv, hu, hv)),
+                            "round {round}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// A marcher on the plane z = 0 (its chart is x and y) at scale `k`.
     fn marcher(k: f64) -> Marcher {
