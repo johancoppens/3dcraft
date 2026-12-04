@@ -335,10 +335,10 @@ fn the_foot_of_an_extruded_spline_on_a_plate_is_the_chamfer_of_the_distances_the
         let tol = tolerance(k);
         for frame in frames(k) {
             let plate = primitives::block(
-                &frame.at(frame.point(-2.0 * k, -2.0 * k, -1.0 * k)).unwrap(),
+                &frame.at(frame.point(-2.0 * k, -2.0 * k, -k)).unwrap(),
                 8.0 * k,
                 6.0 * k,
-                1.0 * k,
+                k,
             )
             .unwrap();
             let body = boolean(&plate, &arch(&frame, k, 2.0), BooleanOp::Union, &tol)
