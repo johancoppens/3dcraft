@@ -481,10 +481,9 @@ fn wrong_in(
                     },
                 }
             }
-            Some(Trace::Unplaced) => {
-                reason = Reason::Unheld;
-                Held::Wrong
-            }
+            // Not placed on the curve: held by points (beyond the foot not
+            // looked at: owed).
+            Some(Trace::Unplaced) => held_by_points(solver, across, section, k, &arc, &inside),
             None => held_by_points(solver, across, section, k, &arc, &inside),
         };
         if held == Held::Wrong {

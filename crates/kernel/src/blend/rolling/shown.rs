@@ -79,13 +79,16 @@
 //!   across the line, and that crossing found by halving: between the
 //!   feet (by more than the tolerance from each), at a point inside the
 //!   face (the point found or one of 32 more along its stretch), the
-//!   chamfer is refused ([`passes_through`]). Past 16 such stretches a
-//!   plane or 4096 pieces the look settles nothing, and the chamfer is not
-//!   built (`Reason::Unheld`); so too where the trace's ends, the edge's
-//!   point and the foot, are not found on the curve within the tolerance
-//!   ([`ends_on`]: every point of it within the tolerance of each, the pair
-//!   nearest each other in the parameter). The steps back and forward, a
-//!   256th of the stretch, can skip an excursion narrower than a step.
+//!   chamfer is refused ([`passes_through`]). Past 16 stretches come in
+//!   across the line in a plane, 256 on the edge's side in all, or 4096
+//!   pieces, the look settles nothing and the chamfer is not built
+//!   (`Reason::Unheld`). The trace's ends, the edge's point and the foot,
+//!   are every point of the curve within the tolerance of each, the pair
+//!   nearest each other in the parameter taken ([`ends_on`]); where either
+//!   is not found the face is held by points (below), which look beyond
+//!   the foot only where the trace comes to it from past the line: not
+//!   looked at otherwise (owed). The steps back and forward, a 256th of
+//!   the stretch, can skip an excursion narrower than a step.
 //! - other faces (a torus in other planes, a spline surface of revolution
 //!   in other planes, other spline faces, lofted or swept along a spline,
 //!   a cone whose circle carried into the plane is no curve the kernel
@@ -387,11 +390,12 @@ fn wrong_in(
                     },
                 }
             }
-            Some(Trace::Unplaced) => {
-                reason = Reason::Unheld;
-                Held::Wrong
+            // Not placed on the curve: held by points, which look beyond the
+            // foot only where the trace comes to it from past the line (not
+            // looked at otherwise: owed).
+            Some(Trace::Unplaced) | None => {
+                held_by_points(solver, across, section, distances, k, &segment, &inside)
             }
-            None => held_by_points(solver, across, section, distances, k, &segment, &inside),
         };
         if held == Held::Wrong {
             // A foot off its face: the construction does not cut there
@@ -415,8 +419,8 @@ enum Trace {
     /// A piece of a rational curve, between two of its parameters.
     Curve(NurbsCurve, f64, f64),
     /// The face's kind gives its trace as a rational curve, but the edge's
-    /// point or the foot is not on it within the tolerance: nothing of the
-    /// face is held there, and the blend is not built (`Reason::Unheld`).
+    /// point or the foot is not on it within the tolerance: the face is held
+    /// by points there, as other faces are.
     Unplaced,
 }
 
@@ -840,6 +844,12 @@ fn held_by_points(
 /// each stretch of the curve on that side is followed once.
 const STRETCHES: usize = 16;
 
+/// Stretches of a face's curve beyond the foot on the region's side of the
+/// blend face's surface followed in one plane, at most, those that come in
+/// beyond the feet (beside the blend's face, on its surface continued)
+/// with them.
+const STRETCHES_ALL: usize = 256;
+
 /// Steps a point beyond the foot is followed back by, along the curve, to
 /// where it came onto the region's side of the blend's face.
 const BACK: u32 = 256;
@@ -979,19 +989,23 @@ pub(super) fn passes_through(
     // The stretches already followed, as parts of the curve.
     let mut followed: Vec<(f64, f64)> = Vec::new();
     let mut stack: Vec<(f64, f64, u32)> = vec![(0.0, 1.0, 0)];
-    let mut pieces = 0_usize;
+    let (mut pieces, mut across) = (0_usize, 0_usize);
     while let Some((a, b, level)) = stack.pop() {
-        pieces += 1;
-        // A look that cannot be finished within its bounds settles nothing
-        // (since 2026-12-04 the blend is not built; it was, as not shown).
-        if pieces > PIECES || followed.len() > STRETCHES {
-            return Look::Unsettled;
-        }
         if followed.iter().any(|(lo, hi)| a >= *lo && b <= *hi) {
             continue;
         }
         if beyond.hull(a, b).is_some_and(|hull| (blocks.clear)(&hull)) {
             continue;
+        }
+        // A look that cannot be finished within its bounds settles nothing
+        // (since 2026-12-04 the blend is not built; it was, as not shown):
+        // the pieces looked into, the stretches come in across the blend's
+        // face, and all stretches on the region's side of its surface (the
+        // most of those beyond the feet, which cannot be the face
+        // returning, a few hundred).
+        pieces += 1;
+        if pieces > PIECES || across > STRETCHES || followed.len() > STRETCHES_ALL {
+            return Look::Unsettled;
         }
         let middle = 0.5 * (a + b);
         for u in [a, middle, b] {
@@ -1005,6 +1019,9 @@ pub(super) fn passes_through(
             let (came, crossed) = came_across(beyond, u, blocks);
             let left = left_at(beyond, u, blocks);
             followed.push((came, left));
+            if crossed {
+                across += 1;
+            }
             // The stretch inside the face anywhere deeper than the
             // tolerance, not only at the point found (an end of the face, or
             // the edge's point on a closed curve, is on its boundary).

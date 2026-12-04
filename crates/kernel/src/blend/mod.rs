@@ -278,10 +278,8 @@ pub(crate) enum Reason {
     ThroughBeyond,
     /// Whether a chamfer's line or a fillet's arc keeps clear of a face
     /// beside its edge beyond the foot could not be settled in a plane
-    /// across the edge: the face's trace there does not pass through the
-    /// edge's point or the foot within the tolerance, or the look at the
-    /// face beyond the foot went past its bounds (2026-12-04,
-    /// `rolling::shown::passes_through`).
+    /// across the edge: the look at the face beyond the foot went past its
+    /// bounds (2026-12-04, `rolling::shown::passes_through`).
     Unheld,
     /// A chamfer in place whose cut line is carried across a smooth edge
     /// of a face beside the edge onto the face beyond, where that face's
@@ -439,7 +437,7 @@ impl Reason {
                 "the chamfer face would pass through a face beside the edge (its line across the edge runs through that face, as through a pipe chamfered far along it): the distance is too large for that face"
             }
             Reason::Unheld => {
-                "whether the chamfer face keeps clear of a face beside the edge that goes on past the cut line could not be settled in a plane across the edge (the face's trace there was not placed through the cut point, or the look along it went past its bounds of 16 stretches and 4096 pieces): the chamfer is not built"
+                "whether the chamfer face keeps clear of a face beside the edge that goes on past the cut line could not be settled in a plane across the edge (the look along that face went past its bounds: 16 stretches come back across the chamfer's line, 256 in all, 4096 pieces): the chamfer is not built"
             }
             Reason::ThroughBeyond => {
                 "the chamfer face would pass through a face beside the edge: beyond the cut line on it that face curls back across the chamfer's line, into what the chamfer cuts away or fills: give another distance, a smaller one or one that takes the cut line past where the face comes back"
@@ -594,7 +592,7 @@ impl Reason {
                 "the fillet face would pass through a face beside the edge: between the edge and where the rolling ball touches that face, the face bulges into the ball (a bead beside a groove's rim, say); a fillet whose ball rests on the bulge instead is not built yet: give another radius"
             }
             Reason::Unheld => {
-                "whether the fillet face keeps clear of a face beside the edge that goes on past where the rolling ball touches it could not be settled in a plane across the edge (the face's trace there was not placed through the ball's foot, or the look along it went past its bounds of 16 stretches and 4096 pieces): the fillet is not built"
+                "whether the fillet face keeps clear of a face beside the edge that goes on past where the rolling ball touches it could not be settled in a plane across the edge (the look along that face went past its bounds: 16 stretches come back across the fillet face, 256 in all, 4096 pieces): the fillet is not built"
             }
             Reason::ThroughBeyond => {
                 "the fillet face would pass through a face beside the edge: beyond where the rolling ball touches that face, the face curls back across the fillet face, into what the fillet rounds off or fills: give another radius"
