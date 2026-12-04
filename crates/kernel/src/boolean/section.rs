@@ -1185,7 +1185,7 @@ fn along_boundary(
         };
         // The stretch on the piece's own curve, within the piece's range:
         // every point of it is a point of the boundary.
-        if curve == &seg.curve && seg.range.0 <= t0 && t1 <= seg.range.1 {
+        if *curve == seg.curve && seg.range.0 <= t0 && t1 <= seg.range.1 {
             return Along::Held;
         }
         let Some((range, same_way)) = footprint(seg, curve, (t0, t1), reach, true) else {
