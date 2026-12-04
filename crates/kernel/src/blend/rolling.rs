@@ -1707,6 +1707,7 @@ fn blend_one(
             body,
             edge,
             [(&firsts, first, own[0]), (&seconds, second, own[1])],
+            matches!(solver.shape, Shape::Cut { .. }),
             tolerance,
         )?;
         let (blend_face, second_border) =
@@ -2986,22 +2987,21 @@ impl Fold {
 /// [`Reason::FreeOffFace`] where one does not. A border has to lie inside
 /// its face all along: inside the face's outer loop and outside its
 /// holes. Held so: clear of the face's other edges by ten tolerances
-/// ([`stays_on`], after the splice); not seen nearer the edge it is laid
-/// beside (which the splice takes out of the face) than half the least
-/// distance it keeps from its own place on that edge (`own`, from the
-/// march's sections; ten tolerances at least; `curves_apart`, refused
-/// where it sees two points that near, not where it cannot tell), where
-/// the chord between the two lies along the face's surface
+/// ([`stays_on`], after the splice); a chamfer's (`cut`), not seen nearer
+/// the edge it is laid beside (which the splice takes out of the face)
+/// than half the least distance it keeps from its own place on that edge
+/// (`own`, from the march's sections; ten tolerances at least;
+/// `curves_apart`, refused where it sees two points that near, not where
+/// it cannot tell), where the chord between the two lies along the face
 /// ([`chord_along`]: near on the face as in space): nearer than that to a
 /// part of the edge it is nearer that part than its own place, where the
-/// edge comes back
-/// near itself (a torus cut by a plane just past its hole's edge, a
-/// section with a waist: the cut lines from the waist's two sides cross),
-/// and the blend crosses itself ([`Reason::FreeCrossesItself`], random
-/// designs 20790874 and 20816286, built until the review of 2026-12-04 and
-/// refused only where they could not be meshed); and with one
-/// point inside the face, its middle (`Probe::on_face`: the boolean's own
-/// outline of the face). A connected curve that comes near none of the
+/// edge comes back near itself (a torus cut by a plane just past its
+/// hole's edge, a section with a waist: the cut lines from the waist's
+/// two sides cross), and the chamfer crosses itself
+/// ([`Reason::FreeCrossesItself`], random designs 20790874 and 20816286,
+/// built until the review of 2026-12-04 and refused only where they could
+/// not be meshed); and with one point inside the face, its middle
+/// (`Probe::on_face`: the boolean's own outline of the face). A connected curve that comes near none of the
 /// face's edges and has one point inside it lies inside it all along.
 /// (Found on spheres with a small cap cut off, the cap's rim chamfered by
 /// the sphere's diameter: the cut line on the cap lay in the cap's plane
@@ -3015,6 +3015,7 @@ fn borders_on_faces(
     body: &Body,
     edge: EdgeId,
     borders: [(&NurbsCurve, FaceId, f64); 2],
+    cut: bool,
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
     let tol = tolerance.linear;
@@ -3025,26 +3026,34 @@ fn borders_on_faces(
     for (curve, face, own) in borders {
         let off = || refuse(edge, Some(face), Reason::FreeOffFace);
         let range = curve.domain();
-        // Clear of the edge by half the least distance it keeps from its
-        // own place on it (ten tolerances at least): nearer than that to a
-        // part of the edge, on the face as in space, it is nearer that
-        // part than its own place, past where the lines across the edge
-        // from the two parts meet, and the blend crosses itself there.
-        // Near in space alone says nothing: a border up a curved face may
-        // come near another part of the edge across the face's curl, or
-        // across the part of its surface the face does not keep, and lie
-        // far from it on the face (a fillet where a torus rises from a
-        // plate, `blend_monotone.rs` case 373, built since 0.1.0 and held
-        // right there).
+        // A chamfer's cut line clear of the edge by half the least
+        // distance it keeps from its own place on it (ten tolerances at
+        // least): it lies at its distance from its own place all along,
+        // and nearer than that to a part of the edge, on the face as in
+        // space, it is nearer that part than its own place, past where the
+        // lines across the edge from the two parts meet, and the chamfer
+        // crosses itself there. Near in space alone says nothing (a border
+        // up a curved face may come near another part of the edge across
+        // the face's curl). Not a fillet's: where the ball touches a face
+        // lies as far from the edge as the faces' angle puts it, and this
+        // reasoning does not hold for it (a fillet where a torus rises from
+        // a plate, `blend_monotone.rs` case 373, built since 0.1.0 and held
+        // right there, comes nearer another part of the edge along the face
+        // than its own place; whether such a fillet crosses itself is
+        // owed).
         let clear = (0.5 * own).max(10.0 * tol);
-        let apart = curves_apart(
-            &CurveBound::nurbs(curve),
-            ordered(range),
-            &rim,
-            ordered(data.range),
-            if clear.is_finite() { clear } else { 10.0 * tol },
-            PROOF_PIECES,
-        );
+        let apart = if cut {
+            curves_apart(
+                &CurveBound::nurbs(curve),
+                ordered(range),
+                &rim,
+                ordered(data.range),
+                if clear.is_finite() { clear } else { 10.0 * tol },
+                PROOF_PIECES,
+            )
+        } else {
+            Apart::Yes
+        };
         if let Apart::No {
             at: [on_border, on_edge],
             ..
