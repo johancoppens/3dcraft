@@ -19,6 +19,17 @@
 //!   20838476, 20797167 (a plane cut) and 20796331 (a fillet) are built
 //!   now; 20797613's union and 20792985's pattern have parts that touch
 //!   (zero thickness).
+//!
+//! And three shells that `main` builds, which the branch refused before
+//! 2026-12-04 (the candidate's fuzz run): `thin.rs` took for a sliver a
+//! part of the shell's cut that is not one, or one `main` keeps, and the
+//! shell's check then missed the wall behind a face. 20834195's hollow is
+//! three balls of radius 2.5 in a row, each touching the next, its points
+//! all beside the touches; 20808679's four such balls; 20806661's hollow
+//! touches a plane of the body, where the cut keeps a lens a thousandth
+//! of a tolerance thick that the shell's check counts on. Each is built,
+//! its volume `main`'s bit for bit (and 20834195's that of three balls of
+//! radius 5, five apart, less three of radius 2.5: 1000 π / 3).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -28,6 +39,11 @@ use std::path::PathBuf;
 
 /// Replays `seed` as the nightly runs a design, and its report.
 fn replay(seed: u64) -> Report {
+    replayed(seed).report
+}
+
+/// Replays `seed` as the nightly runs a design: the runner after it.
+fn replayed(seed: u64) -> Runner {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/refusals")
         .join(format!("{seed}.json"));
@@ -55,7 +71,7 @@ fn replay(seed: u64) -> Report {
         "{seed}: {:?}",
         runner.report.finding
     );
-    runner.report
+    runner
 }
 
 /// The refusal of `group`, if it was refused.
@@ -100,4 +116,41 @@ fn faces_whose_loop_ran_along_an_arc_and_back() {
     refused(20797613, 6, "zero thickness");
     refused(20797613, 9, "zero thickness");
     refused(20792985, 2, "zero thickness");
+}
+
+#[test]
+fn shells_whose_hollow_touches_itself_or_a_plane() {
+    // The shell's group, its body's name, and its volume on `main`.
+    for (seed, group, name, volume) in [
+        (20806661, 6, "N6", 8.94822126266627e-9),
+        (20808679, 4, "N4", 35052.218054871075),
+        (20834195, 5, "N5", 1047.1975511965986),
+    ] {
+        let mut runner = replayed(seed);
+        assert_eq!(
+            refusal(&runner.report, group),
+            None,
+            "{seed}, group {group}"
+        );
+        let inspect = runner
+            .query("document.inspect", &serde_json::json!({}))
+            .unwrap();
+        let body = inspect["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["name"] == name)
+            .unwrap_or_else(|| panic!("{seed}: no body {name}: {inspect}"));
+        let made = body["volume"].as_f64().unwrap();
+        assert_eq!(
+            made.to_bits(),
+            volume.to_bits(),
+            "{seed}: {made} is not {volume}"
+        );
+        if seed == 20834195 {
+            let exact = 1000.0 * std::f64::consts::PI / 3.0;
+            let area = body["area"].as_f64().unwrap();
+            assert!((made - exact).abs() <= 1e-6 * area, "{made} is not {exact}");
+        }
+    }
 }
