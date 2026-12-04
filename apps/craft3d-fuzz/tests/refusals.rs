@@ -121,11 +121,12 @@ fn faces_whose_loop_ran_along_an_arc_and_back() {
 #[test]
 fn shells_whose_hollow_touches_itself_or_a_plane() {
     // The shell's group, its body's name, and its volume on `main`.
-    for (seed, group, name, volume) in [
+    let shells: [(u64, usize, &str, f64); 3] = [
         (20806661, 6, "N6", 8.94822126266627e-9),
         (20808679, 4, "N4", 35052.218054871075),
         (20834195, 5, "N5", 1047.1975511965986),
-    ] {
+    ];
+    for (seed, group, name, volume) in shells {
         let mut runner = replayed(seed);
         assert_eq!(
             refusal(&runner.report, group),
