@@ -439,7 +439,7 @@ impl Reason {
                 "the chamfer's line at the angle from its cut on the first face meets the second face's surface outside the face at the middle of the edge, beyond one of its other edges: the angle, or the distance, is too large for that face"
             }
             Reason::AngleMisses => {
-                "the chamfer's line at the angle does not reach the second face: in a plane across the edge, its cut on the first face followed out from the edge, the line at the angle from it stops meeting the second face (it passes over that face, touches it, or runs off along it) before the cut comes to the distance; give a smaller angle, or a smaller distance"
+                "the chamfer's line at the angle does not reach the second face: in a plane across the edge, its cut on the first face followed out from the edge, the line at the angle from it stops meeting the second face ahead of that cut before the cut comes to the distance; give a smaller angle, or a smaller distance"
             }
             Reason::FreeSurface => {
                 "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
