@@ -953,18 +953,15 @@ fn a_chamfer_of_a_rim_far_up_the_torus_is_never_mirrored() {
     }
 }
 
+/// A cut torus, its rim, the plane's face and the torus's face.
+type Waist = (Body, EdgeId, FaceId, FaceId);
+
 /// A torus (major `major`, minor `minor`, its axis along the frame's z)
 /// with the part past the plane x = `cut`, parallel to its axis and just
 /// past the hole's edge, cut off: the cut face is a section with a waist,
 /// half-width `√(minor² − (major − cut)²)`. With its rim (the edge where
 /// the plane meets the torus), the plane's face and the torus's face.
-fn waist(
-    major: f64,
-    minor: f64,
-    cut: f64,
-    plane: &Frame,
-    tol: &Tolerance,
-) -> (Body, EdgeId, FaceId, FaceId) {
+fn waist(major: f64, minor: f64, cut: f64, plane: &Frame, tol: &Tolerance) -> Waist {
     let ring = primitives::torus(
         &Frame::new(plane.point(0.0, 0.0, 0.0), plane.z(), plane.x()).unwrap(),
         major,
@@ -1118,7 +1115,7 @@ fn a_chamfer_of_a_rim_with_a_waist_is_refused_where_its_border_crosses_itself() 
     for k in SCALES {
         for (f, plane) in frames(k).iter().enumerate() {
             let tol = tolerance(k);
-            let mut made: Vec<((u64, u64, u64), (Body, EdgeId, FaceId, FaceId))> = Vec::new();
+            let mut made: Vec<((u64, u64, u64), Waist)> = Vec::new();
             for &(major, minor, cut, [along_torus, along_plane], crosses) in &cases {
                 let what = format!(
                     "scale {k}, frame {f}, torus {major} {minor} cut at {cut}, {along_torus} along the torus and {along_plane} along the plane"
