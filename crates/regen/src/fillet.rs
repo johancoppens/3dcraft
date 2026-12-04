@@ -112,7 +112,12 @@ fn explain(
                 craft3d_kernel::short_number(radius),
             )
         }
-        KernelError::FilletSpindle {
+        KernelError::BlendUnsearched { error } => format!(
+            "{}; {}",
+            explain(*error, fillet, picked, names, unit),
+            craft3d_kernel::UNSEARCHED
+        ),
+        KernelError::FilletNearAxis {
             edge,
             radius,
             below,
@@ -120,7 +125,7 @@ fn explain(
         } => format!(
             "radius: not built for {}: {}",
             role(edge),
-            craft3d_kernel::spindle_text(radius, below, own, &format!(" {unit}"))
+            craft3d_kernel::near_axis_text(radius, below, own, &format!(" {unit}"))
         ),
         KernelError::Fillet { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);

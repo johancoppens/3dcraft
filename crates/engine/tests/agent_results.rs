@@ -193,11 +193,14 @@ fn an_edit_says_which_features_it_made_fail() {
 }
 
 #[test]
-fn the_round_of_a_rim_too_large_for_a_torus_says_what_fits() {
-    // The guide's flange: a disc of radius 40, a round of 20 on its rim.
-    // Where the faces are square the ball's centre is 40 - r from the
-    // axis: as far as the radius at r = 20, on the axis at r = 40
-    // (closed form). The message was garbled until 2026-10-22.
+fn the_round_of_a_rim_too_large_for_its_wall_says_what_fits() {
+    // The guide's flange: a disc of radius 40 and height 10, a round of
+    // 20 on its rim. The ball would touch the wall 20 below the rim, and
+    // the wall is 10 high: too large, with 10 as what fits. An
+    // expectation changed on 2026-12-03: until then the round was
+    // refused before that, as a torus that reaches its own axis (the
+    // ball's centre is 40 - r from the axis: as far as the radius at
+    // r = 20), which is built now where it fits (below).
     let mut s = session();
     run(&mut s, "file.new", json!({"units": "mm"}));
     run(
@@ -213,12 +216,9 @@ fn the_round_of_a_rim_too_large_for_a_torus_says_what_fits() {
     assert_eq!(round["status"], "failed", "{round}");
     let reason = round["error"].as_str().unwrap();
     for words in [
-        "edges.0 (between F1:face(0) and F1:face(2))",
-        "with a radius of 20 mm",
-        "torus that reaches its own axis",
-        "every radius from 20 mm up to 40 mm",
-        "below 20 mm the ball's centre stays far enough from the axis",
-        "exactly 40 mm puts it on the axis",
+        "radius: too large for edges.0 (between F1:face(0) and F1:face(2))",
+        "the 20 mm asked does not fit beside the face F1:face(0)",
+        "the largest found to fit is just below 10 mm",
     ] {
         assert!(reason.contains(words), "{words}: {reason}");
     }
@@ -227,6 +227,19 @@ fn the_round_of_a_rim_too_large_for_a_torus_says_what_fits() {
         &mut s,
         "feature.edit",
         json!({"feature": "Round", "radius": "9 mm"}),
+    );
+    assert_eq!(fits["status"], "ok", "{fits}");
+    // On a disc thick enough the round of 20 mm is built: a piece of a
+    // torus that reaches its own axis.
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Disc", "height": "25 mm"}),
+    );
+    let fits = run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Round", "radius": "20 mm"}),
     );
     assert_eq!(fits["status"], "ok", "{fits}");
 }

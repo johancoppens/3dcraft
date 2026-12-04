@@ -11,6 +11,20 @@
 //!   along the edges' curves alone, which end up to 0.08 tolerances off
 //!   their vertices, about a point 9.6 from each lens. The loops are closed
 //!   at their vertices now (`craft3d_kernel::below`, `cap_sums`).
+//! - 20791229 (a `bug`, not of a nightly: the first run of the random
+//!   designs whose fillet lies on a torus that reaches its own axis, on
+//!   the day those fillets were first built, 2026-12-03;
+//!   docs/design/booleans.md › *A section curve without a direction at
+//!   its end*): a cone's base rim rounded by half the base's radius, then
+//!   cut by a plane through the one vertex of the round's border. The cut
+//!   ended in *"internal error (a bug in 3DCraft …): an imprinted face's
+//!   arcs and the rays about their points lost track of each other"*: the
+//!   curve in which the plane meets the round ended in two points two
+//!   units in the last place apart, of which the marcher's fit made a
+//!   span, and the curve had no direction at its end. `main` had the
+//!   defect without any fillet (a solid of `revolve`'s own cut so). Such
+//!   a pair makes no span now (`craft3d_geom` › `intersect::march` ›
+//!   `fit`). The design as it runs on from there.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -57,6 +71,25 @@ fn a_crescent_cut_across_in_two_places_is_measured() {
     let report = replay("20814570");
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!((report.groups, report.accepted), (4, 4));
+    assert_eq!((report.cuts_changed, report.cuts_unchanged), (2, 0));
+    assert_eq!(report.cut_below.checked, 2, "{:?}", report.cut_below);
+    assert_eq!(report.cut_below.skipped, 0, "{:?}", report.cut_below);
+}
+
+/// No finding; both plane cuts (the third group, through the vertex of
+/// the round's border, and the sixth) are built, change their target
+/// and are held to `measure.below`, plane by plane.
+#[test]
+fn a_round_cut_through_the_vertex_of_its_border_is_cut() {
+    let report = replay("20791229");
+    assert_eq!(report.groups, 9);
+    for cut in [2, 5] {
+        assert!(
+            report.refused.iter().all(|r| r.group != cut),
+            "{:?}",
+            report.refused
+        );
+    }
     assert_eq!((report.cuts_changed, report.cuts_unchanged), (2, 0));
     assert_eq!(report.cut_below.checked, 2, "{:?}", report.cut_below);
     assert_eq!(report.cut_below.skipped, 0, "{:?}", report.cut_below);

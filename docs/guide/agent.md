@@ -142,12 +142,13 @@ The thinnest wall is 6 mm, between a bolt hole and the rim. `atLeast` is what is
 thinner than that anywhere ([Measuring and assertions](measure.md#measures)).
 
 **6. A refusal, and undo.** Asked for a 20 mm round on the rim of a 10 mm disc, the fillet is added but
-fails. `command_run` does not report an error, so the agent reads `status`:
+fails: the bolt holes are 6 mm from the rim. `command_run` does not report an error, so the agent reads
+`status`:
 
 ```text
 command_run {"id": "feature.fillet", "params": {"edges": [["F1:face(0)", "F1:face(2)"]], "radius": "20 mm", "name": "Round"}}
 -> {"id": "F7", "name": "Round", "status": "failed",
-    "error": "radius: not built for edges.0 (between F6:copy(0)/F1:face(0) and F6:copy(0)/F1:face(2)): with a radius of 20 mm the fillet face would be a torus that reaches its own axis ...which is not built yet; so it is for every radius from 20 mm up to 40 mm..."}
+    "error": "radius: too large for edges.0 (between F6:copy(0)/F1:face(0) and F6:copy(0)/F1:face(2)): the 20 mm asked does not fit beside the face F6:copy(0)/F1:face(2), ...the largest found to fit is just below 6 mm"}
 
 command_run {"id": "edit.undo", "params": {}}
 -> {"undone": "Add fillet"}

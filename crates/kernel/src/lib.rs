@@ -344,15 +344,27 @@ pub enum KernelError {
         largest: f64,
         shown: Shown,
     },
-    /// A fillet `radius` along a rim for which the fillet face would be a
-    /// torus that reaches its own axis (not built yet): radii below
-    /// `below` fit, and so does `own`, which puts the ball's centre on
-    /// the rim's axis.
-    FilletSpindle {
+    /// A fillet `radius` along a rim whose border on the face across the
+    /// rim would be a circle so close round the rim's axis that all it
+    /// leaves inside lies within sixteen times the tolerance of the ball
+    /// itself (or the ball's centre within the tolerance of the axis
+    /// without lying on it): radii up to `below` keep the border clear,
+    /// and `own` puts
+    /// the ball's centre on the axis, where the fillet is a piece of a
+    /// ball. Until 2026-12-03 `FilletSpindle`, which was every radius
+    /// whose torus reaches its own axis; those are built.
+    FilletNearAxis {
         edge: craft3d_topo::EdgeId,
         radius: f64,
         below: f64,
         own: f64,
+    },
+    /// A fillet's or a chamfer's refusal, `error`, at the size asked,
+    /// where the search for a size that fits was stopped at its bound on
+    /// counted work: no size that fits is given, and that none fits was
+    /// not shown.
+    BlendUnsearched {
+        error: Box<KernelError>,
     },
     /// An edge that cannot be filleted, or is not built yet, or a fillet
     /// that did not come out as one: the edge and the face it is about,
@@ -872,7 +884,8 @@ impl fmt::Display for KernelError {
                 most_number(*largest),
                 short(*radius)
             ),
-            KernelError::FilletSpindle {
+            KernelError::BlendUnsearched { error } => write!(f, "{error}; {}", UNSEARCHED),
+            KernelError::FilletNearAxis {
                 edge,
                 radius,
                 below,
@@ -881,7 +894,7 @@ impl fmt::Display for KernelError {
                 f,
                 "fillet of edge {}: {}",
                 edge.0,
-                spindle_text(*radius, *below, *own, "")
+                near_axis_text(*radius, *below, *own, "")
             ),
             KernelError::Fillet { edge, face, reason } => {
                 write!(f, "fillet")?;
@@ -1087,16 +1100,20 @@ pub fn fits_number(largest: f64) -> String {
     fits_shown(largest).to_string()
 }
 
-/// What [`KernelError::FilletSpindle`] says, its sizes followed by
+/// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.
+pub const UNSEARCHED: &str =
+    "what size would fit was not found: the search for it was stopped at its bound on work";
+
+/// What [`KernelError::FilletNearAxis`] says, its sizes followed by
 /// `unit` (" mm"; empty for numbers alone).
-pub fn spindle_text(radius: f64, below: f64, own: f64, unit: &str) -> String {
+pub fn near_axis_text(radius: f64, below: f64, own: f64, unit: &str) -> String {
     format!(
-        "with a radius of {}{unit} the fillet face would be a torus that reaches its own axis \
-         (the ball's centre would come nearer to the rim's axis than the radius), which is not \
-         built yet; so it is for every radius from {below}{unit} up to {own}{unit}: below \
-         {below}{unit} the ball's centre stays far enough from the axis, and exactly \
-         {own}{unit} puts it on the axis (the fillet is then a piece of a ball, as along an \
-         earlier round of that radius)",
+        "with a radius of {}{unit} the fillet's border on the face across the rim would be a \
+         circle so close round the rim's axis that all it leaves inside lies within sixteen \
+         times the tolerance of the ball itself, which is not built; a radius up to \
+         {below}{unit} keeps the border clear of the axis, and exactly {own}{unit} puts the \
+         ball's centre on the axis (the fillet is then a piece of a ball, as along an earlier \
+         round of that radius)",
         short(radius),
         below = fits_number(below),
         own = short(own)

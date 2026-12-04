@@ -1,0 +1,108 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       2500.0,
+       -7500.0
+      ],
+      "radius": 5000.0,
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 7500.0,
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": 1250.0,
+      "faces": [
+       "{N0}:side(e2)"
+      ],
+      "name": "N1"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "face": "{N1}:copy(0)/{N0}:endCap(e2)",
+      "name": "S2"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       0.0,
+       2500.0
+      ],
+      "radius": 7500.0,
+      "sketch": "S2"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "cut": "N1",
+      "distance": -17500.0,
+      "name": "N2",
+      "sketch": "S2"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N2}:copy(0)/{N0}:side(e2)",
+        "{N2}:copy(0)/{N0}:startCap(e2)"
+       ],
+       [
+        "{N2}:copy(0)/{N0}:side(e2)",
+        "{N2}:copy(0)/{N0}:endCap(e2)"
+       ]
+      ],
+      "name": "N3",
+      "radius": 5000.0
+     }
+    }
+   ],
+   "step": "blend"
+  }
+ ],
+ "scale": 1000.0,
+ "seed": 20795747
+}

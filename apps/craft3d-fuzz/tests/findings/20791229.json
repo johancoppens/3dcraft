@@ -1,0 +1,186 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.cone",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "height": 17500.0,
+      "name": "N0",
+      "position": [
+       -5000.0,
+       10000.0,
+       10000.0
+      ],
+      "radius": 10000.0
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N0}:face(0)",
+        "{N0}:face(1)"
+       ]
+      ],
+      "name": "N1",
+      "radius": 5000.0
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "keep": true,
+      "name": "N2",
+      "planes": [
+       "{N1}:copy(0)/{N0}:face(1)",
+       {
+        "normal": [
+         0.0,
+         1.0,
+         0.0
+        ],
+        "point": [
+         -10725.317318980475,
+         17480.69469178417,
+         9999.999999999998
+        ]
+       },
+       {
+        "normal": [
+         -1.0,
+         -1.0,
+         -3.0
+        ],
+        "point": [
+         -10725.317318980475,
+         17480.69469178417,
+         9999.999999999998
+        ],
+        "side": "above"
+       }
+      ],
+      "target": "N1"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.boolean",
+     "params": {
+      "keepTool": false,
+      "name": "N3",
+      "op": "intersect",
+      "target": "N1",
+      "tool": "N2"
+     }
+    }
+   ],
+   "step": "boolean"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": 1250.0,
+      "faces": [
+       "{N3}:copy(0)/{N1}:fillet(0)"
+      ],
+      "name": "N4"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.planeCut",
+     "params": {
+      "name": "N5",
+      "planes": [
+       {
+        "offset": -2500.0,
+        "plane": "{N3}:copy(1)/{N2}:cut(2)",
+        "side": "above"
+       }
+      ],
+      "target": "N3"
+     }
+    }
+   ],
+   "step": "planeCut"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.edit",
+     "params": {
+      "feature": "N1",
+      "radius": 2500.0
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": false,
+      "distance": 1250.0,
+      "edges": [
+       [
+        "{N5}:copy(0)/{N0}:face(0)",
+        "{N5}:copy(0)/{N3}:copy(1)/{N2}:cut(2)"
+       ]
+      ],
+      "name": "N7"
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N8",
+      "open": [
+       "{N7}:copy(0)/{N5}:cut(1)"
+      ],
+      "source": "N7",
+      "thickness": 625.0
+     }
+    }
+   ],
+   "step": "shell"
+  }
+ ],
+ "scale": 1000.0,
+ "seed": 20791229
+}
