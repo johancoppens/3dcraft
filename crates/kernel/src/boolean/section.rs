@@ -1114,7 +1114,9 @@ enum Along {
 /// every part of them, both ways, by the bounds of their derivatives, the
 /// parts halved until each bound is within twice the tolerance, at most
 /// [`ALONG_PIECES`] of them), the piece's range the feet of the stretch's
-/// ends on it ([`footprint`]). Where no piece is proven, the stretch is
+/// ends on it ([`footprint`]); where it runs along several pieces in turn
+/// (a rim of two arcs), each part against its own piece
+/// ([`along_pieces`]). Where no piece is proven, the stretch is
 /// measured where the proof stopped and at its own knots
 /// ([`Along::Leaves`] where it is off the boundary at one of them), and
 /// is [`Along::Unproven`] where it is not. A stretch that leaves the
@@ -1177,6 +1179,29 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
             Err(NotProven { at }) => stopped.push(at),
         }
     }
+    // Along several pieces in turn (a hole's rim of two arcs, a stretch
+    // that passes a vertex where the boundary runs on smoothly): each
+    // part, cut where it passes the vertex two pieces share, proven
+    // against its own piece.
+    if let Some(parts) = along_pieces(outline, curve, (t0, t1), reach) {
+        let mut all = true;
+        for (seg, part) in parts {
+            let proven = footprint(seg, curve, part, reach).is_some_and(|(range, same_way)| {
+                let piece = CurveBound::new(&seg.curve);
+                match curves_within(&piece, range, &stretch, part, same_way, within) {
+                    Ok(_) => true,
+                    Err(NotProven { at }) => {
+                        stopped.push(at);
+                        false
+                    }
+                }
+            });
+            all &= proven;
+        }
+        if all {
+            return Along::Held;
+        }
+    }
     let knots: &[f64] = match curve {
         Curve3::Nurbs(spline) => spline.knots(),
         Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => &[],
@@ -1189,6 +1214,79 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
             p.is_finite() && !outline.within(p, reach)
         });
     if off { Along::Leaves } else { Along::Unproven }
+}
+
+/// The pieces of the boundary that the stretch `(t0, t1)` of `curve` runs
+/// along in turn, each with the part of the stretch along it: from the
+/// piece nearest to each 64th of the stretch, a part ending where the
+/// stretch passes nearest to the vertex the piece shares with the next
+/// (within `reach` of each other). `None` where it runs along one piece,
+/// or a place has no piece within `reach`, or two pieces in turn share no
+/// vertex, or a part is empty.
+fn along_pieces<'o>(
+    outline: &'o Outline,
+    curve: &Curve3,
+    (t0, t1): (f64, f64),
+    reach: f64,
+) -> Option<Vec<(&'o Seg, (f64, f64))>> {
+    let at = |k: u32| t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG_PLACES);
+    // The runs of places nearest to one piece: the piece and the last
+    // place of the run.
+    let mut runs: Vec<((usize, usize), u32)> = Vec::new();
+    for k in 1..ALONG_PLACES {
+        let p = curve.eval(at(k));
+        let mut best: Option<((usize, usize), f64)> = None;
+        for (l, i) in outline.pieces_near(p, reach) {
+            let Some(seg) = outline.loops.get(l).and_then(|lp| lp.get(i)) else {
+                continue;
+            };
+            let Some((_, d)) = nearest(&seg.curve, seg.range, p) else {
+                continue;
+            };
+            if d <= reach && best.is_none_or(|(_, least)| d < least) {
+                best = Some(((l, i), d));
+            }
+        }
+        let (piece, _) = best?;
+        match runs.last_mut() {
+            Some((last, end)) if *last == piece => *end = k,
+            _ => runs.push((piece, k)),
+        }
+    }
+    if runs.len() < 2 {
+        return None;
+    }
+    let seg_of = |(l, i): (usize, usize)| outline.loops.get(l).and_then(|lp| lp.get(i));
+    let mut parts = Vec::with_capacity(runs.len());
+    let mut from = t0;
+    for pair in runs.windows(2) {
+        let [(piece, end), (next, _)] = pair else {
+            return None;
+        };
+        let (seg, after) = (seg_of(*piece)?, seg_of(*next)?);
+        // The vertex the two share that the stretch passes between the
+        // last place of one run and the first of the next (two arcs of a
+        // rim share both their ends), and where it passes nearest to it.
+        let (cut, _) = [
+            (seg.a, after.a),
+            (seg.a, after.b),
+            (seg.b, after.a),
+            (seg.b, after.b),
+        ]
+        .into_iter()
+        .filter(|(x, y)| x.distance(*y) <= reach)
+        .filter_map(|(x, _)| curve.nearest_in((at(*end), at(end + 1)), x))
+        .min_by(|(_, d), (_, e)| d.total_cmp(e))?;
+        let inside = from < cut && cut < t1;
+        if !inside {
+            return None;
+        }
+        parts.push((seg, (from, cut)));
+        from = cut;
+    }
+    let (last, _) = runs.last()?;
+    parts.push((seg_of(*last)?, (from, t1)));
+    Some(parts)
 }
 
 /// The range of the boundary piece `seg` that the stretch `(t0, t1)` of
