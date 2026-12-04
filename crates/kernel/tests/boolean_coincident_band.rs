@@ -420,6 +420,9 @@ const PARTLY: &str =
 /// within the tolerance hid the crossings beside it*, Owed).
 const INVALID: &str = "boolean produced an invalid body";
 const LOST: &str = "imprint lost";
+/// A stretch of a curve on a face's boundary over part of its length and
+/// off it over the rest, with no cut between (`section::along_boundary`).
+const AMBIGUOUS: &str = "a curve that is partly on and partly off a face boundary";
 
 /// Runs `a op b` at scale `k` in both placings; returns a line per
 /// boolean that is not as expected.
@@ -612,7 +615,7 @@ fn strip_band_against_a_plane() {
             let over = block(k, [8.0, -1.0, 1.0], [11.0, 7.0, 2.0]);
             let under = block(k, [8.0, -1.0, -1.0], [11.0, 7.0, 1.0]);
             let patch = block(k, [8.0, 2.0, 1.0], [11.0, 4.0, 2.0]);
-            let edge = Expect::Refused(&[NOT_FIT, INVALID, LOST]);
+            let edge = Expect::Refused(&[NOT_FIT, INVALID, LOST, AMBIGUOUS]);
             wrong.extend(held(
                 &format!("strip/outside band={band}"),
                 &a,
@@ -627,7 +630,7 @@ fn strip_band_against_a_plane() {
                 &all_four(edge),
                 k,
             ));
-            let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST];
+            let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS];
             wrong.extend(held(
                 &format!("strip/patch band={band}"),
                 &a,

@@ -16,7 +16,7 @@ use super::{
     Vertices, face_id, geometry,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
+use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, curves_within, pieces_apart};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
@@ -1080,6 +1080,63 @@ fn flat_face_clear_of(
     })
 }
 
+/// The most pieces [`along_boundary`] proves a stretch in.
+const ALONG_PIECES: usize = 256;
+
+/// Whether the stretch `range` of `curve` lies within `tol` of a piece of
+/// the boundary of `outline` all its length, proven (`craft3d_geom::
+/// certify::curves_within`, against the piece of the boundary near its
+/// middle between the feet of its ends), not read at places.
+///
+/// **Why** (2026-12-04, docs/design/booleans.md › *A band within the
+/// tolerance hid the crossings beside it*). [`clip`] took a stretch as
+/// along a face's boundary where its middle and its quarter points are
+/// within the tolerance of it. A spline extruded, lying 0.3 tolerances
+/// above a block's face over a band with a hump beside the band, against
+/// a block over part of its length: the curve in which the block's side
+/// meets the spline ran within the tolerance of the side's bottom edge
+/// over the band and rose 0.005 above it over the hump, and with no cut
+/// where it left the band the stretch over both was taken as that edge,
+/// the hump's side wall left out and an edge 5000 tolerances off the
+/// spline face kept (`main` 9a803381, one placing of six: the difference
+/// 2.1e-4 off its closed form, `topo::check` clean).
+fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: f64) -> bool {
+    let middle = curve.eval(0.5 * (t0 + t1));
+    let (start, end) = (curve.eval(t0), curve.eval(t1));
+    let stretch = CurveBound::new(curve);
+    for (l, k) in outline.pieces_near(middle, tol) {
+        let Some(seg) = outline.loops.get(l).and_then(|loop_| loop_.get(k)) else {
+            continue;
+        };
+        let (Some((s0, _)), Some((s1, _))) = (
+            seg.curve.nearest_in(seg.range, start),
+            seg.curve.nearest_in(seg.range, end),
+        ) else {
+            continue;
+        };
+        let same_way = s1 >= s0;
+        let range = if same_way { (s0, s1) } else { (s1, s0) };
+        if !(range.1 > range.0) {
+            continue;
+        }
+        let proven = curves_within(
+            &CurveBound::new(&seg.curve),
+            range,
+            &stretch,
+            (t0, t1),
+            same_way,
+            Within {
+                target: tol,
+                most: ALONG_PIECES,
+            },
+        );
+        if proven.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// The stretches of `meeting`, a curve in which the surfaces of face `fa`
 /// of A and `fb` of B meet, that are within both faces. `found` are the
 /// places where an edge of either face meets the other's surface.
@@ -1534,7 +1591,15 @@ fn clip(
                         break;
                     }
                     Some(Side::In) if all_along(Side::In) => *inside = true,
-                    _ => {}
+                    // Along the boundary: proven all its length, not at
+                    // its three places (`along_boundary`); a stretch on
+                    // the boundary there and off it elsewhere, with no
+                    // cut between, is refused.
+                    _ => {
+                        if !along_boundary(outline, curve, (t0, t1), tol) {
+                            return Err(Stop::of(AMBIGUOUS).at(&named));
+                        }
+                    }
                 }
             }
         }
