@@ -5425,13 +5425,14 @@ mod tests {
             Vec3::new(2.0, -1.0, 0.0),
         )
         .unwrap();
+        // Crossing at about (-0.5, 0), at a quarter and three quarters of
+        // the way round (a polyline of 2000 points of it crosses there).
         let eight = [
             (3.0, 0.0),
-            (1.0, 2.0),
-            (-1.0, -2.0),
-            (-3.0, 0.0),
-            (-1.0, 2.0),
-            (1.0, -2.0),
+            (3.0, 3.0),
+            (-3.0, -3.0),
+            (-3.0, 3.0),
+            (3.0, -3.0),
             (3.0, 0.0),
         ];
         let oval = [
