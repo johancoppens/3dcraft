@@ -1365,3 +1365,65 @@ fn radii_that_differ_in_their_last_digits_are_one_radius_for_a_chain() {
         }
     }
 }
+
+/// The work a fillet asks for (`craft3d_geom::allowance::asked`, the
+/// ledger) is the same to the unit whatever ran before it in the
+/// process: each request three times in a row, as it comes, again with
+/// the caches warm, and after the caches of intersections, projections
+/// and meshes are let go. The search for what fits is bounded on that
+/// number (`fit::SEARCH_WORK`), so a search stops at the same build in
+/// every run. Its bound read the count (`allowance::spent`) for a day,
+/// which is not the same: the review of 2026-12-04 measured the rod's
+/// rim at 1.2 (refused after a search) at 601 693 units counted the
+/// first time and 364 102 after, with 1 786 489 asked each time (the
+/// same numbers here, Check 47270161519). A horn and a spindle that are
+/// built, a refusal with its search, and a box's edge.
+#[test]
+fn the_work_a_fillet_asks_for_is_the_same_cold_and_warm() {
+    let k = 1.0;
+    let tol = tolerance(k);
+    let horn = rod(k, [0.0; 3], 2.5, 2.5);
+    let pin = rod(k, [0.0; 3], 1.0, 3.0);
+    let block = boxed(k, [0.0; 3], [4.0, 3.0, 2.0]);
+    let on_horn = edge_at(&horn, k, [-2.5, 0.0, 2.5]);
+    let on_pin = edge_at(&pin, k, [-1.0, 0.0, 3.0]);
+    let on_block = edge_at(&block, k, [2.0, 0.0, 2.0]);
+    let cases = [
+        ("a rod of 2.5, its rim rounded 1.25", &horn, on_horn, 1.25),
+        ("a rod of 1, its rim rounded 0.75", &pin, on_pin, 0.75),
+        ("a rod of 1, its rim rounded 1.2", &pin, on_pin, 1.2),
+        ("a box's edge rounded 0.5", &block, on_block, 0.5),
+    ];
+    for (name, part, edge, radius) in cases {
+        let mut first: Option<(u64, String)> = None;
+        for pass in ["as it comes", "warm", "forgotten"] {
+            if pass == "forgotten" {
+                craft3d_geom::intersect::forget_kept();
+                craft3d_geom::forget_projections();
+                craft3d_tess::forget_kept_meshes();
+            }
+            let before = craft3d_geom::allowance::asked();
+            let made = fillet(part, &[FilletEdge { edge, radius }], &tol);
+            let asked = craft3d_geom::allowance::asked() - before;
+            let said = match &made {
+                Ok(m) => format!("{m:?}"),
+                Err(e) => e.to_string(),
+            };
+            // The rim at 1.2 is the refusal with a search.
+            assert_eq!(
+                said.contains("too large"),
+                radius == 1.2,
+                "{name}, {pass}: {}",
+                said.chars().take(200).collect::<String>()
+            );
+            assert!(asked > 0, "{name}, {pass}: nothing asked");
+            match &first {
+                None => first = Some((asked, said)),
+                Some((work, text)) => {
+                    assert_eq!(asked, *work, "{name}, {pass}: the work asked for");
+                    assert!(said == *text, "{name}, {pass}: not what was made before");
+                }
+            }
+        }
+    }
+}
