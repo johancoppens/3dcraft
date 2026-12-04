@@ -303,6 +303,16 @@ fn the_rim_of_an_extruded_spline_is_the_chamfer_of_the_distances_the_angle_gives
                     let by_angle = cut(&body, rim, first, angled(d * k, alpha), &tol)
                         .unwrap_or_else(|e| panic!("{what}: {e}"));
                     sound(&by_angle, &tol, &what);
+                    held(
+                        &body,
+                        rim,
+                        first,
+                        angled(d * k, alpha),
+                        &by_angle,
+                        &tol,
+                        true,
+                        &what,
+                    );
                     let by_two = cut(&body, rim, first, distances(d * k, other * k), &tol)
                         .unwrap_or_else(|e| panic!("{what}, by two distances: {e}"));
                     same(&by_angle, &by_two, &what);
@@ -358,6 +368,16 @@ fn the_foot_of_an_extruded_spline_on_a_plate_is_the_chamfer_of_the_distances_the
                     let by_angle = cut(&body, foot, first, angled(d * k, alpha), &tol)
                         .unwrap_or_else(|e| panic!("{what}: {e}"));
                     sound(&by_angle, &tol, &what);
+                    held(
+                        &body,
+                        foot,
+                        first,
+                        angled(d * k, alpha),
+                        &by_angle,
+                        &tol,
+                        false,
+                        &what,
+                    );
                     let by_two = cut(&body, foot, first, distances(d * k, other * k), &tol)
                         .unwrap_or_else(|e| panic!("{what}, by two distances: {e}"));
                     same(&by_angle, &by_two, &what);
@@ -444,6 +464,12 @@ const LEAN_1: f64 = 1.0;
 /// x = constant, square to the edge along the base, so in each plane
 /// across that edge both faces' traces are straight.
 fn leaning(frame: &Frame, k: f64) -> Body {
+    leaning_with(frame, k, LEAN_0, LEAN_1)
+}
+
+/// The leaning wall, its lean running from `lean0` at x = 0 to `lean1` at
+/// x = `LENGTH`.
+fn leaning_with(frame: &Frame, k: f64, lean0: f64, lean1: f64) -> Body {
     let tol = tolerance(k);
     let line = |id: u64, a: [f64; 2], b: [f64; 2]| SketchCurve {
         id,
@@ -472,10 +498,10 @@ fn leaning(frame: &Frame, k: f64) -> Body {
     );
     let top = section(
         vec![
-            line(11, [0.0, LEAN_0], [LENGTH, LEAN_1]),
-            line(12, [LENGTH, LEAN_1], [LENGTH, -DEPTH]),
+            line(11, [0.0, lean0], [LENGTH, lean1]),
+            line(12, [LENGTH, lean1], [LENGTH, -DEPTH]),
             line(13, [LENGTH, -DEPTH], [0.0, -DEPTH]),
-            line(14, [0.0, -DEPTH], [0.0, LEAN_0]),
+            line(14, [0.0, -DEPTH], [0.0, lean0]),
         ],
         frame.at(frame.point(0.0, 0.0, HEIGHT * k)).unwrap(),
         11,
@@ -535,6 +561,16 @@ fn a_wall_that_leans_along_its_edge_changes_the_second_distance_by_the_sine_rule
                     let made = cut(&body, edge, first, angled(d * k, alpha), &tol)
                         .unwrap_or_else(|e| panic!("{what}: {e}"));
                     sound(&made, &tol, &what);
+                    held(
+                        &body,
+                        edge,
+                        first,
+                        angled(d * k, alpha),
+                        &made,
+                        &tol,
+                        true,
+                        &what,
+                    );
                     let (after, _) = measured(&made.body);
                     // The face within a quarter of the tolerance of the
                     // exact one: the volume within the tolerance times its
@@ -771,6 +807,8 @@ fn the_rims_of_a_slanted_cut_and_a_slanted_plate_hold_both_cut_lines_round_them(
                         let made = cut(&body, rim, first, angled(d * k, alpha), &tol)
                             .unwrap_or_else(|e| panic!("{what}: {e}"));
                         sound(&made, &tol, &what);
+                        let size = angled(d * k, alpha);
+                        held(&body, rim, first, size, &made, &tol, !on_plate, &what);
                         let (after, _) = measured(&made.body);
                         assert!(
                             if on_plate {
@@ -799,6 +837,675 @@ fn the_rims_of_a_slanted_cut_and_a_slanted_plate_hold_both_cut_lines_round_them(
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// -------------------------------------- the definition, held in 101 planes
+
+/// What [`check_angle`] measured along one edge of a chamfer by an angle
+/// (the reviewer's check of 2026-12-04, `review_probe::check_angle`).
+#[derive(Clone, Debug, Default)]
+struct AngleCheck {
+    planes: usize,
+    found: usize,
+    /// The largest of each, in tolerances: the first border off the first
+    /// face; its distance from the edge's point off the distance; the
+    /// angle off (times the chamfer line's length); the second border off
+    /// the second face; the chamfer line off the chamfer face.
+    first_off: f64,
+    distance_off: f64,
+    angle_off: f64,
+    second_off: f64,
+    face_off: f64,
+    /// Planes where the line leaves the first face the other way (out of
+    /// the corner), and where it crosses the second face's surface short of
+    /// the second border.
+    wrong_side: usize,
+    earlier: usize,
+}
+
+impl AngleCheck {
+    fn wrong(&self) -> bool {
+        self.found * 10 < self.planes * 9
+            || self.first_off > 2.0
+            || self.distance_off > 3.0
+            || self.angle_off > 4.0
+            || self.second_off > 2.0
+            || self.face_off > 2.0
+            || self.wrong_side > 0
+            || self.earlier > 0
+    }
+}
+
+/// The outward normal of `face` at its point nearest `p`.
+fn outward(face: &craft3d_topo::Face, p: Vec3) -> Option<Vec3> {
+    let (u, v) = face.surface.project(p).ok()?;
+    let n = face.surface.normal(u, v)?;
+    Some(if face.reversed { -n } else { n })
+}
+
+/// Where the edges `borders` of `body` cross the plane through `e` square
+/// to `t`: the crossing nearest `e`.
+fn crossing(body: &Body, borders: &[EdgeId], e: Vec3, t: Vec3) -> Option<Vec3> {
+    let mut best: Option<(f64, Vec3)> = None;
+    for id in borders {
+        let data = body.edge(*id)?;
+        let (a, b) = data.range;
+        let f = |s: f64| (data.curve.eval(s) - e).dot(t);
+        let n: u32 = 400;
+        let (mut prev_s, mut prev) = (a, f(a));
+        for j in 1..=n {
+            let s = a + (b - a) * f64::from(j) / f64::from(n);
+            let now = f(s);
+            if (prev < 0.0) != (now < 0.0) {
+                let (mut lo, mut hi, mut flo) = (prev_s, s, prev);
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    let fm = f(mid);
+                    if (fm < 0.0) == (flo < 0.0) {
+                        lo = mid;
+                        flo = fm;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let p = data.curve.eval(0.5 * (lo + hi));
+                let dist = p.distance(e);
+                if best.is_none_or(|(least, _)| dist < least) {
+                    best = Some((dist, p));
+                }
+            }
+            prev_s = s;
+            prev = now;
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The chamfer by a distance and an angle of `edge` (the only request of
+/// the chamfer that built `made` from `before`) held in 101 planes across
+/// the edge (from 3% to 97% of its parameters) to its definition, worked
+/// out here from the body's faces and the chamfer face's borders: the
+/// border on the first face on that face and the distance from the edge's
+/// point; the line from it to the border on the second face at the angle
+/// from the first face's trace there (pointed back towards the edge), into
+/// the body at a convex edge and out of it at a concave one; the border on
+/// the second face on that face; the line on the chamfer face; the line
+/// meeting the second face's surface nowhere short of the second border.
+fn check_angle(
+    before: &Body,
+    edge: EdgeId,
+    first: FaceId,
+    size: ChamferSize,
+    made: &ChamferResult,
+    tolerance: &Tolerance,
+    convex: bool,
+) -> AngleCheck {
+    let mut out = AngleCheck::default();
+    let tol = tolerance.linear;
+    let ChamferSize::DistanceAngle { distance, angle } = size else {
+        return out;
+    };
+    let data = before.edge(edge).unwrap();
+    let second = faces_of(before, edge)
+        .into_iter()
+        .find(|f| *f != first)
+        .unwrap();
+    let (face1, face2) = (before.face(first).unwrap(), before.face(second).unwrap());
+    let chamfer = made
+        .faces
+        .iter()
+        .position(|f| matches!(f, ChamferFace::Chamfer(_)))
+        .unwrap();
+    let chamfer = FaceId(chamfer as u32);
+    let cface = made.body.face(chamfer).unwrap();
+    let (mut on1, mut on2) = (Vec::new(), Vec::new());
+    for lp in cface.loops.iter().filter_map(|l| made.body.loop_(*l)) {
+        for c in &lp.coedges {
+            for other in faces_of(&made.body, c.edge) {
+                match made.faces.get(other.0 as usize) {
+                    Some(ChamferFace::Kept(list)) if list.contains(&first) => on1.push(c.edge),
+                    Some(ChamferFace::Kept(list)) if list.contains(&second) => on2.push(c.edge),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let (t0, t1) = data.range;
+    for j in 0..=100 {
+        let s = 0.03 + 0.94 * f64::from(j) / 100.0;
+        let (e, d) = data.curve.derivatives(t0 + (t1 - t0) * s);
+        let Some(t) = d.normalized() else {
+            continue;
+        };
+        out.planes += 1;
+        let (Some(q1), Some(q2)) = (
+            crossing(&made.body, &on1, e, t),
+            crossing(&made.body, &on2, e, t),
+        ) else {
+            continue;
+        };
+        out.found += 1;
+        let (u1, v1) = face1.surface.project(q1).unwrap();
+        out.first_off = out
+            .first_off
+            .max(face1.surface.eval(u1, v1).distance(q1) / tol);
+        out.distance_off = out
+            .distance_off
+            .max((q1.distance(e) - distance).abs() / tol);
+        let Some(n1) = outward(face1, q1) else {
+            continue;
+        };
+        let Some(trace) = t.cross(n1).normalized() else {
+            continue;
+        };
+        let back = if trace.dot(e - q1) > 0.0 {
+            trace
+        } else {
+            -trace
+        };
+        let line = q2 - q1;
+        let length = line.length();
+        let Some(dir) = line.normalized() else {
+            continue;
+        };
+        let measured = back.dot(dir).clamp(-1.0, 1.0).pacos();
+        out.angle_off = out.angle_off.max((measured - angle).abs() * length / tol);
+        let into = line.dot(n1);
+        if (convex && into > 0.0) || (!convex && into < 0.0) {
+            out.wrong_side += 1;
+        }
+        if let Ok((u2, v2)) = face2.surface.project(q2) {
+            out.second_off = out
+                .second_off
+                .max(face2.surface.eval(u2, v2).distance(q2) / tol);
+        }
+        for k in 1..6 {
+            let p = q1 + line * (f64::from(k) / 6.0);
+            if let Ok((u, v)) = cface.surface.project(p) {
+                out.face_off = out.face_off.max(cface.surface.eval(u, v).distance(p) / tol);
+            }
+        }
+        // The side of the second face's surface along the line short of
+        // the second border: clear values only.
+        let side = |p: Vec3| -> Option<f64> {
+            let (u, v) = face2.surface.project(p).ok()?;
+            let foot = face2.surface.eval(u, v);
+            let n = face2.surface.normal(u, v)?;
+            let g = (p - foot).dot(n);
+            (g.abs() > 2.0 * tol).then_some(g)
+        };
+        let mut last: Option<f64> = None;
+        for k in 0..20 {
+            let p = q1 + line * (0.9 * f64::from(k) / 19.0);
+            if let Some(g) = side(p) {
+                if last.is_some_and(|prev| (prev < 0.0) != (g < 0.0)) {
+                    out.earlier += 1;
+                    break;
+                }
+                last = Some(g);
+            }
+        }
+    }
+    out
+}
+
+/// A chamfer by a distance and an angle held to its definition in 101
+/// planes ([`check_angle`]).
+#[allow(clippy::too_many_arguments)]
+#[track_caller]
+fn held(
+    before: &Body,
+    edge: EdgeId,
+    first: FaceId,
+    size: ChamferSize,
+    made: &ChamferResult,
+    tolerance: &Tolerance,
+    convex: bool,
+    what: &str,
+) {
+    let c = check_angle(before, edge, first, size, made, tolerance, convex);
+    assert!(
+        !c.wrong(),
+        "{what}: not the chamfer of its definition: {c:?}"
+    );
+}
+
+// ------------------------------------------------- a ball, cut and on a plate
+
+/// A point of the plane of a section through the axis: (ρ, z).
+type P2 = [f64; 2];
+
+fn sub2(p: P2, q: P2) -> P2 {
+    [p[0] - q[0], p[1] - q[1]]
+}
+
+fn add2(p: P2, q: P2) -> P2 {
+    [p[0] + q[0], p[1] + q[1]]
+}
+
+fn mul2(p: P2, s: f64) -> P2 {
+    [p[0] * s, p[1] * s]
+}
+
+fn dot2(p: P2, q: P2) -> f64 {
+    p[0] * q[0] + p[1] * q[1]
+}
+
+/// The first moment about the axis (∫∫ ρ dA) of the polygon `poly` of
+/// (ρ, z) points, positive whichever way it runs.
+fn moment(poly: &[P2]) -> f64 {
+    let n = poly.len();
+    let (mut a, mut m) = (0.0, 0.0);
+    for i in 0..n {
+        let (p, q) = (poly[i], poly[(i + 1) % n]);
+        let c = p[0] * q[1] - p[1] * q[0];
+        a += c;
+        m += (p[0] + q[0]) * c;
+    }
+    (m / 6.0) * a.signum()
+}
+
+/// The nearest point ahead of `p` where the line along the unit `v` meets
+/// the circle about `c` of radius `r`.
+fn meet_circle(p: P2, v: P2, c: P2, r: f64) -> Option<P2> {
+    let q = sub2(p, c);
+    let b = dot2(q, v);
+    let disc = b * b - (dot2(q, q) - r * r);
+    if disc < 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    [-b - root, -b + root]
+        .into_iter()
+        .filter(|l| *l > 0.0)
+        .fold(None, |best: Option<f64>, l| {
+            Some(best.map_or(l, |b| b.min(l)))
+        })
+        .map(|l| add2(p, mul2(v, l)))
+}
+
+/// `n` + 1 points on the circle about `c` of radius `r` from `from` to
+/// `to`, the shorter way round.
+fn arc(c: P2, r: f64, from: P2, to: P2, n: usize) -> Vec<P2> {
+    let a0 = (from[1] - c[1]).patan2(from[0] - c[0]);
+    let a1 = (to[1] - c[1]).patan2(to[0] - c[0]);
+    let mut da = a1 - a0;
+    while da > std::f64::consts::PI {
+        da -= 2.0 * std::f64::consts::PI;
+    }
+    while da < -std::f64::consts::PI {
+        da += 2.0 * std::f64::consts::PI;
+    }
+    (0..=n)
+        .map(|i| {
+            let a = a0 + da * i as f64 / n as f64;
+            [c[0] + r * a.pcos(), c[1] + r * a.psin()]
+        })
+        .collect()
+}
+
+/// The region a chamfer by `d` and `alpha` cuts away (`convex`) or fills
+/// in the half-plane (ρ, z) through the axis, at the rim `e` between the
+/// flat face (running from `e` towards `flat`, ±1 in ρ) and the ball
+/// about `centre` of `radius` (its face leaving `e` towards `side`, ±1 in
+/// height), from the flat face (`from_flat`) or from the ball: the
+/// polygon, the ball's arc between the rim and its cut in 4000 pieces.
+/// `None` where the line at the angle meets no part of the ball ahead.
+#[allow(clippy::too_many_arguments)]
+fn round_section(
+    e: P2,
+    flat: f64,
+    centre: P2,
+    radius: f64,
+    side: f64,
+    convex: bool,
+    d: f64,
+    alpha: f64,
+    from_flat: bool,
+) -> Option<Vec<P2>> {
+    let n = 4000;
+    if from_flat {
+        let p1 = [e[0] + flat * d, e[1]];
+        let v = [-flat * alpha.pcos(), side * alpha.psin()];
+        let p2 = meet_circle(p1, v, centre, radius)?;
+        let arc_points = arc(centre, radius, p2, e, n);
+        let mut poly = vec![e, p1];
+        poly.extend_from_slice(&arc_points[..n]);
+        Some(poly)
+    } else {
+        let delta = 2.0 * (d / (2.0 * radius)).pasin();
+        let psi_e = (e[1] - centre[1]).patan2(e[0] - centre[0]);
+        let at = |psi: f64| {
+            [
+                centre[0] + radius * psi.pcos(),
+                centre[1] + radius * psi.psin(),
+            ]
+        };
+        let p1 = [at(psi_e + delta), at(psi_e - delta)]
+            .into_iter()
+            .find(|p| (p[1] - e[1]) * side > 0.0)?;
+        let psi1 = (p1[1] - centre[1]).patan2(p1[0] - centre[0]);
+        let radial = [psi1.pcos(), psi1.psin()];
+        let tangent = [-radial[1], radial[0]];
+        let back = if dot2(tangent, sub2(e, p1)) > 0.0 {
+            tangent
+        } else {
+            mul2(tangent, -1.0)
+        };
+        let corner = if convex { mul2(radial, -1.0) } else { radial };
+        let v = add2(mul2(back, alpha.pcos()), mul2(corner, alpha.psin()));
+        if v[1].abs() < 1e-15 {
+            return None;
+        }
+        let lambda = (e[1] - p1[1]) / v[1];
+        if !(lambda > 0.0) {
+            return None;
+        }
+        let p2 = add2(p1, mul2(v, lambda));
+        let mut poly = arc(centre, radius, e, p1, n);
+        poly.push(p2);
+        Some(poly)
+    }
+}
+
+/// A ball of radius 2 below z = 0.8 (`on_plate` false: its cap, a convex
+/// rim between a plane and the sphere, 113.6° between them), or a ball of
+/// radius 2 about (0, 0, 0.8) standing on a plate below z = 0 (true: its
+/// foot, concave, 66.4°), times `k`. The rim is the circle of radius
+/// √(4 − 0.64) about the axis at the height of the plane.
+fn ball(frame: &Frame, k: f64, on_plate: bool, tol: &Tolerance) -> Body {
+    if on_plate {
+        let centre = frame.at(frame.point(0.0, 0.0, 0.8 * k)).unwrap();
+        let ball = primitives::sphere(&centre, 2.0 * k).unwrap();
+        let below = frame.at(frame.point(-4.0 * k, -4.0 * k, -2.0 * k)).unwrap();
+        let below = primitives::block(&below, 8.0 * k, 8.0 * k, 2.0 * k).unwrap();
+        boolean(&ball, &below, BooleanOp::Union, tol).unwrap().body
+    } else {
+        let ball = primitives::sphere(frame, 2.0 * k).unwrap();
+        let above = frame.at(frame.point(-3.0 * k, -3.0 * k, 0.8 * k)).unwrap();
+        let above = primitives::block(&above, 6.0 * k, 6.0 * k, 3.0 * k).unwrap();
+        boolean(&ball, &above, BooleanOp::Subtract, tol)
+            .unwrap()
+            .body
+    }
+}
+
+/// The cap of a ball (convex) and the foot of a ball on a plate (concave),
+/// chamfered 0.3 from the plane and from the ball: the volume the chamfer
+/// takes or adds is Pappus's, the region of the section through the axis
+/// (the line at the angle meeting the circle where a quadratic says)
+/// turned once round, to the tolerance times the face's area; each held to
+/// the definition in 101 planes. From the plate at 82.5°, 90° and 100° the
+/// line at the angle passes over the ball (it last touches it near 82°):
+/// refused in the angle's words, not as a distance that does not fit (the
+/// review of 2026-12-04, finding 1). From the ball at 100° its cut on the
+/// plate lies past the plate's side (ρ 5.18 against 4): refused as outside
+/// the face.
+#[test]
+fn a_ball_cut_and_a_ball_on_a_plate_against_pappus() {
+    let (r, c, d) = (2.0_f64, 0.8_f64, 0.3);
+    let rim = (r * r - c * c).sqrt();
+    for k in SCALES {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            for on_plate in [false, true] {
+                let body = ball(&frame, k, on_plate, &tol);
+                let height = if on_plate { 0.0 } else { c };
+                let edge = edge_near(&body, frame.point(rim * k, 0.0, height * k));
+                let [flat, round] = split(&body, edge, "plane");
+                let (before, _) = measured(&body);
+                let built: &[(f64, bool)] = if on_plate {
+                    &[
+                        (30.0, true),
+                        (45.0, true),
+                        (60.0, true),
+                        (75.0, true),
+                        (80.0, true),
+                        (30.0, false),
+                        (45.0, false),
+                        (60.0, false),
+                        (75.0, false),
+                        (90.0, false),
+                    ]
+                } else {
+                    &[
+                        (30.0, true),
+                        (45.0, true),
+                        (60.0, true),
+                        (30.0, false),
+                        (45.0, false),
+                        (60.0, false),
+                    ]
+                };
+                for &(degrees_given, from_flat) in built {
+                    let alpha = degrees(degrees_given);
+                    let what = format!(
+                        "{} {degrees_given}° from the {} at {k}",
+                        if on_plate { "the foot" } else { "the cap" },
+                        if from_flat { "plane" } else { "ball" }
+                    );
+                    let section = if on_plate {
+                        round_section(
+                            [rim, 0.0],
+                            1.0,
+                            [0.0, c],
+                            r,
+                            1.0,
+                            false,
+                            d,
+                            alpha,
+                            from_flat,
+                        )
+                    } else {
+                        round_section(
+                            [rim, c],
+                            -1.0,
+                            [0.0, 0.0],
+                            r,
+                            -1.0,
+                            true,
+                            d,
+                            alpha,
+                            from_flat,
+                        )
+                    };
+                    let section = section.unwrap_or_else(|| panic!("{what}: no section"));
+                    let want = 2.0 * std::f64::consts::PI * moment(&section) * k * k * k;
+                    let first = if from_flat { flat } else { round };
+                    let size = angled(d * k, alpha);
+                    let made = cut(&body, edge, first, size, &tol)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    sound(&made, &tol, &what);
+                    held(&body, edge, first, size, &made, &tol, !on_plate, &what);
+                    let (after, _) = measured(&made.body);
+                    let changed = if on_plate {
+                        after - before
+                    } else {
+                        before - after
+                    };
+                    // The face within a quarter of the tolerance of the
+                    // exact one: the volume within the tolerance times its
+                    // area (round the rim, 2π 2.5, by the section's width,
+                    // under 1.5 here).
+                    let bound = tol.linear * 2.0 * std::f64::consts::PI * 2.5 * k * 1.5 * k;
+                    assert!(
+                        (changed - want).abs() <= bound,
+                        "{what}: {changed} against Pappus's {want}"
+                    );
+                }
+                if on_plate {
+                    for degrees_given in [82.5, 90.0, 100.0] {
+                        let error = cut(
+                            &body,
+                            edge,
+                            flat,
+                            angled(d * k, degrees(degrees_given)),
+                            &tol,
+                        )
+                        .map(|_| ())
+                        .unwrap_err();
+                        assert!(
+                            error.to_string().contains(
+                                "the chamfer's line at the angle does not reach the second face: in a plane across the edge, its cut on the first face followed out from the edge, the line at the angle from it stops meeting the second face"
+                            ),
+                            "{degrees_given}° from the plate at {k}: {error}"
+                        );
+                    }
+                    let error = cut(&body, edge, round, angled(d * k, degrees(100.0)), &tol)
+                        .map(|_| ())
+                        .unwrap_err();
+                    assert!(
+                        error.to_string().contains(
+                            "meets the second face's surface outside the face at the middle of the edge"
+                        ),
+                        "100° from the ball at {k}: {error}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------- narrow at the middle
+
+/// A wall leaning from 0 to 2 along its edge (90° between the faces at
+/// x = 0, 116.6° at the middle, 135° at x = 6), chamfered 0.3 from the base
+/// by angles so small that the second cut is a few tolerances from the
+/// edge (the sine rule at the middle, solved for the angle). At 15
+/// tolerances at the middle it is refused as too narrow, in the words of
+/// the chamfer by an angle (a straight edge is planned by the closed forms
+/// before it goes in place: until the review of 2026-12-04 that said
+/// *"distance must be a positive, finite length, got"* the second cut). At
+/// 18 and 20 tolerances at the middle (16.0 and 17.8 at x = 0) it is
+/// built, the volume the closed form's.
+#[test]
+fn a_chamfer_by_an_angle_narrower_than_sixteen_tolerances_says_so() {
+    let (d, h, lean0, lean1) = (0.3, HEIGHT, 0.0, 2.0);
+    for k in SCALES {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            let body = leaning_with(&frame, k, lean0, lean1);
+            let (before, _) = measured(&body);
+            let edge = edge_near(&body, frame.point(0.5 * LENGTH * k, 0.0, 0.0));
+            let [base, _] = split(&body, edge, "plane");
+            let second =
+                |a: f64, f: f64| d * a.psin() * f.phypot(h) / (h * a.pcos() - f * a.psin());
+            for middle in [15.0, 18.0, 20.0] {
+                // The angle whose second cut at the middle (f = 1) is
+                // `middle` tolerances (at scale 1).
+                let (mut lo, mut hi) = (0.0_f64, 0.01_f64);
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    if second(mid, 1.0) < middle * 1e-6 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let alpha = 0.5 * (lo + hi);
+                let what = format!("{middle} tolerances at the middle, at {k}");
+                let made = cut(&body, edge, base, angled(d * k, alpha), &tol);
+                if middle < 16.0 {
+                    let error = made.map(|_| ()).unwrap_err();
+                    assert!(
+                        error.to_string().contains(
+                            "the chamfer's line at the angle from its cut on the first face meets the second face within sixteen times the tolerance of the edge"
+                        ),
+                        "{what}: {error}"
+                    );
+                    continue;
+                }
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made, &tol, &what);
+                let (sin, cos) = (alpha.psin(), alpha.pcos());
+                let taken = d * d * h * LENGTH / (2.0 * (lean1 - lean0))
+                    * ((h * cos - lean0 * sin) / (h * cos - lean1 * sin)).pln();
+                let (after, _) = measured(&made.body);
+                let bound = tol.linear * LENGTH * k * 0.31 * k;
+                assert!(
+                    ((before - after) - taken * k * k * k).abs() <= bound,
+                    "{what}: took {} instead of {}",
+                    before - after,
+                    taken * k * k * k
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------- two edges that go on
+
+/// Two cubic walls that meet tangentially at (2, 2), closed by the x axis,
+/// extruded 2: the top's rim is two edges that go on smoothly into each
+/// other, the top going on across their vertex and the wall changing from
+/// one face to the other. A chamfer whose face changes at a joint is not
+/// built (as by two distances), and a chamfer by an angle is refused so
+/// whichever faces its edges are measured from: until the review of
+/// 2026-12-04 the top on one edge and the wall on the other were refused
+/// as measured from faces on opposite sides, with the advice to give them
+/// the same first face, which is refused this way.
+#[test]
+fn a_chain_whose_wall_changes_at_the_joint_is_refused_whichever_face_is_first() {
+    let d = 0.2;
+    let spline = |id: u64, c: [[f64; 2]; 4], k: f64| SketchCurve {
+        id,
+        curve: Curve2::Spline(Spline2 {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            control: c.iter().map(|p| [p[0] * k, p[1] * k]).collect(),
+        }),
+    };
+    for k in SCALES {
+        let tol = tolerance(k);
+        for frame in frames(k) {
+            let curves = vec![
+                spline(1, [[0.0, 0.0], [0.0, 1.5], [1.0, 2.0], [2.0, 2.0]], k),
+                spline(2, [[2.0, 2.0], [3.0, 2.0], [4.0, 1.5], [4.0, 0.0]], k),
+                SketchCurve {
+                    id: 3,
+                    curve: Curve2::Line {
+                        start: [4.0 * k, 0.0],
+                        end: [0.0, 0.0],
+                    },
+                },
+            ];
+            let profiles = detect_profiles(&curves, &tol).unwrap();
+            let body = extrude(&profiles, &frame, 0.0, 2.0 * k, &tol).unwrap().body;
+            let a = edge_near(&body, frame.point(k, 1.75 * k, 2.0 * k));
+            let b = edge_near(&body, frame.point(3.0 * k, 1.75 * k, 2.0 * k));
+            let [top_a, wall_a] = split(&body, a, "plane");
+            let [top_b, wall_b] = split(&body, b, "plane");
+            for degrees_given in [30.0, 60.0] {
+                let size = angled(d * k, degrees(degrees_given));
+                for (first_a, first_b) in [
+                    (top_a, top_b),
+                    (wall_a, wall_b),
+                    (top_a, wall_b),
+                    (wall_a, top_b),
+                ] {
+                    let asked = [
+                        ChamferEdge {
+                            edge: a,
+                            first: first_a,
+                            size,
+                        },
+                        ChamferEdge {
+                            edge: b,
+                            first: first_b,
+                            size,
+                        },
+                    ];
+                    let error = chamfer(&body, &asked, &tol).map(|_| ()).unwrap_err();
+                    assert!(
+                        error.to_string().contains(
+                            "a chain of freeform chamfers is built where both faces go on across the vertex, both edges convex or both concave, and not yet where one of the faces changes"
+                        ),
+                        "{degrees_given}° at {k}: {error}"
+                    );
                 }
             }
         }
