@@ -72,7 +72,8 @@
 //!   taken out and the intersection built as two faces with two thirds of
 //!   their volume). At 0.9 the face is refused as main refuses it; at 0.4
 //!   the spike is taken out, the lobes' part is left out (empty) and the
-//!   rest built at its closed form.
+//!   rest built at its closed form, but at scale 1e-3 as given, where it
+//!   is refused as main refuses it (not traced).
 //!
 //! Every body is held to `topo::check` and the boolean's own check in
 //! full (volumes and 256 seeded points), its volume in closed form within
@@ -636,7 +637,10 @@ fn lobes_touching_at_the_places_sampled_are_not_taken_for_a_spike() {
 /// spike is taken out, the lobes' part between the line and the spline,
 /// thinner than half the tolerance, is left out (the intersection with
 /// the block over them and the prism less the block over the rest are
-/// empty), and the rest is built at its closed form.
+/// empty), the rest is built at its closed form, and the unions, whose
+/// rest touches the block along a line, are zero thickness: at every
+/// scale and placing but scale 1e-3 as given, where the face is refused
+/// as main refuses it.
 #[test]
 fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
     for k in SCALES {
@@ -665,6 +669,12 @@ fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
                         continue;
                     }
                     let whole = lobes + rest;
+                    // At scale 1e-3 as given every operation is refused as
+                    // main refuses it (probe Check 47234210911; the
+                    // review's 0.9 lobes were not built there either with
+                    // the spike taken out within the whole tolerance): not
+                    // traced, owed. Everywhere else the face is divided.
+                    let may_refuse = k < 1e-2 && how == "as given";
                     for (op, exact) in [(Subtract, whole - inside), (Intersect, inside)] {
                         match boolean(&a, &b, op, &tol) {
                             // The lobes' part alone, thinner than half the
@@ -673,7 +683,7 @@ fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
                                 println!("{what}, {op:?}: empty");
                             }
                             Err(KernelError::Unsupported { reason, .. })
-                                if reason.starts_with(UNTRACED) =>
+                                if may_refuse && reason.starts_with(UNTRACED) =>
                             {
                                 println!("{what}, {op:?}: refused, as main");
                             }
@@ -682,18 +692,18 @@ fn lobes_within_the_tolerance_are_a_spike_only_within_half_of_it() {
                         }
                     }
                     // The rest touches the block only along the line
-                    // x = 2, y = 0 (the spline touches the line there).
+                    // x = 2, y = 0 (the spline touches the line there):
+                    // parts that touch.
                     match boolean(&a, &b, Union, &tol) {
                         Err(KernelError::ZeroThickness { .. }) => {
                             println!("{what}, Union: zero thickness");
                         }
                         Err(KernelError::Unsupported { reason, .. })
-                            if reason.starts_with(UNTRACED) =>
+                            if may_refuse && reason.starts_with(UNTRACED) =>
                         {
                             println!("{what}, Union: refused, as main");
                         }
-                        Ok(_) => right(&a, &b, Union, &tol, k, 27.0 + whole - inside, &what),
-                        Err(e) => panic!("{what}, Union: {e}"),
+                        other => panic!("{what}, Union: {other:?}"),
                     }
                 }
             }
