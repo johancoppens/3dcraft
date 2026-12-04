@@ -1,10 +1,14 @@
 //! Random designs whose refusal of one fillet took half a minute to two
 //! minutes to find, replayed up to that fillet from their designs
-//! (`dear/<seed>.json`), with the work it takes counted
-//! (`craft3d_geom::allowance`: an evaluation of a freeform curve or
-//! surface is a unit, the same on every machine and every run, so a
-//! bound on it is a bound on the time that does not depend on the
-//! machine).
+//! (`dear/<seed>.json`), with the work it asks for counted
+//! (`craft3d_geom::allowance::asked`, the ledger: an evaluation of a
+//! freeform curve or surface is a unit, charged whether it was worked
+//! out or answered from a cache, so it is the same on every machine, on
+//! every run and whatever ran before in the process, and a bound on it
+//! is a bound on the time that does not depend on the machine). Not the
+//! count (`allowance::spent`), which these tests read for a day: a
+//! cache's hit is not counted there, and the same fillet counted 4 to
+//! 40 % less the second time in one process (the review of 2026-12-04).
 //!
 //! Found on 2026-12-03, the day a fillet whose torus reaches its own axis
 //! was first built instead of refused at once (docs/design/blends.md ›
@@ -13,7 +17,8 @@
 //! where every build is dear a refusal cost what all of them cost.
 //!
 //! - 20805194: a hollow cone, the rim of its base and a rim inside it
-//!   rounded 5 in one feature. 101 to 141 s, about 650 million units: the
+//!   rounded 5 in one feature. 101 to 141 s, about 650 million units of
+//!   the count: the
 //!   first round, at the radius that puts its ball on the rim's axis,
 //!   came through the wall, and the second tool was cut into what was
 //!   left, six times.
@@ -31,8 +36,15 @@ use craft3d_fuzz::{Deep, Design, Options, Runner};
 use std::path::PathBuf;
 
 /// Replays the design of `seed`; what its last group was refused with,
-/// and the counted work of the whole replay.
+/// and the work the whole replay asked for.
 fn replay(seed: &str) -> (String, u64) {
+    let (reason, work, _) = replayed(seed);
+    (reason, work)
+}
+
+/// [`replay`], and the work the last group alone asked for (the fillet
+/// that is refused).
+fn replayed(seed: &str) -> (String, u64, u64) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/dear")
         .join(format!("{seed}.json"));
@@ -45,10 +57,12 @@ fn replay(seed: &str) -> (String, u64) {
         determinism: false,
         scratch: PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("dear-{seed}")),
     };
-    let before = craft3d_geom::allowance::spent();
+    let before = craft3d_geom::allowance::asked();
     let mut runner = Runner::new(design.setup, options).unwrap();
     let mut last = Applied::Accepted;
+    let mut at_last = before;
     for group in &design.groups {
+        at_last = craft3d_geom::allowance::asked();
         last = runner.apply(group);
         assert!(
             last != Applied::Found,
@@ -56,7 +70,8 @@ fn replay(seed: &str) -> (String, u64) {
             runner.report.finding
         );
     }
-    let work = craft3d_geom::allowance::spent() - before;
+    let work = craft3d_geom::allowance::asked() - before;
+    let of_last = craft3d_geom::allowance::asked() - at_last;
     assert!(
         last == Applied::Refused,
         "{seed}: its last group is not refused"
@@ -68,16 +83,20 @@ fn replay(seed: &str) -> (String, u64) {
         .rfind(|r| r.group + 1 == design.groups.len())
         .map(|r| r.reason.clone())
         .expect("the last group's refusal");
-    println!("{seed}: work {work}: {reason}");
-    (reason, work)
+    println!("{seed}: work {work}, of its last group {of_last}: {reason}");
+    (reason, work, of_last)
 }
 
-/// The most counted work a replay may take: 100 million units, three
-/// times the bound on one search for what fits (32 million,
+/// The most work a replay may ask for: 100 million units, three times
+/// the bound on one search for what fits (32.3 million,
 /// `blend::fit::SEARCH_WORK`: a search can pass it by a build, and a
-/// design has more than one fillet). Measured 2026-12-04 at the head:
-/// 27.5, 40.9 and 37.0 million for 20805194, 20794433 and 20795747 (12 s
-/// for the three); before the bound 630, 280 and 636 million (166 s).
+/// design has more than one fillet). Measured 2026-12-04 at the head, in
+/// the ledger's units (Check 47260419663): 28 083 655, 44 509 085 and
+/// 45 447 213 for 20805194, 20794433 and 20795747 (the first two's
+/// searches, 27.95 and 36.75 million, end by themselves; the third's is
+/// stopped at the bound), the third the same to the unit in four replays
+/// in one process. Before the bound, in the count: 630, 280 and 636
+/// million (166 s).
 const MOST_WORK: u64 = 100_000_000;
 
 const UNSEARCHED: &str =
@@ -102,4 +121,31 @@ fn a_search_among_rounds_that_nearly_meet_stops_at_its_bound_and_says_so() {
     let (reason, work) = replay("20795747");
     assert!(reason.contains(UNSEARCHED), "{reason}");
     assert!(work <= MOST_WORK, "{work} units of work");
+}
+
+/// The same search stops at the same build whatever ran before it in the
+/// process: 20795747, whose search ends at its bound on work, replayed
+/// three times in a row, as it comes (cold, where this test is the
+/// process's first), again with the caches of the first replay warm, and
+/// again after the caches of intersections and projections are let go.
+/// The refusal is the same words each time, and the fillet asked for the
+/// same work to the unit: a search that stopped a build sooner or later
+/// would have asked for a build less or more. The bound read the count
+/// (`allowance::spent`) for a day, in which a cache's hit is not counted
+/// (the review of 2026-12-04: the same fillet 4 to 40 % less the second
+/// time), so that a search near its bound could name a size in one run
+/// and none in the next.
+#[test]
+fn the_same_search_stops_at_the_same_build_cold_and_warm() {
+    let first = replayed("20795747");
+    let warm = replayed("20795747");
+    craft3d_geom::intersect::forget_kept();
+    craft3d_geom::forget_projections();
+    let forgotten = replayed("20795747");
+    assert!(first.0.contains(UNSEARCHED), "{}", first.0);
+    for (pass, again) in [("warm", &warm), ("forgotten", &forgotten)] {
+        assert_eq!(again.0, first.0, "{pass}: the refusal");
+        assert_eq!(again.2, first.2, "{pass}: the work the fillet asked for");
+        assert_eq!(again.1, first.1, "{pass}: the work the replay asked for");
+    }
 }

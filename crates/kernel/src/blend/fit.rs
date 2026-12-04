@@ -38,7 +38,7 @@
 //! Otherwise the refusal at the size asked is reported as it is (the
 //! boolean's in the blend's words), saying that smaller sizes fail the
 //! same way where every one tried does. Every search is bounded
-//! ([`MOST_BUILDS`], and in counted work [`SEARCH_WORK`]), and a spent
+//! ([`MOST_BUILDS`], and in the work it asks for [`SEARCH_WORK`]), and a spent
 //! budget proves nothing; where the work ends a search, the refusal at
 //! the size asked says so ([`BlendError::Unsearched`]).
 //!
@@ -72,20 +72,30 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Most builds one search for the largest size that fits makes.
 const MOST_BUILDS: usize = 48;
 
-/// The most counted work (`craft3d_geom::allowance`: an evaluation of a
-/// freeform curve or surface is a unit, so it is the same on every
-/// machine and every run) after which one search starts no further
-/// build. A build is a whole blend, booleans and all, and a search makes
-/// dozens: where each is dear (a tool with a spline face against spline
-/// faces, sizes at which two blends nearly meet) a refusal took half a
-/// minute to two minutes to explain (random designs 20805194, 20794433
-/// and 20795747, 2026-12-03). A build under way is finished, so a search
-/// can pass the bound by one build. Measured 2026-12-04 over the searches
-/// of 34 test files of the kernel and the engine: 2328 searches, the
-/// dearest 16.0 million units (in 1.6 s), none over 20 million; the bound
-/// is twice the dearest, and the three designs' searches did 240 to 630
-/// million.
-const SEARCH_WORK: u64 = 32_000_000;
+/// The most work one search may have asked for
+/// (`craft3d_geom::allowance::asked`, the ledger: an evaluation of a
+/// freeform curve or surface is a unit, charged whether it was worked out
+/// or answered from a cache, so the ledger of a search is a function of
+/// what it asks alone: the same on every machine, on every run and
+/// whatever ran before it in the process) after which it starts no
+/// further build. A build is a whole blend, booleans and all, and a
+/// search makes dozens: where each is dear (a tool with a spline face
+/// against spline faces, sizes at which two blends nearly meet) a refusal
+/// took half a minute to two minutes to explain (random designs 20805194,
+/// 20794433 and 20795747, 2026-12-03). A build under way is finished, so
+/// a search can pass the bound by one build. Not the count
+/// (`allowance::spent`), which this bound read for a day: outside a bound
+/// a cache's hit is not counted, and the same fillet asked a second time
+/// in one process counted 4 to 40 % less (the review of 2026-12-04), so a
+/// search near the bound could have named a size in one run and none in
+/// another. Measured 2026-12-04 in the ledger's units over the searches
+/// of 34 test files of the kernel and the engine, with the bound taken
+/// out (Check 47256939935): 2312 searches, the dearest 16 146 748 units
+/// (twelve builds; 15.1 million in the count), none over 20 million. The
+/// bound is twice the dearest, rounded up to a hundred thousand. Without
+/// a bound the three designs' searches asked for 28.0, 36.8 and 636.0
+/// million units.
+const SEARCH_WORK: u64 = 32_300_000;
 
 /// How many tolerances past an event the build that says it matters is
 /// made.
@@ -270,7 +280,7 @@ struct Search<'a> {
     seen: BTreeMap<u64, Outcome>,
     /// Whether a size was asked for after the bound of builds.
     spent: bool,
-    /// The counted work of this thread when the search began.
+    /// This thread's ledger (`allowance::asked`) when the search began.
     from: u64,
     /// Set when a size was asked for after the bound on work
     /// ([`SEARCH_WORK`]).
@@ -288,7 +298,7 @@ impl Search<'_> {
             self.spent = true;
             return Outcome::Spent;
         }
-        if craft3d_geom::allowance::spent().saturating_sub(self.from) >= SEARCH_WORK {
+        if craft3d_geom::allowance::asked().saturating_sub(self.from) >= SEARCH_WORK {
             self.spent = true;
             self.out_of_work.set(true);
             return Outcome::Spent;
@@ -676,7 +686,7 @@ fn searched(
         builds: 0,
         seen: BTreeMap::new(),
         spent: false,
-        from: craft3d_geom::allowance::spent(),
+        from: craft3d_geom::allowance::asked(),
         out_of_work,
     };
     // A quarter of the size at a time until something builds: what is
