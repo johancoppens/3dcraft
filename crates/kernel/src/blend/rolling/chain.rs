@@ -255,6 +255,10 @@ impl Around<'_> {
         let edge = item.request.edge;
         let meet = || refused(edge, Reason::FreeMeet);
         let joint_refused = || refused(edge, Reason::FreeJoint);
+        let angled = matches!(
+            item.request.size,
+            Size::Chamfer(ChamferSize::DistanceAngle { .. })
+        );
         let (pd, qd) = (
             body.edge(p.edge).ok_or_else(lost)?,
             body.edge(edge).ok_or_else(lost)?,
@@ -297,6 +301,11 @@ impl Around<'_> {
         {
             let data = body.edge(*one).ok_or_else(lost)?;
             if !(p.faces.contains(&qa) && p.faces.contains(&qb)) || data.start == data.end {
+                return Err(joint_refused());
+            }
+            // A chamfer is not carried across a seam, whichever face a
+            // chamfer by an angle is measured from: said before that is.
+            if angled {
                 return Err(joint_refused());
             }
             let shape = shape_of(item, p.faces[0] != qa)?;
@@ -375,6 +384,12 @@ impl Around<'_> {
             }
             _ => return Err(joint_refused()),
         };
+        // A chamfer whose face changes at the joint is not built, whichever
+        // face a chamfer by an angle is measured from: said before that is
+        // (its advice to give the same first face would not build it).
+        if angled && switch.is_some() {
+            return Err(joint_refused());
+        }
         let swapped = faces[0] != qa;
         let shape = shape_of(item, swapped)?;
         if !same_shape(shape, p.shape) {

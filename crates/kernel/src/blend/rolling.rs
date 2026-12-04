@@ -831,11 +831,18 @@ fn on_line(
     }
     let point = side.surface.eval(uv.0, uv.1);
     let off = point - from;
-    if !done
-        || (point - across.point).dot(across.normal).abs() > 1e-9 * scale
-        || off.dot(square).abs() > 1e-9 * scale
-        || !(off.dot(along) > 0.0)
-    {
+    let (in_plane, on) = (
+        (point - across.point).dot(across.normal).abs(),
+        off.dot(square).abs(),
+    );
+    // Settled; or on both equations to a thousandth of what is taken,
+    // where the steps keep above their floor: where the line meets the
+    // face at a shallow angle the rounding of each step is magnified by
+    // one over the sine of that angle (below about 6° past the floor of a
+    // part's size), and until 2026-12-04 such a meeting was not found at
+    // all in some frames and scales and not in others.
+    let settled = done || (in_plane <= 1e-12 * scale && on <= 1e-12 * scale);
+    if !settled || !(in_plane <= 1e-9 * scale) || !(on <= 1e-9 * scale) || !(off.dot(along) > 0.0) {
         return None;
     }
     Some((uv, point))
@@ -2755,7 +2762,14 @@ fn grown_answer(
                 shown: crate::Shown::Across,
             })
         }
-        grow::Grown::Short { .. } | grow::Grown::Lost => {
+        // The line at the angle from the cut on the first face stops
+        // meeting the second face before that cut comes to the distance.
+        grow::Grown::Misses { .. } if solver.law.is_none() => Err(refuse(
+            edge,
+            Some(*faces.get(1).ok_or_else(lost)?),
+            Reason::AngleMisses,
+        )),
+        grow::Grown::Short { .. } | grow::Grown::Misses { .. } | grow::Grown::Lost => {
             Err(refuse(edge, None, Reason::FreeSurface))
         }
     }

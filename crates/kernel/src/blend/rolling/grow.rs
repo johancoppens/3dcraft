@@ -110,6 +110,13 @@ pub(super) enum Grown {
         side: usize,
         feet: [Option<Vec3>; 2],
     },
+    /// A chamfer by a distance and an angle whose cut on the first face
+    /// was followed out from the edge (its section carried from a small
+    /// share of the distance up) until the line at the angle from it no
+    /// longer met the second face near where it met it, at this share of
+    /// the distance: the line passes over the second face there, touches
+    /// it, or runs off along it.
+    Misses { share: f64 },
     /// Neither, in the steps allowed.
     Lost,
 }
@@ -793,10 +800,13 @@ const ANGLE_STEPS: usize = 2048;
 /// - Then the whole section is carried from `start` up to the whole
 ///   distance, each share's from the one before ([`Solver::angled`]), the
 ///   step halved where it does not follow and lengthened where it does: the
-///   section of the distance asked, or lost where a step falls below a
-///   billionth of the distance (the line at the angle no longer meeting
-///   the second face near where it met it: the turn of that curve is not
-///   followed).
+///   section of the distance asked; or, where a step falls below a
+///   billionth of the distance, the share it came to: `Grown::Misses`
+///   where at that step the cut on the first face is found and the line at
+///   the angle from it meets the second face nowhere near where it met it
+///   (it passes over that face, touches it, or runs off along it: a turn
+///   of that curve is not followed), `Grown::Lost` where the cut on the
+///   first face is not found.
 fn angled(
     solver: &Solver<'_>,
     across: Across,
@@ -819,6 +829,9 @@ fn angled(
     };
     let (mut at, mut near) = (share, *start);
     let mut step = share.min(LONGEST);
+    // Whether the last step not followed found the cut on the first face
+    // (and so lost the line's meeting with the second).
+    let mut line_lost = false;
     for _ in 0..ANGLE_STEPS {
         if !(at < 1.0) {
             return Grown::Reached {
@@ -827,7 +840,11 @@ fn angled(
             };
         }
         if !(step > SHORTEST) {
-            return Grown::Lost;
+            return if line_lost {
+                Grown::Misses { share: at }
+            } else {
+                Grown::Lost
+            };
         }
         let next = (at + step).min(1.0);
         match solver.angled(across, &near, next * distance, angle, convex) {
@@ -835,7 +852,20 @@ fn angled(
                 (at, near) = (next, found);
                 step = (1.5 * step).min(LONGEST);
             }
-            None => step *= 0.5,
+            None => {
+                let [start1, _] = near.params;
+                line_lost = super::angle_line(
+                    &first,
+                    across,
+                    start1,
+                    next * distance,
+                    angle,
+                    convex,
+                    solver.scale,
+                )
+                .is_some();
+                step *= 0.5;
+            }
         }
     }
     Grown::Lost

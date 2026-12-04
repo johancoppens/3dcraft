@@ -258,6 +258,11 @@ pub(crate) enum Reason {
     /// lies outside that face at the middle of the edge
     /// (`rolling::beyond`).
     AngleBeyond,
+    /// A chamfer by a distance and an angle whose line, followed out from
+    /// the edge in a plane across it, stops meeting the second face before
+    /// the cut on the first face comes to the distance
+    /// (`rolling::grow`'s `Grown::Misses`).
+    AngleMisses,
     FreeSurface,
     /// The blend's sections were followed to the end of its edge but not
     /// on past it (along the edge and its faces continued) as far as they
@@ -425,13 +430,16 @@ impl Reason {
                 "a chamfer along a closed freeform edge whose vertex other edges pass through (a seam) is not built yet"
             }
             Reason::FreeChainAngle => {
-                "edges that go on smoothly into each other are chamfered by a distance and an angle measured from faces on opposite sides of the chain: a chamfer along such a chain measures its angle from one face all along; give them the same first face, or chamfer them in separate features"
+                "edges that go on smoothly into each other, both faces going on across the joint, are chamfered by a distance and an angle measured from faces on opposite sides of the chain: a chamfer along such a chain measures its angle from one of its two faces all along; give every edge of the chain the same first face"
             }
             Reason::AngleNarrow => {
                 "the chamfer's line at the angle from its cut on the first face meets the second face within sixteen times the tolerance of the edge at the middle of the edge: the chamfer face would be too narrow there to be told apart; give a larger angle, or another distance"
             }
             Reason::AngleBeyond => {
                 "the chamfer's line at the angle from its cut on the first face meets the second face's surface outside the face at the middle of the edge, beyond one of its other edges: the angle, or the distance, is too large for that face"
+            }
+            Reason::AngleMisses => {
+                "the chamfer's line at the angle does not reach the second face: in a plane across the edge, its cut on the first face followed out from the edge, the line at the angle from it stops meeting the second face (it passes over that face, touches it, or runs off along it) before the cut comes to the distance; give a smaller angle, or a smaller distance"
             }
             Reason::FreeSurface => {
                 "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
@@ -594,9 +602,10 @@ impl Reason {
             Reason::FreeClosed => {
                 "a fillet along a closed freeform edge whose vertex other edges pass through (a seam) is not built yet"
             }
-            Reason::FreeChainAngle | Reason::AngleNarrow | Reason::AngleBeyond => {
-                "a fillet has no angle"
-            }
+            Reason::FreeChainAngle
+            | Reason::AngleNarrow
+            | Reason::AngleBeyond
+            | Reason::AngleMisses => "a fillet has no angle",
             Reason::FreeSurface => {
                 "the rolling ball along this edge could not be followed: the radius does not fit between the faces somewhere along it, or a face turns too sharply under it"
             }
@@ -1147,6 +1156,16 @@ fn distances(
             let second = distance * angle.psin() / (angle + between).psin();
             if !(second.is_finite() && second > 0.0) {
                 return Err(refused(edge, Reason::Angle));
+            }
+            // The cut the angle gives on the second face narrower than
+            // what the booleans tell apart: said as what it is, not as the
+            // distance given (until 2026-12-04 *"distance must be a
+            // positive, finite length, got"* that cut). A straight edge
+            // beside a freeform face is planned here before it goes in
+            // place, so the construction in place says the same
+            // (`rolling::narrow`).
+            if second <= 16.0 * tol && distance > 16.0 * tol {
+                return Err(refused(edge, Reason::AngleNarrow));
             }
             ("distance", [distance, second])
         }
