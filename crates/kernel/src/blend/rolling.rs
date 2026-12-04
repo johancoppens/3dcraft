@@ -312,6 +312,20 @@ impl Spine<'_> {
         point.is_finite().then_some(Across { point, normal })
     }
 
+    /// The edge's curvature vector at `s` (its curvature times the unit
+    /// normal towards the centre of curvature): the planes across the edge
+    /// at `s` and next to it meet in the line through the edge's point a
+    /// curvature's reciprocal along that normal. `None` with joints (the
+    /// planes are turned there) or where the curve has none.
+    fn meeting(&self, s: f64) -> Option<Vec3> {
+        if self.joints.iter().any(Option::is_some) {
+            return None;
+        }
+        let (t0, t1) = self.range;
+        let s = if self.closed { s.rem_euclid(1.0) } else { s };
+        craft3d_geom::curvature::curve_curvature(self.curve, t0 + s * (t1 - t0)).map(|(k, _)| k)
+    }
+
     fn at(&self, s: f64) -> Option<Across> {
         let plain = self.plain(s)?;
         // Near an end with a joint, the plane is moved by what turns the
@@ -991,6 +1005,10 @@ enum Unfitted {
     /// The surface did not come within its bounds in the passes and the
     /// samples allowed.
     NotWithin,
+    /// A chamfer's cut point on the face of this side (0 or 1) lies where
+    /// the planes across the edge meet, or past it ([`past_the_meeting`]):
+    /// the face folds through itself there ([`Reason::FreeFolds`]).
+    Folds(usize),
 }
 
 impl Unfitted {
@@ -999,8 +1017,44 @@ impl Unfitted {
         match self {
             Unfitted::NoSection => Reason::FreeSurface,
             Unfitted::NotWithin => Reason::FreeApproximation,
+            Unfitted::Folds(_) => Reason::FreeFolds,
         }
     }
+
+    /// The refusal of a blend of `edge` between `faces`: a fold names the
+    /// face it lies on.
+    fn refusal(self, edge: EdgeId, faces: [FaceId; 2]) -> BlendError {
+        let face = match self {
+            Unfitted::Folds(side) => faces.get(side).copied(),
+            _ => None,
+        };
+        refuse(edge, face, self.reason())
+    }
+}
+
+/// The side (0 or 1) of a chamfer's section at `s` whose cut point lies
+/// where the planes across the edge meet, or past it, within the
+/// tolerance: `(foot − P) · κN ≥ 1 − κ tol`, with `P` the edge's point and
+/// `κN` the edge's curvature vector there ([`Spine::meeting`]). A cut point
+/// there is on the line every neighbouring plane across the edge passes
+/// through, so the cut lines of the planes around it meet in it, and past
+/// it they cross: the face folds through itself (a cap's rim chamfered by
+/// the cap's radius along the cap, every cut line ending at the cap's
+/// centre). Only a chamfer's (a fillet's sections are held by `folds`).
+fn past_the_meeting(solver: &Solver<'_>, s: f64, section: &Section, tol: f64) -> Option<usize> {
+    if !matches!(solver.shape, Shape::Cut { .. }) {
+        return None;
+    }
+    let point = solver.spine.at(s)?.point;
+    let k = solver.spine.meeting(s)?;
+    let kappa = k.length();
+    if !(kappa > 0.0 && kappa.is_finite()) {
+        return None;
+    }
+    section
+        .feet
+        .iter()
+        .position(|f| (*f - point).dot(k) >= 1.0 - kappa * tol)
 }
 
 /// Fills `params`/`sections` until the surface through them is within
@@ -1624,7 +1678,7 @@ fn blend_one(
     let seed = first_section(&solver, middle, into, edge)?;
     if closed {
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
-            .map_err(|unfitted| refuse(edge, None, unfitted.reason()))?;
+            .map_err(|unfitted| unfitted.refusal(edge, [first, second]))?;
         let outward =
             outward_from(&solver, &surface, &params, &sections, convex).ok_or_else(unsolvable)?;
         // A ring is kept whole.
@@ -3163,13 +3217,27 @@ fn ring(
     let mut solved = Vec::new();
     let mut near = seed;
     let (mut s, mut from) = (0.5, 0.5);
+    let tol = tolerance.linear;
+    // A chamfer's section whose cut point lies where the planes across the
+    // edge meet: the face folds there (the march, if it stops, stops for
+    // that).
+    let folded = |solved: &[(f64, Section)]| {
+        solved
+            .iter()
+            .find_map(|(at, x)| past_the_meeting(solver, *at, x, tol))
+            .map(Unfitted::Folds)
+    };
     while s < 1.5 - 0.5 * step {
-        near = solver
-            .follow(from, &near, s, FOLLOW_DEPTH)
-            .ok_or(Unfitted::NoSection)?;
+        let Some(found) = solver.follow(from, &near, s, FOLLOW_DEPTH) else {
+            return Err(folded(&solved).unwrap_or(Unfitted::NoSection));
+        };
+        near = found;
         solved.push((s.rem_euclid(1.0), near));
         from = s;
         s += step;
+    }
+    if let Some(fold) = folded(&solved) {
+        return Err(fold);
     }
     solved.sort_by(|a, b| a.0.total_cmp(&b.0));
     let limit = 0.25 * tolerance.linear;

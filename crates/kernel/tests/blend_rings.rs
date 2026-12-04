@@ -47,9 +47,10 @@
 )]
 
 use craft3d_geom::Surface;
-use craft3d_kernel::boolean::{Place, classify_points};
+use craft3d_kernel::boolean::{BooleanOp, Place, boolean, classify_points};
 use craft3d_kernel::chamfer::{ChamferEdge, ChamferSize, chamfer};
 use craft3d_kernel::fillet::{FilletEdge, fillet};
+use craft3d_kernel::primitives;
 use craft3d_kernel::profile::{Curve2, SketchCurve, detect_profiles};
 use craft3d_kernel::revolve::revolve;
 use craft3d_math::{Frame, Portable, Tolerance, Vec3};
@@ -512,7 +513,6 @@ fn a_chamfer_of_the_border_of_a_chamfered_rim() {
                 .unwrap_or_else(|e| panic!("{what}: the second chamfer: {e}"))
                 .body;
             assert_eq!(check(&twice, &tol), [], "{what}");
-            // What the second took: the triangles about the axis.
             // What the second took (the triangles about the axis), and its
             // face's area (the line between the cuts about the axis).
             let n = 2048;
@@ -761,6 +761,169 @@ fn a_chamfer_of_a_rim_whose_cut_has_a_mirror_on_the_torus() {
                 worst[0],
                 worst[1]
             );
+        }
+    }
+}
+
+/// A ball (radius 2.5, its frame's axis along the frame's z) with a small
+/// cap cut off by a plane square to the frame's x, 0.0119 from the ball's
+/// side: the cap's rim, a circle of radius 0.2436 not about the ball's own
+/// axis, is chamfered by the ball's diameter along both faces (random
+/// designs 20838686 at scale 1, 20842299 and 20842508 at 1e3: there the
+/// planes were cut by `feature.planeCut`). In each plane across the rim the
+/// cut point on the plane lies 5 in from the rim, past the far side of the
+/// cap's disc (0.49 across) and off the face; the kernel built a body that
+/// passed `topo::check` and could not be meshed or measured. Refused now,
+/// as off its face, too large for it. (The words are the kernel's; that the
+/// cut line leaves the face is the disc's radius against the distance.)
+#[test]
+fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused_as_off_its_face() {
+    for k in SCALES {
+        for (f, plane) in frames(k).iter().enumerate() {
+            let tol = tolerance(k);
+            let what = format!("scale {k}, frame {f}");
+            let r = 2.5 * k;
+            let c = 0.0119 * k;
+            let ball = primitives::sphere(
+                &Frame::new(plane.point(r, 0.0, 0.0), plane.z(), plane.x()).unwrap(),
+                r,
+            )
+            .unwrap();
+            let slab = primitives::block(
+                &Frame::new(plane.point(c, -10.0 * k, -10.0 * k), plane.z(), plane.x()).unwrap(),
+                10.0 * k,
+                20.0 * k,
+                20.0 * k,
+            )
+            .unwrap();
+            let body = boolean(&ball, &slab, BooleanOp::Intersect, &tol)
+                .unwrap()
+                .body;
+            assert_eq!(check(&body, &tol), [], "{what}");
+            let rims: Vec<usize> = (0..body.edges.len())
+                .filter(|i| {
+                    let e = &body.edges[*i];
+                    let (t0, t1) = e.range;
+                    e.start == e.end
+                        && (0..=16).all(|j| {
+                            let p =
+                                local(plane, e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 16.0));
+                            (p.x - c).abs() <= 1e-6 * k
+                        })
+                })
+                .collect();
+            let [rim] = rims.as_slice() else {
+                panic!("{what}: rims {rims:?}");
+            };
+            let rim = EdgeId(*rim as u32);
+            let first = faces_of(&body, rim)[0];
+            let edge = ChamferEdge {
+                edge: rim,
+                first,
+                size: ChamferSize::Distances {
+                    first: 2.0 * r,
+                    second: 2.0 * r,
+                },
+            };
+            let error = chamfer(&body, &[edge], &tol)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: built"))
+                .to_string();
+            eprintln!("{what}: {error}");
+            assert!(
+                error.contains("would lie off that face") || error.contains("too large"),
+                "{what}: {error}"
+            );
+        }
+    }
+}
+
+/// A chamfer of a torus's rim longer along the torus than its tube's
+/// radius times the square root of two (a circle of radius 2.5 about
+/// (20, 0) turned half a turn, 4 along the torus and 1 along the cap): the
+/// cut point lies less than 45 degrees above the cap's plane, so its mirror
+/// below that plane is less than a right angle from it seen from the rim,
+/// which the side each foot is on alone does not tell apart. Built right
+/// (the volume against Pappus about the circle's axis, the border on the
+/// torus 4 from the rim on the body's side of the cap's plane), or refused:
+/// never a section of the mirror's family.
+#[test]
+fn a_chamfer_of_a_rim_far_up_the_torus_is_never_mirrored() {
+    let (d1, d2) = (4.0, 1.0);
+    for k in SCALES {
+        for (f, plane) in frames(k).iter().enumerate() {
+            let ring = Ring {
+                a: 20.0,
+                b: 0.0,
+                m: 2.5,
+                turn: PI,
+            }
+            .scaled(k);
+            let (d1, d2) = (d1 * k, d2 * k);
+            let tol = tolerance(k);
+            let what = format!("scale {k}, frame {f}");
+            let body = ring.body(plane, &tol);
+            let sigma = ring.side(&body, plane, &tol);
+            let rims = cap_rings(&body, plane, k);
+            let [(rim, "circle")] = rims.as_slice() else {
+                panic!("{what}: rims {rims:?}");
+            };
+            let edge = ChamferEdge {
+                edge: *rim,
+                first: torus_of(&body, *rim),
+                size: ChamferSize::Distances {
+                    first: d1,
+                    second: d2,
+                },
+            };
+            let done = match chamfer(&body, &[edge], &tol) {
+                Ok(done) => done.body,
+                Err(e) => {
+                    eprintln!("{what}: refused: {e}");
+                    continue;
+                }
+            };
+            assert_eq!(check(&done, &tol), [], "{what}");
+            let n = 1024;
+            let (mut taken, mut area) = (0.0, 0.0);
+            for i in 0..n {
+                let alpha = TAU * i as f64 / n as f64;
+                taken += first_moment(ring, alpha, d1, d2, sigma) * TAU / n as f64;
+                let t = torus_cut(ring, alpha, d1, sigma);
+                let q = ring.m - d2;
+                area += (t.0 - q).phypot(t.1) * 0.5 * (t.0 + q) * TAU / n as f64;
+            }
+            let before = ring.turn * ring.a * PI * ring.m * ring.m;
+            let now = mass_properties(&done).unwrap().volume;
+            let off = ((before - now) - taken).abs();
+            eprintln!(
+                "{what}: built, taken {taken:.12e}, off {off:.3e} = {:.3} tol x area",
+                off / (tol.linear * area)
+            );
+            assert!(off <= 0.5 * tol.linear * area, "{what}: {off:e} off");
+            let blends: Vec<&Surface> = done
+                .faces
+                .iter()
+                .map(|f| &f.surface)
+                .filter(|s| matches!(s, Surface::Nurbs(_)))
+                .collect();
+            let [Surface::Nurbs(face)] = blends.as_slice() else {
+                panic!("{what}: {} spline faces", blends.len());
+            };
+            let ((u0, u1), (v0, v1)) = face.domain();
+            for i in 0..400 {
+                let u = u0 + (u1 - u0) * f64::from(i) / 400.0;
+                let ends = [face.eval(u, v0), face.eval(u, v1)].map(|p| local(plane, p));
+                let wall = if ends[0].z.abs() < ends[1].z.abs() {
+                    ends[1]
+                } else {
+                    ends[0]
+                };
+                assert!(
+                    sigma * wall.z > 0.0,
+                    "{what}: a cut point below the cap's plane (the mirror) at {u}"
+                );
+            }
         }
     }
 }
