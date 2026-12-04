@@ -1637,6 +1637,7 @@ fn blend_one(
     )?;
     narrow(&solver, middle, &seed, edge, tol)?;
     if closed {
+        beyond(&solver, body, &seed, edge, second, tolerance)?;
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
             .ok_or_else(|| refuse(edge, None, Reason::FreeApproximation))?;
         let outward =
@@ -1701,6 +1702,11 @@ fn blend_one(
         && let Some(crossing) = crossings.first()
     {
         return Err(refuse(edge, Some(crossing.before), Reason::LawAlone));
+    }
+    // A chamfer by an angle whose second cut lies off its face at the
+    // middle, where no smooth edge of that face is crossed.
+    if !crossings.iter().any(|c| c.side == 1) {
+        beyond(&solver, body, &seed, edge, second, tolerance)?;
     }
     for c in &crossings {
         for (j, end) in ends.iter_mut().enumerate() {
@@ -2602,6 +2608,39 @@ fn narrow(
     let [_, second] = seed.feet;
     if second.distance(across.point) <= 16.0 * tol {
         return Err(refuse(edge, None, Reason::AngleNarrow));
+    }
+    Ok(())
+}
+
+/// `Ok` unless `seed`, the first section of a chamfer by a distance and an
+/// angle (at the middle of its edge), has its cut point on the second face
+/// outside that face `face`, by the boolean probe's outline test: the line
+/// at the angle from the cut on the first face meets the second face's
+/// surface (continued) beyond one of the face's other edges there
+/// ([`Reason::AngleBeyond`]), where the construction would find its
+/// sections on that surface and fail later in words that are not about it
+/// (an angle near what the faces leave of half a turn sends the cut far
+/// along the second face). Asked only where no smooth edge of the second
+/// face is crossed (where one is, the cut lies on the face beyond it:
+/// [`cross`]); a point the probe cannot place is not refused here.
+fn beyond(
+    solver: &Solver<'_>,
+    body: &Body,
+    seed: &Section,
+    edge: EdgeId,
+    face: FaceId,
+    tolerance: &Tolerance,
+) -> Result<(), BlendError> {
+    use crate::boolean::probe::{OnFace, Probe};
+    if !matches!(solver.shape, Shape::Angle { .. }) {
+        return Ok(());
+    }
+    let [_, second] = seed.feet;
+    let Ok(probe) = Probe::new(body, tolerance) else {
+        return Ok(());
+    };
+    if matches!(probe.on_face(face.0 as usize, second), Ok(OnFace::Out)) {
+        return Err(refuse(edge, Some(face), Reason::AngleBeyond));
     }
     Ok(())
 }

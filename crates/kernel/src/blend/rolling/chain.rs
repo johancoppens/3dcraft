@@ -46,9 +46,9 @@ use super::super::{
 };
 use super::{
     Across, End, FOLLOW_DEPTH, Item, MAX_SAMPLES, Section, Shape, Side, Solver, Spine, Steps, Stop,
-    add_edge, add_face, add_vertex, bend, beyond_by, blend_loop, border, cut_back, cut_curve,
-    edge_length, end_at, end_cut, first_section, hang_borders, insert_cut, march_out, narrow,
-    outward_from, refine, refuse, scale_of, tangent_along,
+    add_edge, add_face, add_vertex, bend, beyond, beyond_by, blend_loop, border, cut_back,
+    cut_curve, edge_length, end_at, end_cut, first_section, hang_borders, insert_cut, march_out,
+    narrow, outward_from, refine, refuse, scale_of, tangent_along,
 };
 use crate::chamfer::ChamferSize;
 use craft3d_geom::{Curve3, NurbsCurve, NurbsSurface, Surface};
@@ -1147,6 +1147,7 @@ fn compute(
     let into = items.get(first.item).ok_or_else(lost)?.into;
     let seed = first_section(solver0, 0.5, into, edge, (first.faces, body), tolerance)?;
     narrow(solver0, 0.5, &seed, edge, tol)?;
+    beyond(solver0, body, &seed, edge, first.faces[1], tolerance)?;
     let mut solved: Vec<Vec<(f64, Section)>> = vec![Vec::new(); n];
     let mut joint_sections: Vec<Section> = Vec::with_capacity(chain.joints.len());
     let mut reach = [0.0_f64; 2];

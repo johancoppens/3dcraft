@@ -394,7 +394,7 @@ fn angles_the_faces_leave_no_chamfer_for_are_refused_in_their_own_words() {
                 ),
                 (
                     1e-5,
-                    "the angle is so small that the chamfer's cut along the second face lies within sixteen times the tolerance of the edge",
+                    "the chamfer's line at the angle from its cut on the first face meets the second face within sixteen times the tolerance of the edge",
                 ),
             ] {
                 let error = cut(&body, rim, top, angled(d * k, degrees(degrees_given)), &tol)
@@ -405,15 +405,19 @@ fn angles_the_faces_leave_no_chamfer_for_are_refused_in_their_own_words() {
                     "{degrees_given}° at {k}: {error}"
                 );
             }
-            // 89°: the cut 11.5 down a wall 2 high.
+            // 89°: the cut 11.5 down a wall 2 high, past its foot: said so
+            // where the section at the middle is found (on the wall's
+            // surface continued), not followed where it is not.
             let error = cut(&body, rim, top, angled(d * k, degrees(89.0)), &tol)
                 .map(|_| ())
                 .unwrap_err();
             println!("89° at {k}: {error}");
+            let said = error.to_string();
             assert!(
-                matches!(
-                    error,
-                    KernelError::Chamfer { .. } | KernelError::ChamferTooLarge { .. }
+                said.contains(
+                    "the chamfer's line at the angle from its cut on the first face meets the second face's surface outside the face at the middle of the edge, beyond one of its other edges: the angle, or the distance, is too large for that face"
+                ) || said.contains(
+                    "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
                 ),
                 "89° at {k}: {error}"
             );
