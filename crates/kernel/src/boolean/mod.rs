@@ -853,6 +853,8 @@ fn run(
         }
     }
     let near = |stop: Stop| near_places(stop, &sections.near, &a, &b);
+    // The operands' faces out of whose boundary a spike was taken.
+    let mut spiked = BTreeSet::new();
     if mode == Mode::Solids || mode == Mode::Trim {
         classify::select(
             &a,
@@ -867,6 +869,7 @@ fn run(
             table,
             tolerance,
             &mut kept,
+            &mut spiked,
         )
         .map_err(near)?;
     }
@@ -888,6 +891,7 @@ fn run(
             } else {
                 &mut kept
             },
+            &mut spiked,
         )
         .map_err(near)?;
     }
@@ -922,11 +926,11 @@ fn run(
         BodyKind::Solid
     };
     // A part thinner than half the tolerance everywhere, which cutting or
-    // intersecting can leave, is a touch, as a lens that thin is
-    // (`thin.rs`). A union keeps what its operands are, whatever their
-    // own parts' thickness.
+    // intersecting a face out of whose boundary a spike was taken can
+    // leave, is a touch, as a lens that thin is (`thin.rs`). A union keeps
+    // what its operands are, whatever their own parts' thickness.
     if kind == BodyKind::Solid && op != BooleanOp::Union {
-        thin::leave_out_slivers(&mut work, tolerance)?;
+        thin::leave_out_slivers(&mut work, tolerance, &spiked)?;
     }
     let mut result = sew::finish(work, kind)?;
     if mode == Mode::Sheets && op == BooleanOp::Union {

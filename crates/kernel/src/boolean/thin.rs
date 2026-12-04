@@ -18,6 +18,15 @@
 //! tip poking 3.2 tolerances out of a cylinder's wall, the union refused
 //! as parts that touch, as before).
 //!
+//! Only a part with a face cut from an operand's face out of whose
+//! boundary a spike was taken (`classify.rs` › `boundary_traced`) is
+//! looked at: such parts are what the spike leaves, and a result that
+//! comes about without one is as it was before the spike was taken out
+//! (main built three shells whose cut keeps a lens a thousandth of a
+//! tolerance thick where the hollow touches a plane, random design
+//! 20806661, and the shell's own check needs it there; left out, the
+//! shell was refused, until 2026-12-04).
+//!
 //! A part is found in three steps. First what is cheap: every edge of
 //! the part folds back, its two faces' outward normals at its middle
 //! within sixty degrees of opposite ([`FOLD`]), as at the rim of a lens; a
@@ -42,7 +51,7 @@
 use super::outline::{Sheet, Side, outward_normal, surface_distance};
 use super::section::face_outline;
 use super::sew::{Work, finish, root, unite};
-use super::{OPERATION, Stop};
+use super::{FaceSource, OPERATION, Stop};
 use craft3d_math::{Band, Tolerance};
 use craft3d_topo::{BodyKind, mass_properties};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,7 +72,14 @@ const SLAB: f64 = 0.3;
 
 /// Leaves out of `work` (a solid in the making) every part thinner than
 /// half the tolerance everywhere; refused as empty where nothing is left.
-pub(super) fn leave_out_slivers(work: &mut Work, tolerance: &Tolerance) -> Result<(), Stop> {
+pub(super) fn leave_out_slivers(
+    work: &mut Work,
+    tolerance: &Tolerance,
+    spiked: &BTreeSet<FaceSource>,
+) -> Result<(), Stop> {
+    if spiked.is_empty() {
+        return Ok(());
+    }
     let tol = tolerance.linear;
     let live: Vec<usize> = (0..work.faces.len())
         .filter(|&f| work.faces.get(f).is_some_and(Option::is_some))
@@ -93,8 +109,23 @@ pub(super) fn leave_out_slivers(work: &mut Work, tolerance: &Tolerance) -> Resul
             .or_default()
             .push(index);
     }
-    // A part none of whose edges fails to fold back.
-    let mut folded: BTreeSet<usize> = parts.keys().copied().collect();
+    // A part none of whose edges fails to fold back, with a face cut from
+    // a face a spike was taken out of.
+    let mut folded: BTreeSet<usize> = parts
+        .iter()
+        .filter(|(_, members)| {
+            members.iter().any(|&index| {
+                live.get(index)
+                    .and_then(|&face| work.faces.get(face))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|made| {
+                        spiked.contains(&made.source)
+                            || made.contributors.iter().any(|c| spiked.contains(c))
+                    })
+            })
+        })
+        .map(|(&part, _)| part)
+        .collect();
     for (&edge, uses) in &users {
         let &[f, g] = uses.as_slice() else {
             continue;
