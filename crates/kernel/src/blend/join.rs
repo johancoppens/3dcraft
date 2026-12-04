@@ -35,10 +35,10 @@ pub(super) struct Joint {
 
 /// The vertices at which two fillets continue each other: exactly two
 /// filleted edges of one kind and one size end there, and one leaves
-/// where the other arrives. Their two faces (a cylinder and a torus along the rim of a
-/// slot) are tangent along the border they share, which no boolean
-/// between two separate tools is asked to find: the tools are joined
-/// into one first ([`join`]).
+/// where the other arrives. Their two faces (a cylinder and a torus
+/// along the rim of a slot) are tangent along the border they share,
+/// which no boolean between two separate tools is asked to find: the
+/// tools are joined into one first ([`join`]).
 pub(super) fn joints(
     body: &Body,
     uses: &[Vec<Use>],

@@ -1,0 +1,212 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.cone",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "height": 17.5,
+      "name": "N0",
+      "position": [
+       -5.0,
+       -12.5,
+       1.25
+      ],
+      "radius": 7.5
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.deleteFace",
+     "params": {
+      "faces": [
+       "{N0}:face(1)"
+      ],
+      "name": "N1"
+     }
+    }
+   ],
+   "step": "deleteFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S2",
+      "offset": 0.0,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       7.5,
+       7.5
+      ],
+      "radius": 7.5,
+      "sketch": "S2"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "270 deg",
+      "axis": "y",
+      "name": "N2",
+      "sketch": "S2"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N3",
+      "open": [],
+      "source": "N0",
+      "thickness": 0.3125
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.transform",
+     "params": {
+      "keep": true,
+      "name": "N4",
+      "source": "N3",
+      "translate": [
+       -8.75,
+       0.0,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "transform"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.offsetFace",
+     "params": {
+      "distance": -0.625,
+      "faces": [
+       "{N3}:copy(0)/{N0}:face(0)"
+      ],
+      "name": "N5"
+     }
+    }
+   ],
+   "step": "offsetFace"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": false,
+      "distance": 2.5,
+      "edges": [
+       [
+        "{N4}:copy(0)/{N3}:copy(1)/{N0}:face(0)",
+        "{N4}:copy(0)/{N3}:copy(1)/{N0}:face(1)"
+       ]
+      ],
+      "name": "N6"
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "face": "{N6}:copy(0)/{N0}:face(0)",
+      "name": "S7"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        2.5,
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        5.0,
+        7.5
+       ],
+       [
+        2.5,
+        7.5
+       ]
+      ],
+      "sketch": "S7"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 12.5,
+      "join": "N3",
+      "name": "N7",
+      "sketch": "S7"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N6}:copy(0)/{N0}:face(0)",
+        "{N6}:copy(0)/{N0}:face(1)"
+       ],
+       [
+        "{N6}:copy(0)/{N3}:copy(1)/{N0}:face(0)",
+        "{N6}:chamfer(0)"
+       ]
+      ],
+      "name": "N8",
+      "radius": 5.0
+     }
+    }
+   ],
+   "step": "blend"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20805194
+}

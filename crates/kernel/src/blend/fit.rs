@@ -81,7 +81,10 @@ const MOST_BUILDS: usize = 48;
 /// minute to two minutes to explain (random designs 20805194, 20794433
 /// and 20795747, 2026-12-03). A build under way is finished, so a search
 /// can pass the bound by one build. Measured 2026-12-04 over the searches
-/// of 34 test files of the kernel and the engine: 2328 searches, the dearest 16.0 million units (in 1.6 s), none over 20 million; the bound is twice the dearest, and the three designs' searches did 240 to 630 million.
+/// of 34 test files of the kernel and the engine: 2328 searches, the
+/// dearest 16.0 million units (in 1.6 s), none over 20 million; the bound
+/// is twice the dearest, and the three designs' searches did 240 to 630
+/// million.
 const SEARCH_WORK: u64 = 32_000_000;
 
 /// How many tolerances past an event the build that says it matters is
