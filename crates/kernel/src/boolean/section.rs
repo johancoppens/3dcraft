@@ -1116,7 +1116,7 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
         };
         let same_way = s1 >= s0;
         let range = if same_way { (s0, s1) } else { (s1, s0) };
-        if !(range.1 > range.0) {
+        if range.0.is_nan() || range.1.is_nan() || range.1 <= range.0 {
             continue;
         }
         let proven = curves_within(
