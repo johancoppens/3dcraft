@@ -1110,9 +1110,7 @@ enum Along {
 /// the boundary all its length, within twice the tolerance (the curve and
 /// the boundary each within the tolerance of what they stand for).
 ///
-/// First measured at every 64th of the stretch ([`Along::Leaves`] where a
-/// place is further than that); then proven against a piece of the
-/// boundary near its middle (`craft3d_geom::certify::curves_within`: the
+/// Proven against a piece of the boundary near its middle (`craft3d_geom::certify::curves_within`: the
 /// distance between the stretch and the piece bounded from above over
 /// every part of them, both ways, by the bounds of their derivatives, the
 /// parts halved until each bound is within twice the tolerance, at most
@@ -1120,9 +1118,12 @@ enum Along {
 /// ends on it ([`footprint`]); where it runs along several pieces in turn
 /// (a rim of two arcs), each part against its own piece
 /// ([`along_pieces`]). Where no piece is proven, the stretch is
-/// measured where the proof stopped and at its own knots
-/// ([`Along::Leaves`] where it is off the boundary at one of them), and
-/// is [`Along::Measured`] where it is not: taken as along it, not proven.
+/// measured at every 64th of its length, where the proof stopped and at
+/// its own knots ([`Along::Leaves`] where it is off the boundary at one
+/// of them), and is [`Along::Measured`] where it is not: taken as along
+/// it, not proven. `stretch` is the bound of `curve`, made once for all
+/// its stretches (its Bézier pieces are made the first time they are
+/// read).
 /// A stretch the proof holds is never off the boundary by more than twice
 /// the tolerance; one it cannot hold is off it nowhere it was measured.
 ///
@@ -1161,16 +1162,14 @@ enum Along {
 /// knots, the knots of a fitted meeting curve being the points the march
 /// found, closer where it bends, which found every narrow hump of the
 /// review.
-fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: f64) -> Along {
+fn along_boundary(
+    outline: &Outline,
+    curve: &Curve3,
+    stretch: &CurveBound,
+    (t0, t1): (f64, f64),
+    tol: f64,
+) -> Along {
     let reach = Band::of(tol).apart();
-    let held = (1..ALONG_PLACES).all(|k| {
-        let p = curve.eval(t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG_PLACES));
-        p.is_finite() && outline.within(p, reach)
-    });
-    if !held {
-        return Along::Leaves;
-    }
-    let stretch = CurveBound::new(curve);
     let within = Within {
         target: reach,
         most: ALONG_PIECES,
@@ -1188,7 +1187,7 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
             continue;
         };
         let piece = CurveBound::new(&seg.curve);
-        match curves_within(&piece, range, &stretch, (t0, t1), same_way, within) {
+        match curves_within(&piece, range, stretch, (t0, t1), same_way, within) {
             Ok(_) => return Along::Held,
             Err(NotProven { at }) => stopped.push(at),
         }
@@ -1203,7 +1202,7 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
             let proven =
                 footprint(seg, curve, part, reach, false).is_some_and(|(range, same_way)| {
                     let piece = CurveBound::new(&seg.curve);
-                    match curves_within(&piece, range, &stretch, part, same_way, within) {
+                    match curves_within(&piece, range, stretch, part, same_way, within) {
                         Ok(_) => true,
                         Err(NotProven { at }) => {
                             stopped.push(at);
@@ -1217,16 +1216,23 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
             return Along::Held;
         }
     }
+    // Not proven: measured at every 64th, where each proof stopped, and at
+    // the stretch's own knots. (A stretch a proof holds is within twice
+    // the tolerance of the boundary all its length, which every place
+    // would show: measured only where no proof holds, the answer is the
+    // same, and a stretch that keeps to the boundary costs the proof
+    // alone.)
     let knots: &[f64] = match curve {
         Curve3::Nurbs(spline) => spline.knots(),
         Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => &[],
     };
-    let off = stopped
-        .into_iter()
+    let off = (1..ALONG_PLACES)
+        .map(|k| t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG_PLACES))
+        .chain(stopped)
         .chain(knots.iter().copied().filter(|&t| t > t0 && t < t1))
         .any(|t| {
             let p = curve.eval(t);
-            p.is_finite() && !outline.within(p, reach)
+            !p.is_finite() || !outline.within(p, reach)
         });
     if off { Along::Leaves } else { Along::Measured }
 }
@@ -1440,6 +1446,9 @@ fn clip(
         return Err(Stop::of(LOST));
     };
     let curve = &meeting.curve;
+    // (The bound of the curve for `along_boundary`, its pieces made once
+    // for all its stretches.)
+    let curve_bound = CurveBound::new(curve);
     let (first, last) = meeting.range;
     if !(first.is_finite() && last.is_finite() && last > first) {
         return Err(Stop::of(LOST).at(&named));
@@ -1862,7 +1871,7 @@ fn clip(
                     // at its three places (`along_boundary`); a stretch
                     // on the boundary there and off it elsewhere, with no
                     // cut between, is refused.
-                    _ => match along_boundary(outline, curve, (t0, t1), tol) {
+                    _ => match along_boundary(outline, curve, &curve_bound, (t0, t1), tol) {
                         Along::Held | Along::Measured => {}
                         Along::Leaves => return Err(Stop::of(AMBIGUOUS).at(&named)),
                     },
