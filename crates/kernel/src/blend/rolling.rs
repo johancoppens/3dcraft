@@ -3046,7 +3046,7 @@ fn borders_on_faces(
                 if clear.is_finite() { clear } else { 10.0 * tol },
                 PROOF_PIECES,
             );
-            if apart == Apart::No {
+            if matches!(apart, Apart::No { .. }) {
                 return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
             }
         }
