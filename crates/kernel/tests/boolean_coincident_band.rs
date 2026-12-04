@@ -1206,7 +1206,7 @@ fn ring_band_against_a_ball() {
     finish(wrong);
 }
 
-// ----- what the mend costs (the coordinator's cost round, 2026-12-04) ----
+// ----- what the mend costs (the cost round, 2026-12-04) -------------------
 
 /// `x op y` with the work it charged, in `craft3d_geom::allowance` units
 /// (an evaluation of a freeform surface or curve each, what helpers did
@@ -1220,17 +1220,18 @@ fn costed(x: &Body, y: &Body, op: BooleanOp, tol: &Tolerance) -> (u64, Result<f6
     )
 }
 
-/// Each boolean of `ops` on `a` and `b` at scale `k`, as given and
-/// turned: its work and its answer, printed (`COST`), the work held to at
-/// most `most` units (the benchmark's way: what `main` charges, with a
-/// tenth to spare), the answer to `expect`.
+/// Each boolean `(op, expect, most)` of `ops` on `a` and `b` at scale `k`,
+/// as given and turned: its work and its answer printed (`COST`), the
+/// answer held to `expect` and the work to at most `most` units, the
+/// benchmark's way (`main`'s work, the largest over the six placings,
+/// with a tenth to spare, measured on `main` 2683a080 beside the head:
+/// probe Check 47357717568).
 fn cost_held(
     case: &str,
     a: &Body,
     b: &Body,
-    ops: &[(BooleanOp, Expect)],
+    ops: &[(BooleanOp, Expect, u64)],
     k: f64,
-    most: u64,
 ) -> Vec<String> {
     let tol = tolerance(k);
     let mut wrong = Vec::new();
@@ -1243,7 +1244,7 @@ fn cost_held(
                 b.transformed(&turn(k)).unwrap(),
             )
         };
-        for &(op, expect) in ops {
+        for &(op, expect, most) in ops {
             let (units, got) = costed(&a, &b, op, &tol);
             let label = format!("{case} {op:?} k={k} {how}");
             println!("COST {label}: {units} units, {got:?}");
@@ -1270,16 +1271,16 @@ fn cost_held(
 
 /// Two copies of one strip, the second moved half its length along it:
 /// their spline tops lie on one surface over the half they share, as the
-/// copies of a pattern along a body's extrusion do. The march takes the
-/// two tops as one surface from its grid; held to each other sample by
-/// sample as well, every such pair cost 9 to 32 s in four random designs
-/// (the cost round's probe Checks), which `main` does not ask. Built at
-/// the closed forms, at the work `main` does.
+/// copies of a pattern along a body's extrusion do (random designs
+/// 20787031, 20787920, 20805480, 20833802). The march takes the two tops
+/// as one surface from its grid; held to each other sample by sample as
+/// well, as first handed in, every such pair cost 9 to 32 s in those
+/// designs, which `main` does not ask. Built at the closed forms, at the
+/// work `main` does.
 #[test]
 fn copies_of_a_spline_face_cost_what_they_did() {
     let c = control(3e-7);
-    let strip = LONG * integral(&c, |_, h| h, |_, h| 1.0 + h);
-    let section = strip / LONG;
+    let section = integral(&c, |_, h| h, |_, h| 1.0 + h);
     let mut wrong = Vec::new();
     for k in SCALES {
         let a = extruded(&top_profile(3e-7), k);
@@ -1291,22 +1292,28 @@ fn copies_of_a_spline_face_cost_what_they_did() {
             &a,
             &b,
             &[
-                (Union, Expect::Volume(1.5 * LONG * section)),
-                (Subtract, Expect::Volume(0.5 * LONG * section)),
-                (Intersect, Expect::Volume(0.5 * LONG * section)),
+                (Union, Expect::Volume(1.5 * LONG * section), 1_292_700),
+                (Subtract, Expect::Volume(0.5 * LONG * section), 249_600),
+                (Intersect, Expect::Volume(0.5 * LONG * section), 250_900),
             ],
             k,
-            u64::MAX,
         ));
     }
     finish(wrong);
 }
 
+/// The words in which `main` and this branch refuse a spline dome whose
+/// apex, on its axis, touches a plane: a contact the Hessian does not
+/// classify, at the pole of the dome's chart.
+const TOUCH_CURVE: &str = "surfaces that touch along a curve, or with more than second-order contact, without a closed form";
+
 /// A spline face that touches the block above along a line (its top a
 /// knot whose two control points lie on z = 1, the rest below), and a
 /// dome turned from a spline whose apex touches it at a point: touches
-/// the march finds as stationary points within the tolerance, which take
-/// `main`'s path at `main`'s work.
+/// the march finds as stationary points within the tolerance. Each takes
+/// `main`'s path at `main`'s work, to the same answer: the line's
+/// difference built, its union refused as zero thickness and its
+/// intersection as empty; the dome's refused, as on `main`.
 #[test]
 fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
     let ridge = vec![
@@ -1322,14 +1329,10 @@ fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
     let dome_profile = vec![
         line(1, [0.0, 0.0], [2.0, 0.0]),
         line(2, [2.0, 0.0], [2.0, 0.9]),
-        spline(3, dome_wall.clone()),
+        spline(3, dome_wall),
         line(4, [0.0, 1.0], [0.0, 0.0]),
     ];
-    // By Green's theorem round the profile (s, z), counterclockwise: the
-    // side wall at s = 2 and the spline; the bottom and the axis add
-    // nothing.
-    let dome = PI * 4.0 * 0.9 + along(&dome_wall, |_| 1.0, |p, d| PI * p[0] * p[0] * d[1]);
-    let words: &'static [&'static str] = &[ZERO, "the result is empty", "touch"];
+    let empty: &'static [&'static str] = &["the result is empty"];
     let mut wrong = Vec::new();
     for k in SCALES {
         let a = extruded(&top_of(&ridge), k);
@@ -1339,12 +1342,11 @@ fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
             &a,
             &b,
             &[
-                (Subtract, Expect::Either(strip, words)),
-                (Union, Expect::Either(strip + 6.0, words)),
-                (Intersect, Expect::Refused(words)),
+                (Subtract, Expect::Volume(strip), 272_700),
+                (Union, Expect::Refused(&[ZERO]), 189_800),
+                (Intersect, Expect::Refused(empty), 112_300),
             ],
             k,
-            u64::MAX,
         ));
         let a = turned(&dome_profile, k);
         let b = block(k, [-3.0, -3.0, 1.0], [3.0, 3.0, 2.0]);
@@ -1353,20 +1355,21 @@ fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
             &a,
             &b,
             &[
-                (Subtract, Expect::Either(dome, words)),
-                (Union, Expect::Either(dome + 36.0, words)),
-                (Intersect, Expect::Refused(words)),
+                (Subtract, Expect::Refused(&[TOUCH_CURVE]), 725_900),
+                (Union, Expect::Refused(&[TOUCH_CURVE]), 725_900),
+                (Intersect, Expect::Refused(&[TOUCH_CURVE]), 725_900),
             ],
             k,
-            u64::MAX,
         ));
     }
     finish(wrong);
 }
 
 /// The band itself (the ring against the block above, the band 0.3
-/// tolerances): its work counted, held to a bound (the plateau's dear
-/// path is bounded by the march's own caps).
+/// tolerances), the plateau's dear path: its work counted and held to a
+/// bound (the march's own caps; 6.8 million units at most over the six
+/// placings, where `main`, which builds the difference wrong, does 2.5 to
+/// 3.7 million).
 #[test]
 fn a_band_costs_a_bounded_work() {
     let c = control(3e-7);
@@ -1382,11 +1385,10 @@ fn a_band_costs_a_bounded_work() {
             &a,
             &b,
             &[
-                (Subtract, Expect::Volume(ring - above)),
-                (Union, Expect::Volume(ring + over - above)),
+                (Subtract, Expect::Volume(ring - above), 7_500_000),
+                (Union, Expect::Volume(ring + over - above), 7_500_000),
             ],
             k,
-            u64::MAX,
         ));
     }
     finish(wrong);
