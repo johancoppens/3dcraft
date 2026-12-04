@@ -62,6 +62,22 @@ const BOTTLE: [[f64; 2]; 11] = [
     [11.0, 7.9],
     [14.0, 10.9],
 ];
+/// The bottle with a neck so narrow that the ball under it is 0.0032 (the
+/// second review's design C), below the share a growing that ends at half
+/// its first share would follow: 1/128.
+const NECK: [[f64; 2]; 11] = [
+    [0.0, 0.0],
+    [0.4, 0.4],
+    [0.41, 1.42],
+    [2.02, 1.75],
+    [2.89, 0.97],
+    [3.0, -0.058],
+    [3.6, -0.042],
+    [5.0, 1.9],
+    [8.0, 4.9],
+    [11.0, 7.9],
+    [14.0, 10.9],
+];
 /// The hook's control points: from the edge out at 45°, over a curl that
 /// comes back towards the edge to about (2.4, 0.64), and away along the
 /// floor 0.45 to 1 above it.
@@ -93,7 +109,7 @@ struct Design {
     chamfers_refused: &'static [f64],
 }
 
-const DESIGNS: [Design; 2] = [
+const DESIGNS: [Design; 3] = [
     Design {
         name: "bottle",
         ctrl: &BOTTLE,
@@ -116,6 +132,14 @@ const DESIGNS: [Design; 2] = [
         // 2.6: the line to the cut point out at 45° clear of the curl; 5 and
         // 6: past the curl's turn, on the branch along the floor.
         distances: &[1.0, 2.0, 2.6, 5.0, 6.0],
+        chamfers_refused: &[],
+    },
+    Design {
+        name: "neck",
+        ctrl: &NECK,
+        radii: &[0.3, 0.5, 0.8, 0.85, 0.9, 1.0, 1.5, 2.0, 3.0, 4.0],
+        fillets_refused: &[],
+        distances: &[],
         chamfers_refused: &[],
     },
 ];
@@ -630,6 +654,94 @@ fn a_chamfer_line_through_the_curl_is_refused() {
                 }
             }
         }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The bottle with its neck control points lowered to `a` (0.35 is the
+/// bottle's, -0.058 the narrow neck's): the two at the neck, the second
+/// kept as far above the first as the two designs have it, in proportion.
+fn necked(a: f64) -> Vec<[f64; 2]> {
+    let mut ctrl = BOTTLE.to_vec();
+    ctrl[5][1] = a;
+    ctrl[6][1] = a + 0.016 + 0.034 * (a + 0.058) / 0.408;
+    ctrl
+}
+
+/// The radius of the ball under the neck of `ctrl`: the least along the
+/// curve of balls past the bulb (half the gap at the neck's bottom, near
+/// enough), by samples and a golden section about the least.
+fn neck_ball(ctrl: &[[f64; 2]]) -> f64 {
+    let spline = Spline::new(ctrl);
+    let r = |t: f64| spline.ball_at(t).map_or(f64::INFINITY, |(r, _)| r);
+    let (lo, hi) = (0.35, 0.8);
+    let n = 20_000;
+    let step = (hi - lo) / f64::from(n);
+    let (mut best, mut best_t) = (f64::INFINITY, lo);
+    for i in 0..=n {
+        let t = lo + step * f64::from(i);
+        if r(t) < best {
+            (best, best_t) = (r(t), t);
+        }
+    }
+    let (mut a, mut b) = (best_t - step, best_t + step);
+    for _ in 0..100 {
+        let m1 = a + (b - a) * 0.381_966;
+        let m2 = b - (b - a) * 0.381_966;
+        if r(m1) < r(m2) {
+            b = m2;
+        } else {
+            a = m1;
+        }
+    }
+    best.min(r(0.5 * (a + b)))
+}
+
+/// The bottle's neck narrowed until the ball under it is 1/100, 1/1000 and
+/// 1/10 000 of the radius asked (1) and twice the tolerance (2e-6 at every
+/// scale): the ball rolled out from the edge reaches 0.8, 1 and 1.5 past
+/// the neck, so none of them is refused as what one plane shows; each one
+/// built is right by Green's theorem (the first ball of the radius along
+/// the curve of balls, past the neck), and those refused are pinned with
+/// their neck (the growing's steps through a neck of a few tolerances run
+/// out: the refusal as before).
+#[test]
+fn a_neck_of_any_width_is_followed_through() {
+    let mut wrong = Vec::new();
+    for (target, refused_pinned) in [
+        (1e-2, &[][..]),
+        (1e-3, &[][..]),
+        (1e-4, &[][..]),
+        (2e-6, &[][..]),
+    ] {
+        let (mut lo, mut hi) = (-0.1, 0.35);
+        for _ in 0..80 {
+            let middle = 0.5 * (lo + hi);
+            if neck_ball(&necked(middle)) < target {
+                lo = middle;
+            } else {
+                hi = middle;
+            }
+        }
+        let ctrl = necked(0.5 * (lo + hi));
+        let found = neck_ball(&ctrl);
+        assert!(
+            (found - target).abs() <= 1e-3 * target,
+            "the neck for {target}: {found}"
+        );
+        let design = Design {
+            name: "narrowed",
+            ctrl: Box::leak(ctrl.into_boxed_slice()),
+            radii: &[0.8, 1.0, 1.5],
+            fillets_refused: refused_pinned,
+            distances: &[],
+            chamfers_refused: &[],
+        };
+        println!(
+            "BOTTLE narrowed to {target}: neck point {:.12}",
+            0.5 * (lo + hi)
+        );
+        run(&design, &mut wrong);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

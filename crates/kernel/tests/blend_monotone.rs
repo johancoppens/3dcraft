@@ -1650,21 +1650,27 @@ const KNOWN: [usize; 1] = [377];
 /// first section that does not settle from the flat estimate is grown from
 /// the edge and its march to and past an end halves its steps
 /// (docs/design/blends.md › *A ball the flat estimate does not settle*):
-/// 682 and 684, chamfers beside a bead's far slope; 759, 795 and 803,
-/// fillets of a hollow's rim just below the radius at which the ball
-/// touches the wall twice (the wall clear of the ball past its foot by
-/// 1.5e-7 to 1.5e-5). (735, 773, 789 and 809, just above that radius, were
-/// built so too, by the ball grown from the edge, which the wall enters
-/// past its foot by 1.4e-6 to 1.3e-3, more than the tolerance; refused
-/// since, as before: `Reason::BallEnters`.) The bits of 759 and 803 are
-/// those of the section grown since a correction within the feet's noise
-/// is done (`grow::CLOSE`): the ball the construction settles from it.
-const BUILT_SINCE: [(usize, &str); 5] = [
+/// 682 and 684, chamfers beside a bead's far slope; 735, 759, 773, 789,
+/// 795, 803 and 809, fillets of a hollow's rim near the radius r* at which
+/// the ball touches the wall twice: 759, 795 and 803 just below it (the
+/// wall clear of the ball past its foot by 1.5e-7 to 1.5e-5), 735, 773,
+/// 789 and 809 just above it (the wall inside the ball past its foot by
+/// 1.4e-6 to 1.3e-3, behind its arc only, as where main's section settles
+/// from the flat estimate: right by the rule 3DCraft holds fillets to,
+/// refused by a stricter rolling-ball rule the developer is asked about;
+/// docs/design/blends.md). Their bits are those of the ball the
+/// construction settles from the section grown, since a correction within
+/// the feet's noise is done (`grow::CLOSE`).
+const BUILT_SINCE: [(usize, &str); 9] = [
     (682, "3768a518"),
     (684, "267033a5"),
+    (735, "5486d8a9"),
     (759, "e5c7e643"),
+    (773, "b28abca0"),
+    (789, "47a9ee8e"),
     (795, "1d5dc30e"),
     (803, "9f4dceda"),
+    (809, "2eb78f56"),
 ];
 
 /// The volume and area of each body the released kernel built, in the

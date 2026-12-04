@@ -230,11 +230,6 @@ pub(crate) enum Reason {
     /// have to go to be cut by the face at that end (2026-12-03; until
     /// then said as [`Reason::FreeSurface`]): the construction's limit.
     FreePastEnd,
-    /// A fillet's ball grown from the edge would enter a face beside the
-    /// edge beyond where it touches it: grown past a size at which it
-    /// touched that face twice, while the rolling ball rests on the other
-    /// place (2026-12-03, `rolling::ball_enters`).
-    BallEnters,
     FreeApproximation,
     FreeTooLarge,
     FreeMeet,
@@ -396,10 +391,6 @@ impl Reason {
             Reason::FreePastEnd => {
                 "the chamfer face along this edge is not built: past the end of the edge 3DCraft follows it along the edge and the faces beside it continued, and there it could not be followed as far as it has to go to be cut by the face at that end; an end such as this is not built yet"
             }
-            // Only a fillet's ball is held so.
-            Reason::BallEnters => {
-                "the chamfer face along this edge would enter a face beside the edge beyond its cut line"
-            }
             Reason::FreeApproximation => {
                 "the chamfer face along this edge could not be approximated within the tolerance"
             }
@@ -552,9 +543,6 @@ impl Reason {
             }
             Reason::FreePastEnd => {
                 "the fillet along this edge is not built: past the end of the edge 3DCraft follows the rolling ball along the edge and the faces beside it continued, and there it could not be followed as far as it has to go to be cut by the face at that end; an end such as this is not built yet"
-            }
-            Reason::BallEnters => {
-                "the rolling ball along this edge, grown from the edge, would enter a face beside the edge beyond where it touches it (a smaller ball touches that face at two places, and from that radius on the rolling ball rests on the other place); a fillet whose ball rests there is not built yet"
             }
             Reason::FreeApproximation => {
                 "the fillet face along this edge could not be approximated within the tolerance"

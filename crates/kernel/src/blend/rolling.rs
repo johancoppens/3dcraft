@@ -2298,7 +2298,7 @@ fn first_section(
     if let Some(section) = solver.section(s, &seed) {
         return Ok(section);
     }
-    let grown = grow::grown(solver, s, into, edge);
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
     grown_answer(solver, grown, edge, (faces, body), tolerance)
 }
 
@@ -2322,12 +2322,11 @@ fn settled_section(
 /// `edge` between `faces` of `body`:
 ///
 /// - the section of the size (past a turn of the curve, only where its
-///   feet lie on the faces themselves), unless a fillet's ball enters one of the
-///   faces beyond where it touches it (by more than the tolerance, at the
-///   point of the face's surface nearest its centre, on the face): the
-///   ball grown from the edge has passed a size at which it touched that
-///   face twice, and the rolling ball rests on the other place
-///   (`Reason::BallEnters`; such a fillet is not built yet);
+///   feet lie on the faces themselves), held afterwards as every section
+///   is (`shown`: a ball that takes in a face between the edge and its
+///   foot is refused; one a face enters only beyond its foot, behind the
+///   arc, is the fillet, as where the section settles from the flat
+///   estimate);
 /// - where the curve of sections grown from the edge, followed to its
 ///   end, comes to no more than a share of the size short of it, that
 ///   share, as what the faces show in that plane ([`crate::Shown::Across`]:
@@ -2353,12 +2352,7 @@ fn grown_answer(
         {
             Err(refuse(edge, None, Reason::FreeSurface))
         }
-        grow::Grown::Reached { section, .. } => {
-            match ball_enters(solver, &section, faces, body, tolerance) {
-                Some(face) => Err(refuse(edge, Some(face), Reason::BallEnters)),
-                None => Ok(section),
-            }
-        }
+        grow::Grown::Reached { section, .. } => Ok(section),
         grow::Grown::Short { share, side, feet }
             if solver.law.is_none() && share < 1.0 && on_faces(body, faces, feet, tolerance) =>
         {
@@ -2378,39 +2372,6 @@ fn grown_answer(
             Err(refuse(edge, None, Reason::FreeSurface))
         }
     }
-}
-
-/// The face of `faces` that a fillet's ball `section` enters beyond where
-/// it touches it: the point of that face's surface nearest the ball's
-/// centre (the surface's own nearest point, sought over the whole of it)
-/// lies inside the ball by more than the tolerance, on the face. `None`
-/// for a chamfer.
-fn ball_enters(
-    solver: &Solver<'_>,
-    section: &Section,
-    faces: [FaceId; 2],
-    body: &Body,
-    tolerance: &Tolerance,
-) -> Option<FaceId> {
-    use crate::boolean::probe::{OnFace, Probe};
-    let centre = section.centre?;
-    let radius = centre.distance(*section.feet.first()?);
-    let probe = std::cell::OnceCell::new();
-    solver.sides.iter().zip(faces).find_map(|(side, face)| {
-        let (u, v) = side.surface.project(centre).ok()?;
-        let nearest = side.surface.eval(u, v);
-        if !(centre.distance(nearest) < radius - tolerance.linear) {
-            return None;
-        }
-        let probe = probe
-            .get_or_init(|| Probe::new(body, tolerance).ok())
-            .as_ref()?;
-        matches!(
-            probe.on_face(face.0 as usize, nearest),
-            Ok(OnFace::In | OnFace::Boundary)
-        )
-        .then_some(face)
-    })
 }
 
 /// Whether each of `feet` given lies on the face of its side of `faces`,
@@ -2495,7 +2456,7 @@ fn lost_at(
     let Some(into) = grow::into_at(solver, at, from, near) else {
         return unsolvable();
     };
-    let grown = grow::grown(solver, at, into, edge);
+    let grown = grow::grown(solver, at, into, edge, tolerance.linear);
     match grown_answer(solver, grown, edge, (faces, body), tolerance) {
         Err(error) => error,
         // A section there that the march did not come to: not followed.
@@ -2532,7 +2493,7 @@ fn stuck_at(
     let Some(into) = grow::into_at(solver, s, s, ball) else {
         return unsolvable();
     };
-    let grown = grow::grown(solver, s, into, edge);
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
     match grown_answer(solver, grown, edge, (faces, body), tolerance) {
         Err(error) => error,
         Ok(_) => unsolvable(),
