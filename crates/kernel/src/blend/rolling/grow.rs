@@ -30,7 +30,9 @@
 //!   first such place along the curve: the section of the size, settled
 //!   by the construction's own solver and held to its own checks.
 //! - **The curve ends short of it** (`Grown::Short`): it comes back to a
-//!   share of nothing (where the faces' traces meet again), or to where
+//!   share of the tolerance over the size (a section within the tolerance
+//!   of a point: where the faces' traces meet again; a neck above that,
+//!   however narrow, is followed through, since 2026-12-04), or to where
 //!   the ball's foot stops being one smooth point of a face (its centre
 //!   at that face's centre of curvature, the foot jumping there; the foot
 //!   at a cone's tip: [`Ball::ends_on_a_face`]), and no share along it
@@ -225,8 +227,15 @@ fn correct<E: Equations>(
 
 /// Follows the curve of `equations` from `start` (on it, its share small),
 /// the share growing at first, through every turn, until the share rises
-/// through one, or comes back to under half the share started at.
-fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Followed<E::Hint> {
+/// through one, or comes back to `least` (the tolerance over the size:
+/// there the section is a point of both faces' traces, within the
+/// tolerance; a neck however narrow above it is followed through).
+fn follow<E: Equations>(
+    equations: &E,
+    start: [f64; 3],
+    hint: E::Hint,
+    least: f64,
+) -> Followed<E::Hint> {
     let x = vec(start);
     let lost =
         |last: Option<(Vec3, E::Hint)>, largest: (Vec3, E::Hint)| Followed::Lost { last, largest };
@@ -240,7 +249,7 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
     if !(t.z > 0.0) {
         return lost(None, (x, hint));
     }
-    let floor = 0.5 * x.z;
+    let floor = least.min(0.5 * x.z);
     let mut here = OnCurve {
         x,
         tangent: t,
@@ -298,7 +307,8 @@ fn follow<E: Equations>(equations: &E, start: [f64; 3], hint: E::Hint) -> Follow
             largest = (y, point.hint);
         }
         if !(t.z > 0.0) && y.z <= floor {
-            // Back to nothing: where the faces' traces meet again.
+            // Back to a section within the tolerance of a point: where the
+            // faces' traces meet again.
             return Followed::Ends(largest.0, largest.1);
         }
         here = OnCurve {
@@ -538,7 +548,14 @@ impl Equations for Cut<'_> {
 /// The section of `solver`'s blend in the plane at `s`, grown from the
 /// edge (`into`: the directions into the faces there) of the blend of
 /// `edge`.
-pub(super) fn grown(solver: &Solver<'_>, s: f64, into: [Vec3; 2], edge: EdgeId) -> Grown {
+/// `tolerance`: the linear tolerance, below which a section is a point.
+pub(super) fn grown(
+    solver: &Solver<'_>,
+    s: f64,
+    into: [Vec3; 2],
+    edge: EdgeId,
+    tolerance: f64,
+) -> Grown {
     let Some(across) = solver.spine.at(s) else {
         return Grown::Lost;
     };
@@ -558,8 +575,16 @@ pub(super) fn grown(solver: &Solver<'_>, s: f64, into: [Vec3; 2], edge: EdgeId) 
         return Grown::Lost;
     };
     match solver.shape {
-        Shape::Ball { convex, .. } => ball(solver, across, into, size, convex, share, &start),
-        Shape::Cut { distances } => cut(solver, across, distances, share, &start),
+        Shape::Ball { convex, .. } => ball(
+            solver,
+            across,
+            into,
+            size,
+            convex,
+            (share, &start),
+            tolerance,
+        ),
+        Shape::Cut { distances } => cut(solver, across, distances, (share, &start), tolerance),
     }
 }
 
@@ -591,8 +616,8 @@ fn ball(
     into: [Vec3; 2],
     radius: f64,
     convex: bool,
-    share: f64,
-    start: &Section,
+    (share, start): (f64, &Section),
+    tolerance: f64,
 ) -> Grown {
     let a = across.normal;
     let [first, _] = into;
@@ -612,7 +637,7 @@ fn ball(
     };
     let off = centre - across.point;
     let x = [off.dot(e1) / radius, off.dot(e2) / radius, share];
-    match follow(&equations, x, start.params) {
+    match follow(&equations, x, start.params, tolerance / radius) {
         Followed::Reached(at, params, past) => {
             let centre = equations.centre(arr(at));
             let guess = Section {
@@ -646,8 +671,8 @@ fn cut(
     solver: &Solver<'_>,
     across: Across,
     distances: [f64; 2],
-    share: f64,
-    start: &Section,
+    (share, start): (f64, &Section),
+    tolerance: f64,
 ) -> Grown {
     let mut params = start.params;
     let mut past = false;
@@ -673,7 +698,7 @@ fn cut(
             scale,
         };
         let x = [uv.0 * scale[0], uv.1 * scale[1], share];
-        match follow(&equations, x, ()) {
+        match follow(&equations, x, (), tolerance / distance) {
             Followed::Reached(at, (), turned) => {
                 *uv = equations.uv(arr(at));
                 past |= turned;
@@ -802,7 +827,7 @@ mod tests {
                         convex: true,
                     };
                     let solver = solver(&rim, shape, scale);
-                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0), 1e-6 * scale);
                     let Grown::Reached { section, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
@@ -820,7 +845,7 @@ mod tests {
                         convex: true,
                     };
                     let solver = solver(&rim, shape, scale);
-                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0), 1e-6 * scale);
                     let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
@@ -852,7 +877,7 @@ mod tests {
                         distances: [d * scale, d * scale],
                     };
                     let solver = solver(&rim, shape, scale);
-                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0), 1e-6 * scale);
                     let Grown::Reached { section, .. } = grown else {
                         panic!("{d} at {scale}: {grown:?}");
                     };
@@ -876,7 +901,7 @@ mod tests {
                         distances: [d * scale, scale],
                     };
                     let solver = solver(&rim, shape, scale);
-                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0));
+                    let grown = grown(&solver, 0.25, rim.into, EdgeId(0), 1e-6 * scale);
                     let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{d} at {scale}: {grown:?}");
                     };
@@ -947,7 +972,7 @@ mod tests {
                     law: None,
                 };
                 for radius in [2.0, 4.0, 5.5] {
-                    let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
+                    let grown = grown(&solver(radius), 0.25, into, EdgeId(0), 1e-6 * scale);
                     let Grown::Reached { section, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
@@ -960,7 +985,7 @@ mod tests {
                     );
                 }
                 for radius in [6.0, 8.0] {
-                    let grown = grown(&solver(radius), 0.25, into, EdgeId(0));
+                    let grown = grown(&solver(radius), 0.25, into, EdgeId(0), 1e-6 * scale);
                     let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
@@ -1037,7 +1062,7 @@ mod tests {
                     law: None,
                 };
                 for radius in [1.0, 2.0, 2.4] {
-                    let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
+                    let grown = grown(&solver(radius), 0.0, into, EdgeId(0), 1e-6 * scale);
                     let Grown::Reached { section, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
@@ -1052,7 +1077,7 @@ mod tests {
                     );
                 }
                 for radius in [3.0, 4.0] {
-                    let grown = grown(&solver(radius), 0.0, into, EdgeId(0));
+                    let grown = grown(&solver(radius), 0.0, into, EdgeId(0), 1e-6 * scale);
                     let Grown::Short { share, side: 0, .. } = grown else {
                         panic!("{radius} at {scale}: {grown:?}");
                     };
