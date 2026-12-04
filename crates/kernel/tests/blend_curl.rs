@@ -953,8 +953,11 @@ fn a_revolved_deep_curl_filleted() {
                         );
                         if out > 3e-6 {
                             wrong.push(format!("{what}: built through the curl, dV {dv:.9}"));
-                        } else if !check(&made.body, &tol).is_empty() || rel.is_nan() || rel > 1e-6
+                        } else if !check(&made.body, &tol).is_empty() || rel.is_nan() || rel > 1e-5
                         {
+                            // The ring's fillet face is within a quarter of
+                            // the tolerance of the ball's tube, over some 130
+                            // square units: 2e-5 of the volume of 21 lost.
                             wrong.push(format!("{what}: built, dV {dv:.9} against {want:.9}"));
                         }
                     }
