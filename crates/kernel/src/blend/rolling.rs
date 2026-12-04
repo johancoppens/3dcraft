@@ -3031,8 +3031,9 @@ fn borders_on_faces(
         // part than its own place, past where the lines across the edge
         // from the two parts meet, and the blend crosses itself there.
         // Near in space alone says nothing: a border up a curved face may
-        // come near another part of the edge across the face's curl and
-        // lie far from it on the face (a fillet where a torus rises from a
+        // come near another part of the edge across the face's curl, or
+        // across the part of its surface the face does not keep, and lie
+        // far from it on the face (a fillet where a torus rises from a
         // plate, `blend_monotone.rs` case 373, built since 0.1.0 and held
         // right there).
         let clear = (0.5 * own).max(10.0 * tol);
@@ -3048,14 +3049,11 @@ fn borders_on_faces(
             at: [on_border, on_edge],
             ..
         } = apart
+            && let Some(probe) = &probe
         {
             let surface = &body.face(face).ok_or_else(lost)?.surface;
-            if chord_along(
-                surface,
-                curve.eval(on_border),
-                data.curve.eval(on_edge),
-                tol,
-            ) {
+            let near = [curve.eval(on_border), data.curve.eval(on_edge)];
+            if chord_along(probe, face, surface, near, tol) {
                 return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
             }
         }
@@ -3070,24 +3068,35 @@ fn borders_on_faces(
     Ok(())
 }
 
-/// Whether the chord from `a` to `b` lies along `surface`: its points at a
-/// quarter, a half and three quarters of the way within a tenth of its
-/// length (and ten tolerances) of the surface. Then a path on the surface
-/// beside the chord is about as long as the chord (one bent so that its
-/// chord is a tenth of its length off it at the middle is three
-/// hundredths longer), and the two points are about as near on the
-/// surface as in space ([`borders_on_faces`]). A point the surface cannot
-/// be projected from is taken as off it: never two points taken as near
-/// on a surface unseen.
-fn chord_along(surface: &Surface, a: Vec3, b: Vec3, tol: f64) -> bool {
+/// Whether the chord between the two points `near` lies along `face` (on
+/// `surface`): its points at a quarter, a half and three quarters of the
+/// way within a tenth of its length (and ten tolerances) of the surface,
+/// and their feet on it inside the face (`Probe::on_face`). Then a path on
+/// the face beside the chord is about as long as the chord (one bent so
+/// that its chord is a tenth of its length off it at the middle is three
+/// hundredths longer), and the two points are about as near on the face
+/// as in space ([`borders_on_faces`]). A point the surface cannot be
+/// projected from, or the probe cannot place, is taken as off it: never
+/// two points taken as near on a face unseen.
+fn chord_along(
+    probe: &crate::boolean::probe::Probe<'_>,
+    face: FaceId,
+    surface: &Surface,
+    [a, b]: [Vec3; 2],
+    tol: f64,
+) -> bool {
     let chord = b - a;
     let reach = 0.1 * chord.length() + 10.0 * tol;
     reach.is_finite()
         && (1..4u32).all(|k| {
             let m = a + chord * (f64::from(k) / 4.0);
-            surface
-                .project(m)
-                .is_ok_and(|(u, v)| (surface.eval(u, v) - m).length() <= reach)
+            surface.project(m).is_ok_and(|(u, v)| {
+                let foot = surface.eval(u, v);
+                (foot - m).length() <= reach
+                    && probe
+                        .on_face(face.0 as usize, foot)
+                        .is_ok_and(|place| place == crate::boolean::probe::OnFace::In)
+            })
         })
 }
 
