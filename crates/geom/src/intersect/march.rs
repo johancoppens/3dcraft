@@ -529,7 +529,9 @@ impl DiscAxis {
 /// s, where the march's evaluations took about 13 s. In buckets of a
 /// sixty-fourth of the chart each way the discs of the bands still filled
 /// a few of them, 6.5 to 7.5 s of each 8 s march (probe Check
-/// 47264846203); hence the finer levels.
+/// 47264846203); hence the finer levels: 1.5 to 1.8 s of each 3 s march,
+/// the intersection refused after 25 s, the same cells covered and the
+/// same evaluations made (probe Check 47266976817).
 struct Discs {
     all: Vec<Disc>,
     /// Per level, the parameters as it buckets them.
