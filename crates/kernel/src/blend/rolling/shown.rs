@@ -78,8 +78,14 @@
 //!   side is followed back along the curve in 256 steps to where it came
 //!   across the line, and that crossing found by halving: between the
 //!   feet (by more than the tolerance from each), at a point inside the
-//!   face, the chamfer is refused ([`passes_through`], at most 16 such
-//!   stretches a plane).
+//!   face (the point found or one of 32 more along its stretch), the
+//!   chamfer is refused ([`passes_through`]). Past 16 such stretches a
+//!   plane or 4096 pieces the look settles nothing, and the chamfer is not
+//!   built (`Reason::Unheld`); so too where the trace's ends, the edge's
+//!   point and the foot, are not found on the curve within the tolerance
+//!   ([`ends_on`]: every point of it within the tolerance of each, the pair
+//!   nearest each other in the parameter). The steps back and forward, a
+//!   256th of the stretch, can skip an excursion narrower than a step.
 //! - other faces (a torus in other planes, a spline surface of revolution
 //!   in other planes, other spline faces, lofted or swept along a spline,
 //!   a cone whose circle carried into the plane is no curve the kernel
@@ -116,7 +122,7 @@ use super::{
 use crate::blend::{BlendError, Reason, Size};
 use crate::boolean::probe::{OnFace, Probe};
 use crate::chamfer::ChamferSize;
-use craft3d_geom::{Curve3, CurvePiece, NurbsCurve, Surface, hull_points_in};
+use craft3d_geom::{CurvePiece, NurbsCurve, Surface, hull_points_in};
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Vec3};
 use craft3d_topo::Body;
@@ -366,16 +372,24 @@ fn wrong_in(
             Some(Trace::Curve(curve, from, to)) => {
                 match held_by_hull(&curve, (from, to), &segment, &inside) {
                     Held::Wrong => Held::Wrong,
-                    held => {
-                        let beyond = Beyond::of(&curve, (from, to));
-                        if beyond.is_some_and(|b| passes_through(&b, &blocks, &inside)) {
+                    held => match Beyond::of(&curve, (from, to))
+                        .map(|b| passes_through(&b, &blocks, &inside))
+                    {
+                        Some(Look::Through) => {
                             reason = Reason::ThroughBeyond;
                             Held::Wrong
-                        } else {
-                            held
                         }
-                    }
+                        Some(Look::Unsettled) => {
+                            reason = Reason::Unheld;
+                            Held::Wrong
+                        }
+                        Some(Look::Clear) | None => held,
+                    },
                 }
+            }
+            Some(Trace::Unplaced) => {
+                reason = Reason::Unheld;
+                Held::Wrong
             }
             None => held_by_points(solver, across, section, distances, k, &segment, &inside),
         };
@@ -400,6 +414,10 @@ enum Trace {
     Straight,
     /// A piece of a rational curve, between two of its parameters.
     Curve(NurbsCurve, f64, f64),
+    /// The face's kind gives its trace as a rational curve, but the edge's
+    /// point or the foot is not on it within the tolerance: nothing of the
+    /// face is held there, and the blend is not built (`Reason::Unheld`).
+    Unplaced,
 }
 
 /// The trace of the face on `surface` in the plane through `e` square to
@@ -529,17 +547,83 @@ fn carried(
 }
 
 /// `curve` between the parameters of `e` and `foot` on it, both within
-/// the tolerance of it (as they are on the face): the shorter way round a
-/// closed curve.
+/// the tolerance of it (as they are on the face). Where the curve passes
+/// within the tolerance of either more than once (a face that curls back
+/// near its own cut point, or near the edge), the pair nearest each other
+/// in the parameter, the shorter way round a closed curve: the trace from
+/// the edge's point to the first point out from it, as the construction
+/// cuts (until 2026-12-04 each was the curve's nearest point found from
+/// samples, which could fall on the returning branch: the trace was then
+/// not taken, and the face held by points only). Neither found: the trace
+/// is not placed ([`Trace::Unplaced`]).
 fn ends_on(curve: NurbsCurve, e: Vec3, foot: Vec3, tol: f64) -> Option<Trace> {
-    let as_curve = Curve3::Nurbs(curve.clone());
-    let from = as_curve.project(e).ok()?;
-    let to = as_curve.project(foot).ok()?;
-    let on = |t: f64, p: Vec3| curve.eval(t).distance(p) <= tol;
-    if !(on(from, e) && on(to, foot)) {
-        return None;
+    let starts = near_params(&curve, e, tol);
+    let feet = near_params(&curve, foot, tol);
+    let (d0, d1) = curve.domain();
+    let period = d1 - d0;
+    let (closed, _) = closed_and_wraps(&curve, (d0, d1));
+    let gap = |a: f64, b: f64| {
+        let d = (b - a).abs();
+        if closed { d.min(period - d) } else { d }
+    };
+    let mut best: Option<(f64, f64, f64)> = None;
+    for &from in &starts {
+        for &to in &feet {
+            let g = gap(from, to);
+            if best.is_none_or(|(least, _, _)| g < least) {
+                best = Some((g, from, to));
+            }
+        }
     }
-    Some(Trace::Curve(curve, from, to))
+    Some(match best {
+        Some((_, from, to)) => Trace::Curve(curve, from, to),
+        None => Trace::Unplaced,
+    })
+}
+
+/// Samples a span of a trace is looked at in, for its points near a given
+/// one.
+const NEAR_SPAN: usize = 32;
+
+/// The parameters of `curve`'s points within `tol` of `p`: each place where
+/// its distance from `p` is least among its neighbours, by [`NEAR_SPAN`]
+/// samples a span (8192 at most) and a golden section between the samples
+/// beside it.
+fn near_params(curve: &NurbsCurve, p: Vec3, tol: f64) -> Vec<f64> {
+    let (d0, d1) = curve.domain();
+    let spans = curve.bezier_pieces().len().max(1);
+    let n = spans.saturating_mul(NEAR_SPAN).clamp(NEAR_SPAN, 8192);
+    let at = |i: usize| d0 + (d1 - d0) * (i as f64) / (n as f64);
+    let far = |t: f64| curve.eval(t).distance(p);
+    let distances: Vec<f64> = (0..=n).map(|i| far(at(i))).collect();
+    let mut found: Vec<f64> = Vec::new();
+    for (i, here) in distances.iter().enumerate() {
+        let before = i
+            .checked_sub(1)
+            .and_then(|j| distances.get(j))
+            .copied()
+            .unwrap_or(f64::INFINITY);
+        let after = distances.get(i + 1).copied().unwrap_or(f64::INFINITY);
+        if !(*here <= before && *here <= after) {
+            continue;
+        }
+        let (mut lo, mut hi) = (at(i.saturating_sub(1)), at((i + 1).min(n)));
+        for _ in 0..80 {
+            let m1 = lo + (hi - lo) * 0.381_966;
+            let m2 = hi - (hi - lo) * 0.381_966;
+            if far(m1) < far(m2) {
+                hi = m2;
+            } else {
+                lo = m1;
+            }
+        }
+        let t = 0.5 * (lo + hi);
+        let t = if far(at(i)) < far(t) { at(i) } else { t };
+        if far(t) <= tol && found.iter().all(|f| (f - t).abs() > 1e-12 * (d1 - d0)) {
+            found.push(t);
+        }
+    }
+    found
 }
 
 /// The trace held by the convex hull of the control points of its pieces
@@ -891,15 +975,17 @@ pub(super) fn passes_through(
     beyond: &Beyond<'_>,
     blocks: &Blocks<'_>,
     inside: &dyn Fn(Vec3) -> bool,
-) -> bool {
+) -> Look {
     // The stretches already followed, as parts of the curve.
     let mut followed: Vec<(f64, f64)> = Vec::new();
     let mut stack: Vec<(f64, f64, u32)> = vec![(0.0, 1.0, 0)];
     let mut pieces = 0_usize;
     while let Some((a, b, level)) = stack.pop() {
         pieces += 1;
+        // A look that cannot be finished within its bounds settles nothing
+        // (since 2026-12-04 the blend is not built; it was, as not shown).
         if pieces > PIECES || followed.len() > STRETCHES {
-            return false;
+            return Look::Unsettled;
         }
         if followed.iter().any(|(lo, hi)| a >= *lo && b <= *hi) {
             continue;
@@ -919,8 +1005,11 @@ pub(super) fn passes_through(
             let (came, crossed) = came_across(beyond, u, blocks);
             let left = left_at(beyond, u, blocks);
             followed.push((came, left));
-            if crossed && inside(p) {
-                return true;
+            // The stretch inside the face anywhere deeper than the
+            // tolerance, not only at the point found (an end of the face, or
+            // the edge's point on a closed curve, is on its boundary).
+            if crossed && in_stretch(beyond, (came, left), u, blocks, inside) {
+                return Look::Through;
             }
         }
         if level >= DEPTH || !(middle > a && middle < b) {
@@ -929,7 +1018,41 @@ pub(super) fn passes_through(
         stack.push((middle, b, level + 1));
         stack.push((a, middle, level + 1));
     }
-    false
+    Look::Clear
+}
+
+/// What [`passes_through`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Look {
+    /// Nothing of the face beyond the foot comes back across the blend.
+    Clear,
+    /// It does, at a point inside the face.
+    Through,
+    /// The look could not be finished within its bounds.
+    Unsettled,
+}
+
+/// Points of a stretch held against the face, besides the one found.
+const STRETCH_POINTS: u32 = 32;
+
+/// Whether a point of the stretch of the curve from `came` to `left`, deeper
+/// than the tolerance in the region, lies inside the face: the point found
+/// at `u`, then [`STRETCH_POINTS`] more evenly along the stretch.
+fn in_stretch(
+    beyond: &Beyond<'_>,
+    (came, left): (f64, f64),
+    u: f64,
+    blocks: &Blocks<'_>,
+    inside: &dyn Fn(Vec3) -> bool,
+) -> bool {
+    let found = beyond.point(u);
+    if (blocks.deep)(found) && inside(found) {
+        return true;
+    }
+    (1..STRETCH_POINTS).any(|i| {
+        let p = beyond.point(came + (left - came) * f64::from(i) / f64::from(STRETCH_POINTS));
+        (blocks.deep)(p) && inside(p)
+    })
 }
 
 /// Where the curve beyond the foot came onto the region's side of the

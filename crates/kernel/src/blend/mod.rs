@@ -276,6 +276,13 @@ pub(crate) enum Reason {
     /// what the blend changes (a face that curls back towards the edge;
     /// 2026-12-04, `rolling::shown::passes_through`).
     ThroughBeyond,
+    /// Whether a chamfer's line or a fillet's arc keeps clear of a face
+    /// beside its edge beyond the foot could not be settled in a plane
+    /// across the edge: the face's trace there does not pass through the
+    /// edge's point or the foot within the tolerance, or the look at the
+    /// face beyond the foot went past its bounds (2026-12-04,
+    /// `rolling::shown::passes_through`).
+    Unheld,
     /// A chamfer in place whose cut line is carried across a smooth edge
     /// of a face beside the edge onto the face beyond, where that face's
     /// trace across the edge is not worked out (a cone, a spline face
@@ -431,8 +438,11 @@ impl Reason {
             Reason::Through => {
                 "the chamfer face would pass through a face beside the edge (its line across the edge runs through that face, as through a pipe chamfered far along it): the distance is too large for that face"
             }
+            Reason::Unheld => {
+                "whether the chamfer face keeps clear of a face beside the edge that goes on past the cut line could not be settled in a plane across the edge (the face's trace there was not placed through the cut point, or the look along it went past its bounds of 16 stretches and 4096 pieces): the chamfer is not built"
+            }
             Reason::ThroughBeyond => {
-                "the chamfer face would pass through a face beside the edge: beyond the cut line on it that face curls back across the chamfer's line, into what the chamfer cuts away or fills: the distance is too large for that face"
+                "the chamfer face would pass through a face beside the edge: beyond the cut line on it that face curls back across the chamfer's line, into what the chamfer cuts away or fills: give another distance, a smaller one or one that takes the cut line past where the face comes back"
             }
             Reason::CarriedUnheld => {
                 "the cut line on a face beside the edge would run on across a smooth edge of that face onto this face, and whether the chamfer's line keeps clear of the faces there is not worked out for this face (a cone; a freeform face whose control net is not that of an extrusion along the edge, such as one whose section changes along it; a section that lies at the cut line's distance from the edge more than once, or is too intricate to decide; or a face that runs on past the cut line towards the chamfer and is not ended by an edge along this edge, where what ends it does not show whether it reaches into the chamfer): the chamfer is not built; give a distance that keeps the cut line on the face beside the edge"
@@ -583,8 +593,11 @@ impl Reason {
             Reason::Through => {
                 "the fillet face would pass through a face beside the edge: between the edge and where the rolling ball touches that face, the face bulges into the ball (a bead beside a groove's rim, say); a fillet whose ball rests on the bulge instead is not built yet: give another radius"
             }
+            Reason::Unheld => {
+                "whether the fillet face keeps clear of a face beside the edge that goes on past where the rolling ball touches it could not be settled in a plane across the edge (the face's trace there was not placed through the ball's foot, or the look along it went past its bounds of 16 stretches and 4096 pieces): the fillet is not built"
+            }
             Reason::ThroughBeyond => {
-                "the fillet face would pass through a face beside the edge: beyond where the rolling ball touches that face, the face curls back across the fillet face, into what the fillet rounds off or fills: the radius is too large for that face"
+                "the fillet face would pass through a face beside the edge: beyond where the rolling ball touches that face, the face curls back across the fillet face, into what the fillet rounds off or fills: give another radius"
             }
             // Only a chamfer's cut line is held so.
             Reason::CarriedUnheld => {

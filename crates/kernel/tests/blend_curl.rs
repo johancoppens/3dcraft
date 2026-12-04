@@ -968,3 +968,433 @@ fn a_revolved_deep_curl_filleted() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The second review's two random walls (2026-12-04), whose curl comes
+/// back across the chamfer's line close to its own cut point: the trace's
+/// ends were each found as the curve's nearest point, which fell on the
+/// returning branch, and the plane was then held by points only (built
+/// through: 0.377 and 1.340 deep).
+const CLOSE_BY: [[f64; 2]; 11] = [
+    [0.0, 0.0],
+    [0.39472974326254917, 0.6377901487805664],
+    [1.162789815080412, 1.8787940402742525],
+    [4.117719579415917, 3.2596930672044406],
+    [0.9500370744777564, 1.6984451719758795],
+    [5.216173437463525, 3.4142116594046827],
+    [2.6428742329255455, 0.906301372822016],
+    [4.25324093335898, 0.5988162634266229],
+    [7.0, 0.5],
+    [10.0, 0.7],
+    [14.0, 1.0],
+];
+const CLOSE_BY_TOO: [[f64; 2]; 10] = [
+    [0.0, 0.0],
+    [0.48373362714372664, 0.44764520051086604],
+    [1.5160473366936276, 1.4029442567914403],
+    [3.5656088018462997, 1.2501645038419071],
+    [5.02247989207858, 0.930169377563923],
+    [2.0472725043063034, 1.5022584537819599],
+    [2.746692144703695, 0.4525269868553778],
+    [7.0, 0.5],
+    [10.0, 0.7],
+    [14.0, 1.0],
+];
+
+/// How deep the spline beyond `tb` comes onto the edge's side of the
+/// segment from `a` to `b`, having come there across the segment between
+/// its ends, or at its end at the foot (negative where it never does).
+fn across_segment(spline: &Spline, a: [f64; 2], b: [f64; 2], tb: f64) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.phypot(dy);
+    let along = [dx / len, dy / len];
+    let mut normal = [-along[1], along[0]];
+    if normal[0] * (0.0 - a[0]) + normal[1] * (0.0 - a[1]) < 0.0 {
+        normal = [-normal[0], -normal[1]];
+    }
+    let measure = |p: [f64; 2]| {
+        let (u, v) = (p[0] - a[0], p[1] - a[1]);
+        (u * normal[0] + v * normal[1], u * along[0] + v * along[1])
+    };
+    let n = 40_000;
+    let (mut prev_c, mut prev_x) = measure(spline.at(tb));
+    let (mut inside, mut best) = (false, f64::NEG_INFINITY);
+    for i in 1..=n {
+        let p = spline.at(tb + (1.0 - tb) * f64::from(i) / f64::from(n));
+        let (c, x) = measure(p);
+        if !inside && prev_c <= 0.0 && c > 0.0 {
+            let f = -prev_c / (c - prev_c);
+            let crossing = prev_x + f * (x - prev_x);
+            inside = crossing >= -1e-9 && crossing <= len + 1e-9;
+        } else if inside && c <= 0.0 {
+            inside = false;
+        }
+        if inside {
+            best = best.max(c);
+        }
+        (prev_c, prev_x) = (c, x);
+    }
+    best
+}
+
+/// The fillet of radius `r`: how deep the spline beyond the foot of the
+/// first ball of that radius along the curve of balls comes out of the
+/// ball between the rays through its feet, having come out across the arc
+/// (negative where it never does), and its region's area.
+fn across_arc(spline: &Spline, r: f64) -> Option<(f64, f64)> {
+    let ts = Spline::first_root(|t| spline.ball_at(t).map(|(x, _)| x - r))?;
+    let (_, c) = spline.ball_at(ts)?;
+    let f2 = spline.at(ts);
+    let ra = [0.0, -r];
+    let rb = [f2[0] - c[0], f2[1] - c[1]];
+    let turn = if ra[0] * rb[1] - ra[1] * rb[0] > 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let between = |p: [f64; 2]| {
+        let q = [p[0] - c[0], p[1] - c[1]];
+        turn * (ra[0] * q[1] - ra[1] * q[0]) > 0.0 && turn * (q[0] * rb[1] - q[1] * rb[0]) > 0.0
+    };
+    let out = |p: [f64; 2]| (p[0] - c[0]).phypot(p[1] - c[1]) - r;
+    let n = 40_000;
+    let (mut prev, mut prev_o) = (f2, 0.0_f64);
+    let (mut inside, mut best) = (false, f64::NEG_INFINITY);
+    for i in 1..=n {
+        let p = spline.at(ts + (1.0 - ts) * f64::from(i) / f64::from(n));
+        let o = out(p);
+        if !inside && prev_o <= 0.0 && o > 0.0 && i > 1 {
+            let f = -prev_o / (o - prev_o);
+            let q = [
+                prev[0] + f * (p[0] - prev[0]),
+                prev[1] + f * (p[1] - prev[1]),
+            ];
+            inside = between(q);
+        } else if inside && o <= 0.0 {
+            inside = false;
+        }
+        if inside && between(p) {
+            best = best.max(o);
+        }
+        (prev, prev_o) = (p, o);
+    }
+    Some((best, spline.fillet(r).0.0))
+}
+
+/// A small seeded generator of numbers in [0, 1).
+struct Draw(u64);
+
+impl Draw {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// A curled wall of `seed`: out from the edge at 25° to 75°, through two to
+/// five points of a box over the corner (where it may curl), down near the
+/// floor and away along it to (14, 1).
+fn curled_wall(seed: u64) -> Vec<[f64; 2]> {
+    let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for _ in 0..4 {
+        draw.next();
+    }
+    let angle = (25.0 + 50.0 * draw.next()) * std::f64::consts::PI / 180.0;
+    let dir = [angle.pcos(), angle.psin()];
+    let near = 0.3 + 0.6 * draw.next();
+    let far = near * (2.0 + 2.5 * draw.next());
+    let mut ctrl = vec![
+        [0.0, 0.0],
+        [near * dir[0], near * dir[1]],
+        [far * dir[0], far * dir[1]],
+    ];
+    let m = 2 + (draw.next() * 4.0) as usize;
+    for _ in 0..m {
+        ctrl.push([0.6 + 5.0 * draw.next(), 0.3 + 3.4 * draw.next()]);
+    }
+    ctrl.push([2.0 + 2.5 * draw.next(), 0.35 + 0.3 * draw.next()]);
+    ctrl.extend([[7.0, 0.5], [10.0, 0.7], [14.0, 1.0]]);
+    ctrl
+}
+
+/// Whether the segments `p1`–`p2` and `p3`–`p4` cross.
+fn segments_cross(p1: [f64; 2], p2: [f64; 2], p3: [f64; 2], p4: [f64; 2]) -> bool {
+    let side = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    side(p3, p4, p1) * side(p3, p4, p2) < 0.0 && side(p1, p2, p3) * side(p1, p2, p4) < 0.0
+}
+
+/// Whether the wall makes convex and concave profiles that cross
+/// themselves nowhere and keep off the floor (and its spline's polygon,
+/// sampled, crosses itself nowhere).
+fn curled_wall_valid(ctrl: &[[f64; 2]]) -> bool {
+    let spline = Spline::new(ctrl);
+    let pts: Vec<[f64; 2]> = (0..=400).map(|i| spline.at(f64::from(i) / 400.0)).collect();
+    if !pts
+        .iter()
+        .enumerate()
+        .all(|(i, p)| p[0] > -5.0 && p[0] < 29.0 && p[1] < 15.0 && (i < 20 || p[1] > 0.03))
+    {
+        return false;
+    }
+    let closed = |extra: &[[f64; 2]]| {
+        let mut poly = pts.clone();
+        poly.extend_from_slice(extra);
+        let n = poly.len();
+        (0..n).all(|i| {
+            ((i + 2)..n).all(|j| {
+                (i == 0 && j == n - 1)
+                    || !segments_cross(poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n])
+            })
+        })
+    };
+    closed(&[[30.0, 1.0], [30.0, 0.0]])
+        && closed(&[
+            [14.0, 20.0],
+            [-10.0, 20.0],
+            [-10.0, -10.0],
+            [30.0, -10.0],
+            [30.0, 0.0],
+        ])
+}
+
+/// The body of a random wall, where it can be made and measured.
+fn try_body(
+    ctrl: &[[f64; 2]],
+    k: f64,
+    frame: &Frame,
+    concave: bool,
+    tol: &Tolerance,
+) -> Option<(Body, EdgeId, FaceId, f64)> {
+    let profiles = detect_profiles(&curves(ctrl, Kind::Floor, k, concave), tol).ok()?;
+    let body = extrude(&profiles, frame, 0.0, LENGTH * k, tol).ok()?.body;
+    if !check(&body, tol).is_empty() {
+        return None;
+    }
+    let before = mass_properties(&body).ok()?.volume;
+    let o = frame.origin();
+    let (x, y) = (frame.x(), frame.y());
+    let found = edges_where(
+        &body,
+        |p| {
+            let q = p - o;
+            q.dot(x).abs().max(q.dot(y).abs())
+        },
+        1e-9 * k,
+    );
+    let &[edge] = found.as_slice() else {
+        return None;
+    };
+    let first = *faces_of(&body, edge)
+        .iter()
+        .find(|f| body.face(**f).unwrap().surface.kind() != "plane")?;
+    Some((body, edge, first, before))
+}
+
+/// One blend of a random wall against the section: built with the wall
+/// across its face (deeper than three tolerances) where its volume shows
+/// the cut the section takes (the first point out from the edge at the
+/// distance, the first ball along the curve of balls) is wrong; one the
+/// kernel cut elsewhere (another point at the distance) is noted, not
+/// judged here.
+fn judge_random(
+    what: &str,
+    made: Result<Body, craft3d_kernel::KernelError>,
+    (deep, area): (f64, f64),
+    (before, k, sign): (f64, f64, f64),
+    wrong: &mut Vec<String>,
+    tally: &mut [usize; 4],
+) {
+    match made {
+        Err(_) => {
+            tally[0] += 1;
+            if deep > 3e-6 {
+                tally[1] += 1;
+            }
+        }
+        Ok(body) => {
+            tally[2] += 1;
+            let Ok(m) = mass_properties(&body) else {
+                println!("CURL {what}: built, no volume");
+                return;
+            };
+            let dv = (m.volume - before) / (k * k * k);
+            let rel = (dv - sign * LENGTH * area).abs() / (LENGTH * area).abs();
+            if deep > 3e-6 {
+                if rel <= 1e-6 {
+                    wrong.push(format!(
+                        "{what}: built through the wall ({deep:.3e} deep), dV {dv:.9}"
+                    ));
+                } else {
+                    tally[3] += 1;
+                    println!(
+                        "CURL {what}: built, cut elsewhere (dV {dv:.9}, the section's {:.9})",
+                        sign * LENGTH * area
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The second review's two walls, at three scales, unturned and turned,
+/// convex and concave: the chamfers whose line the curl comes back across
+/// near its cut point refused, the rest (where built) right.
+#[test]
+fn a_curl_that_comes_back_near_its_cut_point() {
+    let mut wrong = Vec::new();
+    for (name, ctrl, distances) in [
+        ("close-by", &CLOSE_BY[..], &[2.0, 3.0, 3.5, 4.0][..]),
+        ("close-by-too", &CLOSE_BY_TOO[..], &[2.0, 3.0, 3.5, 4.0][..]),
+    ] {
+        let spline = Spline::new(ctrl);
+        for &d in distances {
+            let (point, t) = spline.cut_point(d);
+            let deep = across_segment(&spline, [d, 0.0], point, t);
+            let area = spline.region(d, &[point], t).0;
+            for concave in [false, true] {
+                let sign = if concave { 1.0 } else { -1.0 };
+                for k in SCALES {
+                    let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+                    for (frame, frame_name) in frames(k) {
+                        let what = format!("{name} concave={concave} k={k} {frame_name} d={d}");
+                        let Some((body, edge, first, before)) =
+                            try_body(ctrl, k, &frame, concave, &tol)
+                        else {
+                            println!("CURL {what}: no body or no volume");
+                            continue;
+                        };
+                        let made = chamfer(
+                            &body,
+                            &[ChamferEdge {
+                                edge,
+                                first,
+                                size: ChamferSize::Distances {
+                                    first: d * k,
+                                    second: d * k,
+                                },
+                            }],
+                            &tol,
+                        );
+                        match &made {
+                            Ok(_) if deep > 3e-6 => {
+                                println!("CURL {what}: built, {deep:.3e} across");
+                            }
+                            Ok(_) => println!("CURL {what}: built, clear"),
+                            Err(e) => println!("CURL {what}: refused ({deep:.3e} across): {e}"),
+                        }
+                        let mut tally = [0; 4];
+                        judge_random(
+                            &what,
+                            made.map(|m| m.body),
+                            (deep, area),
+                            (before, k, sign),
+                            &mut wrong,
+                            &mut tally,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 200 random curled walls (of the seeds that make valid profiles), each
+/// at a scale and in a frame its seed picks, convex and concave: chamfers
+/// of 2, 3 and 4 and fillets of 0.6, against the section worked out from
+/// the spline's own points. None is built with the wall across its face
+/// where the kernel cut where the section does.
+#[test]
+fn random_curled_walls_are_never_built_through() {
+    let mut wrong = Vec::new();
+    let mut tally = [0_usize; 4];
+    let (mut found, mut seed) = (0, 0_u64);
+    while found < 200 && seed < 20_000 {
+        seed += 1;
+        let ctrl = curled_wall(seed);
+        if !curled_wall_valid(&ctrl) {
+            continue;
+        }
+        found += 1;
+        let spline = Spline::new(&ctrl);
+        let k = SCALES[(seed % 3) as usize];
+        let (frame, frame_name) = frames(k)
+            .into_iter()
+            .nth(((seed / 3) % 2) as usize)
+            .unwrap();
+        let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+        let chamfers: Vec<(f64, f64, f64)> = [2.0, 3.0, 4.0]
+            .iter()
+            .map(|d| {
+                let (point, t) = spline.cut_point(*d);
+                (
+                    *d,
+                    across_segment(&spline, [*d, 0.0], point, t),
+                    spline.region(*d, &[point], t).0,
+                )
+            })
+            .collect();
+        let fillets: Vec<(f64, f64, f64)> = [0.6]
+            .iter()
+            .filter_map(|r| across_arc(&spline, *r).map(|(deep, area)| (*r, deep, area)))
+            .collect();
+        for concave in [false, true] {
+            let sign = if concave { 1.0 } else { -1.0 };
+            let Some((body, edge, first, before)) = try_body(&ctrl, k, &frame, concave, &tol)
+            else {
+                continue;
+            };
+            for &(d, deep, area) in &chamfers {
+                let what = format!("wall {seed} concave={concave} k={k} {frame_name} chamfer {d}");
+                let made = chamfer(
+                    &body,
+                    &[ChamferEdge {
+                        edge,
+                        first,
+                        size: ChamferSize::Distances {
+                            first: d * k,
+                            second: d * k,
+                        },
+                    }],
+                    &tol,
+                );
+                judge_random(
+                    &what,
+                    made.map(|m| m.body),
+                    (deep, area),
+                    (before, k, sign),
+                    &mut wrong,
+                    &mut tally,
+                );
+            }
+            for &(r, deep, area) in &fillets {
+                let what = format!("wall {seed} concave={concave} k={k} {frame_name} fillet {r}");
+                let made = fillet(
+                    &body,
+                    &[FilletEdge {
+                        edge,
+                        radius: r * k,
+                    }],
+                    &tol,
+                );
+                judge_random(
+                    &what,
+                    made.map(|m| m.body),
+                    (deep, area),
+                    (before, k, sign),
+                    &mut wrong,
+                    &mut tally,
+                );
+            }
+        }
+    }
+    println!(
+        "CURL random walls: {found} designs to seed {seed}; refused {} ({} of them across), built {}, cut elsewhere {}",
+        tally[0], tally[1], tally[2], tally[3]
+    );
+    assert!(found >= 200, "{found} walls");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

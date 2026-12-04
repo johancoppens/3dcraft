@@ -83,7 +83,8 @@
 //! it nowhere else.
 
 use super::{
-    Beyond, Blocks, DEPTH, FOLLOW, Held, PIECES, SAMPLES, SECTIONS, Trace, passes_through, trace_of,
+    Beyond, Blocks, DEPTH, FOLLOW, Held, Look, PIECES, SAMPLES, SECTIONS, Trace, passes_through,
+    trace_of,
 };
 use crate::blend::law::{Along, RadiusLaw};
 use crate::blend::rolling::{
@@ -465,16 +466,24 @@ fn wrong_in(
             Some(Trace::Curve(curve, from, to)) => {
                 match held_by_hull(&curve, (from, to), &arc, &inside) {
                     Held::Wrong => Held::Wrong,
-                    held => {
-                        let beyond = Beyond::of(&curve, (from, to));
-                        if beyond.is_some_and(|b| passes_through(&b, &blocks, &inside)) {
+                    held => match Beyond::of(&curve, (from, to))
+                        .map(|b| passes_through(&b, &blocks, &inside))
+                    {
+                        Some(Look::Through) => {
                             reason = Reason::ThroughBeyond;
                             Held::Wrong
-                        } else {
-                            held
                         }
-                    }
+                        Some(Look::Unsettled) => {
+                            reason = Reason::Unheld;
+                            Held::Wrong
+                        }
+                        Some(Look::Clear) | None => held,
+                    },
                 }
+            }
+            Some(Trace::Unplaced) => {
+                reason = Reason::Unheld;
+                Held::Wrong
             }
             None => held_by_points(solver, across, section, k, &arc, &inside),
         };
