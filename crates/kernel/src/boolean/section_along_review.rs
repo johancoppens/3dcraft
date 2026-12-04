@@ -88,8 +88,13 @@ fn fitted(frame: &Frame, r: f64) -> Curve3 {
 /// Whether the stretch `(t0, t1)` of `stretch` is proven along `seg` as
 /// `along_boundary` proves it.
 fn proven(seg: &Seg, stretch: &Curve3, (t0, t1): (f64, f64), tol: f64) -> bool {
+    proven_as(seg, stretch, (t0, t1), tol, true)
+}
+
+/// [`proven`], the stretch a part of one (`may_close` false) or not.
+fn proven_as(seg: &Seg, stretch: &Curve3, (t0, t1): (f64, f64), tol: f64, may_close: bool) -> bool {
     let reach = Band::of(tol).apart();
-    let Some((range, same_way)) = footprint(seg, stretch, (t0, t1), reach) else {
+    let Some((range, same_way)) = footprint(seg, stretch, (t0, t1), reach, may_close) else {
         return false;
     };
     curves_within(
@@ -158,6 +163,50 @@ fn a_stretch_along_a_closed_circle_edge_is_paired_across_its_seam_and_once_round
             // Half a turn from the seam both ways: the middle's foot decides
             // which half.
             assert!(proven(&whole, &own, (PI, TAU + 0.5), tol), "{case} half");
+        }
+    }
+}
+
+/// A spline rim (a piece whose ends are one vertex, its curve not going
+/// on round): a stretch once round it that starts 1.5 tolerances past the
+/// vertex, as a hole's wall meets a plate's floor in a curve traced from
+/// wherever its trace starts (`boolean_coincide.rs` ›
+/// `holes_through_a_plate_under_another_on_one_skin`), is proven in the
+/// two parts on either side of where it passes the vertex
+/// (`along_pieces`), each foot beside the vertex read at the end of the
+/// rim that gives the shortest range through the middle's foot; a stretch
+/// three tolerances out never.
+#[test]
+fn a_stretch_once_round_a_spline_rim_is_proven_in_two_parts_cut_at_its_vertex() {
+    for k in [1e-3, 1.0, 1e3] {
+        for turned in [false, true] {
+            let tol = 1e-6 * k;
+            let r = 5.0 * k;
+            let f = frame(k, turned);
+            let rim = piece(&fitted(&f, r), (0.0, 1.0));
+            let case = format!("k={k} turned={turned}");
+            assert!(rim.a.distance(rim.b) <= 1e-9 * k, "{case}: the rim closes");
+            for (along, out) in [(1.5, 0.0), (-1.5, 0.0), (1.5, 1.0)] {
+                let own = circle(&f, r + out * tol, false);
+                let from = along * tol / r;
+                let to = from + TAU;
+                // Where the stretch passes the rim's vertex (angle 0).
+                let cut = if from > 0.0 { TAU } else { 0.0 };
+                for part in [(from, cut), (cut, to)] {
+                    assert!(
+                        proven_as(&rim, &own, part, tol, false),
+                        "{case} {along} {out} {part:?}"
+                    );
+                }
+            }
+            let far = circle(&f, r + 3.0 * tol, false);
+            let from = 1.5 * tol / r;
+            for part in [(from, TAU), (TAU, from + TAU)] {
+                assert!(
+                    !proven_as(&rim, &far, part, tol, false),
+                    "{case} far {part:?}"
+                );
+            }
         }
     }
 }

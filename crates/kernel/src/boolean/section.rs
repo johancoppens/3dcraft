@@ -1170,7 +1170,7 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
         let Some(seg) = outline.loops.get(l).and_then(|lp| lp.get(k)) else {
             continue;
         };
-        let Some((range, same_way)) = footprint(seg, curve, (t0, t1), reach) else {
+        let Some((range, same_way)) = footprint(seg, curve, (t0, t1), reach, true) else {
             continue;
         };
         let piece = CurveBound::new(&seg.curve);
@@ -1186,16 +1186,17 @@ fn along_boundary(outline: &Outline, curve: &Curve3, (t0, t1): (f64, f64), tol: 
     if let Some(parts) = along_pieces(outline, curve, (t0, t1), reach) {
         let mut all = true;
         for (seg, part) in parts {
-            let proven = footprint(seg, curve, part, reach).is_some_and(|(range, same_way)| {
-                let piece = CurveBound::new(&seg.curve);
-                match curves_within(&piece, range, &stretch, part, same_way, within) {
-                    Ok(_) => true,
-                    Err(NotProven { at }) => {
-                        stopped.push(at);
-                        false
+            let proven =
+                footprint(seg, curve, part, reach, false).is_some_and(|(range, same_way)| {
+                    let piece = CurveBound::new(&seg.curve);
+                    match curves_within(&piece, range, &stretch, part, same_way, within) {
+                        Ok(_) => true,
+                        Err(NotProven { at }) => {
+                            stopped.push(at);
+                            false
+                        }
                     }
-                }
-            });
+                });
             all &= proven;
         }
         if all {
@@ -1310,16 +1311,19 @@ fn along_pieces<'o>(
 /// each within `reach` of it, the range from end to end through the
 /// middle's; across the seam of a piece that closes on itself (a circle's
 /// one edge), from the higher foot round; once round such a piece for a
-/// stretch that closes on itself too, the way its tangent goes; a foot
+/// stretch that closes on itself too (where `may_close`: not a part of a
+/// stretch, which ends at a vertex), the way its tangent goes; a foot
 /// beside the one vertex of a spline rim (a piece whose ends are one
-/// vertex) read at either end of it. `None` where a foot is further than
-/// `reach` or the feet run no way through the middle's. The range only steers the proof: any pairing of the two
+/// vertex) read at either end of it, the shortest range through the
+/// middle's foot. `None` where a foot is further than `reach` or the feet
+/// run no way through the middle's. The range only steers the proof: any pairing of the two
 /// that runs from end to end gives a true bound.
 fn footprint(
     seg: &Seg,
     curve: &Curve3,
     (t0, t1): (f64, f64),
     reach: f64,
+    may_close: bool,
 ) -> Option<((f64, f64), bool)> {
     let (start, end) = (curve.eval(t0), curve.eval(t1));
     let middle = curve.eval(0.5 * t0 + 0.5 * t1);
@@ -1335,7 +1339,7 @@ fn footprint(
     let round = seg.curve.period().filter(|&period| {
         seg.range.1 - seg.range.0 >= period * (1.0 - 1e-12) && seg.a.distance(seg.b) <= reach
     });
-    if start.distance(end) <= reach && middle.distance(start) > reach {
+    if may_close && start.distance(end) <= reach && middle.distance(start) > reach {
         let (_, along) = curve.derivatives(t0);
         let (_, own) = seg.curve.derivatives(s0);
         let same_way = along.dot(own) > 0.0;
@@ -1360,8 +1364,8 @@ fn footprint(
         }
     }
     // A foot beside the one vertex of a piece whose ends are one vertex
-    // (a spline rim) may be read at either end: the first pair that runs
-    // through the middle's foot.
+    // (a spline rim) may be read at either end: of the pairs that run
+    // through the middle's foot, the shortest.
     if seg.a.distance(seg.b) > reach {
         return None;
     }
@@ -1372,15 +1376,17 @@ fn footprint(
             vec![s]
         }
     };
+    let mut best: Option<((f64, f64), bool)> = None;
     for s0 in ends(s0) {
         for s1 in ends(s1) {
             let (lo, hi) = (s0.min(s1), s0.max(s1));
-            if lo < sm && sm < hi {
-                return Some(((lo, hi), s0 < s1));
+            let shorter = best.is_none_or(|((l, h), _)| hi - lo < h - l);
+            if lo < sm && sm < hi && shorter {
+                best = Some(((lo, hi), s0 < s1));
             }
         }
     }
-    None
+    best
 }
 
 /// The stretches of `meeting`, a curve in which the surfaces of face `fa`
