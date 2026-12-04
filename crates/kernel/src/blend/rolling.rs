@@ -3043,74 +3043,99 @@ fn borders_on_faces(
     Ok(())
 }
 
-/// How many pieces [`clear_of_itself`] cuts a border into.
+/// How many pieces [`clear_of_itself`] cuts a border into, at the most.
 const SELF_PIECES: u32 = 32;
 
+/// How many chords [`clear_of_itself`] measures a border's length along
+/// by.
+const SELF_CHORDS: u32 = 4096;
+
 /// Whether the closed border `curve` (a ring blend's, once round over its
-/// domain) is clear of itself: no two of its points that are not
-/// neighbours within twenty tolerances, proven (`geom::certify`). It is
-/// cut into [`SELF_PIECES`] pieces of equal parameter, each held against
-/// all of the border that comes after it (`curves_apart`, with the larger
-/// budget [`CLEAR_PROOF_PIECES`]), less a gap at each piece's ends where
-/// the border is its own neighbour: the gap reaches fifteen tolerances
-/// from the point where two pieces meet (a chord of that length), so two
-/// neighbouring pieces lie about thirty apart there, past the twenty
-/// asked, and a part of the border that crosses inside a gap comes within
-/// fifteen of a piece beside it, inside the twenty. [`Apart::No`] where
-/// two such points are seen (the border crosses or touches itself),
-/// [`Apart::Unknown`] where the proof does not settle; a loop inside one
-/// piece, a thirty-second of the border, is not looked at. Bounded and
-/// deterministic: at most [`SELF_PIECES`] proofs, each within its budget.
-/// The test of the thing itself, not of a distance that stands for it: a
-/// chamfer's cut line nearer another part of the edge than half its own
-/// distance (the rule of the review's first round) let through a band of
-/// sizes that cross (a waist of half-width 1.308 chamfered 1.32 to 1.74
-/// along its plane; the second round).
+/// domain) is clear of itself: no two of its points near each other that
+/// are not neighbours along it, proven (`geom::certify`). Neighbours are
+/// told by their place along the border: it is measured by its length
+/// (4096 chords, [`SELF_CHORDS`]) and cut into pieces of equal length,
+/// each held against all of the border that comes after it
+/// (`curves_apart`, with the larger budget [`CLEAR_PROOF_PIECES`]), less a
+/// gap along the border at each piece's ends, where the border is its
+/// own neighbour. The gap reaches fifteen tolerances each way from the
+/// point where two pieces meet, and two points count as near within
+/// twenty: neighbouring pieces lie about thirty apart there, past the
+/// twenty, and a part of the border that crosses inside a gap comes
+/// within fifteen of a piece beside it, inside the twenty. Thirty-two
+/// pieces, or sixteen or eight where a piece would be shorter than eight
+/// gaps; on a border shorter than 64 gaps of fifteen tolerances (960
+/// tolerances), eight pieces, the gap a sixty-fourth of the border and
+/// near four thirds of that: a short border is answered, not taken for
+/// crossing itself (with gaps held to a quarter of a piece and near held
+/// at twenty tolerances, every ring border under 1 280 tolerances was
+/// refused so, which main built right: the review's third round).
+/// [`Apart::No`] where two such points are seen (the border crosses or
+/// touches itself), [`Apart::Unknown`] where the proof does not settle; a
+/// loop inside one piece (an eighth of the border at the most) is not
+/// looked at. Bounded and deterministic: at most [`SELF_PIECES`] proofs,
+/// each within its budget. The test of the thing itself, not of a
+/// distance that stands for it: a chamfer's cut line nearer another part
+/// of the edge than half its own distance (the rule of the review's first
+/// round) let through a band of sizes that cross (a waist of half-width
+/// 1.308 chamfered 1.32 to 1.74 along its plane; the second round).
 fn clear_of_itself(curve: &NurbsCurve, tol: f64) -> Apart {
     let (a, b) = curve.domain();
-    let threshold = 20.0 * tol;
-    let reach = 15.0 * tol;
-    if !(b > a && threshold.is_finite() && threshold > 0.0) {
+    if !(b > a && tol.is_finite() && tol > 0.0) {
         return Apart::Unknown;
     }
-    let span = (b - a) / f64::from(SELF_PIECES);
-    let at = |k: u32| a + span * f64::from(k);
-    // The parameter gap from `t` (towards `toward`, -1 or 1) whose chord
-    // first reaches `reach`, doubled from a ten-thousandth of a piece; a
-    // quarter of a piece at most.
-    let gap = |t: f64, toward: f64| {
-        let start = curve.eval(t);
-        let mut g = span / 1.0e4;
-        for _ in 0..24 {
-            if g >= 0.25 * span || curve.eval(t + toward * g).distance(start) >= reach {
-                break;
-            }
-            g *= 2.0;
-        }
-        g.min(0.25 * span)
-    };
-    // Each junction's gaps: before it and after it (the first junction is
-    // the domain's two ends, one point of the closed border).
-    let gaps: Vec<[f64; 2]> = (0..SELF_PIECES)
-        .map(|k| {
-            let t = at(k);
-            let before = if k == 0 { b } else { t };
-            [gap(before, -1.0), gap(t, 1.0)]
-        })
+    // The border's length from its start at each of the chords' ends.
+    let chords = f64::from(SELF_CHORDS);
+    let ts: Vec<f64> = (0..=SELF_CHORDS)
+        .map(|i| a + (b - a) * f64::from(i) / chords)
         .collect();
+    let mut along = Vec::with_capacity(ts.len());
+    let mut length = 0.0;
+    let mut last = curve.eval(a);
+    for t in &ts {
+        let p = curve.eval(*t);
+        length += p.distance(last);
+        along.push(length);
+        last = p;
+    }
+    if !(length > 0.0 && length.is_finite()) {
+        return Apart::Unknown;
+    }
+    // The parameter at `s` along the border, between the chords' ends.
+    let at = |s: f64| -> Option<f64> {
+        let i = along.partition_point(|x| *x < s).max(1);
+        let (s0, s1) = (*along.get(i - 1)?, *along.get(i)?);
+        let (t0, t1) = (*ts.get(i - 1)?, *ts.get(i)?);
+        let share = if s1 > s0 {
+            ((s - s0) / (s1 - s0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(t0 + (t1 - t0) * share)
+    };
+    let gap = (15.0 * tol).min(length / 64.0);
+    let near = gap * 4.0 / 3.0;
+    let mut pieces = SELF_PIECES;
+    while pieces > 8 && length / f64::from(pieces) < 8.0 * gap {
+        pieces /= 2;
+    }
+    let span = length / f64::from(pieces);
     let bound = CurveBound::nurbs(curve);
-    let last = gaps.first().map_or(0.0, |g| g[0]);
     let mut unknown = false;
-    for k in 0..SELF_PIECES.saturating_sub(1) {
-        let (Some(here), Some(next)) = (gaps.get(k as usize), gaps.get(k as usize + 1)) else {
+    for k in 0..pieces.saturating_sub(1) {
+        let start = span * f64::from(k);
+        let (Some(p0), Some(p1), Some(r0), Some(r1)) = (
+            at(start + gap),
+            at(start + span - gap),
+            at(start + span + gap),
+            at(length - gap),
+        ) else {
             return Apart::Unknown;
         };
-        let piece = (at(k) + here[1], at(k + 1) - next[0]);
-        let rest = (at(k + 1) + next[1], b - last);
-        if !(piece.1 > piece.0 && rest.1 > rest.0) {
+        if !(p1 > p0 && r1 > r0) {
             continue;
         }
-        match curves_apart(&bound, piece, &bound, rest, threshold, CLEAR_PROOF_PIECES) {
+        match curves_apart(&bound, (p0, p1), &bound, (r0, r1), near, CLEAR_PROOF_PIECES) {
             Apart::Yes => {}
             Apart::Unknown => unknown = true,
             no @ Apart::No { .. } => return no,
@@ -5425,7 +5450,7 @@ mod tests {
     /// its crossing in the middle, away from where its ends meet), and one
     /// that does not is proven clear (an oval: its own neighbour all along,
     /// never taken for crossing, the gap at each piece's ends), at three
-    /// scales and turned.
+    /// scales and turned, and each as long as 30 to 5 000 tolerances.
     #[test]
     fn a_border_that_crosses_itself_is_seen_and_one_that_does_not_is_clear() {
         let knots = |n: usize| {
@@ -5474,6 +5499,30 @@ mod tests {
                     "{k}"
                 );
                 assert_eq!(clear_of_itself(&curve(&oval), tol), Apart::Yes, "{k}");
+                // Short borders: as long as 30, 100, 1 000 and 5 000
+                // tolerances (the review's third round: every ring border
+                // under 1 280 tolerances had been taken for crossing).
+                for n in [30.0, 100.0, 1000.0, 5000.0] {
+                    let length = |c: &NurbsCurve| {
+                        let (a, b) = c.domain();
+                        (1..=4096)
+                            .map(|i| {
+                                let t = |j: i32| a + (b - a) * f64::from(j) / 4096.0;
+                                c.eval(t(i)).distance(c.eval(t(i - 1)))
+                            })
+                            .sum::<f64>()
+                    };
+                    let (e, o) = (curve(&eight), curve(&oval));
+                    assert!(
+                        matches!(clear_of_itself(&e, length(&e) / n), Apart::No { .. }),
+                        "{k}, {n} tolerances"
+                    );
+                    assert_eq!(
+                        clear_of_itself(&o, length(&o) / n),
+                        Apart::Yes,
+                        "{k}, {n} tolerances"
+                    );
+                }
             }
         }
     }

@@ -1291,3 +1291,90 @@ fn a_chamfer_of_a_ball_s_rim_near_a_hole_through_it_is_built() {
         }
     }
 }
+
+/// The review's third round: a ring blend whose border is short against
+/// the tolerance. The circle of radius 4 about (12, 3) turned 1.2 of a
+/// half turn (R1), scaled by `k`, its start cap's rim chamfered 0.4k
+/// (both distances) and rounded 0.4k, at document tolerances 1e-6, 1e-3
+/// and 1e-2, `k` such that the border on the cap (a circle of radius
+/// 3.6k) is 100, 300, 1 000 and 2 500 tolerances long. Built, `topo::check`
+/// clean, and the volume `k³` times the body's at `k` = 1 (at 1e-6), to
+/// half the tolerance times the area. Until this round every ring border
+/// under 1 280 tolerances was refused as crossing itself (a rim 1.6 mm in
+/// radius at 1e-2 mm), which main built right. In the world's frame and
+/// one far off and tilted.
+#[test]
+fn a_ring_blend_with_a_short_border_at_a_loose_tolerance_is_built() {
+    let r1 = Ring {
+        a: 12.0,
+        b: 3.0,
+        m: 4.0,
+        turn: 1.2 * PI,
+    };
+    // The blend of the cap's rim of `ring` in `plane` at `tol`: the
+    // volume and area after.
+    let blended = |ring: Ring, plane: &Frame, k: f64, tol: &Tolerance, round: bool| {
+        let body = ring.body(plane, tol);
+        let rims = cap_rings(&body, plane, k);
+        let [(rim, "circle")] = rims.as_slice() else {
+            panic!("rims {rims:?}");
+        };
+        let made = if round {
+            fillet(
+                &body,
+                &[FilletEdge {
+                    edge: *rim,
+                    radius: 0.4 * k,
+                }],
+                tol,
+            )
+            .map(|m| m.body)
+            .map_err(|e| e.to_string())
+        } else {
+            let first = faces_of(&body, *rim)[0];
+            chamfer(
+                &body,
+                &[ChamferEdge {
+                    edge: *rim,
+                    first,
+                    size: ChamferSize::Distances {
+                        first: 0.4 * k,
+                        second: 0.4 * k,
+                    },
+                }],
+                tol,
+            )
+            .map(|m| m.body)
+            .map_err(|e| e.to_string())
+        };
+        made.map(|after| {
+            assert_eq!(check(&after, tol), []);
+            let mass = mass_properties(&after).unwrap();
+            (mass.volume, mass.area)
+        })
+    };
+    for round in [false, true] {
+        let blend = if round { "rounded" } else { "chamfered" };
+        let (reference, _) = blended(r1, &Frame::WORLD, 1.0, &tolerance(1.0), round)
+            .unwrap_or_else(|e| panic!("{blend} at k = 1: {e}"));
+        for linear in [1e-6, 1e-3, 1e-2] {
+            let tol = Tolerance::new(linear, 1e-9).unwrap();
+            for n in [100.0, 300.0, 1000.0, 2500.0] {
+                let k = n * linear / (TAU * 3.6);
+                for (f, plane) in frames(k).iter().enumerate() {
+                    let what = format!(
+                        "{blend} at tolerance {linear}, a border of {n} (k = {k}), frame {f}"
+                    );
+                    let (volume, area) = blended(r1.scaled(k), plane, k, &tol, round)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let off = (volume - reference * k * k * k).abs();
+                    eprintln!(
+                        "{what}: built, off {off:.3e} = {:.4} tol x area",
+                        off / (linear * area)
+                    );
+                    assert!(off <= 0.5 * linear * area, "{what}: off {off:e}");
+                }
+            }
+        }
+    }
+}
