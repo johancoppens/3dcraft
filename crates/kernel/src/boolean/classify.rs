@@ -655,8 +655,9 @@ fn boundary_uses(
 /// vertex, or at any number of places between) are not a spike, and the
 /// trace refuses as before. A seam, one edge the loop uses both ways, is
 /// not a spike either; a loop that is nothing but spikes is left as it is.
-/// Also whether a spike was taken out of any loop: only a face's pieces so
-/// traced can make a part `thin.rs` leaves out.
+/// Also the arcs taken out as spikes: the two neighbours along the edges
+/// share them now, and only a part with such an arc for an edge can be
+/// one `thin.rs` leaves out.
 pub(super) fn boundary_traced(
     solid: &Solid,
     face: usize,
@@ -664,9 +665,9 @@ pub(super) fn boundary_traced(
     arcs: &Arcs,
     vertices: &Vertices,
     tol: f64,
-) -> Result<(Vec<Vec<Half>>, bool), Stop> {
+) -> Result<(Vec<Vec<Half>>, BTreeSet<usize>), Stop> {
     let mut loops = Vec::new();
-    let mut spiked = false;
+    let mut spiked = BTreeSet::new();
     for halves in boundary_uses(solid, face, pieces)? {
         let spikeless = without_spikes(&halves, |arc, x, y| {
             apart_nowhere(solid, arcs, vertices, arc, (x, y), tol)
@@ -674,7 +675,15 @@ pub(super) fn boundary_traced(
         let kept = if spikeless.is_empty() {
             halves
         } else {
-            spiked |= spikeless.len() < halves.len();
+            if spikeless.len() < halves.len() {
+                let left: BTreeSet<usize> = spikeless.iter().map(|((arc, _), _)| *arc).collect();
+                spiked.extend(
+                    halves
+                        .iter()
+                        .map(|((arc, _), _)| *arc)
+                        .filter(|arc| !left.contains(arc)),
+                );
+            }
             spikeless
         };
         loops.push(kept.into_iter().map(|(half, _)| half).collect());
@@ -872,8 +881,9 @@ pub(super) struct FaceRegions<'o> {
     pub whole: bool,
     pub apart: bool,
     pub outline: Option<&'o Outline>,
-    /// A spike was taken out of the face's boundary ([`boundary_traced`]).
-    pub spiked: bool,
+    /// The arcs taken out of the face's boundary as spikes
+    /// ([`boundary_traced`]).
+    pub spiked: BTreeSet<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -949,8 +959,8 @@ pub(super) fn face_regions<'o>(
 }
 
 /// The regions of every face of `own`, classified against `other`, and of
-/// those the ones the operation keeps by `table`; in `spiked`, the faces
-/// out of whose boundary a spike was taken.
+/// those the ones the operation keeps by `table`; in `spiked`, the arcs
+/// taken out of a face's boundary as spikes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select(
     own: &Solid,
@@ -965,7 +975,7 @@ pub(super) fn select(
     table: Table,
     tolerance: &Tolerance,
     kept: &mut Vec<Kept>,
-    spiked: &mut BTreeSet<FaceSource>,
+    spiked: &mut BTreeSet<usize>,
 ) -> Result<(), Stop> {
     let tol = tolerance.linear;
     let other_box = other.bbox();
@@ -983,12 +993,7 @@ pub(super) fn select(
         } = face_regions(
             own, face, pieces, interior, crossing, coincident, arcs, vertices, &other_box, tol,
         )?;
-        if spike_out {
-            spiked.insert(FaceSource {
-                operand: own.operand,
-                face: face_id(face),
-            });
-        }
+        spiked.extend(spike_out);
         for loops in regions {
             // A face that nothing divides is its own outline.
             let made = match outline {
