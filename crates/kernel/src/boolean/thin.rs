@@ -18,23 +18,33 @@
 //! tip poking 3.2 tolerances out of a cylinder's wall, the union refused
 //! as parts that touch, as before).
 //!
-//! A part is found in two steps. First what is cheap: every edge of the
-//! part folds back, its two faces' outward normals at its middle within
-//! sixty degrees of opposite ([`FOLD`]), as at the rim of a lens; a part
-//! with one edge that does not is not looked at further, so that an
-//! ordinary result costs a normal or two per part. Then what decides:
-//! every point of every face of the part, well inside the face, lies
-//! within half the tolerance of another face of the part and on it (not
-//! outside its boundary). A face too narrow to hold such a point (no
-//! point the band's four tolerances inside it) has no width of its own
-//! to say otherwise.
+//! A part is found in three steps. First what is cheap: every edge of
+//! the part folds back, its two faces' outward normals at its middle
+//! within sixty degrees of opposite ([`FOLD`]), as at the rim of a lens; a
+//! part with one edge that does not is not looked at further, so that an
+//! ordinary result costs a normal or two per part. Then the points: every
+//! point of every face of the part, well inside the face, lies within
+//! half the tolerance of another face of the part and on it (not outside
+//! its boundary). A face too narrow to hold such a point (no point the
+//! band's four tolerances inside it) has no width of its own to say
+//! otherwise. Then the whole: the part holds no more than a slab half the
+//! tolerance thick would over half its area ([`SLAB`]), where it can be
+//! measured. The points are found by stepping in from the face's boundary,
+//! as far as its boundary pieces are long, and they are a sample: a
+//! closed body whose faces touch one another at a point, a chain of balls
+//! each touching the next, has edges only in tiny loops round the touches,
+//! its points all beside them, where the balls are within half the
+//! tolerance of each other (three shells of the fuzz's random designs
+//! 20806661, 20808679 and 20834195, whose hollow is such a chain or a
+//! ball touching a plane, were refused for the cavity left out, until
+//! 2026-12-04). Its volume is a third of its radius times its area.
 
 use super::outline::{Sheet, Side, outward_normal, surface_distance};
 use super::section::face_outline;
 use super::sew::{Work, finish, root, unite};
 use super::{OPERATION, Stop};
 use craft3d_math::{Band, Tolerance};
-use craft3d_topo::BodyKind;
+use craft3d_topo::{BodyKind, mass_properties};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most the dot product of the outward normals of an edge's two faces
@@ -44,6 +54,12 @@ const FOLD: f64 = -0.5;
 
 /// How many points well inside each face are asked.
 const POINTS: usize = 4;
+
+/// The most volume a part thinner than half the tolerance everywhere
+/// holds, per area of its boundary, in tolerances: its two sides each
+/// about half its area, half a tolerance apart at most, a quarter; with
+/// room for a curved part's sides of unequal area. Chosen.
+const SLAB: f64 = 0.3;
 
 /// Leaves out of `work` (a solid in the making) every part thinner than
 /// half the tolerance everywhere; refused as empty where nothing is left.
@@ -143,7 +159,7 @@ pub(super) fn leave_out_slivers(work: &mut Work, tolerance: &Tolerance) -> Resul
                 })
             })
         });
-        if thin {
+        if thin && !holds_more_than_a_slab(work, &live, members, tol) {
             out.extend(members.iter().filter_map(|&index| live.get(index).copied()));
         }
     }
@@ -161,4 +177,30 @@ pub(super) fn leave_out_slivers(work: &mut Work, tolerance: &Tolerance) -> Resul
         }));
     }
     Ok(())
+}
+
+/// Whether the part of `work` made of the faces `members` (indices into
+/// `live`) holds more volume than a part thinner than half the tolerance
+/// everywhere can ([`SLAB`] times the tolerance times its area). A part
+/// that cannot be made a body of its own or measured is taken by its
+/// points alone (a sliver's boundary integral may not settle).
+fn holds_more_than_a_slab(work: &Work, live: &[usize], members: &[usize], tol: f64) -> bool {
+    let keep: BTreeSet<usize> = members
+        .iter()
+        .filter_map(|&index| live.get(index).copied())
+        .collect();
+    let mut part = work.clone();
+    for (face, slot) in part.faces.iter_mut().enumerate() {
+        if !keep.contains(&face) {
+            *slot = None;
+        }
+    }
+    let Ok(made) = finish(part, BodyKind::Solid) else {
+        return false;
+    };
+    let Ok(mass) = mass_properties(&made.body) else {
+        return false;
+    };
+    let (volume, area) = (mass.volume.abs(), mass.area);
+    volume.is_finite() && area.is_finite() && volume > SLAB * tol * area
 }
