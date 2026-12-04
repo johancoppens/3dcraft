@@ -563,6 +563,9 @@ const FOLDS: &str = "the chamfer face along this edge would fold through itself:
 /// comes no farther than a share of the distance in one plane (`grow`).
 const NOT_FARTHER: &str = "is not built: in a plane across the edge face";
 
+/// What a chamfer is refused with where its march round the ring stops.
+const NOT_FOLLOWED: &str = "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it";
+
 /// The rim's chamfers that do not exist, with the words they are refused
 /// in. Random design 20819213 (at scale 1): a circle of radius 5 about
 /// (7.5, -7.5) turned half a turn, the rim of the start cap chamfered 0.625
@@ -617,7 +620,11 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: PI,
             },
             [5.0, 1.25],
-            &[FOLDS, NOT_FARTHER],
+            // Since the merge with main (2026-12-04) its first section may
+            // be grown from the edge, and the march round then stops
+            // before the fold (at 1e3 in the tilted frame): true of it
+            // too, as the first hand-in said.
+            &[FOLDS, NOT_FARTHER, NOT_FOLLOWED],
         ),
     ];
     for (ring, [on_torus, on_cap], words) in cases {
