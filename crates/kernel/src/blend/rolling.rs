@@ -4757,9 +4757,25 @@ fn unsound(
     let faces: Option<Vec<FaceId>> = defects.iter().map(cut).collect();
     if let Some(face) = faces.as_ref().and_then(|faces| faces.first().copied()) {
         // Beside a requested edge: its border. Else at an end of one: the
-        // edge that ends in a vertex of the face.
+        // edge that ends in a vertex of the face. Beside a ring, whose
+        // borders the blend's own proofs hold clear of the face's other
+        // edges, of themselves and inside the face (`borders_on_faces`,
+        // `stays_on`), the check's rule is not shown to hold, not the
+        // border to run over (a ball cut by a plane, a hole through it,
+        // the rim chamfered 2.25 along the plane, at scale 1e-3: the rule
+        // compared areas of 7.549e-5 and 7.654e-5 from polygons through
+        // the two loops, where they enclose 8.384e-5 and 7.854e-5; the
+        // review's second round).
         if let Some(item) = items.iter().find(|item| item.faces.contains(&face)) {
-            return refuse(item.request.edge, Some(face), Reason::FreeRunsOver);
+            let ring = body
+                .edge(item.request.edge)
+                .is_some_and(|data| data.start == data.end);
+            let reason = if ring {
+                Reason::FreeCheckNotShown
+            } else {
+                Reason::FreeRunsOver
+            };
+            return refuse(item.request.edge, Some(face), reason);
         }
         let ends_on = |item: &&Item| {
             body.edge(item.request.edge).is_some_and(|data| {

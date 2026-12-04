@@ -1177,3 +1177,120 @@ fn a_chamfer_of_a_rim_with_a_waist_is_refused_where_its_border_crosses_itself() 
         }
     }
 }
+
+/// A ball of radius 8 with the part above the plane z = 3 cut off (its rim
+/// √55 = 7.416 from the axis) and a hole of radius 5 through it along the
+/// axis; the rim chamfered along the plane 2.0, 2.2, 2.25 and 2.4 (0.3
+/// along the ball, a chord in the plane across the rim): the cut circle
+/// on the plane 0.416, 0.216, 0.166 and 0.016 clear of the hole's edge
+/// (16 000 tolerances at the least). Built at 2.0 and 2.2, and held to
+/// Pappus about the axis: the region taken in a half-plane (the rim, the
+/// cut point on the plane, the cut point on the ball, the ball's arc back
+/// to the rim) turned a whole turn, its area and first moment by Green's
+/// theorem in closed form, against the volumes before and after, to half
+/// a tolerance times the body's area. At 2.25 and 2.4 the chamfer's own
+/// proofs hold its cut circle clear of the hole's edge and inside the
+/// face, and the check of the body (its rule of regions, from polygons
+/// through the loops) does not show the face bounded by its loops: built
+/// and held to Pappus where the check passes, else refused in words that
+/// say the check could not show it (true of it either way). Until the
+/// review of 2026-12-04's second round refused as the border running off
+/// the face across one of its other edges, which it does not (main
+/// refused them as not approximated).
+#[test]
+fn a_chamfer_of_a_ball_s_rim_near_a_hole_through_it_is_built() {
+    for k in SCALES {
+        for (f, frame) in frames(k).iter().enumerate() {
+            let tol = tolerance(k);
+            let at = |x: f64, y: f64, z: f64| {
+                Frame::new(frame.point(x * k, y * k, z * k), frame.z(), frame.x()).unwrap()
+            };
+            let ball = primitives::sphere(&at(0.0, 0.0, 0.0), 8.0 * k).unwrap();
+            let lid =
+                primitives::block(&at(-10.0, -10.0, 3.0), 20.0 * k, 20.0 * k, 10.0 * k).unwrap();
+            let drill = primitives::cylinder(&at(0.0, 0.0, -10.0), 5.0 * k, 20.0 * k).unwrap();
+            let capped = boolean(&ball, &lid, BooleanOp::Subtract, &tol)
+                .unwrap()
+                .body;
+            let body = boolean(&capped, &drill, BooleanOp::Subtract, &tol)
+                .unwrap()
+                .body;
+            assert_eq!(check(&body, &tol), [], "scale {k}, frame {f}");
+            let rho0 = 55f64.sqrt();
+            let rims: Vec<usize> = (0..body.edges.len())
+                .filter(|i| {
+                    let e = &body.edges[*i];
+                    let (t0, t1) = e.range;
+                    e.start == e.end
+                        && (0..=16).all(|j| {
+                            let p =
+                                local(frame, e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 16.0));
+                            (p.z - 3.0 * k).abs() <= 1e-6 * k
+                                && ((p.x * p.x + p.y * p.y).sqrt() - rho0 * k).abs() <= 1e-6 * k
+                        })
+                })
+                .collect();
+            let [rim] = rims.as_slice() else {
+                panic!("scale {k}, frame {f}: rims {rims:?}");
+            };
+            let rim = EdgeId(*rim as u32);
+            let faces = faces_of(&body, rim);
+            let flat = faces
+                .iter()
+                .copied()
+                .find(|g| matches!(body.faces[g.0 as usize].surface, Surface::Plane(_)))
+                .unwrap();
+            let before = mass_properties(&body).unwrap().volume;
+            for d in [2.0, 2.2, 2.25, 2.4] {
+                let what = format!("scale {k}, frame {f}, {d} along the plane");
+                let edge = ChamferEdge {
+                    edge: rim,
+                    first: flat,
+                    size: ChamferSize::Distances {
+                        first: d * k,
+                        second: 0.3 * k,
+                    },
+                };
+                let after = match chamfer(&body, &[edge], &tol) {
+                    Ok(made) => made.body,
+                    Err(e) if d > 2.2 => {
+                        let error = e.to_string();
+                        eprintln!("{what}: {error}");
+                        assert!(
+                            error.contains(
+                                "could not show that a face beside this edge is still bounded by its edges"
+                            ),
+                            "{what}: {error}"
+                        );
+                        continue;
+                    }
+                    Err(e) => panic!("{what}: {e}"),
+                };
+                assert_eq!(check(&after, &tol), [], "{what}");
+                let mass = mass_properties(&after).unwrap();
+                // The region taken, in (ρ, z) at scale 1: from the rim along
+                // the ball's arc down to the cut point on it, straight to the
+                // cut point on the plane, along the plane back to the rim.
+                let phi_rim = (3.0f64 / 8.0).pasin();
+                let phi_cut = phi_rim - 2.0 * (0.3f64 / 16.0).pasin();
+                let (sr, sc) = (phi_rim.psin(), phi_cut.psin());
+                let square = |p: f64| 0.5 * p + 0.25 * (2.0 * p).psin();
+                let cube = |s: f64| s - s * s * s / 3.0;
+                let mut area = 64.0 * (square(phi_cut) - square(phi_rim));
+                let mut moment = 256.0 * (cube(sc) - cube(sr));
+                let (x1, y1) = (8.0 * phi_cut.pcos(), 8.0 * sc);
+                let (x2, y2) = (rho0 - d, 3.0);
+                area += 0.5 * (x1 + x2) * (y2 - y1);
+                moment += (y2 - y1) / 6.0 * (x1 * x1 + x1 * x2 + x2 * x2);
+                let taken = TAU * moment.abs() * k * k * k;
+                let off = (before - mass.volume - taken).abs();
+                eprintln!(
+                    "{what}: built, taken {taken:.12e}, off {off:.3e} = {:.3} tol x area (region {:.6})",
+                    off / (tol.linear * mass.area),
+                    area.abs()
+                );
+                assert!(off <= 0.5 * tol.linear * mass.area, "{what}: off {off:e}");
+            }
+        }
+    }
+}

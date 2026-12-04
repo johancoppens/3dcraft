@@ -266,6 +266,14 @@ pub(crate) enum Reason {
     /// `rolling::clear_of_itself`, 2026-12-04; until then said as
     /// [`Reason::FreeRunsOver`]). Not evidence of no room.
     FreeNotShownClear,
+    /// The check of the blended body found a face beside a ring blend not
+    /// bounded by its loops, where the blend's own proofs hold its border
+    /// clear of the face's other edges, of itself and inside the face
+    /// (`rolling::unsound`, 2026-12-04; until then said as
+    /// [`Reason::FreeRunsOver`]): the check's rule of regions compares the
+    /// loops' areas from polygons through them, which a border near
+    /// another edge of the face can turn round. Not evidence of no room.
+    FreeCheckNotShown,
     /// The blend's sections across the edge would run back along it,
     /// where the edge bends more tightly than the blend reaches from it
     /// (`rolling::folds`, along), and the fillet is not tried along the
@@ -428,6 +436,9 @@ impl Reason {
             Reason::FreeNotShownClear => {
                 "the chamfer's border on a face beside this edge could not be shown clear of that face's other edges, or of itself, in the work a proof is allowed, so it is not built (a smaller distance may be shown clear)"
             }
+            Reason::FreeCheckNotShown => {
+                "the check of the chamfered body could not show that a face beside this edge is still bounded by its edges, the chamfer's cut line on it lying near another of its edges (the chamfer's own proof holds it clear of them), so it is not built (a smaller distance keeps further from that edge)"
+            }
             Reason::FreeOffFace => {
                 "the chamfer's cut line on a face beside this edge would lie off that face (past its other edges, or out of it altogether): the distance is too large for that face"
             }
@@ -583,6 +594,9 @@ impl Reason {
             }
             Reason::FreeNotShownClear => {
                 "the fillet's border on a face beside this edge could not be shown clear of that face's other edges, or of itself, in the work a proof is allowed, so it is not built (a smaller radius may be shown clear)"
+            }
+            Reason::FreeCheckNotShown => {
+                "the check of the filleted body could not show that a face beside this edge is still bounded by its edges, the fillet's border on it lying near another of its edges (the fillet's own proof holds it clear of them), so it is not built (a smaller radius keeps further from that edge)"
             }
             Reason::FreeOffFace => {
                 "where the rolling ball touches a face beside this edge would lie off that face (past its other edges, or out of it altogether): the radius is too large for that face"
