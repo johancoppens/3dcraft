@@ -953,96 +953,226 @@ fn a_chamfer_of_a_rim_far_up_the_torus_is_never_mirrored() {
     }
 }
 
-/// A torus (major 5, minor 2.5, its axis along the frame's z) with the part
-/// past a plane parallel to its axis cut off, the plane 2.655 from the
-/// axis, just past the hole's edge (2.5): the cut face is a section with a
-/// waist, `z² = 2.5² − (5 − 2.655)²` there, 0.866 to either side of its
-/// middle line (random designs 20790874 at scale 1e-3 and 20816286, a torus
-/// of 10 and 5 cut 5.07 from its axis). Its rim chamfered 1.25 along both
-/// faces: the cut lines from the waist's two sides, each 1.25 in from its
-/// side, cross past the waist's middle line, and the chamfer would cross
-/// itself; chamfered 1.25 along the torus and 0.625 along the plane, it
-/// crosses itself on the torus, its sliver across the waist 1.77 long.
-/// The kernel built them, `topo::check` clean, and only the mesh check
-/// refused them ("a whole torus but for holes …"); refused now, as
-/// crossing themselves, too large for the face. (The words are the
-/// kernel's; that the chamfer crosses itself is the waist's half width,
-/// and the torus's arc across it, against the distances.)
+/// A torus (major `major`, minor `minor`, its axis along the frame's z)
+/// with the part past the plane x = `cut`, parallel to its axis and just
+/// past the hole's edge, cut off: the cut face is a section with a waist,
+/// half-width `√(minor² − (major − cut)²)`. With its rim (the edge where
+/// the plane meets the torus), the plane's face and the torus's face.
+fn waist(
+    major: f64,
+    minor: f64,
+    cut: f64,
+    plane: &Frame,
+    tol: &Tolerance,
+) -> (Body, EdgeId, FaceId, FaceId) {
+    let ring = primitives::torus(
+        &Frame::new(plane.point(0.0, 0.0, 0.0), plane.z(), plane.x()).unwrap(),
+        major,
+        minor,
+    )
+    .unwrap();
+    let far = 6.0 * (major + minor);
+    let keep = primitives::block(
+        &Frame::new(plane.point(cut - far, -far, -far), plane.z(), plane.x()).unwrap(),
+        far,
+        2.0 * far,
+        2.0 * far,
+    )
+    .unwrap();
+    let body = boolean(&ring, &keep, BooleanOp::Intersect, tol)
+        .unwrap()
+        .body;
+    assert_eq!(check(&body, tol), [], "the cut torus");
+    let on_plane = |e: &craft3d_topo::Edge| {
+        let (t0, t1) = e.range;
+        (0..=16).all(|j| {
+            let p = local(plane, e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 16.0));
+            (p.x - cut).abs() <= 1e-6 * (major + minor)
+        })
+    };
+    let rims: Vec<usize> = (0..body.edges.len())
+        .filter(|i| body.edges[*i].start == body.edges[*i].end && on_plane(&body.edges[*i]))
+        .collect();
+    let [rim] = rims.as_slice() else {
+        panic!("rims {rims:?}");
+    };
+    let rim = EdgeId(*rim as u32);
+    let faces = faces_of(&body, rim);
+    let find = |torus: bool| {
+        faces
+            .iter()
+            .copied()
+            .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)) == torus)
+            .unwrap()
+    };
+    let (flat, round) = (find(false), find(true));
+    (body, rim, flat, round)
+}
+
+/// The least distance from `p` to the curve of `edge` in `body`: the
+/// nearest of 4096 samples, then narrowed by golden sections between its
+/// neighbours.
+fn distance_to_edge(body: &Body, edge: EdgeId, p: Vec3) -> f64 {
+    let e = &body.edges[edge.0 as usize];
+    let (t0, t1) = e.range;
+    let n = 4096;
+    let at = |i: usize| t0 + (t1 - t0) * i as f64 / n as f64;
+    let d = |t: f64| e.curve.eval(t).distance(p);
+    let best = (0..=n)
+        .min_by(|a, b| d(at(*a)).total_cmp(&d(at(*b))))
+        .unwrap();
+    let (mut a, mut b) = (at(best.saturating_sub(1)), at((best + 1).min(n)));
+    let g = 0.5 * (5f64.sqrt() - 1.0);
+    for _ in 0..80 {
+        let (x, y) = (b - g * (b - a), a + g * (b - a));
+        if d(x) < d(y) {
+            b = y;
+        } else {
+            a = x;
+        }
+    }
+    d(0.5 * (a + b))
+}
+
+/// Whether the closed polyline through `points` crosses itself in the
+/// plane x = const of `frame`: two segments that are not neighbours
+/// crossing, in the frame's (y, z).
+fn polyline_crosses(points: &[Vec3], frame: &Frame) -> bool {
+    let q: Vec<(f64, f64)> = points
+        .iter()
+        .map(|p| {
+            let l = local(frame, *p);
+            (l.y, l.z)
+        })
+        .collect();
+    let n = q.len();
+    let turn = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    for i in 0..n {
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (a, b, c, d) = (q[i], q[(i + 1) % n], q[j], q[(j + 1) % n]);
+            if turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// What a chamfer whose border crosses itself is refused with.
+const CROSSES: &str = "so the chamfer would cross itself there";
+
+/// A torus cut by a plane just past its hole's edge (a waist), its rim
+/// chamfered: refused where a border crosses itself, built right where it
+/// does not. Three tori: major 6 and minor 3 cut at 3.3, the waist's
+/// half-width h = 1.3077 (the review's second round), chamfered along the
+/// plane from 1.25 to 1.74 (0.3 along the torus) and along the torus from
+/// 1.4 to 1.7 (0.3 along the plane; half the torus's arc across the waist
+/// is 1.345); and random designs 20790874 (5 and 2.5 cut at 2.655, h =
+/// 0.866, half the arc 0.885; chamfered 1.25 along both) and 20816286 (10
+/// and 5 cut at 5.07, h = 0.834, half the arc 0.838; 1.25 along the torus,
+/// 0.625 along the plane) at 1, 0.9, 0.75 and 0.5 of their sizes. A
+/// distance along the plane past h, or along the torus past half its arc,
+/// takes the border past the waist's middle, where it meets the border
+/// from the waist's other side: refused, as crossing itself. Under them,
+/// built: `topo::check` clean, and the border on the plane at its distance
+/// from the rim all along (the nearest point of the rim to each of 256
+/// points of it at the distance asked, to a hundred tolerances: a border
+/// past the waist's middle is nearer the other side), and clear of itself
+/// (a polyline of 1024 points of it, in the plane). Until the review of
+/// 2026-12-04 the kernel built these, `topo::check` clean, and
+/// regeneration refused them only where its mesh check could not mesh the
+/// torus or ran out of work; under the half-distance rule of the review's
+/// first round, a band of them (1.32 to 1.74 along the plane at the first
+/// torus, 20790874 at 0.9 and 0.75, 20816286 at 0.75) still built crossing
+/// itself. (The words are the kernel's; that the border crosses itself is
+/// the distance against h and the arc.)
 #[test]
-fn a_chamfer_of_a_rim_with_a_waist_narrower_than_twice_it_is_refused() {
+fn a_chamfer_of_a_rim_with_a_waist_is_refused_where_its_border_crosses_itself() {
+    // (major, minor, cut, [along the torus, along the plane], crosses)
+    let mut cases: Vec<(f64, f64, f64, [f64; 2], bool)> = Vec::new();
+    for (d, crosses) in [
+        (1.25, false),
+        (1.3, false),
+        (1.32, true),
+        (1.35, true),
+        (1.4, true),
+        (1.5, true),
+        (1.6, true),
+        (1.7, true),
+        (1.74, true),
+    ] {
+        cases.push((6.0, 3.0, 3.3, [0.3, d], crosses));
+    }
+    for d in [1.4, 1.5, 1.6, 1.7] {
+        cases.push((6.0, 3.0, 3.3, [d, 0.3], true));
+    }
+    for (share, crosses) in [(1.0, true), (0.9, true), (0.75, true), (0.5, false)] {
+        cases.push((5.0, 2.5, 2.655, [1.25 * share, 1.25 * share], crosses));
+        cases.push((10.0, 5.0, 5.07, [1.25 * share, 0.625 * share], crosses));
+    }
     for k in SCALES {
         for (f, plane) in frames(k).iter().enumerate() {
             let tol = tolerance(k);
-            let what = format!("scale {k}, frame {f}");
-            let c = 2.655 * k;
-            let ring = primitives::torus(
-                &Frame::new(plane.point(0.0, 0.0, 0.0), plane.z(), plane.x()).unwrap(),
-                5.0 * k,
-                2.5 * k,
-            )
-            .unwrap();
-            let keep = primitives::block(
-                &Frame::new(
-                    plane.point(c - 30.0 * k, -30.0 * k, -30.0 * k),
-                    plane.z(),
-                    plane.x(),
-                )
-                .unwrap(),
-                30.0 * k,
-                60.0 * k,
-                60.0 * k,
-            )
-            .unwrap();
-            let body = boolean(&ring, &keep, BooleanOp::Intersect, &tol)
-                .unwrap()
-                .body;
-            assert_eq!(check(&body, &tol), [], "{what}");
-            let rims: Vec<usize> = (0..body.edges.len())
-                .filter(|i| {
-                    let e = &body.edges[*i];
-                    let (t0, t1) = e.range;
-                    e.start == e.end
-                        && (0..=16).all(|j| {
-                            let p =
-                                local(plane, e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 16.0));
-                            (p.x - c).abs() <= 1e-6 * k
-                        })
-                })
-                .collect();
-            let [rim] = rims.as_slice() else {
-                panic!("{what}: rims {rims:?}");
-            };
-            let rim = EdgeId(*rim as u32);
-            let faces = faces_of(&body, rim);
-            let first = faces
-                .iter()
-                .copied()
-                .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)))
-                .unwrap_or(faces[0]);
-            // Along the torus and along the cut plane: 1.25 both, crossing
-            // on both; 1.25 along the torus and 0.625 along the plane,
-            // crossing on the torus only (its arc across the waist, from
-            // the rim's top to its bottom, is `2 · 2.5 · atan(0.866 /
-            // 2.345)`, 1.77: 1.25 from either end overlap), the plane's
-            // cut lines 0.48 apart there (20816286's sizes).
-            for [along_torus, along_plane] in [[1.25, 1.25], [1.25, 0.625]] {
+            let mut made: Vec<((u64, u64, u64), (Body, EdgeId, FaceId, FaceId))> = Vec::new();
+            for &(major, minor, cut, [along_torus, along_plane], crosses) in &cases {
+                let what = format!(
+                    "scale {k}, frame {f}, torus {major} {minor} cut at {cut}, {along_torus} along the torus and {along_plane} along the plane"
+                );
+                let key = (major.to_bits(), minor.to_bits(), cut.to_bits());
+                if !made.iter().any(|(m, _)| *m == key) {
+                    made.push((key, waist(major * k, minor * k, cut * k, plane, &tol)));
+                }
+                let (body, rim, flat, round) = &made.iter().find(|(m, _)| *m == key).unwrap().1;
                 let edge = ChamferEdge {
-                    edge: rim,
-                    first,
+                    edge: *rim,
+                    first: *round,
                     size: ChamferSize::Distances {
                         first: along_torus * k,
                         second: along_plane * k,
                     },
                 };
-                let error = chamfer(&body, &[edge], &tol)
-                    .err()
-                    .unwrap_or_else(|| panic!("{what}, {along_torus} and {along_plane}: built"))
-                    .to_string();
-                eprintln!("{what}, {along_torus} and {along_plane}: {error}");
+                let result = chamfer(body, &[edge], &tol);
+                if crosses {
+                    let error = result
+                        .err()
+                        .unwrap_or_else(|| panic!("{what}: built"))
+                        .to_string();
+                    eprintln!("{what}: {error}");
+                    assert!(error.contains(CROSSES), "{what}: {error}");
+                    continue;
+                }
+                let after = result.unwrap_or_else(|e| panic!("{what}: {e}")).body;
+                assert_eq!(check(&after, &tol), [], "{what}");
+                // The border on the plane: the one edge of the plane's face.
+                let borders: Vec<EdgeId> = after.faces[flat.0 as usize]
+                    .loops
+                    .iter()
+                    .flat_map(|l| after.loops[l.0 as usize].coedges.iter().map(|c| c.edge))
+                    .collect();
+                let [border] = borders.as_slice() else {
+                    panic!("{what}: the plane's edges {borders:?}");
+                };
+                let e = &after.edges[border.0 as usize];
+                let (t0, t1) = e.range;
+                let points: Vec<Vec3> = (0..1024)
+                    .map(|i| e.curve.eval(t0 + (t1 - t0) * f64::from(i) / 1024.0))
+                    .collect();
                 assert!(
-                    error.contains("so the chamfer would cross itself there"),
-                    "{what}, {along_torus} and {along_plane}: {error}"
+                    !polyline_crosses(&points, plane),
+                    "{what}: the border crosses itself"
                 );
+                let mut worst = 0.0_f64;
+                for p in points.iter().step_by(4) {
+                    let off = distance_to_edge(body, *rim, *p) - along_plane * k;
+                    worst = worst.max(off.abs());
+                }
+                eprintln!("{what}: built, the border on the plane off its distance by {worst:.3e}");
+                assert!(worst <= 100.0 * tol.linear, "{what}: off by {worst:e}");
             }
         }
     }

@@ -1727,7 +1727,7 @@ fn splice_chain(
                     .filter_map(|l| body.loop_(*l))
                     .any(|l| l.coedges.iter().any(|c| c.edge == id))
             });
-            if uses && !super::keeps_clear(body, id, *face, &laid, tolerance)? {
+            if uses && super::keeps_clear(body, id, *face, &laid, tolerance)? != super::Clear::Yes {
                 return Err(too_large(*face));
             }
         }

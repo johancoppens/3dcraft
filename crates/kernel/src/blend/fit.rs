@@ -129,6 +129,7 @@ fn sized(error: &BlendError) -> bool {
                 | Reason::FreeFolds
                 | Reason::FreeOffFace
                 | Reason::FreeCrossesItself
+                | Reason::FreeNotShownClear
                 | Reason::Through
         ),
     }

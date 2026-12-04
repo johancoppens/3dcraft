@@ -1581,6 +1581,16 @@ fn cut_curve(
 /// (`geom::certify`): bounded work; a proof that needs more is not had,
 /// and the curve is refined or refused.
 const PROOF_PIECES: usize = 1 << 16;
+
+/// Most pieces a proof that a border is clear of its face's other edges,
+/// or of itself, may take once [`PROOF_PIECES`] did not settle it: a
+/// border fitted through thousands of sections, held against a circle a
+/// sixth of its distance from the edge away (a ball cut by a plane, a
+/// hole through it, the rim chamfered 2.25 along the plane: the review's
+/// second round), wants more pairs than that before every pair is seen
+/// apart. Bounded: a proof that needs more is not had, and the border is
+/// refused as not shown clear.
+const CLEAR_PROOF_PIECES: usize = 1 << 20;
 /// Most pieces the proof that a blend face's border stays on its face may
 /// take over one step between two samples: a step that needs more is
 /// halved instead.
@@ -1691,7 +1701,7 @@ fn blend_one(
     };
     let seed = first_section(&solver, middle, into, edge)?;
     if closed {
-        let (surface, params, sections, own) = ring(&solver, seed, &data, tolerance)
+        let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
             .map_err(|unfitted| unfitted.refusal(edge, [first, second]))?;
         let outward =
             outward_from(&solver, &surface, &params, &sections, convex).ok_or_else(unsolvable)?;
@@ -1706,8 +1716,7 @@ fn blend_one(
         borders_on_faces(
             body,
             edge,
-            [(&firsts, first, own[0]), (&seconds, second, own[1])],
-            matches!(solver.shape, Shape::Cut { .. }),
+            [(&firsts, first), (&seconds, second)],
             tolerance,
         )?;
         let (blend_face, second_border) =
@@ -2983,130 +2992,131 @@ impl Fold {
 }
 
 /// Whether the borders of a ring blend (each a curve with the face it is
-/// to lie on) lie on their faces, in `body` as it is before the blend:
-/// [`Reason::FreeOffFace`] where one does not. A border has to lie inside
-/// its face all along: inside the face's outer loop and outside its
-/// holes. Held so: clear of the face's other edges by ten tolerances
-/// ([`stays_on`], after the splice); a chamfer's (`cut`), not seen nearer
-/// the edge it is laid beside (which the splice takes out of the face)
-/// than half the least distance it keeps from its own place on that edge
-/// (`own`, from the march's sections; ten tolerances at least;
-/// `curves_apart`, refused where it sees two points that near, not where
-/// it cannot tell), where the chord between the two lies along the face
-/// ([`chord_along`]: near on the face as in space): nearer than that to a
-/// part of the edge it is nearer that part than its own place, where the
-/// edge comes back near itself (a torus cut by a plane just past its
-/// hole's edge, a section with a waist: the cut lines from the waist's
-/// two sides cross), and the chamfer crosses itself
-/// ([`Reason::FreeCrossesItself`], random designs 20790874 and 20816286,
+/// to lie on) lie on their faces, in `body` as it is before the blend. A
+/// border has to lie inside its face all along: inside the face's outer
+/// loop and outside its holes, and clear of itself. Held so: clear of the
+/// face's other edges by ten tolerances ([`stays_on`], after the splice);
+/// clear of itself ([`clear_of_itself`]: where the edge comes back near
+/// itself, a torus cut by a plane just past its hole's edge, a section
+/// with a waist, the borders from the waist's two sides cross,
+/// [`Reason::FreeCrossesItself`]; random designs 20790874 and 20816286,
 /// built until the review of 2026-12-04 and refused only where they could
 /// not be meshed); and with one point inside the face, its middle
-/// (`Probe::on_face`: the boolean's own outline of the face). A connected curve that comes near none of the
-/// face's edges and has one point inside it lies inside it all along.
-/// (Found on spheres with a small cap cut off, the cap's rim chamfered by
-/// the sphere's diameter: the cut line on the cap lay in the cap's plane
-/// far past the cap, the body passed `topo::check` and could not be
-/// meshed, random designs 20838686, 20842299, 20842508.) A face the probe
-/// cannot outline says nothing here; the other checks hold what they
-/// hold. Apart from `shown::shown_wrong`, which holds a chamfer's line
-/// against the faces beside the edge in planes across it; this holds the
-/// border, the line's end, against its own face.
+/// (`Probe::on_face`: the boolean's own outline of the face;
+/// [`Reason::FreeOffFace`] where it is outside). A connected curve that
+/// comes near none of the face's edges and has one point inside it lies
+/// inside it all along. (Found on spheres with a small cap cut off, the
+/// cap's rim chamfered by the sphere's diameter: the cut line on the cap
+/// lay in the cap's plane far past the cap, the body passed `topo::check`
+/// and could not be meshed, random designs 20838686, 20842299, 20842508.)
+/// A face the probe cannot outline, or a middle it cannot place, is not
+/// looked at: the blend is refused as not shown clear
+/// ([`Reason::FreeNotShownClear`]), never taken to lie on its face unseen.
+/// Apart from `shown::shown_wrong`, which holds a chamfer's line against
+/// the faces beside the edge in planes across it; this holds the border,
+/// the line's end, against its own face.
 fn borders_on_faces(
     body: &Body,
     edge: EdgeId,
-    borders: [(&NurbsCurve, FaceId, f64); 2],
-    cut: bool,
+    borders: [(&NurbsCurve, FaceId); 2],
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
     let tol = tolerance.linear;
-    let data = body.edge(edge).ok_or_else(lost)?;
-    let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
-    let rim = CurveBound::new(&data.curve);
     let probe = crate::boolean::probe::Probe::new(body, tolerance).ok();
-    for (curve, face, own) in borders {
-        let off = || refuse(edge, Some(face), Reason::FreeOffFace);
-        let range = curve.domain();
-        // A chamfer's cut line clear of the edge by half the least
-        // distance it keeps from its own place on it (ten tolerances at
-        // least): it lies at its distance from its own place all along,
-        // and nearer than that to a part of the edge, on the face as in
-        // space, it is nearer that part than its own place, past where the
-        // lines across the edge from the two parts meet, and the chamfer
-        // crosses itself there. Near in space alone says nothing (a border
-        // up a curved face may come near another part of the edge across
-        // the face's curl). Not a fillet's: where the ball touches a face
-        // lies as far from the edge as the faces' angle puts it, and this
-        // reasoning does not hold for it (a fillet where a torus rises from
-        // a plate, `blend_monotone.rs` case 373, built since 0.1.0 and held
-        // right there, comes nearer another part of the edge along the face
-        // than its own place; whether such a fillet crosses itself is
-        // owed).
-        let clear = (0.5 * own).max(10.0 * tol);
-        let apart = if cut {
-            curves_apart(
-                &CurveBound::nurbs(curve),
-                ordered(range),
-                &rim,
-                ordered(data.range),
-                if clear.is_finite() { clear } else { 10.0 * tol },
-                PROOF_PIECES,
-            )
-        } else {
-            Apart::Yes
-        };
-        if let Apart::No {
-            at: [on_border, on_edge],
-            ..
-        } = apart
-            && let Some(probe) = &probe
-        {
-            let surface = &body.face(face).ok_or_else(lost)?.surface;
-            let near = [curve.eval(on_border), data.curve.eval(on_edge)];
-            if chord_along(probe, face, surface, near, tol) {
-                return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
-            }
+    for (curve, face) in borders {
+        match clear_of_itself(curve, tol) {
+            Apart::Yes => {}
+            Apart::No { .. } => return Err(refuse(edge, Some(face), Reason::FreeCrossesItself)),
+            Apart::Unknown => return Err(refuse(edge, Some(face), Reason::FreeNotShownClear)),
         }
+        let range = curve.domain();
         let middle = curve.eval(0.5 * (range.0 + range.1));
-        if let Some(probe) = &probe
-            && let Ok(place) = probe.on_face(face.0 as usize, middle)
-            && place != crate::boolean::probe::OnFace::In
-        {
-            return Err(off());
+        let place = probe
+            .as_ref()
+            .and_then(|probe| probe.on_face(face.0 as usize, middle).ok());
+        match place {
+            Some(crate::boolean::probe::OnFace::In) => {}
+            Some(_) => return Err(refuse(edge, Some(face), Reason::FreeOffFace)),
+            None => return Err(refuse(edge, Some(face), Reason::FreeNotShownClear)),
         }
     }
     Ok(())
 }
 
-/// Whether the chord between the two points `near` lies along `face` (on
-/// `surface`): its points at a quarter, a half and three quarters of the
-/// way within a tenth of its length (and ten tolerances) of the surface,
-/// and their feet on it inside the face (`Probe::on_face`). Then a path on
-/// the face beside the chord is about as long as the chord (one bent so
-/// that its chord is a tenth of its length off it at the middle is three
-/// hundredths longer), and the two points are about as near on the face
-/// as in space ([`borders_on_faces`]). A point the surface cannot be
-/// projected from, or the probe cannot place, is taken as off it: never
-/// two points taken as near on a face unseen.
-fn chord_along(
-    probe: &crate::boolean::probe::Probe<'_>,
-    face: FaceId,
-    surface: &Surface,
-    [a, b]: [Vec3; 2],
-    tol: f64,
-) -> bool {
-    let chord = b - a;
-    let reach = 0.1 * chord.length() + 10.0 * tol;
-    reach.is_finite()
-        && (1..4u32).all(|k| {
-            let m = a + chord * (f64::from(k) / 4.0);
-            surface.project(m).is_ok_and(|(u, v)| {
-                let foot = surface.eval(u, v);
-                (foot - m).length() <= reach
-                    && probe
-                        .on_face(face.0 as usize, foot)
-                        .is_ok_and(|place| place == crate::boolean::probe::OnFace::In)
-            })
+/// How many pieces [`clear_of_itself`] cuts a border into.
+const SELF_PIECES: u32 = 32;
+
+/// Whether the closed border `curve` (a ring blend's, once round over its
+/// domain) is clear of itself: no two of its points that are not
+/// neighbours within twenty tolerances, proven (`geom::certify`). It is
+/// cut into [`SELF_PIECES`] pieces of equal parameter, each held against
+/// all of the border that comes after it (`curves_apart`, with the larger
+/// budget [`CLEAR_PROOF_PIECES`]), less a gap at each piece's ends where
+/// the border is its own neighbour: the gap reaches fifteen tolerances
+/// from the point where two pieces meet (a chord of that length), so two
+/// neighbouring pieces lie about thirty apart there, past the twenty
+/// asked, and a part of the border that crosses inside a gap comes within
+/// fifteen of a piece beside it, inside the twenty. [`Apart::No`] where
+/// two such points are seen (the border crosses or touches itself),
+/// [`Apart::Unknown`] where the proof does not settle; a loop inside one
+/// piece, a thirty-second of the border, is not looked at. Bounded and
+/// deterministic: at most [`SELF_PIECES`] proofs, each within its budget.
+/// The test of the thing itself, not of a distance that stands for it: a
+/// chamfer's cut line nearer another part of the edge than half its own
+/// distance (the rule of the review's first round) let through a band of
+/// sizes that cross (a waist of half-width 1.308 chamfered 1.32 to 1.74
+/// along its plane; the second round).
+fn clear_of_itself(curve: &NurbsCurve, tol: f64) -> Apart {
+    let (a, b) = curve.domain();
+    let threshold = 20.0 * tol;
+    let reach = 15.0 * tol;
+    if !(b > a && threshold.is_finite() && threshold > 0.0) {
+        return Apart::Unknown;
+    }
+    let span = (b - a) / f64::from(SELF_PIECES);
+    let at = |k: u32| a + span * f64::from(k);
+    // The parameter gap from `t` (towards `toward`, -1 or 1) whose chord
+    // first reaches `reach`, doubled from a ten-thousandth of a piece; a
+    // quarter of a piece at most.
+    let gap = |t: f64, toward: f64| {
+        let start = curve.eval(t);
+        let mut g = span / 1.0e4;
+        for _ in 0..24 {
+            if g >= 0.25 * span || curve.eval(t + toward * g).distance(start) >= reach {
+                break;
+            }
+            g *= 2.0;
+        }
+        g.min(0.25 * span)
+    };
+    // Each junction's gaps: before it and after it (the first junction is
+    // the domain's two ends, one point of the closed border).
+    let gaps: Vec<[f64; 2]> = (0..SELF_PIECES)
+        .map(|k| {
+            let t = at(k);
+            let before = if k == 0 { b } else { t };
+            [gap(before, -1.0), gap(t, 1.0)]
         })
+        .collect();
+    let bound = CurveBound::nurbs(curve);
+    let last = gaps.first().map_or(0.0, |g| g[0]);
+    let mut unknown = false;
+    for k in 0..SELF_PIECES.saturating_sub(1) {
+        let (Some(here), Some(next)) = (gaps.get(k as usize), gaps.get(k as usize + 1)) else {
+            return Apart::Unknown;
+        };
+        let piece = (at(k) + here[1], at(k + 1) - next[0]);
+        let rest = (at(k + 1) + next[1], b - last);
+        if !(piece.1 > piece.0 && rest.1 > rest.0) {
+            continue;
+        }
+        match curves_apart(&bound, piece, &bound, rest, threshold, CLEAR_PROOF_PIECES) {
+            Apart::Yes => {}
+            Apart::Unknown => unknown = true,
+            no @ Apart::No { .. } => return no,
+        }
+    }
+    if unknown { Apart::Unknown } else { Apart::Yes }
 }
 
 /// The border `border` of a blend face lies on `face` and stays on it:
@@ -3129,11 +3139,23 @@ fn stays_on(
     face: FaceId,
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
-    if keeps_clear(body, border, face, &|_| false, tolerance)? {
-        Ok(())
-    } else {
-        Err(refuse(edge, Some(face), Reason::FreeRunsOver))
+    match keeps_clear(body, border, face, &|_| false, tolerance)? {
+        Clear::Yes => Ok(()),
+        Clear::Meets => Err(refuse(edge, Some(face), Reason::FreeRunsOver)),
+        Clear::NotShown => Err(refuse(edge, Some(face), Reason::FreeNotShownClear)),
     }
+}
+
+/// How an edge lies against the other edges of its face
+/// ([`clear_of_others`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Clear {
+    /// Proven ten tolerances clear of every one held against it.
+    Yes,
+    /// Seen within ten tolerances of one.
+    Meets,
+    /// Neither, in the work the proof is allowed ([`CLEAR_PROOF_PIECES`]).
+    NotShown,
 }
 
 /// Whether `edge`, laid on `face` by a blend (a border, the cut at an end
@@ -3151,13 +3173,14 @@ fn keeps_clear(
     face: FaceId,
     made: &dyn Fn(EdgeId) -> bool,
     tolerance: &Tolerance,
-) -> Result<bool, BlendError> {
-    if clear_of_others(body, edge, face, made, tolerance)? {
-        return Ok(true);
+) -> Result<Clear, BlendError> {
+    let first = clear_of_others(body, edge, face, made, tolerance)?;
+    if first == Clear::Yes {
+        return Ok(Clear::Yes);
     }
     let mut settled = body.clone();
     if !stretch::cancel_in(&mut settled, face, tolerance) {
-        return Ok(false);
+        return Ok(first);
     }
     let still = settled.face(face).is_some_and(|f| {
         f.loops
@@ -3166,7 +3189,7 @@ fn keeps_clear(
             .any(|l| l.coedges.iter().any(|c| c.edge == edge))
     });
     if !still {
-        return Ok(true);
+        return Ok(Clear::Yes);
     }
     clear_of_others(&settled, edge, face, made, tolerance)
 }
@@ -3189,13 +3212,14 @@ fn clear_of_others(
     face: FaceId,
     made: &dyn Fn(EdgeId) -> bool,
     tolerance: &Tolerance,
-) -> Result<bool, BlendError> {
+) -> Result<Clear, BlendError> {
     let tol = tolerance.linear;
     let data = body.edge(edge).ok_or_else(lost)?;
     let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
     let mine = CurveBound::new(&data.curve);
     let ends = [data.start, data.end];
     let loops = &body.face(face).ok_or_else(lost)?.loops;
+    let mut not_shown = false;
     let meets = |a: &Edge, b: &Edge| {
         a.start == b.start || a.start == b.end || a.end == b.start || a.end == b.end
     };
@@ -3209,14 +3233,22 @@ fn clear_of_others(
                 continue;
             }
             let theirs = CurveBound::new(&other.curve);
-            let apart = curves_apart(
-                &mine,
-                ordered(data.range),
-                &theirs,
-                ordered(other.range),
-                10.0 * tol,
-                PROOF_PIECES,
-            );
+            let prove = |most| {
+                curves_apart(
+                    &mine,
+                    ordered(data.range),
+                    &theirs,
+                    ordered(other.range),
+                    10.0 * tol,
+                    most,
+                )
+            };
+            // Not settled in the usual work: once more with the larger
+            // budget before it is said either way.
+            let apart = match prove(PROOF_PIECES) {
+                Apart::Unknown => prove(CLEAR_PROOF_PIECES),
+                apart => apart,
+            };
             if apart == Apart::Yes {
                 continue;
             }
@@ -3228,11 +3260,18 @@ fn clear_of_others(
                 .filter_map(|c| body.edge(c.edge))
                 .any(|between| meets(between, data) && meets(between, other));
             if !joined {
-                return Ok(false);
+                match apart {
+                    Apart::No { .. } => return Ok(Clear::Meets),
+                    _ => not_shown = true,
+                }
             }
         }
     }
-    Ok(true)
+    Ok(if not_shown {
+        Clear::NotShown
+    } else {
+        Clear::Yes
+    })
 }
 
 /// The borders `borders` of a blend face, each with the face it lies on:
@@ -3288,7 +3327,7 @@ fn tangent_along(
 /// centres), joined by the closed cubic through them (with continuous
 /// curvature where they meet), refined as [`refine`] does an open one.
 /// With the samples it went through.
-type Ring = (NurbsSurface, Vec<f64>, Vec<Section>, [f64; 2]);
+type Ring = (NurbsSurface, Vec<f64>, Vec<Section>);
 
 fn ring(
     solver: &Solver<'_>,
@@ -3338,19 +3377,6 @@ fn ring(
     }
     if let Some(fold) = folded(&solved) {
         return Err(fold);
-    }
-    // How far each foot lies from the edge's point in its plane across the
-    // edge, the least of the march's sections (the edge's own planes):
-    // what each border keeps from its own place on the edge.
-    let mut own = [f64::INFINITY; 2];
-    for (at, x) in &solved {
-        if let Some(across) = solver.spine.at(*at) {
-            for (k, slot) in own.iter_mut().enumerate() {
-                if let Some(foot) = x.feet.get(k) {
-                    *slot = slot.min(foot.distance(across.point));
-                }
-            }
-        }
     }
     solved.sort_by(|a, b| a.0.total_cmp(&b.0));
     let limit = 0.25 * tolerance.linear;
@@ -3406,7 +3432,7 @@ fn ring(
     };
     let bend = bend(tolerance, size);
     let surface = refine(solver, &mut params, &mut sections, limit, bend, true)?;
-    Ok((surface, params, sections, own))
+    Ok((surface, params, sections))
 }
 
 /// The closed path of the centres of `balls` (in order round the edge):
@@ -5377,5 +5403,61 @@ mod tests {
         );
         // Not a number is over its bound, and so is a run of nothing else.
         assert_eq!(creep_runs(&[f64::NAN, 0.9], true), [true, true]);
+    }
+
+    /// A closed border that crosses itself is seen to (a figure of eight,
+    /// its crossing in the middle, away from where its ends meet), and one
+    /// that does not is proven clear (an oval: its own neighbour all along,
+    /// never taken for crossing, the gap at each piece's ends), at three
+    /// scales and turned.
+    #[test]
+    fn a_border_that_crosses_itself_is_seen_and_one_that_does_not_is_clear() {
+        let knots = |n: usize| {
+            let inner = n - 4;
+            let mut k = vec![0.0; 4];
+            k.extend((1..=inner).map(|i| i as f64 / (inner + 1) as f64));
+            k.extend([1.0; 4]);
+            k
+        };
+        let turn = Frame::new(
+            Vec3::new(0.3, -0.2, 0.7),
+            Vec3::new(1.0, 2.0, 2.0),
+            Vec3::new(2.0, -1.0, 0.0),
+        )
+        .unwrap();
+        let eight = [
+            (3.0, 0.0),
+            (1.0, 2.0),
+            (-1.0, -2.0),
+            (-3.0, 0.0),
+            (-1.0, 2.0),
+            (1.0, -2.0),
+            (3.0, 0.0),
+        ];
+        let oval = [
+            (3.0, 0.0),
+            (3.0, 2.0),
+            (-3.0, 2.0),
+            (-3.0, -2.0),
+            (3.0, -2.0),
+            (3.0, 0.0),
+        ];
+        for k in [1e-3, 1.0, 1e3] {
+            for frame in [Frame::WORLD, turn] {
+                let tol = 1e-6 * k;
+                let curve = |points: &[(f64, f64)]| {
+                    let poles = points
+                        .iter()
+                        .map(|(x, y)| frame.point(x * k, y * k, 0.0))
+                        .collect::<Vec<_>>();
+                    NurbsCurve::polynomial(3, knots(poles.len()), poles).unwrap()
+                };
+                assert!(
+                    matches!(clear_of_itself(&curve(&eight), tol), Apart::No { .. }),
+                    "{k}"
+                );
+                assert_eq!(clear_of_itself(&curve(&oval), tol), Apart::Yes, "{k}");
+            }
+        }
     }
 }

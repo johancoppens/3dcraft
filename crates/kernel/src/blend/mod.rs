@@ -254,11 +254,18 @@ pub(crate) enum Reason {
     /// beside (`rolling::borders_on_faces`, 2026-12-04; until then built,
     /// and the body refused only where it could not be meshed).
     FreeOffFace,
-    /// A border of a ring blend comes nearer another part of the edge than
-    /// to its own place on it (by half its distance from the edge or
-    /// more), where the edge comes back near itself: the blend would cross
-    /// itself there (`rolling::borders_on_faces`, 2026-12-04).
+    /// A border of a ring blend crosses or touches itself (two of its
+    /// points that are not neighbours within twenty tolerances), where the
+    /// edge comes back near itself and the borders from its two sides
+    /// meet: the blend would cross itself there
+    /// (`rolling::clear_of_itself`, 2026-12-04).
     FreeCrossesItself,
+    /// A border could not be shown clear of the other edges of its face,
+    /// or of itself, in the work a proof is allowed: not shown to run over
+    /// them, and not built (`rolling::clear_of_others`,
+    /// `rolling::clear_of_itself`, 2026-12-04; until then said as
+    /// [`Reason::FreeRunsOver`]). Not evidence of no room.
+    FreeNotShownClear,
     /// The blend's sections across the edge would run back along it,
     /// where the edge bends more tightly than the blend reaches from it
     /// (`rolling::folds`, along), and the fillet is not tried along the
@@ -416,7 +423,10 @@ impl Reason {
                 "the chamfer does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; chamfer the edges it continues in as well (with chain), or leave this one out"
             }
             Reason::FreeCrossesItself => {
-                "the chamfer's cut line on a face beside this edge would come nearer another part of the edge than its own, where the edge comes back near itself, so the chamfer would cross itself there: the distance is too large for that face"
+                "the chamfer's cut line on a face beside this edge would cross or touch itself (where the edge comes back near itself, the cut lines from its two sides meet), so the chamfer would cross itself there: the distance is too large for that face"
+            }
+            Reason::FreeNotShownClear => {
+                "the chamfer's border on a face beside this edge could not be shown clear of that face's other edges, or of itself, in the work a proof is allowed, so it is not built (a smaller distance may be shown clear)"
             }
             Reason::FreeOffFace => {
                 "the chamfer's cut line on a face beside this edge would lie off that face (past its other edges, or out of it altogether): the distance is too large for that face"
@@ -569,7 +579,10 @@ impl Reason {
                 "the fillet does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; fillet the edges it continues in as well (with chain), or leave this one out"
             }
             Reason::FreeCrossesItself => {
-                "where the rolling ball touches a face beside this edge would come nearer another part of the edge than its own, where the edge comes back near itself, so the fillet would cross itself there: the radius is too large for that face"
+                "the line where the rolling ball touches a face beside this edge would cross or touch itself (where the edge comes back near itself, the lines from its two sides meet), so the fillet would cross itself there: the radius is too large for that face"
+            }
+            Reason::FreeNotShownClear => {
+                "the fillet's border on a face beside this edge could not be shown clear of that face's other edges, or of itself, in the work a proof is allowed, so it is not built (a smaller radius may be shown clear)"
             }
             Reason::FreeOffFace => {
                 "where the rolling ball touches a face beside this edge would lie off that face (past its other edges, or out of it altogether): the radius is too large for that face"
