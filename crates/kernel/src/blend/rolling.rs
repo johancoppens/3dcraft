@@ -1691,7 +1691,7 @@ fn blend_one(
     };
     let seed = first_section(&solver, middle, into, edge)?;
     if closed {
-        let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
+        let (surface, params, sections, own) = ring(&solver, seed, &data, tolerance)
             .map_err(|unfitted| unfitted.refusal(edge, [first, second]))?;
         let outward =
             outward_from(&solver, &surface, &params, &sections, convex).ok_or_else(unsolvable)?;
@@ -1706,7 +1706,7 @@ fn blend_one(
         borders_on_faces(
             body,
             edge,
-            [(&firsts, first), (&seconds, second)],
+            [(&firsts, first, own[0]), (&seconds, second, own[1])],
             tolerance,
         )?;
         let (blend_face, second_border) =
@@ -2987,8 +2987,16 @@ impl Fold {
 /// its face all along: inside the face's outer loop and outside its
 /// holes. Held so: clear of the face's other edges by ten tolerances
 /// ([`stays_on`], after the splice), clear of the edge it is laid beside
-/// (which the splice takes out of the face) by ten tolerances too
-/// (proven, `curves_apart`, as `stays_on` proves the others), and with one
+/// (which the splice takes out of the face) by half the least distance it
+/// keeps from its own place on that edge (`own`, from the march's
+/// sections; ten tolerances at least), proven (`curves_apart`, as
+/// `stays_on` proves the others): nearer than that to a part of the edge
+/// it is nearer that part than its own place, where the edge comes back
+/// near itself (a torus cut by a plane just past its hole's edge, a
+/// section with a waist: the cut lines from the waist's two sides cross),
+/// and the blend crosses itself ([`Reason::FreeCrossesItself`], random
+/// designs 20790874 and 20816286, built until the review of 2026-12-04 and
+/// refused only where they could not be meshed); and with one
 /// point inside the face, its middle (`Probe::on_face`: the boolean's own
 /// outline of the face). A connected curve that comes near none of the
 /// face's edges and has one point inside it lies inside it all along.
@@ -3003,7 +3011,7 @@ impl Fold {
 fn borders_on_faces(
     body: &Body,
     edge: EdgeId,
-    borders: [(&NurbsCurve, FaceId); 2],
+    borders: [(&NurbsCurve, FaceId, f64); 2],
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
     let tol = tolerance.linear;
@@ -3011,19 +3019,24 @@ fn borders_on_faces(
     let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
     let rim = CurveBound::new(&data.curve);
     let probe = crate::boolean::probe::Probe::new(body, tolerance).ok();
-    for (curve, face) in borders {
+    for (curve, face, own) in borders {
         let off = || refuse(edge, Some(face), Reason::FreeOffFace);
         let range = curve.domain();
+        // Clear of the edge by half the least distance it keeps from its
+        // own place on it (ten tolerances at least): nearer than that to
+        // a part of the edge, it is nearer that part than its own place,
+        // and the blend crosses itself there.
+        let clear = (0.5 * own).max(10.0 * tol);
         let apart = curves_apart(
             &CurveBound::nurbs(curve),
             ordered(range),
             &rim,
             ordered(data.range),
-            10.0 * tol,
+            if clear.is_finite() { clear } else { 10.0 * tol },
             PROOF_PIECES,
         );
         if apart != Apart::Yes {
-            return Err(off());
+            return Err(refuse(edge, Some(face), Reason::FreeCrossesItself));
         }
         let middle = curve.eval(0.5 * (range.0 + range.1));
         if let Some(probe) = &probe
@@ -3215,7 +3228,7 @@ fn tangent_along(
 /// centres), joined by the closed cubic through them (with continuous
 /// curvature where they meet), refined as [`refine`] does an open one.
 /// With the samples it went through.
-type Ring = (NurbsSurface, Vec<f64>, Vec<Section>);
+type Ring = (NurbsSurface, Vec<f64>, Vec<Section>, [f64; 2]);
 
 fn ring(
     solver: &Solver<'_>,
@@ -3265,6 +3278,19 @@ fn ring(
     }
     if let Some(fold) = folded(&solved) {
         return Err(fold);
+    }
+    // How far each foot lies from the edge's point in its plane across the
+    // edge, the least of the march's sections (the edge's own planes):
+    // what each border keeps from its own place on the edge.
+    let mut own = [f64::INFINITY; 2];
+    for (at, x) in &solved {
+        if let Some(across) = solver.spine.at(*at) {
+            for (k, slot) in own.iter_mut().enumerate() {
+                if let Some(foot) = x.feet.get(k) {
+                    *slot = slot.min(foot.distance(across.point));
+                }
+            }
+        }
     }
     solved.sort_by(|a, b| a.0.total_cmp(&b.0));
     let limit = 0.25 * tolerance.linear;
@@ -3320,7 +3346,7 @@ fn ring(
     };
     let bend = bend(tolerance, size);
     let surface = refine(solver, &mut params, &mut sections, limit, bend, true)?;
-    Ok((surface, params, sections))
+    Ok((surface, params, sections, own))
 }
 
 /// The closed path of the centres of `balls` (in order round the edge):

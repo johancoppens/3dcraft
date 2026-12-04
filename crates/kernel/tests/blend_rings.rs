@@ -965,3 +965,90 @@ fn a_chamfer_of_a_rim_far_up_the_torus_is_never_mirrored() {
         }
     }
 }
+
+/// A torus (major 5, minor 2.5, its axis along the frame's z) with the part
+/// past a plane parallel to its axis cut off, the plane 2.655 from the
+/// axis, just past the hole's edge (2.5): the cut face is a section with a
+/// waist, `z² = 2.5² − (5 − 2.655)²` there, 0.866 to either side of its
+/// middle line (random designs 20790874 at scale 1e-3 and 20816286, a torus
+/// of 10 and 5 cut 5.07 from its axis). Its rim chamfered 1.25 along both
+/// faces: the cut lines from the waist's two sides, each 1.25 in from its
+/// side, cross past the waist's middle line, and the chamfer would cross
+/// itself. The kernel built it, `topo::check` clean, and only the mesh
+/// check refused it ("a whole torus but for holes …"); refused now, as
+/// crossing itself, too large for the face (where the search for what
+/// fits shows a size, said with it). (The words are the kernel's; that the
+/// chamfer crosses itself is the waist's half width against the
+/// distance.)
+#[test]
+fn a_chamfer_of_a_rim_with_a_waist_narrower_than_twice_it_is_refused() {
+    for k in SCALES {
+        for (f, plane) in frames(k).iter().enumerate() {
+            let tol = tolerance(k);
+            let what = format!("scale {k}, frame {f}");
+            let c = 2.655 * k;
+            let ring = primitives::torus(
+                &Frame::new(plane.point(0.0, 0.0, 0.0), plane.z(), plane.x()).unwrap(),
+                5.0 * k,
+                2.5 * k,
+            )
+            .unwrap();
+            let keep = primitives::block(
+                &Frame::new(
+                    plane.point(c - 30.0 * k, -30.0 * k, -30.0 * k),
+                    plane.z(),
+                    plane.x(),
+                )
+                .unwrap(),
+                30.0 * k,
+                60.0 * k,
+                60.0 * k,
+            )
+            .unwrap();
+            let body = boolean(&ring, &keep, BooleanOp::Intersect, &tol)
+                .unwrap()
+                .body;
+            assert_eq!(check(&body, &tol), [], "{what}");
+            let rims: Vec<usize> = (0..body.edges.len())
+                .filter(|i| {
+                    let e = &body.edges[*i];
+                    let (t0, t1) = e.range;
+                    e.start == e.end
+                        && (0..=16).all(|j| {
+                            let p =
+                                local(plane, e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 16.0));
+                            (p.x - c).abs() <= 1e-6 * k
+                        })
+                })
+                .collect();
+            let [rim] = rims.as_slice() else {
+                panic!("{what}: rims {rims:?}");
+            };
+            let rim = EdgeId(*rim as u32);
+            let faces = faces_of(&body, rim);
+            let first = faces
+                .iter()
+                .copied()
+                .find(|f| matches!(body.faces[f.0 as usize].surface, Surface::Torus(_)))
+                .unwrap_or(faces[0]);
+            let edge = ChamferEdge {
+                edge: rim,
+                first,
+                size: ChamferSize::Distances {
+                    first: 1.25 * k,
+                    second: 1.25 * k,
+                },
+            };
+            let error = chamfer(&body, &[edge], &tol)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: built"))
+                .to_string();
+            eprintln!("{what}: {error}");
+            assert!(
+                error.contains("so the chamfer would cross itself there")
+                    || error.contains("too large"),
+                "{what}: {error}"
+            );
+        }
+    }
+}
