@@ -2665,9 +2665,9 @@ impl Steps {
 /// estimate (the ball between the two tangent planes along `into`, the
 /// directions into the faces), settled on the surfaces; where that does
 /// not settle, grown from the edge ([`grow`], since 2026-12-03, and
-/// answered by [`grown_answer`]), but where a chamfer's flat estimate on a
-/// plane already lies where the planes across the edge meet: a fold
-/// ([`past_the_meeting_of`], since 2026-12-04).
+/// answered by [`grown_answer`]); where that finds no section either and a
+/// chamfer's flat estimate on a plane already lies where the planes across
+/// the edge meet: a fold ([`past_the_meeting_of`], since 2026-12-04).
 fn first_section(
     solver: &Solver<'_>,
     s: f64,
@@ -2680,21 +2680,28 @@ fn first_section(
     if let Some(section) = solver.section(s, &seed) {
         return Ok(section);
     }
-    // A chamfer's flat estimate is its cut point itself on a plane: one
-    // there where the planes across the edge meet, or past it, is a fold
-    // (a small cap chamfered by more than its width), not a section to
-    // grow.
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
+    let answer = grown_answer(solver, grown, edge, (faces, body), tolerance);
+    // No section grown either: a chamfer's flat estimate is its cut point
+    // itself on a plane, and one there where the planes across the edge
+    // meet, or past it, is a fold (a small cap chamfered by more than its
+    // width), not a section not found. What the grown section says (too
+    // large, with the most it comes to) comes first.
     let on_plane = |k: usize| {
         solver
             .sides
             .get(k)
             .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
     };
-    if past_the_meeting_of(solver, s, &seed, 0.0, &on_plane).is_some() {
-        return Err(refuse(edge, None, Reason::FreeFolds));
+    match answer {
+        Err(BlendError::Refused {
+            reason: Reason::FreeSurface,
+            ..
+        }) if past_the_meeting_of(solver, s, &seed, 0.0, &on_plane).is_some() => {
+            Err(refuse(edge, None, Reason::FreeFolds))
+        }
+        answer => answer,
     }
-    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
-    grown_answer(solver, grown, edge, (faces, body), tolerance)
 }
 
 /// The section in the plane at `s` settled from the flat estimate alone,

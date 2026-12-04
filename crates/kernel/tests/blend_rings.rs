@@ -559,6 +559,10 @@ fn a_chamfer_of_the_border_of_a_chamfered_rim() {
 /// on a face beside the edge goes past where the lines across the edge meet.
 const FOLDS: &str = "the chamfer face along this edge would fold through itself: its cut line on a face beside the edge goes past where the lines across the edge meet";
 
+/// What a chamfer is refused with where the section grown from the edge
+/// comes no farther than a share of the distance in one plane (`grow`).
+const NOT_FARTHER: &str = "is not built: in a plane across the edge face";
+
 /// The rim's chamfers that do not exist, with the words they are refused
 /// in. Random design 20819213 (at scale 1): a circle of radius 5 about
 /// (7.5, -7.5) turned half a turn, the rim of the start cap chamfered 0.625
@@ -593,7 +597,7 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: PI,
             },
             [0.625, 5.0],
-            &[FOLDS],
+            &[FOLDS, NOT_FARTHER],
         ),
         (
             Ring {
@@ -603,7 +607,7 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: 1.5 * PI,
             },
             [5.0, 5.0],
-            &[FOLDS],
+            &[FOLDS, NOT_FARTHER],
         ),
         (
             Ring {
@@ -613,7 +617,7 @@ fn a_chamfer_of_a_rim_that_does_not_exist_is_refused_in_words_that_say_why() {
                 turn: PI,
             },
             [5.0, 1.25],
-            &[FOLDS],
+            &[FOLDS, NOT_FARTHER],
         ),
     ];
     for (ring, [on_torus, on_cap], words) in cases {
@@ -858,7 +862,13 @@ fn a_chamfer_of_a_small_cap_s_rim_past_the_cap_is_refused() {
                 .unwrap_or_else(|| panic!("{what}: built"))
                 .to_string();
             eprintln!("{what}: {error}");
-            assert!(error.contains(FOLDS), "{what}: {error}");
+            // Folding, or no farther than the section grown from the edge
+            // comes in one plane (`grow`, since the merge with main of
+            // 2026-12-04, which answers first): true of it both.
+            assert!(
+                error.contains(FOLDS) || error.contains(NOT_FARTHER),
+                "{what}: {error}"
+            );
         }
     }
 }

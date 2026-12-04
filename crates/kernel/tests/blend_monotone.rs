@@ -1676,10 +1676,20 @@ const KNOWN: [usize; 1] = [377];
 /// rule the developer is asked about; docs/design/blends.md). Their bits
 /// are those of the ball the construction settles from the section grown,
 /// since a correction within the feet's noise is done (`grow::CLOSE`).
-const BUILT_SINCE: [(usize, &str); 12] = [
+///
+/// Since 2026-12-04, the two together (`check/blend-approx` merged with
+/// main): four chamfers that neither builds alone, 178 (a lying cone taken
+/// out, convex, 0.675 and 0.216), 303 (the ogee taken out, convex, 2.2781
+/// and 0.1364), 543 (the bead united, concave, 2.2781 and 0.1621) and 651
+/// (the hollow's slope united, concave, 0.3 and 0.0192).
+const BUILT_SINCE: [(usize, &str); 16] = [
+    (178, "9becdd2a"),
+    (303, "95610d42"),
     (482, "ac8f6814"),
     (530, "a2594234"),
+    (543, "6ba3531d"),
     (581, "751de9f8"),
+    (651, "9f2a79be"),
     (682, "3768a518"),
     (684, "267033a5"),
     (735, "5486d8a9"),
