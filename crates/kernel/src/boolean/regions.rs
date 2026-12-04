@@ -23,6 +23,13 @@
 //! bound one more region, the one that contains the place the chart leaves
 //! out. On a torus that point is taken on the loop's side of the circle
 //! the chart cuts it open along, where the region beside the loop is.
+//!
+//! On a torus that no circle can be cut open along (its loops cross every
+//! circle around its axis and around its tube: `unroll.rs`) a loop may go
+//! around the torus. Such loops are neither outsides nor holes: they
+//! bound bands in pairs, a band between a loop and the next one across
+//! the torus that goes around it the other way, and a hole that no loop
+//! is around lies in one of the bands when there are any.
 
 use super::chart::{About, Chart, TOO_CLOSE};
 use super::outline::{Seg, Sheet, boxes, left_of, outward_normal};
@@ -523,7 +530,18 @@ struct Measured {
     /// A point just inside the region the loop bounds.
     witness: Vec3,
     /// The loop goes around its region rather than around a hole in it.
+    /// Never for a loop that goes around a torus.
     outer: bool,
+}
+
+/// A band of a torus drawn in its cover: the region between two loops
+/// that go around the torus, one each way.
+struct Between {
+    rims: [usize; 2],
+    /// What the two rims together wind about the points of the band.
+    level: i32,
+    /// The holes in the band that no loop is around.
+    holes: Vec<usize>,
 }
 
 fn group(
@@ -564,6 +582,13 @@ fn group(
             _ => Err(TOO_CLOSE),
         }
     };
+    // Which way each loop goes around a torus drawn in its cover; zero for
+    // a loop that does not, and for every loop in any other chart.
+    let mut turns = Vec::with_capacity(all.len());
+    for segs in &all {
+        turns.push(chart.turns(segs)?);
+    }
+    let goes_around = |index: usize| turns.get(index).is_some_and(|turns| *turns != 0);
     let mut measured = Vec::with_capacity(loops.len());
     for (index, halves) in loops.into_iter().enumerate() {
         let own = all.get(index).ok_or(LOST)?;
@@ -580,10 +605,77 @@ fn group(
             Band::of(tol).joined(),
             Some(&chart),
         )?;
+        // A loop that goes around the torus winds about nothing alone.
+        let outer = !goes_around(index) && around(index, About::Point(witness))?;
         measured.push(Measured {
             halves,
             witness,
-            outer: around(index, About::Point(witness))?,
+            outer,
+        });
+    }
+
+    // The loops that go around a torus bound it in pairs. Two that go
+    // around it opposite ways have one of the two bands between them on
+    // the left of both, where their witnesses are; they are the rims of
+    // that band when no other loop that goes around the torus lies in it
+    // (its witness would). Two such loops together wind about the points
+    // of that band by one number and about the rest of the torus by
+    // another (`unroll.rs`).
+    let together = |pair: [usize; 2], about: Vec3| -> Result<i32, Reason> {
+        let [Some(a), Some(b)] = pair.map(|index| all.get(index)) else {
+            return Err(LOST);
+        };
+        chart.winding([a.as_slice(), b.as_slice()], About::Point(about))
+    };
+    let witness_of = |index: usize| -> Result<Vec3, Reason> {
+        measured.get(index).map(|m| m.witness).ok_or(LOST)
+    };
+    let around_torus: Vec<usize> = (0..measured.len())
+        .filter(|&index| goes_around(index))
+        .collect();
+    let mut bands: Vec<Between> = Vec::new();
+    let mut paired = BTreeSet::new();
+    for &rim in &around_torus {
+        if paired.contains(&rim) {
+            continue;
+        }
+        let mut found: Option<(usize, i32)> = None;
+        for &other in &around_torus {
+            let opposite = turns
+                .get(rim)
+                .zip(turns.get(other))
+                .is_some_and(|(a, b)| a + b == 0);
+            if other == rim || paired.contains(&other) || !opposite {
+                continue;
+            }
+            let pair = [rim, other];
+            let level = together(pair, witness_of(rim)?)?;
+            if together(pair, witness_of(other)?)? != level {
+                continue;
+            }
+            let mut empty = true;
+            for &third in &around_torus {
+                if third != rim && third != other && together(pair, witness_of(third)?)? == level {
+                    empty = false;
+                    break;
+                }
+            }
+            if !empty {
+                continue;
+            }
+            // Two bands on the left of one loop: not one way.
+            if found.is_some() {
+                return Err(UNTRACED);
+            }
+            found = Some((other, level));
+        }
+        let (other, level) = found.ok_or(UNTRACED)?;
+        paired.insert(rim);
+        paired.insert(other);
+        bands.push(Between {
+            rims: [rim.min(other), rim.max(other)],
+            level,
+            holes: Vec::new(),
         });
     }
 
@@ -613,6 +705,9 @@ fn group(
             holes.entry(index).or_default();
             continue;
         }
+        if goes_around(index) {
+            continue;
+        }
         let own: BTreeSet<usize> = m.halves.iter().map(|h| h.0).collect();
         let mut candidates = Vec::new();
         for (other, o) in measured.iter().enumerate() {
@@ -629,6 +724,24 @@ fn group(
             Some(home) => holes.entry(home).or_default().push(index),
             None if candidates.is_empty() => open.push(index),
             None => return Err(UNTRACED),
+        }
+    }
+    if !open.is_empty() && !bands.is_empty() {
+        // Loops go around the torus: every part of it that no loop is
+        // around lies in one of the bands between them.
+        for hole in std::mem::take(&mut open) {
+            let witness = witness_of(hole)?;
+            let mut home = None;
+            for (index, band) in bands.iter().enumerate() {
+                if together(band.rims, witness)? == band.level {
+                    if home.is_some() {
+                        return Err(UNTRACED);
+                    }
+                    home = Some(index);
+                }
+            }
+            let home = home.ok_or(UNTRACED)?;
+            bands.get_mut(home).ok_or(LOST)?.holes.push(hole);
         }
     }
     if !open.is_empty() {
@@ -660,6 +773,12 @@ fn group(
         inside.sort_unstable();
         let mut region = vec![outer];
         region.append(&mut inside);
+        regions.push(region);
+    }
+    for mut band in bands {
+        band.holes.sort_unstable();
+        let mut region = band.rims.to_vec();
+        region.append(&mut band.holes);
         regions.push(region);
     }
     if !open.is_empty() {
@@ -738,6 +857,119 @@ mod tests {
         let (regions, dropped) = build(&[4, 5]);
         assert_eq!(regions.len(), 2);
         assert_eq!(dropped, BTreeSet::from([5]));
+    }
+
+    /// The arcs of a loop drawn on a torus (`unroll::drawn`), each with
+    /// two points of its own, and the loop's uses of them.
+    fn drawn(segs: Vec<Seg>, arcs: &mut Vec<Arc>, points: &mut Vec<Vec3>) -> Vec<Half> {
+        segs.into_iter()
+            .map(|seg| {
+                let start = points.len();
+                points.extend([seg.a, seg.b]);
+                arcs.push(Arc {
+                    curve: seg.curve,
+                    range: seg.range,
+                    start,
+                    end: start + 1,
+                    source: EdgeSource::Kept {
+                        operand: Operand::A,
+                        edge: EdgeId(0),
+                    },
+                });
+                (arcs.len() - 1, seg.reversed)
+            })
+            .collect()
+    }
+
+    /// On a torus that no circle can be cut open along (`unroll.rs`): a
+    /// band whose two rims go once around the axis and, on the way, more
+    /// than once up and down around the tube, with a hole in it, and
+    /// beside the band a patch with a hole of its own. The rims are no
+    /// one's outside and no one's hole: they bound the band together, and
+    /// the hole that no loop is around lies in it. And a closed curve
+    /// around the torus alone, run there and back, divides nothing: both
+    /// loops bound one region (whose arcs `build` then drops).
+    #[test]
+    fn a_band_around_a_torus_keeps_both_rims_and_its_hole() {
+        use crate::boolean::unroll::drawn::{beside, path};
+        use craft3d_geom::Torus;
+        let middle = [
+            (1.0, 0.0),
+            (1.0, 3.5),
+            (2.0, 3.5),
+            (2.0, 7.0),
+            (3.0, 7.0),
+            (3.0, 3.5),
+            (4.0, 3.5),
+            (4.0, 0.0),
+        ];
+        // The band on the left of both rims: the right rim as the path
+        // runs, the left one against it.
+        let right = beside(&middle, (1, 0), -0.15);
+        let mut left = beside(&middle, (1, 0), 0.15);
+        left.reverse();
+        // Holes run with what they are holes in on their left.
+        let hole = [(5.45, -0.05), (5.45, 0.05), (5.55, 0.05), (5.55, -0.05)];
+        let patch = [(5.0, 1.5), (5.6, 1.5), (5.6, 2.1), (5.0, 2.1)];
+        let pit = [(5.2, 1.7), (5.2, 1.9), (5.4, 1.9), (5.4, 1.7)];
+        for k in [1e-3, 1.0, 1e3] {
+            let frame = Frame::new(
+                Vec3::new(1.0, -2.0, 0.5) * k,
+                Vec3::new(0.3, -0.4, 0.8),
+                Vec3::new(1.0, 0.2, 0.0),
+            )
+            .unwrap();
+            let (major, minor) = (10.0 * k, 3.0 * k);
+            let surface = Surface::Torus(Torus::new(frame, major, minor).unwrap());
+            let (mut arcs, mut points) = (Vec::new(), Vec::new());
+            let mut loops = Vec::new();
+            for (corners, closing) in [
+                (&right[..], (1, 0)),
+                (&left[..], (-1, 0)),
+                (&hole[..], (0, 0)),
+                (&patch[..], (0, 0)),
+                (&pit[..], (0, 0)),
+            ] {
+                let segs = path(&frame, major, minor, corners, closing);
+                loops.push(drawn(segs, &mut arcs, &mut points));
+            }
+            let regions = group(
+                Sheet::bare(&surface),
+                false,
+                loops.clone(),
+                &arcs,
+                &points,
+                1e-6 * k,
+            )
+            .unwrap();
+            assert_eq!(
+                regions,
+                vec![
+                    vec![loops[0].clone(), loops[1].clone(), loops[2].clone()],
+                    vec![loops[3].clone(), loops[4].clone()],
+                ],
+                "scale {k}"
+            );
+
+            let (mut arcs, mut points) = (Vec::new(), Vec::new());
+            let segs = path(&frame, major, minor, &middle, (1, 0));
+            let there = drawn(segs, &mut arcs, &mut points);
+            let back: Vec<Half> = there
+                .iter()
+                .rev()
+                .map(|&(arc, reversed)| (arc, !reversed))
+                .collect();
+            let regions = group(
+                Sheet::bare(&surface),
+                false,
+                vec![there.clone(), back.clone()],
+                &arcs,
+                &points,
+                1e-6 * k,
+            )
+            .unwrap();
+            assert_eq!(regions, vec![vec![there, back]], "scale {k}");
+        }
     }
 }
 

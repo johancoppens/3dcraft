@@ -1291,3 +1291,130 @@ fn a_chamfer_of_a_ball_s_rim_near_a_hole_through_it_is_built() {
         }
     }
 }
+
+/// A rod (radius 1, height 3) with the rim of its top rounded 0.7, past
+/// half its radius, so the round's torus would reach its own axis (a
+/// spindle torus, built as a spline surface of revolution), then cut by
+/// the plane z = 2.825 halfway down the round: the cut face's rim, 0.906
+/// from the axis, lies between the plane and the round's spline face, at
+/// 30 degrees round the round's arc from the plane. The rim chamfered 0.2
+/// along the plane and 0.15 along the round (a chord in the plane across
+/// the rim): a ring chamfer beside a spindle's face. Built, and held to
+/// Pappus about the axis: the region taken in a half-plane (the rim, the
+/// cut point on the plane, the cut point on the round's arc, the arc back
+/// to the rim) turned a whole turn, its area and first moment by Green's
+/// theorem in closed form (the arc about (0.3, 2.3), radius 0.7), against
+/// the volumes before and after, to half a tolerance times the body's
+/// area. At 1e-3, 1 and 1e3, in the world's frame and one far off and
+/// tilted.
+#[test]
+fn a_chamfer_of_a_rim_cut_across_a_spindle_round() {
+    for k in SCALES {
+        for (f, frame) in frames(k).iter().enumerate() {
+            let what = format!("scale {k}, frame {f}");
+            let tol = tolerance(k);
+            let at = |x: f64, y: f64, z: f64| {
+                Frame::new(frame.point(x * k, y * k, z * k), frame.z(), frame.x()).unwrap()
+            };
+            let rod = primitives::cylinder(&at(0.0, 0.0, 0.0), k, 3.0 * k).unwrap();
+            let on_circle = |body: &Body, radius: f64, z: f64| -> Vec<usize> {
+                (0..body.edges.len())
+                    .filter(|i| {
+                        let e = &body.edges[*i];
+                        let (t0, t1) = e.range;
+                        e.start == e.end
+                            && (0..=16).all(|j| {
+                                let p = local(
+                                    frame,
+                                    e.curve.eval(t0 + (t1 - t0) * f64::from(j) / 16.0),
+                                );
+                                (p.z - z * k).abs() <= 1e-6 * k
+                                    && ((p.x * p.x + p.y * p.y).sqrt() - radius * k).abs()
+                                        <= 1e-6 * k
+                            })
+                    })
+                    .collect()
+            };
+            let [top] = on_circle(&rod, 1.0, 3.0)[..] else {
+                panic!("{what}: the top rim");
+            };
+            let rounded = fillet(
+                &rod,
+                &[FilletEdge {
+                    edge: EdgeId(top as u32),
+                    radius: 0.7 * k,
+                }],
+                &tol,
+            )
+            .unwrap_or_else(|e| panic!("{what}: the round: {e}"))
+            .body;
+            let c = 3.0 - 0.35;
+            let keep = primitives::block(&at(-5.0, -5.0, -1.0), 10.0 * k, 10.0 * k, (c + 1.0) * k)
+                .unwrap();
+            let body = boolean(&rounded, &keep, BooleanOp::Intersect, &tol)
+                .unwrap()
+                .body;
+            assert_eq!(check(&body, &tol), [], "{what}");
+            let (cx, cz, a) = (0.3, 3.0 - 0.7, 0.7);
+            let phi_rim = ((c - cz) / a).pasin();
+            let rho_rim = cx + a * phi_rim.pcos();
+            let [rim] = on_circle(&body, rho_rim, c)[..] else {
+                panic!("{what}: the cut rim");
+            };
+            let rim = EdgeId(rim as u32);
+            let faces = faces_of(&body, rim);
+            let flat = faces
+                .iter()
+                .copied()
+                .find(|g| matches!(body.faces[g.0 as usize].surface, Surface::Plane(_)))
+                .unwrap();
+            assert!(
+                faces
+                    .iter()
+                    .any(|g| matches!(body.faces[g.0 as usize].surface, Surface::Nurbs(_))),
+                "{what}: the round's face beside the rim is a spline"
+            );
+            let before = mass_properties(&body).unwrap().volume;
+            let (d1, d2) = (0.2, 0.15);
+            let edge = ChamferEdge {
+                edge: rim,
+                first: flat,
+                size: ChamferSize::Distances {
+                    first: d1 * k,
+                    second: d2 * k,
+                },
+            };
+            let after = chamfer(&body, &[edge], &tol)
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .body;
+            assert_eq!(check(&after, &tol), [], "{what}");
+            let mass = mass_properties(&after).unwrap();
+            // The region taken, in (ρ, z) at scale 1: from the rim down the
+            // round's arc to its cut point, straight to the cut point on the
+            // plane, along the plane back to the rim.
+            let phi_cut = phi_rim - 2.0 * (d2 / (2.0 * a)).pasin();
+            let area_to = |p: f64| cx * a * p.psin() + a * a * (0.5 * p + 0.25 * (2.0 * p).psin());
+            let moment_to = |p: f64| {
+                let s = p.psin();
+                0.5 * a
+                    * (cx * cx * s
+                        + 2.0 * cx * a * (0.5 * p + 0.25 * (2.0 * p).psin())
+                        + a * a * (s - s * s * s / 3.0))
+            };
+            let mut area = area_to(phi_cut) - area_to(phi_rim);
+            let mut moment = moment_to(phi_cut) - moment_to(phi_rim);
+            let (x1, z1) = (cx + a * phi_cut.pcos(), cz + a * phi_cut.psin());
+            let (x2, z2) = (rho_rim - d1, c);
+            area += 0.5 * (x1 + x2) * (z2 - z1);
+            moment += (z2 - z1) / 6.0 * (x1 * x1 + x1 * x2 + x2 * x2);
+            let taken = TAU * (moment * area.signum()) * k * k * k;
+            let off = (before - mass.volume - taken).abs();
+            eprintln!(
+                "{what}: built, taken {taken:.12e}, off {off:.3e} = {:.3} tol x area (region {:.6})",
+                off / (tol.linear * mass.area),
+                area.abs()
+            );
+            assert!(off <= 0.5 * tol.linear * mass.area, "{what}: off {off:e}");
+        }
+    }
+}

@@ -21,8 +21,13 @@
 //! the edge, which the boolean treats as coincident faces; the third is
 //! the blend face: a plane or a cone for a chamfer, a cylinder or a torus
 //! for a fillet, which is tangent to both neighbours along the lines
-//! where it ends. Every tool is made from the body as it was given, so
-//! the order of the edges does not change the solid.
+//! where it ends. (Where the ball of a fillet along a circle comes nearer
+//! the circle's axis than its radius, its torus would pass through itself
+//! on that axis; the face is then the piece of it between the ball's
+//! feet, an exact spline surface of revolution: [`spindle`]. The tools
+//! of a chain with such a fillet in it are joined into one before the
+//! boolean: [`join`].) Every tool is made from the body as it was given,
+//! so the order of the edges does not change the solid.
 //!
 //! **Where an edge ends** the blend face has to stop against whatever is
 //! at the vertex:
@@ -110,10 +115,12 @@ use std::f64::consts::{PI, TAU};
 mod along;
 mod carried;
 mod fit;
+mod join;
 pub(crate) mod law;
 mod rolling;
 pub(crate) use rolling::rebuild;
 mod section;
+mod spindle;
 #[cfg(test)]
 mod tests;
 use section::{Section, Trace};
@@ -197,11 +204,35 @@ pub(crate) enum Reason {
     LawAlone,
     /// The fades of a fillet's radius are together longer than its edge.
     LawTooLong,
-    Spindle,
+    /// A fillet's radius whose border across its rim would lie so close
+    /// round the rim's axis that all it leaves inside is within sixteen
+    /// times the tolerance of the ball ([`BlendError::NearAxis`] without
+    /// its numbers).
+    NearAxis,
+    /// A fillet whose torus reaches its own axis was built, and the body
+    /// cannot be measured: its face's rows draw together towards the
+    /// axis, and what is left of the face there the measure does not
+    /// take. Not handed on.
+    Unmeasured,
+    /// The section of a blend along a rim reaches past the rim's axis: a
+    /// fillet's ball that touches the face on one side of the rim does
+    /// not touch the face across it, a chamfer's cut passes the axis. No
+    /// tool is made of it (`revolve` would refuse the section as a
+    /// profile that crosses its axis, in its own words, which is how
+    /// this was said until 2026-12-03). A smaller size may fit; that the
+    /// faces leave no room is not shown by it.
+    PastAxis,
     EndsBadly,
     Reaches,
     LostNeighbour,
     InPieces,
+    /// [`Reason::Reaches`], [`Reason::LostNeighbour`] and
+    /// [`Reason::InPieces`] where no smaller size tried builds either: their
+    /// words say that the size is too large, which sends the user to a
+    /// smaller one ([`fit`], 2026-12-03).
+    ReachesNoSmaller,
+    LostNeighbourNoSmaller,
+    InPiecesNoSmaller,
     InAFace,
     TooMany,
     NoCorner,
@@ -225,6 +256,11 @@ pub(crate) enum Reason {
     FreeClosed,
     FreeAngle,
     FreeSurface,
+    /// The blend's sections were followed to the end of its edge but not
+    /// on past it (along the edge and its faces continued) as far as they
+    /// have to go to be cut by the face at that end (2026-12-03; until
+    /// then said as [`Reason::FreeSurface`]): the construction's limit.
+    FreePastEnd,
     FreeApproximation,
     FreeTooLarge,
     FreeMeet,
@@ -291,6 +327,17 @@ pub(crate) enum Reason {
     /// the chamfer's line. A fillet face would: a face's trace from the
     /// edge to the ball's foot is shown inside the ball, behind its arc.
     Through,
+    /// A chamfer face or a fillet face would pass through a face beside its
+    /// edge beyond its cut line or the ball's foot: that face, going on
+    /// past it, comes back across the chamfer's line (the ball's arc) into
+    /// what the blend changes (a face that curls back towards the edge;
+    /// 2026-12-04, `rolling::shown::passes_through`).
+    ThroughBeyond,
+    /// Whether a chamfer's line or a fillet's arc keeps clear of a face
+    /// beside its edge beyond the foot could not be settled in a plane
+    /// across the edge: the look at the face beyond the foot went past its
+    /// bounds (2026-12-04, `rolling::shown::passes_through`).
+    Unheld,
     /// A chamfer in place whose cut line is carried across a smooth edge
     /// of a face beside the edge onto the face beyond, where that face's
     /// trace across the edge is not worked out (a cone, a spline face
@@ -345,7 +392,7 @@ impl Reason {
             Reason::Angle => {
                 "the angle has to be more than zero and less than what is left of half a turn by the angle between the faces"
             }
-            Reason::Kind | Reason::Spindle => {
+            Reason::Kind | Reason::NearAxis | Reason::Unmeasured => {
                 "this kind of edge is not built yet: a chamfer takes a straight edge between planes and cylinders along it and a circular edge between a plane, a cylinder or a cone about its axis"
             }
             Reason::KindLine => {
@@ -369,11 +416,23 @@ impl Reason {
             Reason::Reaches => {
                 "the chamfer reaches a face that is neither next to the edge nor at one of its ends: the distance is too large, or two chamfers meet in the middle of a face"
             }
+            Reason::PastAxis => {
+                "the distance is too large for this rim: the chamfer's cut would pass the rim's axis, and take away the whole of the face it runs over"
+            }
             Reason::LostNeighbour => {
                 "the chamfer takes away the whole of a face next to the edge, or does not reach it: the distance is too large"
             }
             Reason::InPieces => {
                 "the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge"
+            }
+            Reason::ReachesNoSmaller => {
+                "the chamfer reaches a face that is neither next to the edge nor at one of its ends, and no smaller distance tried builds either"
+            }
+            Reason::LostNeighbourNoSmaller => {
+                "the chamfer takes away the whole of a face next to the edge, or does not reach it, and no smaller distance tried builds either"
+            }
+            Reason::InPiecesNoSmaller => {
+                "the chamfer face came out in pieces or not at all, and no smaller distance tried builds either"
             }
             Reason::InAFace => {
                 "the chamfer face lies in the surface of a face of the body and became part of it"
@@ -402,6 +461,9 @@ impl Reason {
             }
             Reason::FreeSurface => {
                 "the chamfer face along this edge could not be followed: the distance does not fit on a face somewhere along it"
+            }
+            Reason::FreePastEnd => {
+                "the chamfer face along this edge is not built: past the end of the edge 3DCraft follows it along the edge and the faces beside it continued, and there it could not be followed as far as it has to go to be cut by the face at that end; an end such as this is not built yet"
             }
             Reason::FreeApproximation => {
                 "the chamfer face along this edge could not be approximated within the tolerance"
@@ -454,6 +516,12 @@ impl Reason {
             }
             Reason::Through => {
                 "the chamfer face would pass through a face beside the edge (its line across the edge runs through that face, as through a pipe chamfered far along it): the distance is too large for that face"
+            }
+            Reason::Unheld => {
+                "whether the chamfer face keeps clear of a face beside the edge that goes on past the cut line could not be settled in a plane across the edge (the look along that face went past its bounds: 16 stretches come back across the chamfer's line, 256 in all, 4096 pieces): the chamfer is not built"
+            }
+            Reason::ThroughBeyond => {
+                "the chamfer face would pass through a face beside the edge: beyond the cut line on it that face curls back across the chamfer's line, into what the chamfer cuts away or fills: give another distance, a smaller one or one that takes the cut line past where the face comes back"
             }
             Reason::CarriedUnheld => {
                 "the cut line on a face beside the edge would run on across a smooth edge of that face onto this face, and whether the chamfer's line keeps clear of the faces there is not worked out for this face (a cone; a freeform face whose control net is not that of an extrusion along the edge, such as one whose section changes along it; a section that lies at the cut line's distance from the edge more than once, or is too intricate to decide; or a face that runs on past the cut line towards the chamfer and is not ended by an edge along this edge, where what ends it does not show whether it reaches into the chamfer): the chamfer is not built; give a distance that keeps the cut line on the face beside the edge"
@@ -512,8 +580,11 @@ impl Reason {
             Reason::LawTooLong => {
                 "the lengths over which the fillet's radius changes are together longer than the edge: give shorter ones"
             }
-            Reason::Spindle => {
-                "the radius is too large for this rim but too small to reach its axis: the ball's centre would come nearer to the rim's axis than the radius, and the fillet face would be a torus that reaches its own axis, which is not built yet; a smaller radius fits, and so does the one that puts the ball's centre on the axis"
+            Reason::Unmeasured => {
+                "the fillet runs so close round the rim's axis that the body it leaves cannot be measured, and such a body is not handed on: give a smaller radius"
+            }
+            Reason::NearAxis => {
+                "the fillet's border on the face across the rim would be a circle so close round the rim's axis that all it leaves inside lies within sixteen times the tolerance of the ball itself, which is not built; a smaller radius keeps the border clear of the axis, and the radius that puts the ball's centre on the axis makes the fillet a piece of a ball"
             }
             Reason::EndsBadly => {
                 "the fillet does not end cleanly: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; fillet the edges it continues in as well, or leave this one out"
@@ -521,11 +592,23 @@ impl Reason {
             Reason::Reaches => {
                 "the fillet reaches a face that is neither next to the edge nor at one of its ends: the radius is too large, or two fillets meet in the middle of a face"
             }
+            Reason::PastAxis => {
+                "the radius is too large for this rim: a ball of it that touches one of the two faces would lie past the rim's axis and not touch the other"
+            }
             Reason::LostNeighbour => {
                 "the fillet takes away the whole of a face next to the edge, or does not reach it: the radius is too large"
             }
             Reason::InPieces => {
                 "the fillet face came out in pieces or not at all: the radius is too large for what is near the edge"
+            }
+            Reason::ReachesNoSmaller => {
+                "the fillet reaches a face that is neither next to the edge nor at one of its ends, and no smaller radius tried builds either"
+            }
+            Reason::LostNeighbourNoSmaller => {
+                "the fillet takes away the whole of a face next to the edge, or does not reach it, and no smaller radius tried builds either"
+            }
+            Reason::InPiecesNoSmaller => {
+                "the fillet face came out in pieces or not at all, and no smaller radius tried builds either"
             }
             Reason::InAFace => {
                 "the fillet face lies in the surface of a face of the body and became part of it"
@@ -561,6 +644,9 @@ impl Reason {
             Reason::FreeAngle => "a fillet has no angle",
             Reason::FreeSurface => {
                 "the rolling ball along this edge could not be followed: the radius does not fit between the faces somewhere along it, or a face turns too sharply under it"
+            }
+            Reason::FreePastEnd => {
+                "the fillet along this edge is not built: past the end of the edge 3DCraft follows the rolling ball along the edge and the faces beside it continued, and there it could not be followed as far as it has to go to be cut by the face at that end; an end such as this is not built yet"
             }
             Reason::FreeApproximation => {
                 "the fillet face along this edge could not be approximated within the tolerance"
@@ -613,6 +699,12 @@ impl Reason {
             Reason::Through => {
                 "the fillet face would pass through a face beside the edge: between the edge and where the rolling ball touches that face, the face bulges into the ball (a bead beside a groove's rim, say); a fillet whose ball rests on the bulge instead is not built yet: give another radius"
             }
+            Reason::Unheld => {
+                "whether the fillet face keeps clear of a face beside the edge that goes on past where the rolling ball touches it could not be settled in a plane across the edge (the look along that face went past its bounds: 16 stretches come back across the fillet face, 256 in all, 4096 pieces): the fillet is not built"
+            }
+            Reason::ThroughBeyond => {
+                "the fillet face would pass through a face beside the edge: beyond where the rolling ball touches that face, the face curls back across the fillet face, into what the fillet rounds off or fills: give another radius"
+            }
             // Only a chamfer's cut line is held so.
             Reason::CarriedUnheld => {
                 "the border on a face beside the edge would run on across a smooth edge of that face onto this face, where whether the fillet keeps clear of the faces is not worked out: give a radius that keeps the border on the face beside the edge"
@@ -643,6 +735,10 @@ impl Reason {
 pub(crate) enum BlendError {
     /// A size that is not one, a body that is not valid, geometry.
     Kernel(KernelError),
+    /// A refusal at the size asked for which the search for a size that
+    /// fits was stopped at its bound on work (`fit::SEARCH_WORK`): no
+    /// size that fits is given, and that none fits was not shown.
+    Unsearched(Box<BlendError>),
     /// A size that does not fit beside `face`: none from `largest` on, as
     /// `shown` says (the cut or tangent line leaves the face from it on,
     /// worked out; or every size tried from it up to the size asked
@@ -659,12 +755,16 @@ pub(crate) enum BlendError {
         face: Option<FaceId>,
         reason: Reason,
     },
-    /// A fillet of `radius` along a rim whose ball's centre would come
-    /// nearer to the rim's axis than the radius: the fillet face would be
-    /// a torus that reaches its own axis, which is not built yet. Radii
-    /// below `below` fit, and so does `own`, which puts the centre on the
-    /// axis (the fillet a piece of the ball).
-    Spindle {
+    /// A fillet of `radius` along a rim whose border on the face across
+    /// the rim would lie so close round the rim's axis that all it leaves
+    /// inside is within sixteen times the tolerance of the ball
+    /// ([`spindle::near_axis`]),
+    /// or whose ball's centre lies within the tolerance of the axis
+    /// without lying on it ([`on_axis`]). Radii up to `below` keep the
+    /// border clear, and `own` puts the centre on the axis (the fillet a
+    /// piece of the ball). Until 2026-12-03 `Spindle`: every radius whose
+    /// torus reaches its own axis, which is built now ([`spindle`]).
+    NearAxis {
         edge: EdgeId,
         radius: f64,
         below: f64,
@@ -1035,6 +1135,37 @@ impl Plan {
     fn between_planes(&self) -> bool {
         matches!(self.path, Path::Line { .. }) && self.section.is_none()
     }
+
+    /// The section of a fillet along a circle in the half-plane through
+    /// its axis (`[away from the axis, along it]`, from the circle's
+    /// centre): `None` for a chamfer and along a line.
+    fn meridian(&self) -> Result<Option<spindle::Meridian>, BlendError> {
+        let (
+            Some(ball),
+            Path::Circle {
+                axis,
+                radial,
+                radius,
+                ..
+            },
+        ) = (self.round, &self.path)
+        else {
+            return Ok(None);
+        };
+        let flat = |v: Vec3| [v.dot(*radial), v.dot(*axis)];
+        let [d1, d2] = self.distances;
+        let [b1, b2] = self.into;
+        let rim = [*radius, 0.0];
+        let [x1, y1] = flat(b1 * d1);
+        let [x2, y2] = flat(b2 * d2);
+        let [cx, cy] = flat(ball_of(self)?);
+        Ok(Some(spindle::Meridian {
+            rim,
+            centre: [rim[0] + cx, rim[1] + cy],
+            radius: ball,
+            feet: [[rim[0] + x1, rim[1] + y1], [rim[0] + x2, rim[1] + y2]],
+        }))
+    }
 }
 
 /// Per edge planned, the index of its plan.
@@ -1311,18 +1442,32 @@ fn plan(body: &Body, uses: &[Vec<Use>], request: &Request, tol: f64) -> Result<P
         },
     ) = (round, &path)
     {
-        // The middle of the ball's section has to stay clear of the axis
-        // by more than the radius, or lie on it: a torus that reaches its
-        // own axis is not a surface the kernel has.
+        // How far the middle of the ball's section lies from the axis.
+        // Clear of it by more than the radius, the face is a ring torus;
+        // nearer, a torus that reaches its own axis, of which the face is
+        // the piece between the ball's feet (`spindle`, since 2026-12-03;
+        // refused until then).
         let [distance, _] = distances;
         let centre = (into_first + into_second) * (distance / (1.0 + cosine));
         let from_axis = rim + centre.dot(*radial);
+        // A torus that reaches its own axis (as `spindle::Meridian` tells
+        // it) whose border on a face lies so close round the axis that
+        // all it leaves inside is within sixteen times the tolerance of
+        // the ball: not built, and said before anything is.
+        if from_axis > tol && from_axis - radius <= 1.5 * tol {
+            let nearest = [into_first * distances[0], into_second * distances[1]]
+                .iter()
+                .map(|foot| rim + foot.dot(*radial))
+                .fold(f64::INFINITY, f64::min);
+            if spindle::near_axis(nearest, radius, tol) {
+                let below = spindle::band_radius(*rim, (rim - nearest) / radius, tol);
+                let own = radius * rim / (rim - from_axis);
+                return Err(near_axis(edge, radius, below, own));
+            }
+        }
         // On the axis (within the tolerance, as `revolve` takes it) the
         // fillet face is a piece of the ball about that centre: the rim
         // of an earlier round of the same radius (2026-10-21).
-        if from_axis > tol && from_axis - radius <= 2.0 * tol {
-            return Err(spindle(edge, radius, *rim, rim - from_axis));
-        }
         // Past the axis no ball of this size touches the face across
         // the rim; the radius that puts its centre on the axis may fit
         // (`blend_inner` tries it, to say so). Within the tolerance of
@@ -1422,11 +1567,16 @@ fn lengthen(
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
     plans: &mut [Plan],
+    tol: f64,
 ) -> Result<(), BlendError> {
     for plan in plans.iter_mut() {
         let Some(ends) = plan.ends else {
             continue;
         };
+        // A fillet whose ball's torus reaches its own axis (`spindle`).
+        let reaches = plan
+            .meridian()?
+            .is_some_and(|section| section.reaches_axis(tol));
         let data = body.edge(plan.edge).ok_or_else(lost)?;
         let own = if plan.convex {
             Turn::Convex
@@ -1451,6 +1601,18 @@ fn lengthen(
                 .collect();
             let goes_on = others.iter().any(|l| straight_on(beyond, l.direction));
             if goes_on {
+                continue;
+            }
+            // Such a fillet ends at a vertex whose one other face lies in
+            // the plane across the edge there (the second rule of the
+            // module documentation), where another tool runs on past a
+            // vertex whose edges all turn like it. The solid is the same.
+            // The tool that ends there has the borders of its spline face
+            // end on the edges of the faces beside it, where the one that
+            // runs on has them cross those edges, a meeting the boolean
+            // loses at some sizes (`spindle`, 2026-12-03: a quarter rod's
+            // rim).
+            if reaches && square_end(body, uses, at, plan, vertex, beyond) {
                 continue;
             }
             if others.iter().any(|l| l.turn != own) {
@@ -1498,6 +1660,32 @@ fn lengthen(
         plan.trims = trims;
     }
     Ok(())
+}
+
+/// Whether the one face at `vertex` that is not a face of the edge of
+/// `plan` is a plane across the edge there (its normal along `beyond`,
+/// the edge's direction past the vertex): the end of a tool that stops
+/// at the vertex lies in it.
+fn square_end(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    plan: &Plan,
+    vertex: VertexId,
+    beyond: Vec3,
+) -> bool {
+    let mut faces = faces_at(at, uses, vertex);
+    for face in plan.faces {
+        faces.remove(&face);
+    }
+    let mut others = faces.into_iter();
+    let (Some(end), None) = (others.next(), others.next()) else {
+        return false;
+    };
+    match body.face(end).map(|face| &face.surface) {
+        Some(Surface::Plane(plane)) => plane.frame().z().dot(beyond).abs() >= 1.0 - 1e-9,
+        _ => false,
+    }
 }
 
 /// Where a straight edge ends at `vertex` against the faces there in a
@@ -1608,18 +1796,27 @@ fn trim(
             other => BlendError::Kernel(other),
         })?;
     let mut slope = None;
+    let mut caps = Vec::new();
     for (index, source) in result.faces.iter().enumerate() {
-        if source.operand != Operand::A || source.face != tool.slope {
+        if source.operand != Operand::A {
+            continue;
+        }
+        let id = FaceId(index_u32(index));
+        if tool.caps.contains(&source.face) {
+            caps.push(id);
+        }
+        if source.face != tool.slope {
             continue;
         }
         if slope.is_some() {
             return Err(refused(edge, Reason::InPieces));
         }
-        slope = Some(FaceId(index_u32(index)));
+        slope = Some(id);
     }
     Ok(Tool {
         body: result.body,
         slope: slope.ok_or_else(|| refused(edge, Reason::InPieces))?,
+        caps,
     })
 }
 
@@ -1627,6 +1824,9 @@ fn trim(
 struct Tool {
     body: Body,
     slope: FaceId,
+    /// The faces at its two ends, when it has ends: what [`join`] takes
+    /// out where two tools continue each other.
+    caps: Vec<FaceId>,
 }
 
 fn line(id: u64, start: [f64; 2], end: [f64; 2]) -> SketchCurve {
@@ -1644,9 +1844,18 @@ fn slope_of(result: crate::extrude::OpResult) -> Result<Tool, BlendError> {
         .iter()
         .position(|o| o.role == Role::Side && o.sources == [1])
         .ok_or_else(lost)?;
+    let caps = result
+        .origins
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| matches!(o.role, Role::StartCap | Role::EndCap))
+        .map(|(index, _)| FaceId(index_u32(index)))
+        .collect();
     Ok(Tool {
         body: result.body,
         slope: FaceId(index_u32(slope)),
+        caps,
     })
 }
 
@@ -1692,9 +1901,20 @@ fn across_curve(
     if plan.round.is_none() {
         return Ok(line(1, p1, p2));
     }
+    let [cx, cy] = flat(ball_of(plan)?);
+    let center = [rim[0] + cx, rim[1] + cy];
+    Ok(SketchCurve {
+        id: 1,
+        curve: short_arc(center, p1, p2),
+    })
+}
+
+/// The centre of a fillet's ball in the plane across the edge, from the
+/// edge's point there.
+fn ball_of(plan: &Plan) -> Result<Vec3, BlendError> {
     let [b1, b2] = plan.into;
     let [d1, _] = plan.distances;
-    let ball = match plan.section.as_ref().and_then(|s| s.centre) {
+    Ok(match plan.section.as_ref().and_then(|s| s.centre) {
         Some(centre) => centre,
         None => {
             // The ball's centre lies on the bisector, where the
@@ -1705,12 +1925,6 @@ fn across_curve(
             }
             (b1 + b2) * (d1 / spread)
         }
-    };
-    let [cx, cy] = flat(ball);
-    let center = [rim[0] + cx, rim[1] + cy];
-    Ok(SketchCurve {
-        id: 1,
-        curve: short_arc(center, p1, p2),
     })
 }
 
@@ -1783,6 +1997,34 @@ fn tool(plan: &Plan, tolerance: &Tolerance) -> Result<Tool, BlendError> {
             let [x2, y2] = flat(b2 * d2);
             let p1 = [rim[0] + x1, rim[1] + y1];
             let p2 = [rim[0] + x2, rim[1] + y2];
+            // A ball whose torus reaches its own axis: the face is the
+            // piece of it the arc between the feet sweeps (`spindle`).
+            if let Some(section) = plan.meridian()?
+                && section.reaches_axis(tolerance.linear)
+            {
+                if !section.clear_of_axis(tolerance.linear) {
+                    let side = usize::from(p2[0] < p1[0]);
+                    return Err(BlendError::Refused {
+                        edge: Some(plan.edge),
+                        face: plan.faces.get(side).copied(),
+                        reason: Reason::LostNeighbour,
+                    });
+                }
+                if arc.is_none() {
+                    let about = Frame::new(centre, axis, radial).ok_or_else(lost)?;
+                    return spindle::ring_tool(&frame, &about, &section, tolerance);
+                }
+            }
+            // A foot past the axis: the section reaches across it, and
+            // there is no tool (`Reason::PastAxis`). On the axis, within
+            // the tolerance, it is the ball's piece or a cone's tip.
+            if let Some(side) = [p1, p2].iter().position(|p| p[0] < -tolerance.linear) {
+                return Err(BlendError::Refused {
+                    edge: Some(plan.edge),
+                    face: plan.faces.get(side).copied(),
+                    reason: Reason::PastAxis,
+                });
+            }
             let curves = [
                 line(0, rim, p1),
                 across_curve(plan, rim, p1, p2, flat)?,
@@ -1814,6 +2056,7 @@ struct Made {
 }
 
 /// The body so far and where its entities came from.
+#[derive(Clone)]
 struct State {
     body: Body,
     faces: Vec<Made>,
@@ -2088,6 +2331,7 @@ fn corner_tool(
     Ok(Tool {
         body: block,
         slope: FaceId(0),
+        caps: Vec::new(),
     })
 }
 
@@ -2266,6 +2510,7 @@ fn ball_tool(
     Ok(Tool {
         body: cut.body,
         slope: FaceId(index_u32(*slope)),
+        caps: Vec::new(),
     })
 }
 
@@ -2774,6 +3019,9 @@ fn named_before(
     };
     match error {
         BlendError::Kernel(_) => error,
+        BlendError::Unsearched(inner) => {
+            BlendError::Unsearched(Box::new(named_before(rolled, before, requests, *inner)))
+        }
         BlendError::TooLarge {
             edge,
             face,
@@ -2812,13 +3060,13 @@ fn named_before(
             face: face.and_then(face_was),
             reason,
         },
-        BlendError::Spindle {
+        BlendError::NearAxis {
             edge,
             radius,
             below,
             own,
         } => match edge_was(edge) {
-            Some(edge) => BlendError::Spindle {
+            Some(edge) => BlendError::NearAxis {
                 edge,
                 radius,
                 below,
@@ -2827,7 +3075,7 @@ fn named_before(
             None => BlendError::Refused {
                 edge: None,
                 face: None,
-                reason: Reason::Spindle,
+                reason: Reason::NearAxis,
             },
         },
         BlendError::Boolean {
@@ -3041,6 +3289,19 @@ fn construct(
             },
         });
     }
+    // A fillet round a whole circle whose ball's torus reaches its own
+    // axis: its borders are looked at before a tool is made of it
+    // (`spindle::no_room`).
+    if let Some((plan, face, reason)) = spindle::no_room(body, &plans, &probe, tolerance) {
+        return Err(Failure {
+            edge: Some(plan.edge),
+            error: BlendError::Refused {
+                edge: Some(plan.edge),
+                face: Some(face),
+                reason,
+            },
+        });
+    }
     // A chamfer in place whose cut line runs past a smooth edge of its
     // face onto the face beyond: held against both faces, as the
     // construction places it, or not built where the face beyond is not
@@ -3213,7 +3474,12 @@ fn blend_inner(
         snap,
     ) {
         Ok(made) => Ok(made),
-        Err(failure) if snap.is_some() => Err(failure.error),
+        // No search for what fits behind the second try of a blend
+        // (`snap`), nor behind the try at the radius on the axis
+        // (`on_axis`, the one caller without `retry`), which reads only
+        // whether it builds: until 2026-12-04 that try was followed by a
+        // whole search whose answer nobody read.
+        Err(failure) if !retry => Err(failure.error),
         Err(failure) => {
             // Within the tolerance of the axis: what is said follows from
             // the radius on the axis when that builds, not from a search
@@ -3234,8 +3500,8 @@ fn blend_inner(
 /// that puts the centre on the axis builds: "too large" with that radius
 /// as the largest when it is smaller than the size asked for; when it is
 /// larger (the centre short of the axis by no more than the tolerance)
-/// the size asked for is a spindle like those below it, refused with
-/// that reason, which names the rim's own radius as one that builds.
+/// the size asked for is refused as near the axis, which names the rim's
+/// own radius as one that builds.
 /// `None` when no plan is past the axis or its radius there does not
 /// build.
 fn on_axis(
@@ -3284,39 +3550,45 @@ fn on_axis(
             shown: crate::Shown::Itself,
         }
     } else {
-        match &plan.path {
-            // The centre reaches the axis at `own`: it comes `rim / own`
-            // nearer for every unit of radius.
-            Path::Circle { radius: rim, .. } => {
-                spindle(plan.edge, asked, *rim, asked * rim / past.own)
-            }
-            _ => refused(plan.edge, Reason::Spindle),
-        }
+        // Where the border on the face across the rim comes too near the
+        // axis: its foot's distance falls by `nearer` per unit of radius.
+        let below = match &plan.path {
+            Path::Circle {
+                radius: rim,
+                radial,
+                ..
+            } => plan
+                .feet()
+                .iter()
+                .map(|foot| -foot.dot(*radial) / asked)
+                .reduce(f64::max)
+                .and_then(|nearer| spindle::band_radius(*rim, nearer, tolerance.linear)),
+            Path::Line { .. } => None,
+        };
+        near_axis(plan.edge, asked, below, past.own)
     })
 }
 
-/// The refusal of a fillet of `radius` along a rim of radius `rim` whose
-/// ball's centre lies `reach` nearer to the axis than the rim: the centre
-/// comes nearer by `reach / radius` for every unit of radius, so it is
-/// as far from the axis as the radius at `rim / (1 + reach / radius)`
-/// (half the rim's radius where the faces are square) and on the axis
-/// at `rim / (reach / radius)`. Without a reach the numbers are not known
-/// and the refusal says so in words only.
-fn spindle(edge: EdgeId, radius: f64, rim: f64, reach: f64) -> BlendError {
-    let below = rim * radius / (radius + reach);
-    let own = radius * rim / reach;
-    if [radius, below, own]
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-    {
-        BlendError::Spindle {
-            edge,
-            radius,
-            below,
-            own,
+/// The refusal of a fillet of `radius` along a rim whose border across
+/// the rim lies too close round the rim's axis ([`BlendError::NearAxis`]):
+/// radii up to `below` keep it clear, `own` puts the ball's centre on the
+/// axis. Without numbers that are sizes the refusal says so in words
+/// only.
+fn near_axis(edge: EdgeId, radius: f64, below: Option<f64>, own: f64) -> BlendError {
+    match below {
+        Some(below)
+            if [radius, below, own]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0) =>
+        {
+            BlendError::NearAxis {
+                edge,
+                radius,
+                below,
+                own,
+            }
         }
-    } else {
-        refused(edge, Reason::Spindle)
+        _ => refused(edge, Reason::NearAxis),
     }
 }
 
@@ -3333,9 +3605,10 @@ impl From<BlendError> for Failure {
             BlendError::Boolean { edge, .. }
             | BlendError::Invalid { edge, .. }
             | BlendError::TooLarge { edge, .. }
-            | BlendError::Spindle { edge, .. }
+            | BlendError::NearAxis { edge, .. }
             | BlendError::Pinched { edge, .. }
             | BlendError::Fade { edge, .. } => Some(*edge),
+            BlendError::Unsearched(inner) => Failure::from((**inner).clone()).edge,
             BlendError::Kernel(_) => None,
         };
         Failure { edge, error }
@@ -3363,7 +3636,7 @@ fn build(
     snap: Option<Snap>,
 ) -> Result<Blended, Failure> {
     let tol = tolerance.linear;
-    lengthen(body, uses, at, &mut plans)?;
+    lengthen(body, uses, at, &mut plans, tol)?;
     let found = if plans.iter().any(|p| p.round.is_some()) {
         ball_corners(body, uses, at, &plans, tol)?
     } else {
@@ -3388,23 +3661,191 @@ fn build(
     };
     // One tool per edge, combined one by one: where two blends continue
     // each other (a cylinder that goes on in a torus along the rim of a
-    // slot) the boolean takes the contact of their tools.
+    // slot) the boolean takes the contact of their tools. But for a
+    // chain with a fillet in it whose torus reaches its own axis: its
+    // face is a spline, whose contact with the fillet that continues it
+    // has no closed form, so that chain's tools are joined into one
+    // first (`join`), and go one by one only where the boolean refuses
+    // the joined tool. `group[i]` is the least plan that plan `i` is
+    // joined to, through any number of joints.
+    let sections: Vec<Option<spindle::Meridian>> = plans
+        .iter()
+        .map(|plan| {
+            plan.meridian()
+                .ok()
+                .flatten()
+                .filter(|section| section.reaches_axis(tol))
+        })
+        .collect();
+    let reaches: Vec<bool> = sections.iter().map(Option::is_some).collect();
+    let mut group: Vec<usize> = (0..plans.len()).collect();
+    let mut joined = Vec::new();
+    if reaches.contains(&true) {
+        joined = join::joints(body, uses, at, &plans, tol)?;
+        for _ in 0..plans.len() {
+            let mut changed = false;
+            for joint in &joined {
+                let [a, b] = joint.plans;
+                let least = group
+                    .get(a)
+                    .copied()
+                    .unwrap_or(a)
+                    .min(group.get(b).copied().unwrap_or(b));
+                for index in [a, b] {
+                    if let Some(slot) = group.get_mut(index)
+                        && *slot != least
+                    {
+                        *slot = least;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Only the chains with such a fillet in them: every other plan
+        // is its own group.
+        let with: BTreeSet<usize> = group
+            .iter()
+            .zip(&reaches)
+            .filter(|(_, reaches)| **reaches)
+            .map(|(least, _)| *least)
+            .collect();
+        for (index, slot) in group.iter_mut().enumerate() {
+            if !with.contains(slot) {
+                *slot = index;
+            }
+        }
+    }
+    let blend_of = |index: usize| Made {
+        blends: BTreeSet::from([index]),
+        ..Made::default()
+    };
+    // A face beside a blended edge of which no piece is left: the tools
+    // cut in so far took it whole. `finish` accepts no such result (a
+    // blend face has to border both faces of its edge), so the build is
+    // refused here, before the tools still to come are cut into a body
+    // that has lost what they were made for (random design 20805194: a
+    // round that came out through a thin wall, and after it a boolean of
+    // 16 s with the next tool, six times in one search). Only where a
+    // fillet's torus reaches its own axis: every other request is built
+    // and refused as it was, in the words it had.
+    let lost_face = |state: &State| {
+        plans.iter().find_map(|plan| {
+            let face = plan
+                .faces
+                .into_iter()
+                .find(|face| !state.faces.iter().any(|made| made.kept.contains(face)))?;
+            Some(BlendError::Refused {
+                edge: Some(plan.edge),
+                face: Some(face),
+                reason: Reason::LostNeighbour,
+            })
+        })
+    };
     let mut first = true;
     for (index, plan) in plans.iter().enumerate() {
-        let made = tool(plan, tolerance).map_err(at_edge(plan.edge))?;
-        let marked = Made {
-            blends: BTreeSet::from([index]),
-            ..Made::default()
-        };
-        combine(
-            &mut state,
-            &made.body,
-            !plan.convex,
-            &BTreeMap::from([(made.slope, marked)]),
-            first,
-            (index, plan.edge),
-            tolerance,
-        )?;
+        if group.get(index) != Some(&index) {
+            // Made with the least of its group.
+            continue;
+        }
+        let members: Vec<usize> = (index..plans.len())
+            .filter(|i| group.get(*i) == Some(&index))
+            .collect();
+        if let [_] = members.as_slice() {
+            let made = tool(plan, tolerance).map_err(at_edge(plan.edge))?;
+            combine(
+                &mut state,
+                &made.body,
+                !plan.convex,
+                &BTreeMap::from([(made.slope, blend_of(index))]),
+                first,
+                (index, plan.edge),
+                tolerance,
+            )?;
+        } else {
+            let mut tools = Vec::with_capacity(members.len());
+            for member in &members {
+                let plan = plans.get(*member).ok_or_else(lost)?;
+                tools.push((*member, tool(plan, tolerance).map_err(at_edge(plan.edge))?));
+            }
+            let between: Vec<&join::Joint> = joined
+                .iter()
+                .filter(|j| j.plans.iter().any(|p| members.contains(p)))
+                .collect();
+            let before = state.clone();
+            // The joined tool cut in; `Err(None)` where the tools could
+            // not be made one (their ends at a joint are not one
+            // section: no refusal of the blend, the tools go one by one).
+            let as_one = match join::join(body, &tools, &between, tolerance) {
+                Ok(made) => {
+                    let marks: BTreeMap<FaceId, Made> = made
+                        .blends
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(face, plan)| {
+                            Some((FaceId(index_u32(face)), blend_of((*plan)?)))
+                        })
+                        .collect();
+                    combine(
+                        &mut state,
+                        &made.body,
+                        !plan.convex,
+                        &marks,
+                        first,
+                        (index, plan.edge),
+                        tolerance,
+                    )
+                    .map_err(Some)
+                }
+                Err(_) => Err(None),
+            };
+            // Where the boolean refuses the joined tool (at the edge of
+            // tolerance, where the chain's borders end on smooth edges
+            // of the body), the tools one by one, as every other chain's
+            // go; the refusal said is the joined tool's. Not where a
+            // ball's centre is within `spindle::SHALLOW` of its radius
+            // from the axis: there the boolean of two separate tools
+            // spends its whole allowance on their contact and fails.
+            // Where the tools could not be joined at all they go one by
+            // one whatever the centre, and a refusal is that tool's own.
+            if let Err(refusal) = as_one {
+                let shallow = members.iter().any(|member| {
+                    sections
+                        .get(*member)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|section| section.shallow())
+                });
+                if let (true, Some(refusal)) = (shallow, &refusal) {
+                    return Err(refusal.clone().into());
+                }
+                state = before;
+                let mut each_first = first;
+                for (member, made) in &tools {
+                    let plan = plans.get(*member).ok_or_else(lost)?;
+                    let cut = combine(
+                        &mut state,
+                        &made.body,
+                        !plan.convex,
+                        &BTreeMap::from([(made.slope, blend_of(*member))]),
+                        each_first,
+                        (*member, plan.edge),
+                        tolerance,
+                    );
+                    if let Err(own) = cut {
+                        return Err(refusal.clone().unwrap_or(own).into());
+                    }
+                    each_first = false;
+                }
+            }
+        }
+        if reaches.contains(&true)
+            && let Some(refusal) = lost_face(&state)
+        {
+            return Err(refusal.into());
+        }
         first = false;
     }
     for corner in &found {
@@ -3426,7 +3867,16 @@ fn build(
         )?;
         first = false;
     }
-    Ok(finish(at, uses, &plans, state, tolerance)?)
+    let blended = finish(at, uses, &plans, state, tolerance)?;
+    // A face on a torus that reaches its own axis is a spline whose rows
+    // draw together towards the axis. What the measure cannot take is
+    // not handed on (`Reason::Unmeasured`).
+    if let Some(plan) = plans.iter().zip(&reaches).find_map(|(p, r)| r.then_some(p))
+        && craft3d_topo::mass_properties(&blended.body).is_err()
+    {
+        return Err(refused(plan.edge, Reason::Unmeasured).into());
+    }
+    Ok(blended)
 }
 
 /// The edges that continue `edge` smoothly, with it: at each end the one

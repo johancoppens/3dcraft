@@ -392,7 +392,12 @@ const HALVINGS: usize = 48;
 /// halving has spent and the dearest try so far (the whole one included)
 /// fit within this; otherwise it stops, with the largest part found to
 /// fit so far (a part that does fit), or, when none was found yet, with
-/// the reason the whole distance does not.
+/// the reason the whole distance does not. Each try is itself held to
+/// what is left of this, and one cut short there is not believed and
+/// ends the halving: the dearest try so far says nothing of a part that
+/// builds where the whole failed at once (a shell of six joined rings,
+/// random design 20799495: the whole 9.5 million units, the half 852
+/// million and 139 s; 2026-12-02).
 pub const HALVING_WORK: u64 = 16_000_000;
 
 pub(crate) fn refuse(
@@ -1095,6 +1100,18 @@ fn bounded_fitting(
     let halving_from = craft3d_geom::allowance::spent();
     // Whether the halving stopped at its work bound.
     let mut cut_short = false;
+    // A try of the halving, held to what is left of the halving's work:
+    // `None` when that was reached during it, whatever it gave (a check cut
+    // short could have let a body through, or failed one that fits), so
+    // that a try dearer than the ones before it cannot run on past the
+    // halving's bound (2026-12-02).
+    let bounded = |fraction: f64| -> Option<Result<Body, TweakError>> {
+        let halved = craft3d_geom::allowance::spent().saturating_sub(halving_from);
+        craft3d_geom::allowance::within(HALVING_WORK.saturating_sub(halved), || {
+            let made = attempt(fraction);
+            (!craft3d_geom::allowance::exhausted()).then_some(made)
+        })
+    };
     for _ in 0..HALVINGS {
         let spent_halving = craft3d_geom::allowance::spent().saturating_sub(halving_from);
         if spent_halving.saturating_add(dearest) > HALVING_WORK {
@@ -1108,24 +1125,33 @@ fn bounded_fitting(
         let before = craft3d_geom::allowance::spent();
         let holds = match folds {
             Some(proven) => proven(middle),
-            None => match attempt(middle) {
-                Ok(made) => {
+            None => match bounded(middle) {
+                // Cut short by the operation's bound, or by the halving's:
+                // not believed, and the halving ends.
+                None => {
+                    if craft3d_geom::allowance::exhausted() {
+                        return Err(spent(faces, edge));
+                    }
+                    cut_short = true;
+                    break;
+                }
+                Some(Ok(made)) => {
                     if built.len() == 2 {
                         built.remove(0);
                     }
                     built.push((middle, made));
                     true
                 }
-                Err(TweakError::Vanishes {
+                Some(Err(TweakError::Vanishes {
                     faces,
                     edge,
                     reason,
-                }) => {
+                })) => {
                     stopped = (edge, reason);
                     nearest = Some((faces, edge, reason));
                     false
                 }
-                Err(_) => {
+                Some(Err(_)) => {
                     nearest = None;
                     false
                 }
@@ -1183,7 +1209,8 @@ fn bounded_fitting(
             .saturating_sub(halving_from)
             .saturating_add(dearest)
             <= HALVING_WORK;
-        let fitted = room && above > fails && above < 1.0 && attempt(above).is_ok();
+        let fitted =
+            room && above > fails && above < 1.0 && bounded(above).is_some_and(|made| made.is_ok());
         if craft3d_geom::allowance::exhausted() {
             return Err(spent(faces, edge));
         }
@@ -1471,11 +1498,16 @@ mod tests {
     /// of the whole distance (1 mm): what it ends with, and how many
     /// tries it made.
     fn search(units: u64, limit: f64) -> (Result<Body, KernelError>, usize) {
+        search_by(|_| units, limit)
+    }
+
+    /// [`search`] with tries that cost `units(fraction)` each.
+    fn search_by(units: impl Fn(f64) -> u64, limit: f64) -> (Result<Body, KernelError>, usize) {
         let tolerance = Tolerance::new(1e-6, 1e-9).unwrap();
         let tries = Cell::new(0_usize);
         let attempt = |fraction: f64| {
             tries.set(tries.get() + 1);
-            craft3d_geom::allowance::charge(units);
+            craft3d_geom::allowance::charge(units(fraction));
             if fraction <= limit {
                 Ok(Body::new(BodyKind::Solid))
             } else {
@@ -1586,6 +1618,50 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(tries, 3);
+    }
+
+    /// A try of the halving dearer than the tries before it (the whole
+    /// fails at once, a part builds a body) is held to what is left of the
+    /// halving's work, and one cut short there is not believed: the
+    /// halving ends with what was found before it. A shell of six joined
+    /// rings (random design 20799495) failed whole in 9.5 million units,
+    /// and its first part, half the thickness, built in 852 million and
+    /// 139 s, 53 times the halving's work (2026-12-02).
+    #[test]
+    fn a_try_dearer_than_what_is_left_of_the_halving_is_cut_short() {
+        let dear = |fraction: f64| {
+            if fraction == 1.0 {
+                HALVING_WORK / 100
+            } else {
+                4 * HALVING_WORK
+            }
+        };
+        // Half fits, but the try at half is cut short: no part was found
+        // to fit, refused by the reason the whole does not.
+        let (got, tries) = search_by(dear, 0.6);
+        match got {
+            Err(KernelError::FaceOp { reason, .. }) => assert_eq!(reason, tweak::EDGE_GONE),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(tries, 2);
+        // Tries within what is left of the halving are believed as before:
+        // just under a fifth of its work each, the whole free; 0.5 and
+        // 0.5625 fit, 0.75 and 0.625 do not, and 0.59375, the fifth, fits.
+        let (got, tries) = search_by(
+            |fraction| {
+                if fraction == 1.0 {
+                    0
+                } else {
+                    HALVING_WORK / 5 - 1
+                }
+            },
+            0.6,
+        );
+        match got {
+            Err(KernelError::FaceOpTooFar { largest, .. }) => assert_eq!(largest, 0.59375),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(tries, 6);
     }
 }
 

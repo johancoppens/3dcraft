@@ -1180,9 +1180,13 @@ fn saved_and_reopened_the_bodies_are_the_same() {
 /// either side), which takes the whole chamfer face off the tool from a
 /// distance of 0.00207 and 1.3976 on: there is no chamfer face, and the
 /// distance is too large (`ramp_pocket` is the family, reduced). Now:
-/// 109228 is refused as too large for what is near the edge (no smaller
-/// distance builds either: the edge's other end, against the cone, is
-/// refused at every distance as not ending cleanly); 117254 as too large,
+/// 109228 is refused as a chamfer face in pieces that no smaller distance
+/// tried builds either (the edge's other end, against the cone, is
+/// refused at every distance as not ending cleanly; until 2026-12-03 it
+/// said *"the distance is too large for what is near the edge"*, which
+/// sent the user to a smaller distance that does not build: an
+/// expectation changed, docs/design/blends.md › *No smaller size said to
+/// fit where none builds*); 117254 as too large,
 /// with the largest that fits, which builds. The steps are the fuzzer's
 /// shrunk designs (the build server's fuzz run 44825476736), with ids as
 /// they ran; the last step names its features, `{N5}`, and those are
@@ -1201,9 +1205,11 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 {"command": "feature.boolean", "params": {"keepTool": false, "name": "N5", "op": "subtract", "target": "N3", "tool": "N2"}},
                 {"command": "feature.chamfer", "params": {"chain": false, "distance": 0.005, "edges": [["{N5}:copy(0)/{N3}:face(1)", "{N5}:copy(1)/{N2}:cut(2)"]], "name": "N7"}}
             ]),
-            "edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge",
+            "edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the chamfer face came out in pieces or not at all, and no smaller distance tried builds either",
             // Smaller, it is refused for its other end.
             (0.001, Some("the chamfer does not end cleanly")),
+            // The distance whose search's smaller sizes are shown refused.
+            Some(0.005),
         ),
         (
             "117254",
@@ -1221,9 +1227,10 @@ fn a_chamfer_never_loses_track_of_an_entity() {
             "size.distance: too large for edges.2 (between {N4}:copy(0)/{N0}:face(1) and {N4}:copy(0)/{N2}:copy(3)/{N0}:face(3)): the 5 mm asked does not fit along the face {N4}:copy(0)/{N0}:face(1), nor the distances tried from 0.625 mm up to it; the largest found to fit is just below 0.625 mm",
             // What it says fits is built.
             (0.624, None),
+            None,
         ),
     ];
-    for (seed, tolerance, steps, said, (smaller, then)) in cases {
+    for (seed, tolerance, steps, said, (smaller, then), searched) in cases {
         let mut s = Session::new(Workspace::unrestricted());
         s.execute("file.new", &json!({"units": "mm", "tolerance": tolerance}))
             .unwrap();
@@ -1273,6 +1280,30 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 let reason = result["error"].as_str().unwrap();
                 assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
                 assert!(reason.contains(words), "{seed}: {reason}");
+            }
+        }
+        // The smaller distances the search for what fits tried before it
+        // said that none builds: a quarter of the size asked at a time,
+        // down to max(64 tolerances / size, 1/1024) of it (the kernel's
+        // `blend/fit.rs` › `explain`; it says so only where it tried at
+        // least one). There are some, and each, asked for, is refused.
+        if let Some(asked) = searched {
+            let floor = f64::max(64.0 * tolerance / asked, 1.0 / 1024.0);
+            let tried: Vec<f64> = std::iter::successors(Some(0.25), |scale| Some(scale * 0.25))
+                .take_while(|&scale| scale >= floor)
+                .map(|scale| asked * scale)
+                .collect();
+            assert!(!tried.is_empty(), "{seed}: no smaller distance tried");
+            for distance in tried {
+                let result = s
+                    .execute(
+                        "feature.edit",
+                        &json!({"feature": name, "distance": distance}),
+                    )
+                    .unwrap();
+                assert_eq!(result["status"], "failed", "{seed} at {distance}: {result}");
+                let reason = result["error"].as_str().unwrap();
+                assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
             }
         }
     }

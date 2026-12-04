@@ -1107,14 +1107,20 @@ fn compute(
     };
     let third_of = |end: &End| end.side(body);
     let stop = |stop: Stop, face: Option<FaceId>| match stop {
-        Stop::Unsolvable => unsolvable(),
+        // Lost past the end of the chain, short of being cut by the face
+        // there (until 2026-12-03 said as not followed).
+        Stop::PastEnd => refuse(edge, face, Reason::FreePastEnd),
+        Stop::Lost { at, .. } if !(-1e-9..=1.0 + 1e-9).contains(&at) => {
+            refuse(edge, face, Reason::FreePastEnd)
+        }
+        Stop::Unsolvable | Stop::Lost { .. } | Stop::Stuck(_) => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
     };
     let agreement = 1e-7 * scale;
     // March along the chain from the middle of the first piece.
     let solver0 = solvers.first().ok_or_else(lost)?;
     let into = items.get(first.item).ok_or_else(lost)?.into;
-    let seed = first_section(solver0, 0.5, into, edge)?;
+    let seed = first_section(solver0, 0.5, into, edge, (first.faces, body), tolerance)?;
     let mut solved: Vec<Vec<(f64, Section)>> = vec![Vec::new(); n];
     let mut joint_sections: Vec<Section> = Vec::with_capacity(chain.joints.len());
     let mut reach = [0.0_f64; 2];
@@ -1829,7 +1835,12 @@ fn walk(
         let Some((next, turned)) = found.filter(|(_, n)| n.dot(t) > 0.25_f64.pcos()) else {
             h *= 0.5;
             if h < shortest {
-                return Err(Stop::Unsolvable);
+                // Past the plane at the end: not followed on past it.
+                return Err(if past.is_some() {
+                    Stop::PastEnd
+                } else {
+                    Stop::Stuck(Box::new(current))
+                });
             }
             continue;
         };
@@ -1869,7 +1880,13 @@ fn walk(
             h = (h * 1.5).min(longest);
         }
     }
-    Err(Stop::Unsolvable)
+    // The steps spent short of the end: where it got to, as where a step
+    // could not be taken.
+    Err(if past.is_some() {
+        Stop::PastEnd
+    } else {
+        Stop::Stuck(Box::new(current))
+    })
 }
 
 /// The path of the balls' centres through `balls` (in order): the cubic
@@ -2147,13 +2164,32 @@ fn along_spine(
     // (a face curves more tightly than the radius somewhere), or it did
     // not get out of the third face.
     let stopped = |stopped: Stop, face: Option<FaceId>| match stopped {
-        Stop::Unsolvable => unsolvable(),
+        // Past the end, short of getting out of the face there (until
+        // 2026-12-03 said as not followed).
+        Stop::PastEnd => refuse(edge, face, Reason::FreePastEnd),
+        Stop::Unsolvable | Stop::Lost { .. } | Stop::Stuck(_) => unsolvable(),
         Stop::TooFar => refuse(edge, face, Reason::FreeEnd),
+    };
+    // Where a walk stopped short of its end: the section grown from the
+    // edge of piece `i` there says whether the blend is too large there
+    // (since 2026-12-03; until then said as not followed).
+    let stuck = |stop: &Stop, i: usize| -> Option<BlendError> {
+        let Stop::Stuck(ball) = stop else {
+            return None;
+        };
+        let (solver, piece) = (edge_solvers.get(i)?, pieces.get(i)?);
+        Some(super::stuck_at(
+            solver,
+            ball,
+            piece.edge,
+            (piece.faces, body),
+            tolerance,
+        ))
     };
     // The seed, in the middle of the first edge.
     let solver0 = edge_solvers.first().ok_or_else(lost)?;
     let into = items.get(first.item).ok_or_else(lost)?.into;
-    let seed = first_section(solver0, 0.5, into, edge)?;
+    let seed = first_section(solver0, 0.5, into, edge, (first.faces, body), tolerance)?;
     let forward0 = solver0.spine.at(0.5).ok_or_else(unsolvable)?.normal;
     let t0 = spine_tangent(solver0.sides, &seed, forward0).ok_or_else(unsolvable)?;
     // Per piece, its balls in order along the chain; per joint, its ball
@@ -2187,7 +2223,7 @@ fn along_spine(
                 end.most_out(most_out),
                 tol,
             )
-            .map_err(|s| stopped(s, Some(end.third())))?;
+            .map_err(|s| stuck(&s, i).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
             list.extend(walked.balls);
             break;
         }
@@ -2202,7 +2238,7 @@ fn along_spine(
             most_out,
             tol,
         )
-        .map_err(|_| unsolvable())?;
+        .map_err(|s| stuck(&s, i).unwrap_or_else(unsolvable))?;
         list.extend(walked.balls);
         let (mine, next) = match switched.get(i).ok_or_else(lost)? {
             Some((before, later, _)) => (*before, *later),
@@ -2281,7 +2317,7 @@ fn along_spine(
             end.most_out(most_out),
             tol,
         )
-        .map_err(|s| stopped(s, Some(end.third())))?;
+        .map_err(|s| stuck(&s, 0).unwrap_or_else(|| stopped(s, Some(end.third()))))?;
         walked.balls
     };
     {

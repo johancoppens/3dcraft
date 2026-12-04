@@ -104,6 +104,15 @@ pub enum Shown {
     /// up to the size asked does not fit: a fillet's ball whose centre
     /// would pass the axis of the rim it runs round.
     Itself,
+    /// The faces, worked out in one plane across the edge: the sections
+    /// grown there from the edge (a fillet's ball touching both faces, or
+    /// the surfaces they lie on; a chamfer's cut point on the face, or its
+    /// surface, at its distance from the edge), followed to where they end,
+    /// come to no more than that size, short of the size asked, and its
+    /// section of that size touches the faces themselves. Not a
+    /// bound on what fits: a ball apart from those sections is not looked
+    /// for, and a size that builds may be well below it.
+    Across,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -335,15 +344,27 @@ pub enum KernelError {
         largest: f64,
         shown: Shown,
     },
-    /// A fillet `radius` along a rim for which the fillet face would be a
-    /// torus that reaches its own axis (not built yet): radii below
-    /// `below` fit, and so does `own`, which puts the ball's centre on
-    /// the rim's axis.
-    FilletSpindle {
+    /// A fillet `radius` along a rim whose border on the face across the
+    /// rim would be a circle so close round the rim's axis that all it
+    /// leaves inside lies within sixteen times the tolerance of the ball
+    /// itself (or the ball's centre within the tolerance of the axis
+    /// without lying on it): radii up to `below` keep the border clear,
+    /// and `own` puts
+    /// the ball's centre on the axis, where the fillet is a piece of a
+    /// ball. Until 2026-12-03 `FilletSpindle`, which was every radius
+    /// whose torus reaches its own axis; those are built.
+    FilletNearAxis {
         edge: craft3d_topo::EdgeId,
         radius: f64,
         below: f64,
         own: f64,
+    },
+    /// A fillet's or a chamfer's refusal, `error`, at the size asked,
+    /// where the search for a size that fits was stopped at its bound on
+    /// counted work: no size that fits is given, and that none fits was
+    /// not shown.
+    BlendUnsearched {
+        error: Box<KernelError>,
     },
     /// An edge that cannot be filleted, or is not built yet, or a fillet
     /// that did not come out as one: the edge and the face it is about,
@@ -752,6 +773,23 @@ impl fmt::Display for KernelError {
                 face.0,
                 short(*largest)
             ),
+            KernelError::ChamferTooLarge {
+                edge,
+                face,
+                distance,
+                largest,
+                shown: Shown::Across,
+            } => write!(
+                f,
+                "the chamfer of edge {} is not built: in a plane across the edge face {}, or the \
+                 surface it lies on, comes no farther from the edge than {} on its way out from \
+                 it, short of the {} asked; that is what one plane shows, and a distance that \
+                 builds may be well below it",
+                edge.0,
+                face.0,
+                most_number(*largest),
+                short(*distance)
+            ),
             KernelError::Chamfer { edge, face, reason } => {
                 write!(f, "chamfer")?;
                 if let Some(edge) = edge {
@@ -830,7 +868,24 @@ impl fmt::Display for KernelError {
                 face.0,
                 short(*largest)
             ),
-            KernelError::FilletSpindle {
+            KernelError::FilletTooLarge {
+                edge,
+                radius,
+                largest,
+                shown: Shown::Across,
+                ..
+            } => write!(
+                f,
+                "the fillet of edge {} is not built: in a plane across the edge the ball rolled \
+                 out from the edge between its two faces, or the surfaces they lie on, comes to a \
+                 radius of {} at most, short of the {} asked; that is what one plane shows, and \
+                 a radius that builds may be well below it",
+                edge.0,
+                most_number(*largest),
+                short(*radius)
+            ),
+            KernelError::BlendUnsearched { error } => write!(f, "{error}; {}", UNSEARCHED),
+            KernelError::FilletNearAxis {
                 edge,
                 radius,
                 below,
@@ -839,7 +894,7 @@ impl fmt::Display for KernelError {
                 f,
                 "fillet of edge {}: {}",
                 edge.0,
-                spindle_text(*radius, *below, *own, "")
+                near_axis_text(*radius, *below, *own, "")
             ),
             KernelError::Fillet { edge, face, reason } => {
                 write!(f, "fillet")?;
@@ -967,15 +1022,35 @@ pub fn short_number(value: f64) -> String {
 /// (32778300000, not 32778399999.999996). Not finite, zero, or beyond
 /// ten to the ±300: the value itself.
 pub fn fits_shown(largest: f64) -> f64 {
-    if !largest.is_finite() || largest == 0.0 {
-        return largest;
+    six_digits(largest, false)
+}
+
+/// The most a value comes to, for reading: six significant digits, taken
+/// away from zero so what is shown is at least the value (0.793841 for
+/// 0.7938403), as [`fits_shown`] cuts towards zero; noise of the last
+/// bits is not taken up to the digit above. Not finite, zero, or beyond
+/// ten to the ±300: the value itself.
+pub fn most_shown(value: f64) -> f64 {
+    six_digits(value, true)
+}
+
+/// [`most_shown`] as a message says it.
+pub fn most_number(value: f64) -> String {
+    most_shown(value).to_string()
+}
+
+/// `value` to six significant digits: cut towards zero, or taken away from
+/// it (`up`), the last bits' noise (a millionth of the sixth digit) aside.
+fn six_digits(value: f64, up: bool) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
     }
-    let size = largest.abs();
+    let size = value.abs();
     // The power of ten that puts the size in [1e5, 1e6): its logarithm,
     // corrected by one either way where the logarithm rounds.
     let guess = size.plog10().floor();
     if !guess.is_finite() || guess.abs() > 300.0 {
-        return largest;
+        return value;
     }
     // Bounded by the check above.
     let mut shift = 5 - guess as i32;
@@ -991,17 +1066,22 @@ pub fn fits_shown(largest: f64) -> f64 {
     }
     let scaled = scale_by_ten(size, shift);
     if !(1e5..1e6).contains(&scaled) {
-        return largest;
+        return value;
     }
     // In millionths of the sixth digit: below 1e12, an exact integer.
     let millionths = (scaled * 1e6).round();
     // Bounded: [1e11, 1e12] by the check above.
-    let digits = ((millionths as u64) / 1_000_000) as f64;
+    let whole = millionths as u64;
+    let digits = if up {
+        whole.div_ceil(1_000_000)
+    } else {
+        whole / 1_000_000
+    } as f64;
     let shown = scale_by_ten(digits, -shift);
     if shown.is_finite() {
-        shown.copysign(largest)
+        shown.copysign(value)
     } else {
-        largest
+        value
     }
 }
 
@@ -1020,16 +1100,20 @@ pub fn fits_number(largest: f64) -> String {
     fits_shown(largest).to_string()
 }
 
-/// What [`KernelError::FilletSpindle`] says, its sizes followed by
+/// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.
+pub const UNSEARCHED: &str =
+    "what size would fit was not found: the search for it was stopped at its bound on work";
+
+/// What [`KernelError::FilletNearAxis`] says, its sizes followed by
 /// `unit` (" mm"; empty for numbers alone).
-pub fn spindle_text(radius: f64, below: f64, own: f64, unit: &str) -> String {
+pub fn near_axis_text(radius: f64, below: f64, own: f64, unit: &str) -> String {
     format!(
-        "with a radius of {}{unit} the fillet face would be a torus that reaches its own axis \
-         (the ball's centre would come nearer to the rim's axis than the radius), which is not \
-         built yet; so it is for every radius from {below}{unit} up to {own}{unit}: below \
-         {below}{unit} the ball's centre stays far enough from the axis, and exactly \
-         {own}{unit} puts it on the axis (the fillet is then a piece of a ball, as along an \
-         earlier round of that radius)",
+        "with a radius of {}{unit} the fillet's border on the face across the rim would be a \
+         circle so close round the rim's axis that all it leaves inside lies within sixteen \
+         times the tolerance of the ball itself, which is not built; a radius up to \
+         {below}{unit} keeps the border clear of the axis, and exactly {own}{unit} puts the \
+         ball's centre on the axis (the fillet is then a piece of a ball, as along an earlier \
+         round of that radius)",
         short(radius),
         below = fits_number(below),
         own = short(own)

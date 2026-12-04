@@ -13,8 +13,7 @@
 //! time until one builds. Then the sizes at which a border can first
 //! reach something of its face (*events*: a vertex, the nearest point of
 //! an edge, what another blend takes of the face from the other side, the
-//! axis a circular edge turns about, the size at which a fillet's torus
-//! reaches its own axis) are worked out from the faces, without deciding
+//! axis a circular edge turns about) are worked out from the faces, without deciding
 //! which of them matter: a binary search over them with builds just past
 //! each decides, and the event found is where the blend stops fitting
 //! when a build just before it succeeds: to within those builds, a few
@@ -39,7 +38,9 @@
 //! Otherwise the refusal at the size asked is reported as it is (the
 //! boolean's in the blend's words), saying that smaller sizes fail the
 //! same way where every one tried does. Every search is bounded
-//! ([`MOST_BUILDS`]), and a spent budget proves nothing.
+//! ([`MOST_BUILDS`], and in the work it asks for [`SEARCH_WORK`]), and a spent
+//! budget proves nothing; where the work ends a search, the refusal at
+//! the size asked says so ([`BlendError::Unsearched`]).
 //!
 //! **Up to the size asked.** No size at or above the one asked is built,
 //! so what is shown is that the sizes tried from the one said up to the
@@ -57,8 +58,8 @@
 //! measure (`Proof::slack`).
 
 use super::{
-    BlendError, Failure, Path, Plan, Reason, Request, Size, Use, construct, face_edges, half_tan,
-    outward, plan, section,
+    BlendError, Failure, Path, Plan, Reason, Request, Size, Use, ball_of, construct, face_edges,
+    outward, plan, section, spindle,
 };
 use crate::KernelError;
 use crate::chamfer::ChamferSize;
@@ -70,6 +71,31 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Most builds one search for the largest size that fits makes.
 const MOST_BUILDS: usize = 48;
+
+/// The most work one search may have asked for
+/// (`craft3d_geom::allowance::asked`, the ledger: an evaluation of a
+/// freeform curve or surface is a unit, charged whether it was worked out
+/// or answered from a cache, so the ledger of a search is a function of
+/// what it asks alone: the same on every machine, on every run and
+/// whatever ran before it in the process) after which it starts no
+/// further build. A build is a whole blend, booleans and all, and a
+/// search makes dozens: where each is dear (a tool with a spline face
+/// against spline faces, sizes at which two blends nearly meet) a refusal
+/// took half a minute to two minutes to explain (random designs 20805194,
+/// 20794433 and 20795747, 2026-12-03). A build under way is finished, so
+/// a search can pass the bound by one build. Not the count
+/// (`allowance::spent`), which this bound read for a day: outside a bound
+/// a cache's hit is not counted, and the same fillet asked a second time
+/// in one process counted 4 to 40 % less (the review of 2026-12-04), so a
+/// search near the bound could have named a size in one run and none in
+/// another. Measured 2026-12-04 in the ledger's units over the searches
+/// of 34 test files of the kernel and the engine, with the bound taken
+/// out (Check 47256939935): 2312 searches, the dearest 16 146 748 units
+/// (twelve builds; 15.1 million in the count), none over 20 million. The
+/// bound is twice the dearest, rounded up to a hundred thousand. Without
+/// a bound the three designs' searches asked for 28.0, 36.8 and 636.0
+/// million units.
+const SEARCH_WORK: u64 = 32_300_000;
 
 /// How many tolerances past an event the build that says it matters is
 /// made.
@@ -108,10 +134,12 @@ fn sized(error: &BlendError) -> bool {
         BlendError::Boolean { .. } | BlendError::Invalid { .. } => true,
         BlendError::Kernel(KernelError::InvalidBody { .. } | KernelError::InvalidSize { .. })
         | BlendError::TooLarge { .. }
-        | BlendError::Spindle { .. }
+        | BlendError::NearAxis { .. }
         // Tangent faces leave no width at any size.
         | BlendError::Pinched { .. }
-        | BlendError::Fade { .. } => false,
+        | BlendError::Fade { .. }
+        // A search ended already: not begun again.
+        | BlendError::Unsearched(_) => false,
         BlendError::Kernel(_) => true,
         BlendError::Refused { reason, .. } => matches!(
             reason,
@@ -132,6 +160,9 @@ fn sized(error: &BlendError) -> bool {
                 | Reason::FreeNotShownClear
                 | Reason::FreeCheckNotShown
                 | Reason::Through
+                | Reason::ThroughBeyond
+                | Reason::Unmeasured
+                | Reason::PastAxis
         ),
     }
 }
@@ -154,7 +185,8 @@ fn no_room(error: &BlendError) -> bool {
                 | Reason::FreeFolds
                 | Reason::FreeOffFace
                 | Reason::FreeCrossesItself
-                | Reason::Through,
+                | Reason::Through
+                | Reason::ThroughBeyond,
             ..
         }
     )
@@ -165,7 +197,7 @@ fn no_room(error: &BlendError) -> bool {
 fn same_way(a: &BlendError, b: &BlendError) -> bool {
     match (a, b) {
         (BlendError::Refused { reason: x, .. }, BlendError::Refused { reason: y, .. }) => x == y,
-        (BlendError::Spindle { .. }, BlendError::Spindle { .. }) => true,
+        (BlendError::NearAxis { .. }, BlendError::NearAxis { .. }) => true,
         (
             BlendError::Boolean {
                 edge: x, error: e, ..
@@ -180,6 +212,27 @@ fn same_way(a: &BlendError, b: &BlendError) -> bool {
         }
         _ => false,
     }
+}
+
+/// `error` where smaller sizes were tried and none builds: a refusal
+/// whose words say that the size is too large (it reaches a face it
+/// should not, takes a neighbour away, comes out in pieces) says instead
+/// that no smaller size tried builds either, for those words send the
+/// user to a smaller size that does not build either (a rib whose foot
+/// lies on the line where its wall turns into a round:
+/// `crates/kernel/tests/fillet.rs` ›
+/// `a_rib_that_touches_the_round_below_it`, 2026-12-03).
+fn none_smaller(error: BlendError) -> BlendError {
+    let BlendError::Refused { edge, face, reason } = error else {
+        return error;
+    };
+    let reason = match reason {
+        Reason::Reaches => Reason::ReachesNoSmaller,
+        Reason::LostNeighbour => Reason::LostNeighbourNoSmaller,
+        Reason::InPieces => Reason::InPiecesNoSmaller,
+        other => other,
+    };
+    BlendError::Refused { edge, face, reason }
 }
 
 /// `error`, said to fail the same way at smaller sizes too (where it can
@@ -256,6 +309,11 @@ struct Search<'a> {
     seen: BTreeMap<u64, Outcome>,
     /// Whether a size was asked for after the bound of builds.
     spent: bool,
+    /// This thread's ledger (`allowance::asked`) when the search began.
+    from: u64,
+    /// Set when a size was asked for after the bound on work
+    /// ([`SEARCH_WORK`]).
+    out_of_work: &'a std::cell::Cell<bool>,
 }
 
 impl Search<'_> {
@@ -267,6 +325,11 @@ impl Search<'_> {
         }
         if self.builds >= MOST_BUILDS {
             self.spent = true;
+            return Outcome::Spent;
+        }
+        if craft3d_geom::allowance::asked().saturating_sub(self.from) >= SEARCH_WORK {
+            self.spent = true;
+            self.out_of_work.set(true);
             return Outcome::Spent;
         }
         self.builds += 1;
@@ -346,7 +409,7 @@ fn too_large(plan: &Plan, side: usize, largest: f64) -> BlendError {
 /// How far across the edge of `plan` a point is, along the face on
 /// `side`: for a straight edge measured along the face square to it, for
 /// a circular one in the plane through the axis.
-fn across(body: &Body, plan: &Plan, side: usize, point: Vec3) -> f64 {
+pub(super) fn across(body: &Body, plan: &Plan, side: usize, point: Vec3) -> f64 {
     match plan.path {
         Path::Line { start, .. } => plan.coordinate(side, point - start),
         Path::Circle { centre, axis, .. } => {
@@ -538,21 +601,26 @@ fn events(
                 if inward > 1e-9 && into.dot(axis).abs() < 1.0 {
                     push(radius / inward);
                 }
-                // A fillet's torus reaches its own axis: the ball's centre
-                // comes as near to the axis as its radius.
-                if let Some(round) = plan.round {
-                    let [a, b] = plan.into;
-                    let cosine = a.dot(b).clamp(-1.0, 1.0);
-                    let towards = (a + b).dot(radial) / (half_tan(cosine) * (1.0 + cosine));
-                    let at = radius / (1.0 - towards);
-                    if side == 0 && at.is_finite() && at > tol && round > 0.0 {
-                        found.push(Event {
-                            scale: at / round,
-                            unit: tol / round,
-                            plan: index,
-                            side,
-                            size: at,
-                        });
+                // Where a fillet's torus comes to reach its own axis (the
+                // ball's centre as near to the axis as its radius) is no
+                // event since 2026-12-03: the face is built there
+                // (`super::spindle`), and nothing of a face is reached.
+                // What is one: such a fillet's border come so close round
+                // the axis that all it leaves inside is within sixteen
+                // times the tolerance of the ball (`spindle::near_axis`),
+                // which `plan` refuses from there on.
+                if let (Some(round), Ok(ball)) = (plan.round, ball_of(plan))
+                    && inward > 1e-9
+                    && round > 0.0
+                {
+                    let nearer = inward / per;
+                    if let Some(at) = spindle::band_radius(radius, nearer, tol) {
+                        // The ball's centre at that radius: its torus
+                        // reaches its axis there, the centre off it.
+                        let centre = radius + ball.dot(radial) * (at / round);
+                        if centre > tol && centre - at <= 1.5 * tol {
+                            push(at / per);
+                        }
                     }
                 }
             }
@@ -575,6 +643,42 @@ pub(super) fn explain(
     routed: &[usize],
     failure: Failure,
     tolerance: &Tolerance,
+) -> BlendError {
+    // Where the bound on its work ended the search, the refusal at the
+    // size asked, saying so.
+    let out_of_work = std::cell::Cell::new(false);
+    let said = searched(
+        body,
+        uses,
+        at,
+        requests,
+        plans,
+        routed,
+        failure,
+        tolerance,
+        &out_of_work,
+    );
+    if out_of_work.get() {
+        BlendError::Unsearched(Box::new(said))
+    } else {
+        said
+    }
+}
+
+/// [`explain`]'s search; `out_of_work` is set where its bound on work
+/// ([`SEARCH_WORK`]) ended it, and what it returns is then the refusal at
+/// the size asked.
+#[allow(clippy::too_many_arguments)]
+fn searched(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: &[Plan],
+    routed: &[usize],
+    failure: Failure,
+    tolerance: &Tolerance,
+    out_of_work: &std::cell::Cell<bool>,
 ) -> BlendError {
     let Failure { edge, error } = failure;
     if !sized(&error) {
@@ -611,22 +715,41 @@ pub(super) fn explain(
         builds: 0,
         seen: BTreeMap::new(),
         spent: false,
+        from: craft3d_geom::allowance::asked(),
+        out_of_work,
     };
     // A quarter of the size at a time until something builds: what is
     // known to build and to fail, as multiples.
     let (mut fits, mut fails) = (QUARTER, 1.0_f64);
     let mut all_same = true;
+    // How many smaller sizes were tried and failed.
+    let mut tried = 0_usize;
     loop {
         if fits < floor {
             // Not even the smallest builds: nothing shows a size that
             // fits, nor that none does (a size between those tried may).
             // The failure is reported as it is, saying that smaller sizes
-            // fail the same way when they do.
-            return if all_same { smaller_too(error) } else { error };
+            // fail the same way when they do, or that none tried builds.
+            // Where none was tried (a size within 256 tolerances or so of
+            // what the booleans tell apart puts the floor above a
+            // quarter), it says nothing of smaller sizes: until the review
+            // of 2026-12-04 it said that they fail the same way, untrue
+            // where a smaller size builds (a rib's root, lifted clear, at
+            // a document tolerance of 1.5e-3: 0.3 and 0.2 refused so,
+            // 0.15, 0.1 and 0.05 built).
+            if tried == 0 {
+                return error;
+            }
+            return none_smaller(if all_same { smaller_too(error) } else { error });
         }
         match search.attempt(fits) {
             Outcome::Built => break,
-            Outcome::Failed(failure) => all_same &= same_way(&error, &failure),
+            Outcome::Failed(failure) => {
+                all_same &= same_way(&error, &failure);
+                tried += 1;
+            }
+            // Stopped before its floor, by its bound on builds or on work
+            // (then `explain` says so): nothing is said of smaller sizes.
             Outcome::Spent => return error,
         }
         fails = fits;

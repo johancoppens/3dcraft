@@ -1643,21 +1643,53 @@ const SEED: u64 = 0x00C4_A3F3_2026_1113;
 /// fillet through a face beside it*.)
 const KNOWN: [usize; 1] = [377];
 
-/// Cases the released kernel (0.1.0) refused that are built since, right by
-/// this test's own oracles (material taken only near the edge, nothing
-/// added, the volumes; points classified by rays), with the volume and area
-/// of each body as [`MEASURES`] holds those 0.1.0 built. Since 2026-12-03:
-/// chamfers along the edge where a lying ring (torus) taken out of the
-/// block or united with it meets the top, 482 (taken out, convex, 1.5188
-/// and 0.1678), 530 (united, concave, 1.5188 and 0.1440) and 581 (taken
-/// out, convex, 0.45 and 0.0243). The construction in place had lost their
-/// sections on the torus: its search for a cut point settled on the point's
-/// mirror on the torus's far side, or walked the torus's angle so far round
-/// that its sines lost the digits it settles to (docs/design/blends.md ›
-/// *Rings refused as not approximated*). An expectation changed in the
-/// test's favour, logged in the dev log; each has to be built, and the
-/// same body.
-const BUILT_SINCE: [(usize, &str); 3] = [(482, "ac8f6814"), (530, "a2594234"), (581, "751de9f8")];
+/// Cases the released kernel (0.1.0) refused that are built since, right
+/// by this test's own oracles (the volumes before and after, the points
+/// classified by rays next to the blend face and about the edge, and for
+/// the fillets from [`FIRST_ROUND`] the wall held outside the ball in the
+/// section, [`Wall::inside_ball`]), with the volume and area of each body,
+/// as [`MEASURES`] holds those 0.1.0 built; each has to be built, and the
+/// same body. Expectations changed in the test's favour, logged in the dev
+/// log.
+///
+/// Since 2026-12-03 (`check/blend-approx`): chamfers along the edge where a
+/// lying ring (torus) taken out of the block or united with it meets the
+/// top, 482 (taken out, convex, 1.5188 and 0.1678), 530 (united, concave,
+/// 1.5188 and 0.1440) and 581 (taken out, convex, 0.45 and 0.0243). The
+/// construction in place had lost their sections on the torus: its search
+/// for a cut point settled on the point's mirror on the torus's far side,
+/// or walked the torus's angle so far round that its sines lost the digits
+/// it settles to (docs/design/blends.md › *Rings refused as not
+/// approximated*).
+///
+/// Since 2026-12-03 (`check/blend-follow`), where a blend's first section
+/// that does not settle from the flat estimate is grown from the edge and
+/// its march to and past an end halves its steps (docs/design/blends.md ›
+/// *A ball the flat estimate does not settle*): 682 and 684, chamfers
+/// beside a bead's far slope; 735, 759, 773, 789, 795, 803 and 809, fillets
+/// of a hollow's rim near the radius r* at which the ball touches the wall
+/// twice: 759, 795 and 803 just below it (the wall clear of the ball past
+/// its foot by 1.5e-7 to 1.5e-5), 735, 773, 789 and 809 just above it (the
+/// wall inside the ball past its foot by 1.4e-6 to 1.3e-3, behind its arc
+/// only, as where main's section settles from the flat estimate: right by
+/// the rule 3DCraft holds fillets to, refused by a stricter rolling-ball
+/// rule the developer is asked about; docs/design/blends.md). Their bits
+/// are those of the ball the construction settles from the section grown,
+/// since a correction within the feet's noise is done (`grow::CLOSE`).
+const BUILT_SINCE: [(usize, &str); 12] = [
+    (482, "ac8f6814"),
+    (530, "a2594234"),
+    (581, "751de9f8"),
+    (682, "3768a518"),
+    (684, "267033a5"),
+    (735, "5486d8a9"),
+    (759, "e5c7e643"),
+    (773, "b28abca0"),
+    (789, "47a9ee8e"),
+    (795, "1d5dc30e"),
+    (803, "9f4dceda"),
+    (809, "2eb78f56"),
+];
 
 /// The volume and area of each body the released kernel built, in the
 /// digits of [`Tally::measures`], ten cases to a line. Recorded from

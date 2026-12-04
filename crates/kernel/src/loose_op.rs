@@ -165,6 +165,8 @@ fn tool_refused_at_edge(error: &KernelError) -> bool {
         KernelError::FilletBoolean { error, .. }
         | KernelError::ChamferBoolean { error, .. }
         | KernelError::FaceOpBoolean { error, .. } => crate::boolean::refused_at_edge(error),
+        // The same refusal, its search for what fits stopped short.
+        KernelError::BlendUnsearched { error } => tool_refused_at_edge(error),
         _ => false,
     }
 }

@@ -55,8 +55,11 @@ use crate::{Body, Coedge, EdgeId, Face, FaceId, Loop, LoopId, Shell, VertexId};
 use craft3d_geom::{Cone, Curve3, GeomError, ISOMETRY_EPSILON, MirrorRule, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Bbox3, Frame, Transform, Vec3};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformError {
@@ -726,6 +729,61 @@ fn boundary_marks(body: &Body, face: &Face, most: usize) -> Vec<Vec3> {
         .collect()
 }
 
+/// The points [`walk`] samples each edge of a face at, made the first time
+/// a walk reaches the edge and kept for the face's other walks: the same
+/// points, from the same parameters. The box of what a face on a ring
+/// holds walks up to some two hundred paths across every edge of the face
+/// (from each extreme point of the ring to marks on the boundary), and
+/// evaluated each edge's spline anew on every one: up to 4 096 points an
+/// edge each time, most of the time of a boolean's zero-thickness reading
+/// and its near look on joined rings whose edges are long splines (random
+/// design 20828049, 2026-12-03).
+struct Sampled {
+    points: RefCell<BTreeMap<EdgeId, Rc<Vec<Vec3>>>>,
+}
+
+impl Sampled {
+    fn new() -> Sampled {
+        Sampled {
+            points: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// The `count + 1` points [`walk`] reads along `edge`: its start, the
+    /// curve at `t0 + (t1 − t0) k / count`, its end.
+    fn of(
+        &self,
+        id: EdgeId,
+        edge: &crate::Edge,
+        (first, last): (Vec3, Vec3),
+        count: usize,
+    ) -> Rc<Vec<Vec3>> {
+        if let Ok(kept) = self.points.try_borrow()
+            && let Some(points) = kept.get(&id)
+        {
+            return Rc::clone(points);
+        }
+        let (t0, t1) = edge.range;
+        let points: Rc<Vec<Vec3>> = Rc::new(
+            (0..=count)
+                .map(|k| {
+                    if k == 0 {
+                        first
+                    } else if k == count {
+                        last
+                    } else {
+                        edge.curve.eval(t0 + (t1 - t0) * (k as f64 / count as f64))
+                    }
+                })
+                .collect(),
+        );
+        if let Ok(mut kept) = self.points.try_borrow_mut() {
+            kept.insert(id, Rc::clone(&points));
+        }
+        points
+    }
+}
+
 /// Whether the start of `path` (a point of the face's surface) is in the
 /// face, as far as walking along the path tells: `None` where it does not.
 ///
@@ -746,6 +804,7 @@ fn walk(
     face: &Face,
     path: &[Arc],
     outward: &dyn Fn(Vec3) -> Option<Vec3>,
+    sampled: &Sampled,
 ) -> Result<Option<bool>, TransformError> {
     let owner = 0;
     let near = 1e-9 * TAU;
@@ -784,16 +843,14 @@ fn walk(
                     return Err(TransformError::DanglingReference { body: owner });
                 };
                 let side = |p: Vec3| arc.normal.dot(p - arc.start);
+                let points = sampled.of(coedge.edge, edge, (first, last), count);
                 let mut previous: Option<(f64, f64)> = None;
                 for k in 0..=count {
                     let t = t0 + (t1 - t0) * (k as f64 / count as f64);
-                    let g = side(if k == 0 {
-                        first
-                    } else if k == count {
-                        last
-                    } else {
-                        edge.curve.eval(t)
-                    });
+                    let Some(&point) = points.get(k) else {
+                        return Ok(None);
+                    };
+                    let g = side(point);
                     if !g.is_finite() {
                         return Ok(None);
                     }
@@ -883,9 +940,10 @@ fn certainly_outside(
     face: &Face,
     paths: &[Vec<Arc>],
     outward: &dyn Fn(Vec3) -> Option<Vec3>,
+    sampled: &Sampled,
 ) -> Result<bool, TransformError> {
     for path in paths {
-        if let Some(inside) = walk(body, face, path, outward)? {
+        if let Some(inside) = walk(body, face, path, outward, sampled)? {
             return Ok(!inside);
         }
     }
@@ -947,6 +1005,7 @@ fn face_extent(
             let sign = if face.reversed { -1.0 } else { 1.0 };
             let outward = |p: Vec3| (p - centre).normalized().map(|n| n * sign);
             let marks = boundary_marks(body, face, MARKS);
+            let sampled = Sampled::new();
             let axes = [Vec3::X, Vec3::Y, Vec3::Z];
             for (i, e) in axes.into_iter().enumerate() {
                 let (j, k) = (
@@ -972,7 +1031,7 @@ fn face_extent(
                             }]
                         })
                         .collect();
-                    if !certainly_outside(body, face, &paths, &outward)? {
+                    if !certainly_outside(body, face, &paths, &outward, &sampled)? {
                         out.add_axis(i, components(q).get(i).copied().unwrap_or(f64::NAN));
                     }
                 }
@@ -1067,6 +1126,7 @@ fn face_extent(
                 .into_iter()
                 .map(|b| (b, angles(b)))
                 .collect();
+            let sampled = Sampled::new();
             for (axis, e) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
                 for group in torus_extremes(torus, e) {
                     // The boundary (added before the faces) may already
@@ -1090,7 +1150,7 @@ fn face_extent(
                             let corner = at(ub, v);
                             paths.push(vec![parallel(q, Some(corner)), section(corner, Some(b))]);
                         }
-                        if certainly_outside(body, face, &paths, &outward)? {
+                        if certainly_outside(body, face, &paths, &outward, &sampled)? {
                             left_out = true;
                             break;
                         }

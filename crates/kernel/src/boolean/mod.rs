@@ -68,7 +68,9 @@ pub mod probe;
 mod regions;
 mod section;
 mod sew;
+mod thin;
 mod two_sheets;
+mod unroll;
 mod verify;
 mod walls;
 
@@ -852,6 +854,8 @@ fn run(
         }
     }
     let near = |stop: Stop| near_places(stop, &sections.near, &a, &b);
+    // The arcs taken out of the operands' faces' boundaries as spikes.
+    let mut spiked = BTreeSet::new();
     if mode == Mode::Solids || mode == Mode::Trim {
         classify::select(
             &a,
@@ -866,6 +870,7 @@ fn run(
             table,
             tolerance,
             &mut kept,
+            &mut spiked,
         )
         .map_err(near)?;
     }
@@ -887,6 +892,7 @@ fn run(
             } else {
                 &mut kept
             },
+            &mut spiked,
         )
         .map_err(near)?;
     }
@@ -920,6 +926,13 @@ fn run(
     } else {
         BodyKind::Solid
     };
+    // A part thinner than half the tolerance everywhere, which cutting or
+    // intersecting can leave along an arc taken out of a face as a spike,
+    // is a touch, as a lens that thin is (`thin.rs`). A union keeps
+    // what its operands are, whatever their own parts' thickness.
+    if kind == BodyKind::Solid && op != BooleanOp::Union {
+        thin::leave_out_slivers(&mut work, tolerance, &spiked)?;
+    }
     let mut result = sew::finish(work, kind)?;
     if mode == Mode::Sheets && op == BooleanOp::Union {
         two_sheets::closed_union(&mut result.body)?;

@@ -92,6 +92,7 @@ use craft3d_topo::{Body, BodyKind, Coedge, Edge, EdgeId, FaceId, Loop, LoopId, V
 mod chain;
 mod cross;
 mod exact;
+mod grow;
 pub(crate) mod rebuild;
 mod shown;
 pub(super) use shown::extrusion;
@@ -1699,7 +1700,14 @@ fn blend_one(
         }
         None => 0.5,
     };
-    let seed = first_section(&solver, middle, into, edge)?;
+    let seed = first_section(
+        &solver,
+        middle,
+        into,
+        edge,
+        ([first, second], body),
+        tolerance,
+    )?;
     if closed {
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
             .map_err(|unfitted| unfitted.refusal(edge, [first, second]))?;
@@ -1951,7 +1959,25 @@ fn blend_open(
     let seed = if pieces.get(home) == Some(&faces) {
         seed
     } else {
-        first_section(solvers.get(home).ok_or_else(lost)?, centre, into, edge)?
+        // Against faces across a smooth edge from the edge's own: a section
+        // that cannot grow to the size there is the carry's limit (said so
+        // below, and searched for what fits where the tools are), not a
+        // size shown too large between the edge's own faces.
+        first_section(
+            solvers.get(home).ok_or_else(lost)?,
+            centre,
+            into,
+            edge,
+            (faces, body),
+            tolerance,
+        )
+        .map_err(|error| match error {
+            BlendError::TooLarge {
+                shown: crate::Shown::Across,
+                ..
+            } => unsolvable(),
+            other => other,
+        })?
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
@@ -2096,7 +2122,19 @@ fn blend_open(
         let solver = solvers.get(piece).ok_or_else(lost)?;
         let (more, past) =
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
-                Stop::Unsolvable => unsolvable(),
+                Stop::Unsolvable | Stop::Stuck(_) => unsolvable(),
+                Stop::PastEnd => refuse(edge, Some(end_data.third), Reason::FreePastEnd),
+                // On the edge's own faces alone: across a smooth edge the
+                // loss is the carry's limit, said so by the caller.
+                Stop::Lost { from, near, at } if crossings.is_empty() => lost_at(
+                    solver,
+                    (from, near.as_ref()),
+                    at,
+                    edge,
+                    (faces, end_data.third, body),
+                    tolerance,
+                ),
+                Stop::Lost { .. } => unsolvable(),
                 Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
             })?;
         tagged.extend(more.into_iter().map(|(s, x)| (s, piece, x)));
@@ -2625,30 +2663,236 @@ impl Steps {
 
 /// The first section of a blend, in the plane at `s`: from the flat
 /// estimate (the ball between the two tangent planes along `into`, the
-/// directions into the faces), settled on the surfaces.
+/// directions into the faces), settled on the surfaces; where that does
+/// not settle, grown from the edge ([`grow`], since 2026-12-03, and
+/// answered by [`grown_answer`]), but where a chamfer's flat estimate on a
+/// plane already lies where the planes across the edge meet: a fold
+/// ([`past_the_meeting_of`], since 2026-12-04).
 fn first_section(
+    solver: &Solver<'_>,
+    s: f64,
+    into: [Vec3; 2],
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> Result<Section, BlendError> {
+    let seed = flat_seed(solver, s, into, edge)?;
+    if let Some(section) = solver.section(s, &seed) {
+        return Ok(section);
+    }
+    // A chamfer's flat estimate is its cut point itself on a plane: one
+    // there where the planes across the edge meet, or past it, is a fold
+    // (a small cap chamfered by more than its width), not a section to
+    // grow.
+    let on_plane = |k: usize| {
+        solver
+            .sides
+            .get(k)
+            .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
+    };
+    if past_the_meeting_of(solver, s, &seed, 0.0, &on_plane).is_some() {
+        return Err(refuse(edge, None, Reason::FreeFolds));
+    }
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
+    grown_answer(solver, grown, edge, (faces, body), tolerance)
+}
+
+/// The section in the plane at `s` settled from the flat estimate alone,
+/// as the construction found its first section until 2026-12-03: what
+/// the look at a chamfer's line against its faces ([`shown`]) starts
+/// from, so that it looks where it looked before.
+fn settled_section(
     solver: &Solver<'_>,
     s: f64,
     into: [Vec3; 2],
     edge: EdgeId,
 ) -> Result<Section, BlendError> {
     let seed = flat_seed(solver, s, into, edge)?;
-    solver.section(s, &seed).ok_or_else(|| {
-        // A chamfer's flat estimate is its cut point itself on a plane:
-        // one there where the planes across the edge meet, or past it, is
-        // a fold (a small cap chamfered by more than its width), not a
-        // section not found.
-        let on_plane = |k: usize| {
-            solver
-                .sides
-                .get(k)
-                .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
-        };
-        match past_the_meeting_of(solver, s, &seed, 0.0, &on_plane) {
-            Some(_) => refuse(edge, None, Reason::FreeFolds),
-            None => refuse(edge, None, Reason::FreeSurface),
+    solver
+        .section(s, &seed)
+        .ok_or_else(|| refuse(edge, None, Reason::FreeSurface))
+}
+
+/// What a section grown from the edge ([`grow`]) answers for the blend of
+/// `edge` between `faces` of `body`:
+///
+/// - the section of the size (past a turn of the curve, only where its
+///   feet lie on the faces themselves), held afterwards as every section
+///   is (`shown`: a ball that takes in a face between the edge and its
+///   foot is refused; one a face enters only beyond its foot, behind the
+///   arc, is the fillet, as where the section settles from the flat
+///   estimate);
+/// - where the curve of sections grown from the edge, followed to its
+///   end, comes to no more than a share of the size short of it, that
+///   share, as what the faces show in that plane ([`crate::Shown::Across`]:
+///   not a bound on what fits, nor a size shown to build), where its
+///   section of that share touches the faces themselves (its feet on them
+///   within the tolerance: a section on their surfaces past them, beyond
+///   the face at an end of the edge or across a smooth edge where the face
+///   beyond takes over, shows nothing);
+/// - not followed otherwise (and for a fillet whose radius varies, whose
+///   size there is not the one asked).
+fn grown_answer(
+    solver: &Solver<'_>,
+    grown: grow::Grown,
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> Result<Section, BlendError> {
+    match grown {
+        // Past a turn, a section whose feet are not on the faces themselves
+        // is not this edge's.
+        grow::Grown::Reached { section, past }
+            if past && !on_faces(body, faces, section.feet.map(Some), tolerance) =>
+        {
+            Err(refuse(edge, None, Reason::FreeSurface))
         }
+        grow::Grown::Reached { section, .. } => Ok(section),
+        grow::Grown::Short { share, side, feet }
+            if solver.law.is_none() && share < 1.0 && on_faces(body, faces, feet, tolerance) =>
+        {
+            let size = match solver.shape {
+                Shape::Ball { radius, .. } => radius,
+                Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
+            };
+            Err(BlendError::TooLarge {
+                edge,
+                face: *faces.get(side).ok_or_else(lost)?,
+                size,
+                largest: share * size,
+                shown: crate::Shown::Across,
+            })
+        }
+        grow::Grown::Short { .. } | grow::Grown::Lost => {
+            Err(refuse(edge, None, Reason::FreeSurface))
+        }
+    }
+}
+
+/// Whether each of `feet` given lies on the face of its side of `faces`,
+/// within the tolerance (inside its loops or on them).
+fn on_faces(
+    body: &Body,
+    faces: [FaceId; 2],
+    feet: [Option<Vec3>; 2],
+    tolerance: &Tolerance,
+) -> bool {
+    use crate::boolean::probe::{OnFace, Probe};
+    let Ok(probe) = Probe::new(body, tolerance) else {
+        return false;
+    };
+    faces.iter().zip(feet).all(|(face, foot)| match foot {
+        None => true,
+        Some(p) => matches!(
+            probe.on_face(face.0 as usize, p),
+            Ok(OnFace::In | OnFace::Boundary)
+        ),
     })
+}
+
+/// Where a march lost its blend, with respect to the ends of the edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LostWhere {
+    /// Within the edge.
+    Within,
+    /// Past an end: the section it came from at that end or past it.
+    PastEnd,
+    /// On a step from inside the edge to past its end at `s` (a step that
+    /// does not divide the way to the end): past the end only where the
+    /// sections are followed to the end itself.
+    Across(f64),
+}
+
+/// Where a march that lost its blend in the plane at `at`, followed from
+/// the section at `from`, lost it ([`LostWhere`]).
+fn lost_where(from: f64, at: f64) -> LostWhere {
+    const AT_END: f64 = 1e-9;
+    for (end, out) in [(0.0, -1.0), (1.0, 1.0)] {
+        if (at - end) * out > AT_END {
+            return if (from - end) * out >= -AT_END {
+                LostWhere::PastEnd
+            } else {
+                LostWhere::Across(end)
+            };
+        }
+    }
+    LostWhere::Within
+}
+
+/// Why the march of the blend of `edge` between `faces` lost it in the
+/// plane at `at`, followed from `near` (the section at `from`): past the
+/// end of the edge ([`lost_where`]; on a step from inside the edge to past
+/// its end, where the sections are followed to the end itself), short of
+/// being cut by its face there (`third`), not followed on past the end by
+/// the construction; within the edge, the section grown from the edge
+/// where it was lost (at the end, where the step ran past it from inside
+/// and the sections are not followed to it) answers ([`grown_answer`]);
+/// otherwise not followed.
+fn lost_at(
+    solver: &Solver<'_>,
+    (from, near): (f64, &Section),
+    at: f64,
+    edge: EdgeId,
+    (faces, third, body): ([FaceId; 2], FaceId, &Body),
+    tolerance: &Tolerance,
+) -> BlendError {
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    let at = match lost_where(from, at) {
+        LostWhere::PastEnd => return refuse(edge, Some(third), Reason::FreePastEnd),
+        LostWhere::Across(end) if solver.follow(from, near, end, FOLLOW_DEPTH).is_some() => {
+            return refuse(edge, Some(third), Reason::FreePastEnd);
+        }
+        LostWhere::Across(end) => end,
+        LostWhere::Within => at,
+    };
+    if solver.law.is_some() {
+        return unsolvable();
+    }
+    let Some(into) = grow::into_at(solver, at, from, near) else {
+        return unsolvable();
+    };
+    let grown = grow::grown(solver, at, into, edge, tolerance.linear);
+    match grown_answer(solver, grown, edge, (faces, body), tolerance) {
+        Err(error) => error,
+        // A section there that the march did not come to: not followed.
+        Ok(_) => unsolvable(),
+    }
+}
+
+/// Why a walk along the balls' path of the blend of `edge` between
+/// `faces` stopped short of the end after `ball` ([`Stop::Stuck`]): the
+/// section grown from the edge in the plane across it where `ball` lies
+/// (by the point of the edge nearest the middle of its feet) answers as
+/// where a march loses it ([`lost_at`]); not followed otherwise.
+fn stuck_at(
+    solver: &Solver<'_>,
+    ball: &Section,
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> BlendError {
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    let [a, b] = ball.feet;
+    let (t0, t1) = solver.spine.range;
+    let Some((t, _)) = solver
+        .spine
+        .curve
+        .nearest_in((t0.min(t1), t0.max(t1)), (a + b) * 0.5)
+    else {
+        return unsolvable();
+    };
+    let s = (t - t0) / (t1 - t0);
+    if !s.is_finite() || solver.spine.closed || solver.law.is_some() {
+        return unsolvable();
+    }
+    let Some(into) = grow::into_at(solver, s, s, ball) else {
+        return unsolvable();
+    };
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
+    match grown_answer(solver, grown, edge, (faces, body), tolerance) {
+        Err(error) => error,
+        Ok(_) => unsolvable(),
+    }
 }
 
 /// What [`first_section`] settles from: the flat estimate in the plane at
@@ -2659,6 +2903,17 @@ fn flat_seed(
     s: f64,
     into: [Vec3; 2],
     edge: EdgeId,
+) -> Result<Section, BlendError> {
+    flat_seed_at(solver, s, into, edge, 1.0)
+}
+
+/// [`flat_seed`] for `share` of the size.
+fn flat_seed_at(
+    solver: &Solver<'_>,
+    s: f64,
+    into: [Vec3; 2],
+    edge: EdgeId,
+    share: f64,
 ) -> Result<Section, BlendError> {
     let unsolvable = || refuse(edge, None, Reason::FreeSurface);
     let middle = solver.spine.at(s).ok_or_else(unsolvable)?;
@@ -2675,7 +2930,7 @@ fn flat_seed(
             *p = uv;
         }
     }
-    let size = solver.size_at(s).ok_or_else(unsolvable)?;
+    let size = share * solver.size_at(s).ok_or_else(unsolvable)?;
     for k in 0..2 {
         if let (Some(f), Some(i), Some(p)) =
             (seed_feet.get_mut(k), into.get(k), seed_params.get_mut(k))
@@ -2720,10 +2975,24 @@ fn flat_seed(
 }
 
 /// Why a march past the end of an edge stopped.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Stop {
     /// A section could not be found.
     Unsolvable,
+    /// The section in the plane at `at` could not be followed from
+    /// `near`, the one at `from` ([`march_out`]).
+    Lost {
+        from: f64,
+        near: Box<Section>,
+        at: f64,
+    },
+    /// A ball past the end of the edge could not be followed on (`walk`
+    /// of [`chain`]).
+    PastEnd,
+    /// The ball ahead of this one, the last a walk along the balls' path
+    /// came to short of the end, could not be found (`walk` of
+    /// [`chain`]).
+    Stuck(Box<Section>),
     /// The blend went too far past the end without leaving the third
     /// face.
     TooFar,
@@ -2770,7 +3039,17 @@ fn march_out(
             steps.inside
         };
         let next = s + direction * step;
-        last = solver.section(next, &last).ok_or(Stop::Unsolvable)?;
+        // Followed as along the edge: where the ball moves a long way for
+        // the step (the faces curving tightly under it), through sections
+        // between (until 2026-12-03 in one step, and the blend refused as
+        // not followed where that did not settle).
+        last = solver
+            .follow(s, &last, next, FOLLOW_DEPTH)
+            .ok_or_else(|| Stop::Lost {
+                from: s,
+                near: Box::new(last),
+                at: next,
+            })?;
         s = next;
         solved.push((s, last));
         let past = (s - end) * direction;
@@ -4659,7 +4938,7 @@ pub(super) fn blend(
         (
             Ok(_)
             | Err(BlendError::Refused {
-                reason: Reason::Through,
+                reason: Reason::Through | Reason::ThroughBeyond,
                 ..
             }),
             Some(error),
@@ -4982,6 +5261,33 @@ mod tests {
     use super::*;
     use craft3d_geom::{Line, Plane};
     use craft3d_math::Frame;
+
+    /// A march whose step along the edge does not divide the way from the
+    /// middle to an end (a step of 0.037: from 0.5 the last section inside
+    /// is at 0.981, the next plane at 1.018) and that loses its blend on
+    /// that step may have lost it just inside the end: that is not said to
+    /// be past the end until the sections are followed to the end itself
+    /// (`LostWhere::Across`). Only a step from the end or past it is lost
+    /// past it, at either end.
+    #[test]
+    fn a_step_across_the_end_is_not_lost_past_it_by_itself() {
+        let step = 0.037;
+        let from = (0..100)
+            .map(|i| 0.5 + step * f64::from(i))
+            .take_while(|s| *s < 1.0)
+            .last()
+            .unwrap();
+        assert!(from < 1.0 - 1e-3 && from + step > 1.0 + 1e-3, "{from}");
+        assert_eq!(lost_where(from, from + step), LostWhere::Across(1.0));
+        assert_eq!(lost_where(1.0 - step, 1.0 - step - step), LostWhere::Within);
+        assert_eq!(lost_where(1.0, 1.0 + step), LostWhere::PastEnd);
+        assert_eq!(lost_where(1.0 + step, 1.0 + 2.0 * step), LostWhere::PastEnd);
+        assert_eq!(lost_where(1.0 - 1e-12, 1.0 + step), LostWhere::PastEnd);
+        let back = 1.0 - from;
+        assert_eq!(lost_where(back, back - step), LostWhere::Across(0.0));
+        assert_eq!(lost_where(0.0, -step), LostWhere::PastEnd);
+        assert_eq!(lost_where(0.5, 0.5 + step), LostWhere::Within);
+    }
 
     /// A blend past the end of its edge that never leaves the third face
     /// (here a plane it never reaches, as an edge running along the face

@@ -1,0 +1,195 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "feature.cylinder",
+     "params": {
+      "angle": "90 deg",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "height": 10.0,
+      "name": "N0",
+      "position": [
+       7.5,
+       -10.0,
+       7.5
+      ],
+      "radius": 5.0
+     }
+    }
+   ],
+   "step": "primitive"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S1",
+      "offset": 0.0,
+      "plane": "yz"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        7.5,
+        7.5
+       ],
+       [
+        10.0,
+        7.5
+       ],
+       [
+        10.0,
+        10.0
+       ],
+       [
+        7.5,
+        10.0
+       ]
+      ],
+      "sketch": "S1"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "270 deg",
+      "axis": "y",
+      "cut": "N0",
+      "name": "N1",
+      "sketch": "S1"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.chamfer",
+     "params": {
+      "chain": false,
+      "distance": 1.25,
+      "edges": [
+       [
+        "{N1}:copy(0)/{N0}:face(0)",
+        "{N1}:copy(0)/{N0}:face(1)"
+       ],
+       [
+        "{N1}:copy(0)/{N0}:face(0)",
+        "{N1}:copy(0)/{N0}:face(2)"
+       ],
+       [
+        "{N1}:copy(0)/{N0}:face(0)",
+        "{N1}:copy(1)/{Revolve1}:side(e7)"
+       ]
+      ],
+      "name": "N2"
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S3",
+      "offset": 0.0,
+      "plane": "zx"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        7.5,
+        0.0
+       ],
+       [
+        7.5,
+        10.0
+       ],
+       [
+        0.0,
+        10.0
+       ]
+      ],
+      "sketch": "S3"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "180 deg",
+      "axis": "y",
+      "name": "N3",
+      "sketch": "S3"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N1}:copy(0)/{N0}:face(1)",
+        "{N1}:copy(1)/{Revolve1}:side(e6)"
+       ]
+      ],
+      "name": "N4",
+      "radius": 0.625
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "angle": "360 deg / 4",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "count": 4,
+      "name": "N5",
+      "point": [
+       10.0,
+       0.0,
+       0.0
+      ],
+      "source": "N3"
+     }
+    }
+   ],
+   "step": "pattern"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20835318
+}
