@@ -350,6 +350,13 @@ pub enum KernelError {
         below: f64,
         own: f64,
     },
+    /// A fillet's or a chamfer's refusal, `error`, at the size asked,
+    /// where the search for a size that fits was stopped at its bound on
+    /// counted work: no size that fits is given, and that none fits was
+    /// not shown.
+    BlendUnsearched {
+        error: Box<KernelError>,
+    },
     /// An edge that cannot be filleted, or is not built yet, or a fillet
     /// that did not come out as one: the edge and the face it is about,
     /// when there is one.
@@ -835,6 +842,7 @@ impl fmt::Display for KernelError {
                 face.0,
                 short(*largest)
             ),
+            KernelError::BlendUnsearched { error } => write!(f, "{error}; {}", UNSEARCHED),
             KernelError::FilletNearAxis {
                 edge,
                 radius,
@@ -1024,6 +1032,10 @@ fn scale_by_ten(value: f64, power: i32) -> f64 {
 pub fn fits_number(largest: f64) -> String {
     fits_shown(largest).to_string()
 }
+
+/// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.
+pub const UNSEARCHED: &str =
+    "what size would fit was not found: the search for it was stopped at its bound on work";
 
 /// What [`KernelError::FilletNearAxis`] says, its sizes followed by
 /// `unit` (" mm"; empty for numbers alone).

@@ -38,7 +38,9 @@
 //! Otherwise the refusal at the size asked is reported as it is (the
 //! boolean's in the blend's words), saying that smaller sizes fail the
 //! same way where every one tried does. Every search is bounded
-//! ([`MOST_BUILDS`]), and a spent budget proves nothing.
+//! ([`MOST_BUILDS`], and in counted work [`SEARCH_WORK`]), and a spent
+//! budget proves nothing; where the work ends a search, the refusal at
+//! the size asked says so ([`BlendError::Unsearched`]).
 //!
 //! **Up to the size asked.** No size at or above the one asked is built,
 //! so what is shown is that the sizes tried from the one said up to the
@@ -69,6 +71,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Most builds one search for the largest size that fits makes.
 const MOST_BUILDS: usize = 48;
+
+/// The most counted work (`craft3d_geom::allowance`: an evaluation of a
+/// freeform curve or surface is a unit, so it is the same on every
+/// machine and every run) after which one search starts no further
+/// build. A build is a whole blend, booleans and all, and a search makes
+/// dozens: where each is dear (a tool with a spline face against spline
+/// faces, sizes at which two blends nearly meet) a refusal took half a
+/// minute to two minutes to explain (random designs 20805194, 20794433
+/// and 20795747, 2026-12-03). A build under way is finished, so a search
+/// can pass the bound by one build. Measured 2026-12-04 over the searches
+/// of 34 test files of the kernel and the engine: 2328 searches, the dearest 16.0 million units (in 1.6 s), none over 20 million; the bound is twice the dearest, and the three designs' searches did 240 to 630 million.
+const SEARCH_WORK: u64 = 32_000_000;
 
 /// How many tolerances past an event the build that says it matters is
 /// made.
@@ -110,7 +124,9 @@ fn sized(error: &BlendError) -> bool {
         | BlendError::NearAxis { .. }
         // Tangent faces leave no width at any size.
         | BlendError::Pinched { .. }
-        | BlendError::Fade { .. } => false,
+        | BlendError::Fade { .. }
+        // A search ended already: not begun again.
+        | BlendError::Unsearched(_) => false,
         BlendError::Kernel(_) => true,
         BlendError::Refused { reason, .. } => matches!(
             reason,
@@ -251,6 +267,11 @@ struct Search<'a> {
     seen: BTreeMap<u64, Outcome>,
     /// Whether a size was asked for after the bound of builds.
     spent: bool,
+    /// The counted work of this thread when the search began.
+    from: u64,
+    /// Set when a size was asked for after the bound on work
+    /// ([`SEARCH_WORK`]).
+    out_of_work: &'a std::cell::Cell<bool>,
 }
 
 impl Search<'_> {
@@ -262,6 +283,11 @@ impl Search<'_> {
         }
         if self.builds >= MOST_BUILDS {
             self.spent = true;
+            return Outcome::Spent;
+        }
+        if craft3d_geom::allowance::spent().saturating_sub(self.from) >= SEARCH_WORK {
+            self.spent = true;
+            self.out_of_work.set(true);
             return Outcome::Spent;
         }
         self.builds += 1;
@@ -576,6 +602,42 @@ pub(super) fn explain(
     failure: Failure,
     tolerance: &Tolerance,
 ) -> BlendError {
+    // Where the bound on its work ended the search, the refusal at the
+    // size asked, saying so.
+    let out_of_work = std::cell::Cell::new(false);
+    let said = searched(
+        body,
+        uses,
+        at,
+        requests,
+        plans,
+        routed,
+        failure,
+        tolerance,
+        &out_of_work,
+    );
+    if out_of_work.get() {
+        BlendError::Unsearched(Box::new(said))
+    } else {
+        said
+    }
+}
+
+/// [`explain`]'s search; `out_of_work` is set where its bound on work
+/// ([`SEARCH_WORK`]) ended it, and what it returns is then the refusal at
+/// the size asked.
+#[allow(clippy::too_many_arguments)]
+fn searched(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: &[Plan],
+    routed: &[usize],
+    failure: Failure,
+    tolerance: &Tolerance,
+    out_of_work: &std::cell::Cell<bool>,
+) -> BlendError {
     let Failure { edge, error } = failure;
     if !sized(&error) {
         return error;
@@ -611,6 +673,8 @@ pub(super) fn explain(
         builds: 0,
         seen: BTreeMap::new(),
         spent: false,
+        from: craft3d_geom::allowance::spent(),
+        out_of_work,
     };
     // A quarter of the size at a time until something builds: what is
     // known to build and to fail, as multiples.

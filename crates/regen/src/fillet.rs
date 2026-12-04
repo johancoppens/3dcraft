@@ -95,6 +95,11 @@ fn explain(
             craft3d_kernel::short_number(radius),
             craft3d_kernel::short_number(largest)
         ),
+        KernelError::BlendUnsearched { error } => format!(
+            "{}; {}",
+            explain(*error, fillet, picked, names, unit),
+            craft3d_kernel::UNSEARCHED
+        ),
         KernelError::FilletNearAxis {
             edge,
             radius,

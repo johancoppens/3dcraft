@@ -87,6 +87,11 @@ fn explain(
                 ),
             }
         }
+        KernelError::BlendUnsearched { error } => format!(
+            "{}; {}",
+            explain(*error, chamfer, picked, names, unit),
+            craft3d_kernel::UNSEARCHED
+        ),
         KernelError::Chamfer { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
             match face {

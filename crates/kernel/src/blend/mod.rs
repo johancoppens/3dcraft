@@ -626,6 +626,10 @@ impl Reason {
 pub(crate) enum BlendError {
     /// A size that is not one, a body that is not valid, geometry.
     Kernel(KernelError),
+    /// A refusal at the size asked for which the search for a size that
+    /// fits was stopped at its bound on work (`fit::SEARCH_WORK`): no
+    /// size that fits is given, and that none fits was not shown.
+    Unsearched(Box<BlendError>),
     /// A size that does not fit beside `face`: none from `largest` on, as
     /// `shown` says (the cut or tangent line leaves the face from it on,
     /// worked out; or every size tried from it up to the size asked
@@ -2906,6 +2910,9 @@ fn named_before(
     };
     match error {
         BlendError::Kernel(_) => error,
+        BlendError::Unsearched(inner) => {
+            BlendError::Unsearched(Box::new(named_before(rolled, before, requests, *inner)))
+        }
         BlendError::TooLarge {
             edge,
             face,
@@ -3358,7 +3365,12 @@ fn blend_inner(
         snap,
     ) {
         Ok(made) => Ok(made),
-        Err(failure) if snap.is_some() => Err(failure.error),
+        // No search for what fits behind the second try of a blend
+        // (`snap`), nor behind the try at the radius on the axis
+        // (`on_axis`, the one caller without `retry`), which reads only
+        // whether it builds: until 2026-12-04 that try was followed by a
+        // whole search whose answer nobody read.
+        Err(failure) if !retry => Err(failure.error),
         Err(failure) => {
             // Within the tolerance of the axis: what is said follows from
             // the radius on the axis when that builds, not from a search
@@ -3487,6 +3499,7 @@ impl From<BlendError> for Failure {
             | BlendError::NearAxis { edge, .. }
             | BlendError::Pinched { edge, .. }
             | BlendError::Fade { edge, .. } => Some(*edge),
+            BlendError::Unsearched(inner) => Failure::from((**inner).clone()).edge,
             BlendError::Kernel(_) => None,
         };
         Failure { edge, error }
@@ -3600,6 +3613,28 @@ fn build(
         blends: BTreeSet::from([index]),
         ..Made::default()
     };
+    // A face beside a blended edge of which no piece is left: the tools
+    // cut in so far took it whole. `finish` accepts no such result (a
+    // blend face has to border both faces of its edge), so the build is
+    // refused here, before the tools still to come are cut into a body
+    // that has lost what they were made for (random design 20805194: a
+    // round that came out through a thin wall, and after it a boolean of
+    // 16 s with the next tool, six times in one search). Only where a
+    // fillet's torus reaches its own axis: every other request is built
+    // and refused as it was, in the words it had.
+    let lost_face = |state: &State| {
+        plans.iter().find_map(|plan| {
+            let face = plan
+                .faces
+                .into_iter()
+                .find(|face| !state.faces.iter().any(|made| made.kept.contains(face)))?;
+            Some(BlendError::Refused {
+                edge: Some(plan.edge),
+                face: Some(face),
+                reason: Reason::LostNeighbour,
+            })
+        })
+    };
     let mut first = true;
     for (index, plan) in plans.iter().enumerate() {
         if group.get(index) != Some(&index) {
@@ -3696,6 +3731,11 @@ fn build(
                     each_first = false;
                 }
             }
+        }
+        if reaches.contains(&true)
+            && let Some(refusal) = lost_face(&state)
+        {
+            return Err(refusal.into());
         }
         first = false;
     }

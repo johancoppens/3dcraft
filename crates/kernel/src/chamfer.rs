@@ -68,6 +68,9 @@ pub struct ChamferResult {
 /// A blend's refusal in the words of a chamfer.
 pub(crate) fn said(error: BlendError) -> KernelError {
     match error {
+        BlendError::Unsearched(inner) => KernelError::BlendUnsearched {
+            error: Box::new(said(*inner)),
+        },
         BlendError::Kernel(error) => error,
         BlendError::TooLarge {
             edge,
