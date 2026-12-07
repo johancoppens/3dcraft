@@ -21,8 +21,7 @@
 use craft3d_geom::{Curve3, Line, NurbsCurve, NurbsSurface, Plane, Surface};
 use craft3d_math::{Frame, Portable, Vec3};
 use craft3d_topo::{
-    Body, BodyKind, Coedge, EdgeId, LoopId, give_ups_recorded, mass_properties,
-    measure_feet_counts, measured_as_before, measured_compensated, shared_feet_taken,
+    Body, BodyKind, Coedge, EdgeId, LoopId, mass_properties, measured_as_before, shared_feet_taken,
 };
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
@@ -450,68 +449,6 @@ fn a_face_the_projection_places_measures_to_the_same_bits() {
             let then = measured_as_before(|| mass_properties(&body)).unwrap();
             assert_eq!(now.area.to_bits(), then.area.to_bits(), "{what}");
             assert_eq!(now.volume.to_bits(), then.volume.to_bits(), "{what}");
-        }
-    }
-}
-
-/// Not a check: what happens to the faces that are not measured, printed
-/// (run alone, `--ignored --nocapture --test-threads 1`, so that the counts
-/// are this test's): per case, the boundary points the rule asked the
-/// shared foot about, those it placed, those that kept a point that does
-/// not place them, and whether the face's work ran out; the spiral of
-/// rings at every scale and frame, and the strip at pitch 0.1.
-#[test]
-#[ignore = "a diagnosis, printed: run alone"]
-fn what_the_faces_not_measured_meet() {
-    for (name, strip) in [
-        (
-            "rings",
-            Strip {
-                growth: 0.3,
-                ..Strip::wound(0.7)
-            },
-        ),
-        ("strip, pitch 0.1", Strip::wound(0.1)),
-    ] {
-        let range = strip.range();
-        for k in SCALES {
-            for (f, frame) in frames(k).iter().enumerate() {
-                let (body, _) = sheet(strip, frame, k, range);
-                let truth = strip.area(frame, k, range);
-                let before = measure_feet_counts();
-                let (measured, gave_up) = give_ups_recorded(|| mass_properties(&body));
-                let after = measure_feet_counts();
-                let d: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
-                let said =
-                    |m: &Result<craft3d_topo::MassProperties, craft3d_topo::MassError>| match m {
-                        Ok(m) => {
-                            format!("measured, {:.3e} of it off", (m.area - truth).abs() / truth)
-                        }
-                        Err(e) => format!("not measured: {e}"),
-                    };
-                println!(
-                    "DIAG {name}, scale {k}, frame {f}: asked {}, placed {}, kept unplaced {}, faces out of work {}; {}",
-                    d[0],
-                    d[1],
-                    d[2],
-                    d[3],
-                    said(&measured)
-                );
-                if let Some(why) = gave_up {
-                    println!("DIAG {name}, scale {k}, frame {f}: gave up: {why}");
-                }
-                // The same face with every sum compensated (Neumaier),
-                // held to the same CONVERGED.
-                let (summed, gave_up) =
-                    give_ups_recorded(|| measured_compensated(|| mass_properties(&body)));
-                println!(
-                    "DIAG {name}, scale {k}, frame {f}: compensated: {}",
-                    said(&summed)
-                );
-                if let Some(why) = gave_up {
-                    println!("DIAG {name}, scale {k}, frame {f}: compensated, gave up: {why}");
-                }
-            }
         }
     }
 }
