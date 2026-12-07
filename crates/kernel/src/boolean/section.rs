@@ -2224,21 +2224,23 @@ fn nearest_to_vertex(
     }
 }
 
-/// Whether two faces' surfaces are provably one surface: spline surfaces
-/// that are each exactly a sweep of one profile, about one axis turned the
-/// same way (`craft3d_geom::swept`: to rounding, the bound a trillionth of
-/// the nets' largest coordinate), the bound held to a sixteenth of the
-/// tolerance (a part far from the origin, whose rounding comes near the
-/// tolerance, goes the ordinary way). Then the two are one point set
-/// wherever both are, with normals that agree.
-pub(super) fn one_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
+/// Whether two faces' surfaces are provably on one surface, and if so
+/// whether their normals agree there: spline surfaces that are each
+/// exactly a profile turned about one axis, turned the same way, the
+/// profiles one curve (`craft3d_geom::swept`: to rounding, the bound a
+/// trillionth of the nets' largest coordinate), the bound held to a
+/// sixteenth of the tolerance (a part far from the origin, whose rounding
+/// comes near the tolerance, goes the ordinary way). `None` where that is
+/// not proven.
+pub(super) fn one_surface(a: &Surface, b: &Surface, tol: f64) -> Option<bool> {
     let (Surface::Nurbs(a), Surface::Nurbs(b)) = (a, b) else {
-        return false;
+        return None;
     };
-    let (Some(a), Some(b)) = (swept(a), swept(b)) else {
-        return false;
-    };
-    a.bound().max(b.bound()) <= tol / 16.0 && same_surface(&a, &b)
+    let (a, b) = (swept(a)?, swept(b)?);
+    if !(a.bound().max(b.bound()) <= tol / 16.0) {
+        return None;
+    }
+    same_surface(&a, &b)
 }
 
 /// How far apart two faces on surfaces of one kind are where they are over
@@ -2566,18 +2568,17 @@ fn section_with(
             // that a box or `coincide` answered is answered by it still.
             let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
             let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
-            // Two spline faces that are each exactly one profile turned
-            // about one axis lie on one surface (`one_surface`): they go
-            // to what takes two faces on one surface, as two faces on one
-            // plane or one torus do, and no march is asked (it cannot
-            // trace a distance that is zero over an area: a pattern of a
-            // horn sector about its own axis ran from 13 s to 21 minutes
-            // before it was refused; 2026-12-07). Their normals agree
-            // (one profile turned the same way), and no gap lies between
-            // them.
+            // Two spline faces that are each exactly a profile turned about
+            // one axis, the profiles one curve, lie on one surface
+            // (`one_surface`): they go to what takes two faces on one
+            // surface, as two faces on one plane or one torus do, and no
+            // march is asked (it cannot trace a distance that is zero over
+            // an area: a pattern of a horn sector about its own axis ran
+            // from 13 s to 21 minutes before it was refused; 2026-12-07).
+            // No gap lies between them.
             let one = one_surface(&oa.surface, &ob.surface, tol);
-            let met = if one {
-                SurfaceMeeting::Coincident { same_normal: true }
+            let met = if let Some(same_normal) = one {
+                SurfaceMeeting::Coincident { same_normal }
             } else {
                 match meet_in((box_a, box_b), near, (&within, room), tol, once) {
                     Ok(met) => met,
@@ -2616,7 +2617,7 @@ fn section_with(
             // no gap; read here, a patch's foot beyond the other patch
             // (on its edge) would seem one.
             let alike = std::mem::discriminant(&oa.surface) == std::mem::discriminant(&ob.surface);
-            let unsure = !one
+            let unsure = one.is_none()
                 && match &met {
                     SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)
                         .map_err(|s| s.at(&named))?
@@ -3299,7 +3300,7 @@ impl Ahead {
                         to_meet((a, fa, box_a), (b, fb), covers, Outlines::Made, tol)
                         && (is_freeform(&pair.oa.surface) || is_freeform(&pair.ob.surface))
                         // (Faces on one surface are not met: `one_surface`.)
-                        && !one_surface(&pair.oa.surface, &pair.ob.surface, tol)
+                        && one_surface(&pair.oa.surface, &pair.ob.surface, tol).is_none()
                     {
                         // Kept on the shelf; the section takes it from
                         // there, and its question is the one counted
