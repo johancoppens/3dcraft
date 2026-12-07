@@ -2131,3 +2131,71 @@ fn reading_past_the_work_bound_is_refused_naming_where() {
         assert_eq!(error, again);
     }
 }
+
+/// A solid's shells are measured within the import's work, to turn them
+/// outward (`stepread`'s `finish`, `topo::shell_volumes`). Where the work
+/// runs out during that measure the body is refused naming the measure
+/// (the review's R2-4, 2026-12-08). Before, the measure's error left a
+/// shell as it was and the body was refused at its edges, in words that
+/// blamed their proofs; main could do the same, its projections ending
+/// their search when the bound in force is reached. A NURBS can finished
+/// under bounds from one unit up, a quarter more each time, until one runs
+/// out inside the shells' measure: refused there, in those words, and
+/// the same refusal again for the same bound.
+#[test]
+fn work_that_runs_out_measuring_the_shells_is_refused_naming_them() {
+    let body = bodies::nurbs_can(&tilted(1.0), 1.5, 2.0);
+    assert_eq!(body.kind, BodyKind::Solid);
+    let (_, measure) = craft3d_geom::allowance::measured(|| craft3d_topo::shell_volumes(&body));
+    let options = Options {
+        metres_per_unit: 1e-3,
+        tolerance: tolerance(1.0),
+        loosest: 1e-3,
+    };
+    let finished = |work: u64| {
+        let assembled = craft3d_stepread::finish::Assembled {
+            body: body.clone(),
+            cavities: vec![false; body.shells.len()],
+            face_ids: vec![0; body.faces.len()],
+            edge_ids: vec![0; body.edges.len()],
+            vertex_ids: vec![0; body.vertices.len()],
+        };
+        let mut report = craft3d_stepread::Report::default();
+        craft3d_geom::allowance::within(work, || {
+            craft3d_stepread::finish::finish(
+                assembled,
+                "can".to_string(),
+                tolerance(1.0).linear,
+                &options,
+                &mut report,
+            )
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    assert_eq!(finished(craft3d_stepread::IMPORT_WORK), Ok(()));
+    let mut work = 1_u64;
+    let mut named = None;
+    while work <= 4 * measure.max(1) {
+        match finished(work) {
+            Ok(()) => break,
+            Err(error) => {
+                assert!(
+                    error.contains("more work than an import may"),
+                    "{work}: {error}"
+                );
+                if error.contains("while measuring its shells to turn them outward") {
+                    assert_eq!(finished(work), Err(error.clone()));
+                    named = Some((work, error));
+                    break;
+                }
+            }
+        }
+        work += work / 4 + 1;
+    }
+    println!("measuring the can's shells takes {measure} units; {named:?}");
+    assert!(
+        named.is_some(),
+        "no bound up to {work} ran out inside the shells' measure ({measure} units)"
+    );
+}

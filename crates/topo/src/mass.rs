@@ -3703,18 +3703,33 @@ fn between_poles(
 /// A crossing lies between two samples in a row that are on different
 /// sides: on one piece, or on two with the end of the one and the start
 /// of the other between them. It is narrowed by bisection along the
-/// piece.
+/// piece. What its run's proofs and searches of the shared foot took is
+/// the face's `work` (`Follow::owed`; until the review's R2-5,
+/// 2026-12-08, it was not counted).
 fn divide_crossings(
     outline: &Outline,
     surface: &Surface,
     samples: &[Sample],
     poled: &Poled,
+    work: &mut Work,
 ) -> Result<Vec<(f64, bool)>, GeomError> {
-    let mut crossings = Vec::new();
     // As the search gives the feet: this runs on whichever thread sums
     // the run ([`boundary_integrals`]), where the face's own say on feet
     // along the borders ([`BORDERS`]) is not known (2026-11-15).
     let mut follow = Follow::with(surface, (outline.touch, outline.reach), None);
+    let found = crossings_along(&mut follow, outline, samples, poled);
+    work.add(follow.charge());
+    found
+}
+
+/// [`divide_crossings`] with the run that places the boundary's points.
+fn crossings_along(
+    follow: &mut Follow,
+    outline: &Outline,
+    samples: &[Sample],
+    poled: &Poled,
+) -> Result<Vec<(f64, bool)>, GeomError> {
+    let mut crossings = Vec::new();
     let mut across = |curve: &Curve3, t: f64| -> Result<(f64, f64), GeomError> {
         let ((u, v), _) = follow.project(curve.eval(t))?;
         Ok(match poled.along {
@@ -3830,7 +3845,7 @@ fn boundary_integral(
                 // every stretch of the boundary beyond the line, is the
                 // integral over the rectangle between where the stretch
                 // goes over the line and where it comes back.
-                let crossings = divide_crossings(outline, surface, samples, poled)?;
+                let crossings = divide_crossings(outline, surface, samples, poled, work)?;
                 if let Some(&(first, _)) = crossings.first() {
                     for &(c, leaves) in &crossings {
                         let Some(rectangle) =
