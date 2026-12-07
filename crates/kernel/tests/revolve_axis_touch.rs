@@ -126,6 +126,10 @@ fn faces_in_the_wedge(
         "{what}: a wedge of at most half a turn"
     );
     let (origin, along, towards, onward) = turn_frame(plane, axis, side);
+    // The way a point at angle `a` moves: square to the half-plane there,
+    // into the wedge at its start and out of it at its end.
+    let moving = |a: f64| onward * a.pcos() - towards * a.psin();
+    let (into, out_of) = (moving(from), moving(to));
     for face in &result.body.faces {
         let Surface::Nurbs(surface) = &face.surface else {
             continue;
@@ -133,20 +137,15 @@ fn faces_in_the_wedge(
         for &p in surface.control_points() {
             let v = p - origin;
             let radial = v - along * v.dot(along);
-            if radial.length() <= 1e-12 * k {
-                continue;
-            }
-            let angle = radial.dot(onward).patan2(radial.dot(towards));
-            // Angles from `from` on, within rounding.
-            let turned = (angle - from).rem_euclid(TAU);
-            let turned = if turned > TAU - 1e-9 {
-                turned - TAU
-            } else {
-                turned
-            };
+            // How far the point lies outside either half-plane that bounds
+            // the wedge, in lengths: a point on the axis lies on both.
+            // Rounding of coordinates a few k from the origin is far
+            // below 1e-12 k; a face across the axis by a tenth of the
+            // tolerance (1e-7 k) is far above.
+            let outside = (-radial.dot(into)).max(radial.dot(out_of));
             assert!(
-                (-1e-9..=to - from + 1e-9).contains(&turned),
-                "{what}: a control point at {} from the axis, at angle {angle} outside {from}..{to}",
+                outside <= 1e-12 * k,
+                "{what}: a control point at {} from the axis lies {outside} outside the wedge {from}..{to}",
                 radial.length()
             );
         }
