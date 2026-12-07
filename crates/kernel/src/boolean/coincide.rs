@@ -207,9 +207,11 @@ pub(super) fn coincide_within(
 /// ridge were not there (the tube less the cylinder 245.047716871, the
 /// tube unchanged, where 245.044226981 is true: 2.5 times the allowance).
 /// Its own samples, eight a span, see such a ridge. The four designs whose
-/// cost withdrew it had no such pair (copies of one freeform face, plane
-/// and plane, ball and ball): docs/design/booleans.md › *The cost of the
-/// band's mend* has them timed with it restored.
+/// cost withdrew it have no such pair (306 pairs taken as one by the grid:
+/// freeform and freeform, plane and plane, cylinder, ball and torus each
+/// with its own kind), so it is asked of none of them and their work is
+/// the same to the unit (docs/design/booleans.md › *A ridge between the
+/// grid's lines on a freeform face that lies on a curved one*).
 pub(super) fn held_to_faces(a: &Surface, b: &Surface, near: f64) -> bool {
     let curved = |s: &Surface| match s {
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => true,
