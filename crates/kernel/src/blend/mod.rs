@@ -51,12 +51,12 @@
 //!   refused as too large.
 //! - In every other case the end of the tool would be left in the result
 //!   as a face nobody asked for, which the check at the end finds and
-//!   refuses. The edge is then built in place ([`other_ends`], since
-//!   2026-12-07), where the blend is cut in the surface of the face at
-//!   the vertex whatever that surface is (a wall that is a cylinder, a
-//!   cone, a ball, a ring or a spline face; an arc's end; an inside
-//!   corner, where the face is continued); what that does not build
-//!   either keeps the tools' refusal.
+//!   refuses. A straight edge is then built in place ([`other_ends`],
+//!   since 2026-12-07), where the blend is cut in the surface of the face
+//!   at the vertex whatever that surface is (a wall that is a cylinder, a
+//!   cone, a ball, a ring or a spline face; an inside corner, where the
+//!   face is continued); what that does not build either, and an arc,
+//!   keeps the tools' refusal.
 //!
 //! **Corners of chamfers.** Where three chamfered edges of one kind (all
 //! convex or all concave) meet in a vertex with nothing else, the corner
@@ -3591,19 +3591,24 @@ const OTHER_TRIES: usize = 3;
 /// - **The tools leave the end of a tool in the body**
 ///   ([`Reason::EndsBadly`]: at the vertex not every edge turns like the
 ///   blended one and the third face is not a plane the tool can be cut in,
-///   or the edge is an arc, or the tool's square end did not become part
-///   of the face it lies in). The edge named, with every requested edge
-///   the tools build that shares a vertex with it, in turn (the next arc
-///   of a rim through a seam's vertex, an edge that meets it: [`mixed`]
+///   or the tool's square end did not become part of the face it lies
+///   in). The edge named, with every requested edge the tools build that
+///   shares a vertex with it, in turn (an edge that meets it: [`mixed`]
 ///   gathers the edges of a freeform one so), is built in place: there the
 ///   blend is followed past the vertex along the edge and its two faces
 ///   continued and cut where it crosses the third face's surface, whatever
 ///   that surface is (`rolling`, *Where it ends*). The strip is what the
 ///   tool would be, kept on the edge's side of the third face's surface:
 ///   the solid the boolean makes of a body blended before the third
-///   face's body was united with it or cut out of it. Not a fillet along
-///   an arc whose ball's centre lies past the arc's axis, on it or nearer
-///   it than the radius: the tools' own care ([`spindle`], [`on_axis`]).
+///   face's body was united with it or cut out of it. **Straight edges
+///   only** (every edge gathered a straight one between planes or along a
+///   cylinder): their faces in place are the exact cylinder or plane
+///   (`rolling::exact`). An arc's would be a spline within the tolerance
+///   of its torus or cone, which costs every later step on the body (a
+///   plane cut 30 s, a shell 29 s, a later fillet's refusal 59 s in the
+///   random designs 20837226, 20839221 and 20801577, measured
+///   2026-12-07): an arc stays refused until the construction in place
+///   sweeps exact faces about an axis too.
 /// - **The construction in place refuses a routed edge at an end**
 ///   ([`Reason::FreeEnd`], [`Reason::FreePastEnd`]: it finds no cut in the
 ///   third face, or the corner is no longer one of three faces once an
@@ -3640,24 +3645,13 @@ fn other_ends(
         let group: Vec<usize> = match reason {
             Reason::EndsBadly if !now.contains(&index) => {
                 let group = touching(body, requests, index, &now);
-                // (A plan whose ball lies at or past its arc's axis is the
-                // tools' alone.)
-                let near_axis = |i: &usize| {
-                    let Some(plan) = plans.get(*i) else {
-                        return true;
-                    };
-                    if plan.past_axis.is_some() {
-                        return true;
-                    }
-                    match plan.meridian() {
-                        Ok(Some(section)) => {
-                            section.centre[0] - section.radius <= 1.5 * tolerance.linear
-                        }
-                        Ok(None) => false,
-                        Err(_) => true,
-                    }
+                // Straight edges only: an arc's face in place is a spline.
+                let straight = |i: &usize| {
+                    plans
+                        .get(*i)
+                        .is_some_and(|plan| matches!(plan.path, Path::Line { .. }))
                 };
-                if group.iter().any(near_axis) {
+                if !group.iter().all(straight) {
                     return None;
                 }
                 group

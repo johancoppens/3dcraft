@@ -4,9 +4,10 @@
 //! cut in: a wall the edge runs into (a rod, a cone, a ball, a ring, a
 //! spline wall standing on the edge's two faces), an inside corner (the
 //! same wall level with one of the two faces), an end face a concave edge
-//! runs out through (a ball's, a rod's), and a rim that ends in the flat
-//! walls of a block. Until 2026-12-07 refused as "does not end cleanly";
-//! built in place since (`blend::other_ends`).
+//! runs out through (a ball's, a rod's). Until 2026-12-07 refused as
+//! "does not end cleanly"; built in place since (`blend::other_ends`). A
+//! rim that ends in the flat wall of a block is refused still (an arc's
+//! face in place is a spline), and held to that.
 //!
 //! **The oracle is another construction of the same solid**, which owes
 //! nothing to how a blend ends: the edge blended on the body it belongs
@@ -643,18 +644,16 @@ fn a_concave_edge_that_runs_out_through_a_round_end_face() {
 /// joined to it that rises above its top and takes more than half of it:
 /// what is left of the rim (an arc of 151 degrees, or two arcs through the
 /// vertex of the rod's seam where the seam lies in it) ends at both ends
-/// in the block's flat wall, at a slant (both other edges there concave).
-/// Two blocks, one across y and one across x, so that whichever way the
-/// rod's seam lies one of the two rims is a chain through its vertex. The
-/// blend face of an arc built in place is a spline within the tolerance
-/// of the torus or the cone, not one of them (the construction in place
-/// sweeps exact faces along straight edges only).
-///
-/// (A rim left longer than half a turn is refused still, as before: the
-/// cut at an end is looked for from the middle of the edge at most, and
-/// the middle of such an arc lies behind the wall's plane.)
+/// in the block's flat wall, at a slant. **Refused still**, in the tools'
+/// words: the construction in place builds it (held against the rim
+/// blended first, as every case above, on 2026-12-07), but its face is a
+/// spline within the tolerance of the torus or the cone, not one of them
+/// (it sweeps exact faces along straight edges only), and a spline face
+/// costs every later step on the body; an arc is given to it once it
+/// sweeps exact faces about an axis. A regression test of that choice and
+/// of the words, not a proof.
 #[test]
-fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
+fn a_rim_that_runs_into_a_flat_wall_is_refused_still() {
     for blend in [
         Blend::Round(1.0),
         Blend::Cut(0.8, 0.5),
@@ -664,34 +663,26 @@ fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
             for (turned, f) in frames(k).iter().enumerate() {
                 let a = rod(f, k, [0.0, 0.0, 0.0], 4.0, 3.0);
                 let walls = [
-                    (
-                        "a rim left of a wall across y",
-                        block(f, k, [-8.0, -8.0, -1.0], [8.0, 1.0, 5.0]),
-                        ([2.2, 0.2, 1.4], [2.4, 2.2, 2.2]),
-                    ),
-                    (
-                        "a rim left of a wall across x",
-                        block(f, k, [-8.0, -8.0, -1.0], [1.0, 8.0, 5.0]),
-                        ([0.2, 2.2, 1.4], [2.2, 2.4, 2.2]),
-                    ),
+                    block(f, k, [-8.0, -8.0, -1.0], [8.0, 1.0, 5.0]),
+                    block(f, k, [-8.0, -8.0, -1.0], [1.0, 8.0, 5.0]),
                 ];
-                let rim = |body: &Body| {
-                    edges_where(body, f, k, &|p: [f64; 3]| {
+                for c in walls {
+                    let joined = boolean(&a, &c, BooleanOp::Union, &tolerance(k))
+                        .unwrap()
+                        .body;
+                    let rim = edges_where(&joined, f, k, &|p: [f64; 3]| {
                         (p[2] - 3.0).abs() <= 1e-6
                             && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() <= 1e-6
-                    })
-                };
-                for (name, c, grid) in walls {
-                    holds(
-                        &format!("{name}, {blend:?}, scale {k}, frame {turned}"),
-                        f,
-                        k,
-                        (&a, &c, BooleanOp::Union),
-                        &rim,
-                        blend,
-                        "nurbs surface",
-                        grid,
-                    );
+                    });
+                    assert!(!rim.is_empty());
+                    let what = format!("{blend:?}, scale {k}, frame {turned}");
+                    match blended(&joined, &rim, blend, f, k) {
+                        Ok(_) => panic!("{what}: built"),
+                        Err(error) => {
+                            let said = error.to_string();
+                            assert!(said.contains("does not end cleanly"), "{what}: {said}");
+                        }
+                    }
                 }
             }
         }
