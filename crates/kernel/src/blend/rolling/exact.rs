@@ -108,7 +108,7 @@ pub(super) fn swept(motion: Motion, section: &Section, shape: Shape) -> Option<S
             let frame = Frame::new(centre, along, q1 - centre)?;
             Cylinder::new(frame, radius).ok().map(Surface::Cylinder)
         }
-        (Shape::Cut { .. }, _) => {
+        (Shape::Cut { .. } | Shape::Angle { .. }, _) => {
             let normal = (q2 - q1).cross(along).normalized()?;
             Some(Surface::Plane(Plane::new(Frame::new(q1, normal, along)?)))
         }
