@@ -1265,15 +1265,38 @@ fn tube_volume(control: &[[f64; 2]], slope: f64, inward: bool, other: f64) -> f6
 /// built at the closed forms, its empty results refused as empty.
 fn ridge_held(slope: f64, m: Option<usize>) -> Vec<String> {
     let name = if slope == 0.0 { "cylinder" } else { "cone" };
-    let ridge = grid_ridge(m, 0.004);
+    let empty: &'static [&'static str] = &[EMPTY];
+    let words: &'static [&'static str] = if m.is_some() { &[PARTLY] } else { empty };
+    wall_held(
+        &format!("gridtube {name} m={m:?}"),
+        &grid_ridge(m, 0.004),
+        slope,
+        (words, words),
+    )
+}
+
+/// The words of an empty result.
+const EMPTY: &str = "the result is empty";
+
+/// The booleans of [`ridge_held`] for any wall `ridge` on the reference
+/// (control points as [`grid_ridge`]'s, each `h` into the tool, none
+/// out of it): each built at its closed form or refused in `words.0`
+/// (`words.1` where what it is to give is less than the allowance, a
+/// result as near to nothing as the tolerance tells; nothing at all is
+/// "the result is empty").
+fn wall_held(
+    case: &str,
+    ridge: &[[f64; 2]],
+    slope: f64,
+    words: (&'static [&'static str], &'static [&'static str]),
+) -> Vec<String> {
     let plain = grid_ridge(None, 0.0);
     let (r0, r1) = (R - slope, R + 3.0 * slope);
     let tool = PI * 4.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
-    let empty: &'static [&'static str] = &["the result is empty"];
-    let words: &'static [&'static str] = if m.is_some() { &[PARTLY] } else { empty };
+    let empty: &'static [&'static str] = &[EMPTY];
     let mut wrong = Vec::new();
     for (around, other) in [(true, 8.0), (false, 2.0)] {
-        let tube = tube_volume(&ridge, slope, around, other);
+        let tube = tube_volume(ridge, slope, around, other);
         let raised = (tube - tube_volume(&plain, slope, around, other)).abs();
         let (common, apart) = if around {
             (raised, tube - raised)
@@ -1283,23 +1306,20 @@ fn ridge_held(slope: f64, m: Option<usize>) -> Vec<String> {
         let either = |v: f64| {
             if v == 0.0 {
                 Expect::Either(0.0, empty)
+            } else if v < 1e-4 {
+                Expect::Either(v, words.1)
             } else {
-                Expect::Either(v, words)
+                Expect::Either(v, words.0)
             }
         };
-        println!(
-            "BAND gridtube {name} m={m:?} around={around}: tube {tube:.9}, tool {tool:.9}, ridge {raised:.9}"
-        );
+        println!("BAND {case} around={around}: tube {tube:.9}, tool {tool:.9}, ridge {raised:.9}");
         for k in SCALES {
-            let a = turned(&tube_on(&ridge, slope, around, other), k);
+            let a = turned(&tube_on(ridge, slope, around, other), k);
             let b = turned(&round_tool(slope), k);
             let k3 = k * k * k;
             assert!((volume(&a) - tube * k3).abs() <= 1e-8 * tube * k3);
             wrong.extend(held(
-                &format!(
-                    "gridtube {name} m={m:?} {}",
-                    if around { "around" } else { "inside" }
-                ),
+                &format!("{case} {}", if around { "around" } else { "inside" }),
                 &a,
                 &b,
                 &[
@@ -1341,6 +1361,75 @@ fn a_ridge_between_the_grid_lines_of_a_wall_on_a_cone() {
 fn a_wall_on_a_cylinder_or_a_cone_without_a_ridge_is_built() {
     let mut wrong = ridge_held(0.0, None);
     wrong.extend(ridge_held(SLOPE, None));
+    finish(wrong);
+}
+
+/// The words for faces that lie on one another over part of where one is
+/// over the other and between half and twice the tolerance apart over
+/// the rest (`coincide::NEARLY_ON`), which end as every refusal at the
+/// edge of tolerance does, the ending regeneration adds what to do to.
+const NEARLY: &str = "two faces lie on one another over part of where one is over the other and between half and twice the tolerance apart over the rest: neither one surface there nor safely two (at the edge of tolerance)";
+
+/// A wall within the tolerance of the cylinder but more than half of it
+/// off it over part: 0.7 tolerances into it over a bump from 0.275 to
+/// 0.475 of the wall (control points `0.7 t sin²`, clear of the places
+/// the gap rule asks), and a ridge 1 tolerance high between the grid's
+/// lines (control point 16 raised 1 / 0.75 tolerances). Refused in
+/// `NEARLY`'s words, not in `PARTLY`'s (which the fourth review of the
+/// band's mend found untrue of them: they are not apart), or built at
+/// the closed forms; a ridge 3 tolerances high is apart, `PARTLY`'s
+/// words; a wall 0.4 tolerances off all over, within half the
+/// tolerance, built (2026-12-07, R4-3).
+#[test]
+fn a_wall_within_the_tolerance_of_a_cylinder_but_not_half_of_it_is_refused_as_nearly_on_it() {
+    let t = 1e-6;
+    let bump = |e: f64, lo: f64, width: f64| -> Vec<[f64; 2]> {
+        let kn = knots(74);
+        (0..74)
+            .map(|i| {
+                let g = 0.5 * (kn[i + 1] + kn[i + 2]);
+                let h = if g > lo && g < lo + width {
+                    let s = (PI * (g - lo) / width).psin();
+                    e * s * s
+                } else {
+                    0.0
+                };
+                [10.5 - 2.0 * g, h]
+            })
+            .collect()
+    };
+    let nearly: &'static [&'static str] = &[NEARLY];
+    let nearly_or_empty: &'static [&'static str] = &[NEARLY, EMPTY];
+    let partly: &'static [&'static str] = &[PARTLY];
+    let partly_or_empty: &'static [&'static str] = &[PARTLY, EMPTY];
+    let empty: &'static [&'static str] = &[EMPTY];
+    let mut wrong = Vec::new();
+    wrong.extend(wall_held(
+        "near-band e=0.7t",
+        &bump(0.7 * t, 0.275, 0.2),
+        0.0,
+        (nearly, nearly_or_empty),
+    ));
+    wrong.extend(wall_held(
+        "height h=1t",
+        &grid_ridge(Some(16), t / 0.75),
+        0.0,
+        (nearly, nearly_or_empty),
+    ));
+    wrong.extend(wall_held(
+        "height h=3t",
+        &grid_ridge(Some(16), 3.0 * t / 0.75),
+        0.0,
+        (partly, partly_or_empty),
+    ));
+    // (Within half the tolerance all over: one surface, built; only a
+    // result less than the allowance may be said to be empty.)
+    wrong.extend(wall_held(
+        "near-band e=0.4t all over",
+        &bump(0.4 * t, 0.0, 1.0),
+        0.0,
+        (&[], empty),
+    ));
     finish(wrong);
 }
 
@@ -1528,6 +1617,53 @@ fn a_band_costs_a_bounded_work() {
             ],
             k,
         ));
+    }
+    finish(wrong);
+}
+
+/// The most work, in `craft3d_geom::allowance` units, the union of the
+/// plain tube's wall of 72 spans and its cylinder may take (see
+/// [`a_wall_on_a_cylinder_is_confirmed_at_a_bounded_cost`]): 8.2 to 10.1
+/// million measured with the loops drawn once (probe Checks 47904006124
+/// and 47907569625; the count moves by what other tests in the same
+/// process leave in the shared memos), and a tenth to spare.
+const CONFIRMED_WALL_MOST: u64 = 11_000_000;
+
+/// The plain tube (its wall a spline of 72 spans on the cylinder r = 5)
+/// united with its cylinder: the march takes the wall and the cylinder's
+/// side as one surface from its grid, and the confirmation holds them to
+/// each other at 19 041 samples of the wall, each told inside or outside
+/// both faces (2026-12-07, the fourth review of the band's mend, R4-2:
+/// 0.43 to 0.51 s a pair where `main` takes 5 to 7 ms for the whole
+/// boolean, the outline's winding number found again for every sample).
+/// Its work counted (`COST`, with the time it took), held to
+/// [`CONFIRMED_WALL_MOST`]; the union at its closed form.
+#[test]
+fn a_wall_on_a_cylinder_is_confirmed_at_a_bounded_cost() {
+    let wall = grid_ridge(None, 0.0);
+    let tube = tube_volume(&wall, 0.0, true, 8.0);
+    let union = PI * 100.0 + tube;
+    let mut wrong = Vec::new();
+    for k in SCALES {
+        let a = turned(&tube_on(&wall, 0.0, true, 8.0), k);
+        let b = turned(&round_tool(0.0), k);
+        let tol = tolerance(k);
+        let started = std::time::Instant::now();
+        let (units, got) = costed(&a, &b, Union, &tol);
+        let took = started.elapsed().as_secs_f64();
+        println!("COST confirmed wall k={k}: {units} units, {took:.3} s, {got:?}");
+        let allowance = 2.0 * tol.linear * (area(&a) + area(&b));
+        if !got
+            .as_ref()
+            .is_ok_and(|v| (v - union * k * k * k).abs() <= allowance)
+        {
+            wrong.push(format!("k={k}: {got:?}, not {union}"));
+        }
+        if units > CONFIRMED_WALL_MOST {
+            wrong.push(format!(
+                "k={k}: {units} units, more than {CONFIRMED_WALL_MOST}"
+            ));
+        }
     }
     finish(wrong);
 }
