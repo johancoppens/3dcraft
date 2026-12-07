@@ -492,13 +492,13 @@ fn front(f: &Frame, k: f64) -> impl Fn(&Body) -> Vec<EdgeId> + '_ {
 /// The grid about the end of the slab's front edge, where the walls stand.
 const END: ([f64; 3], [f64; 3]) = ([4.0, -0.6, 1.4], [5.0, 2.6, 2.2]);
 
+/// The bodies an edge ends against, each with its name, in a frame at a
+/// scale.
+type Walls = dyn Fn(&Frame, f64) -> Vec<(&'static str, Body)>;
+
 /// Every wall and inside corner of `walls` (a name, the body, the kind of
 /// its face), each blended by `blend` at every scale in both frames.
-fn against_walls(
-    walls: &dyn Fn(&Frame, f64) -> Vec<(&'static str, Body)>,
-    blend: Blend,
-    kind: &str,
-) {
+fn against_walls(walls: &Walls, blend: Blend, kind: &str) {
     for k in SCALES {
         for (turned, f) in frames(k).iter().enumerate() {
             let a = slab(f, k);
