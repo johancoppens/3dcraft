@@ -9,7 +9,7 @@
 //! torus).
 
 use super::Reason;
-use super::chart::{About, Chart, TOO_CLOSE};
+use super::chart::{About, Chart, Drawn, TOO_CLOSE};
 use super::freeform::{PatchTree, is_freeform};
 use craft3d_geom::{Curve3, NurbsCurve, Surface};
 use craft3d_math::Portable;
@@ -879,6 +879,11 @@ impl Outline {
                 .map(|(_, loop_)| loop_.as_slice()),
             About::Point(p),
         )?;
+        self.side_of(winding)
+    }
+
+    /// The side of a point the loops wind about `winding` times.
+    fn side_of(&self, winding: i32) -> Result<Side, Reason> {
         if let Some(level) = self.level {
             // Inside at the level read inside; outside one more or one
             // less; anything else is no side of these loops.
@@ -893,6 +898,34 @@ impl Outline {
         } else {
             Side::Out
         })
+    }
+
+    /// The loops drawn once in the chart, for [`Outline::side_drawn`] to
+    /// tell many points of the face by; `None` where the chart is not
+    /// drawn ([`Chart::draw`]).
+    pub fn draw(&self) -> Option<Drawn> {
+        self.chart.draw(&self.loops)
+    }
+
+    /// [`Outline::side`], the same answer, for one of many points of the
+    /// face: its winding read from the loops drawn once (`drawn`) where
+    /// the point is clear of them in the chart, and asked the long way
+    /// where it is not (or nothing is drawn). Within the tolerance of the
+    /// boundary it is on it, as there.
+    pub fn side_drawn(&self, p: Vec3, tol: f64, drawn: Option<&mut Drawn>) -> Result<Side, Reason> {
+        if self.boxes.nearer(&self.loops, p, tol, true) {
+            return Ok(Side::On);
+        }
+        if self.loops.is_empty() {
+            return Ok(Side::In);
+        }
+        if let Some(drawn) = drawn
+            && let Some(at) = drawn.image(&self.chart, p)
+            && let Some(winding) = drawn.winding(at)
+        {
+            return self.side_of(winding);
+        }
+        self.side(p, tol)
     }
 
     /// Whether a piece of the boundary is within `r` of `p`.

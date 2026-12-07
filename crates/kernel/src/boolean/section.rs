@@ -2,7 +2,7 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, PARTLY, coincide, coincide_within, held_to_faces};
+use super::coincide::{Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_to_faces};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -2905,6 +2905,7 @@ fn section_with(
                             (SurfaceMeeting::Coincident { same_normal }, false)
                         }
                         Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
+                        Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
                         // (The boxes asked the old way come from the
                         // shelf; its first refusal stands where the march
                         // taken up refuses too.)
@@ -2939,10 +2940,14 @@ fn section_with(
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && held_to_faces(&oa.surface, &ob.surface, band.same())
-                && coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))?
-                    == Coincidence::Partly
             {
-                return Err(Stop::of(PARTLY).at(&named));
+                match coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))? {
+                    Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
+                    // (Within twice the tolerance where they part: the
+                    // words of the edge of tolerance, with what to do.)
+                    Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
+                    Coincidence::Faces(_) | Coincidence::Unknown => {}
+                }
             }
             // Faces on one surface, or on two that never cross: the same
             // surface when they are within half the tolerance of each

@@ -74,11 +74,28 @@ pub(super) enum Coincidence {
     /// They lie on one another over part of where one is over the other
     /// and apart over the rest ([`PARTLY`]).
     Partly,
+    /// They lie on one another over part of where one is over the other
+    /// and between half and twice the tolerance apart over the rest
+    /// ([`NEARLY_ON`]): at every sample over the other face and between
+    /// them as their second differences read it.
+    NearlyOn,
     /// No evidence either way.
     Unknown,
 }
 
 pub(super) const PARTLY: Reason = "two faces lie on one another over part of where one is over the other and apart over the rest, so the region they share is bounded by no edge of either (surfaces that part inside both faces)";
+
+/// [`Coincidence::NearlyOn`]. Its last words are those regeneration adds
+/// what to do to (`craft3d_regen` › `boolean.rs`: put the faces onto each
+/// other within half the tolerance, or at least twice it apart).
+///
+/// **Why** (2026-12-07, the fourth review of the band's mend, its finding
+/// R4-3): a spline wall within the tolerance of a cylinder everywhere,
+/// 0.7 tolerances off it over a bump, and ridges one to three tolerances
+/// high, were refused in [`PARTLY`]'s words, *apart over the rest*, which
+/// is not what they are, and without the advice the kernel's words for
+/// faces between half and twice the tolerance apart get.
+pub(super) const NEARLY_ON: Reason = "two faces lie on one another over part of where one is over the other and between half and twice the tolerance apart over the rest: neither one surface there nor safely two (at the edge of tolerance)";
 
 /// Samples over the other face, within the tolerance, that make an area.
 const EVIDENCE: usize = 16;
@@ -154,9 +171,12 @@ pub(super) fn coincide_within(
     let mut same = None;
     let mut evidence = 0_usize;
     let mut partly = false;
+    // The faces whose samples over the other face part from it by less
+    // than twice the tolerance ([`Found::Nearly`]).
+    let mut nearly = Vec::new();
     // The samples each way counted over the other face.
     let mut counts = Vec::with_capacity(planned.len());
-    for ((own, of_own), (other, of_other), found) in &planned {
+    for (index, ((own, of_own), (other, of_other), found)) in planned.iter().enumerate() {
         let mut counted = 0;
         match sample((*own, *of_own), (*other, *of_other), found, tol) {
             Found::Over { agree, count } => {
@@ -168,10 +188,29 @@ pub(super) fn coincide_within(
                 counted = count;
             }
             Found::Partly => partly = true,
+            Found::Nearly => nearly.push(index),
             Found::Nothing => {}
             Found::Unknown => return Ok(Coincidence::Unknown),
         }
         counts.push(counted);
+    }
+    // Faces that part by less than twice the tolerance wherever a sample
+    // near the other face's box is over it, and by more nowhere: none of
+    // the samples further than that from its box over it either
+    // (`over_from_afar`), else they are apart there.
+    if !partly && !nearly.is_empty() {
+        for &index in &nearly {
+            let far_over =
+                planned
+                    .get(index)
+                    .and_then(|((own, of_own), (other, of_other), found)| {
+                        over_from_afar((*own, *of_own), (*other, *of_other), &found.far, tol)
+                    });
+            if far_over != Some(false) {
+                return Ok(Coincidence::Partly);
+            }
+        }
+        return Ok(Coincidence::NearlyOn);
     }
     let answer = match (partly, same) {
         (true, _) => Coincidence::Partly,
@@ -271,6 +310,10 @@ enum Found {
     Over { agree: bool, count: usize },
     /// At least [`EVIDENCE`] on it and some apart.
     Partly,
+    /// [`Found::Partly`], every sample over the other face within twice
+    /// the tolerance of it and some further than half of it, and between
+    /// the samples as their second differences read it ([`furthest`]).
+    Nearly,
     /// None over the other face.
     Nothing,
     /// Cannot be told.
@@ -492,6 +535,7 @@ fn over_from_afar(
     let (Ok(own), Ok(other)) = (solid.outline(face), twin.outline(of_twin)) else {
         return None;
     };
+    let (mut own_drawn, mut other_drawn) = (None, None);
     for &p in far {
         let (pu, pv) = other.sheet().project(p)?;
         let q = other.surface.eval(pu, pv);
@@ -502,12 +546,16 @@ fn over_from_afar(
         if !twin.may_hold(of_twin, q, tol) {
             continue;
         }
-        match other.side(q, tol) {
+        match other.side_drawn(
+            q,
+            tol,
+            other_drawn.get_or_insert_with(|| other.draw()).as_mut(),
+        ) {
             Ok(Side::In) => {}
             Ok(_) => continue,
             Err(_) => return None,
         }
-        match own.side(p, tol) {
+        match own.side_drawn(p, tol, own_drawn.get_or_insert_with(|| own.draw()).as_mut()) {
             Ok(Side::In) => return Some(true),
             Ok(_) => {}
             Err(_) => return None,
@@ -526,13 +574,23 @@ fn sample(
         return Found::Unknown;
     };
     let mut rows: Vec<Row> = Vec::with_capacity(found.us.len());
+    // Every sample over the other face, near it or not, and the furthest
+    // of those that are not.
+    let mut rows_over: Vec<Row> = Vec::with_capacity(found.us.len());
+    let mut farthest = 0.0_f64;
     let mut agree: Option<bool> = None;
     let (mut count, mut apart) = (0_usize, false);
     let mut feet = found.feet.iter();
+    // Each face's loops drawn once, the first time a sample asks, for
+    // every sample to be told by ([`Outline::side_drawn`]: the same
+    // answers as [`Outline::side`]).
+    let (mut own_drawn, mut other_drawn) = (None, None);
     for &u in &found.us {
         let mut row = Vec::with_capacity(found.vs.len());
+        let mut row_over = Vec::with_capacity(found.vs.len());
         for &v in &found.vs {
             row.push(f64::NAN);
+            row_over.push(f64::NAN);
             let Some(Some(Foot {
                 p,
                 at: (pu, pv),
@@ -549,20 +607,35 @@ fn sample(
             // over the other face and how its normal lies there, not only
             // the first few: a fold or a turned patch further on must not
             // be taken for the same orientation.
-            let over = match other.side(q, tol) {
-                Ok(Side::In) => match own.side(p, tol) {
-                    Ok(Side::In) => true,
-                    Ok(_) => false,
-                    Err(_) => return Found::Unknown,
-                },
+            let other_side = other.side_drawn(
+                q,
+                tol,
+                other_drawn.get_or_insert_with(|| other.draw()).as_mut(),
+            );
+            let over = match other_side {
+                Ok(Side::In) => {
+                    match own.side_drawn(
+                        p,
+                        tol,
+                        own_drawn.get_or_insert_with(|| own.draw()).as_mut(),
+                    ) {
+                        Ok(Side::In) => true,
+                        Ok(_) => false,
+                        Err(_) => return Found::Unknown,
+                    }
+                }
                 Ok(_) => false,
                 Err(_) => return Found::Unknown,
             };
             if !over {
                 continue;
             }
+            if let Some(last) = row_over.last_mut() {
+                *last = d;
+            }
             if !near {
                 apart = true;
+                farthest = farthest.max(d);
                 continue;
             }
             if let Some(last) = row.last_mut() {
@@ -580,12 +653,16 @@ fn sample(
             agree = Some(here);
         }
         rows.push(row);
+        rows_over.push(row_over);
     }
     if apart {
-        return if count >= EVIDENCE {
-            Found::Partly
-        } else {
+        let band = Band::of(tol);
+        return if count < EVIDENCE {
             Found::Unknown
+        } else if farthest > band.same() && furthest(&rows_over) < band.apart() {
+            Found::Nearly
+        } else {
+            Found::Partly
         };
     }
     let Some(agree) = agree else {
@@ -832,11 +909,18 @@ fn against_plane(
 }
 
 /// True when the distance between the samples stays within half the
-/// tolerance: the largest sample plus an eighth of the largest second
-/// difference along a row or a column of three samples over the other
-/// face (the most a function with that second difference rises between
-/// two samples above the chord through them).
+/// tolerance: [`furthest`] within it.
 fn between(rows: &[Row], tol: f64) -> bool {
+    furthest(rows) <= Band::of(tol).same()
+}
+
+/// How far the samples `rows` read (`NaN` where a sample is not counted)
+/// say the faces are apart at most: the largest sample plus an eighth of
+/// the largest second difference along a row or a column of three
+/// samples over the other face (the most a function with that second
+/// difference rises between two samples above the chord through them).
+/// An estimate from the samples, not a bound.
+fn furthest(rows: &[Row]) -> f64 {
     let mut most = 0.0_f64;
     let mut bend = 0.0_f64;
     let second = |a: f64, b: f64, c: f64| (a - 2.0 * b + c).abs();
@@ -860,7 +944,7 @@ fn between(rows: &[Row], tol: f64) -> bool {
             }
         }
     }
-    most + 0.125 * bend <= Band::of(tol).same()
+    most + 0.125 * bend
 }
 
 #[cfg(test)]
