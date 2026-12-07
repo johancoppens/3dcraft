@@ -192,6 +192,32 @@ pub(super) fn coincide_within(
     Ok(answer)
 }
 
+/// Whether the faces of the pair `a`, `b`, taken as one surface from the
+/// march's grid of samples, are held to each other ([`coincide_within`]):
+/// a freeform surface against a plane it may stray from by more than
+/// `near` ([`held_to_plane`]), or against a cylinder, a cone, a sphere or
+/// a torus. Not two freeform surfaces, and not two analytic ones.
+///
+/// **Why the curved partners** (2026-12-07, the third review of the
+/// band's mend, its finding R3-1). Withdrawn from them with the freeform
+/// pairs for the cost (below), the confirmation let a wrong body through
+/// with every check clean: a tube whose wall is a quadratic spline lying
+/// on the cylinder r = 5, but for a ridge 0.003 high between two lines of
+/// the march's 9 × 9 grid, against that cylinder was built as if the
+/// ridge were not there (the tube less the cylinder 245.047716871, the
+/// tube unchanged, where 245.044226981 is true: 2.5 times the allowance).
+/// Its own samples, eight a span, see such a ridge. The four designs whose
+/// cost withdrew it had no such pair (copies of one freeform face, plane
+/// and plane, ball and ball): docs/design/booleans.md › *The cost of the
+/// band's mend* has them timed with it restored.
+pub(super) fn held_to_faces(a: &Surface, b: &Surface, near: f64) -> bool {
+    let curved = |s: &Surface| match s {
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => true,
+        Surface::Plane(_) | Surface::Bezier(_) | Surface::Nurbs(_) => false,
+    };
+    held_to_plane(a, b, near) || (is_freeform(a) && curved(b)) || (curved(a) && is_freeform(b))
+}
+
 /// Whether the pair `a`, `b` is a freeform surface and a plane over
 /// which the freeform surface may stray, more than `near` from it: the
 /// pair whose faces taken as one from a grid of samples are held to each
@@ -211,11 +237,11 @@ pub(super) fn coincide_within(
 /// winding numbers each, 9 to 32 s a pair of freeform faces that lie on
 /// one surface (copies of one face in a pattern, a body against a part of
 /// itself), twelve to twenty-six such pairs a design, where `main` asks
-/// nothing. Between two freeform faces, or a freeform face and a curved
-/// one, that look is samples only, as the march's grid is (its estimate
-/// between them is no bound): the dearer samples are not asked there; a
-/// bound for those pairs is owed.
-pub(super) fn held_to_plane(a: &Surface, b: &Surface, near: f64) -> bool {
+/// nothing. Between two freeform faces that look is samples only, as the
+/// march's grid is (its estimate between them is no bound): the dearer
+/// samples are not asked there; a bound for those pairs is owed. (Against
+/// a curved face they are asked again, [`held_to_faces`].)
+fn held_to_plane(a: &Surface, b: &Surface, near: f64) -> bool {
     let (freeform, plane) = match (a, b) {
         (Surface::Plane(plane), other) | (other, Surface::Plane(plane)) if is_freeform(other) => {
             (other, plane)
@@ -842,3 +868,89 @@ mod early_review;
 #[cfg(test)]
 #[path = "coincide_far_review.rs"]
 mod far_review;
+
+/// Which pairs of surfaces the march took as one from its grid are held to
+/// their faces ([`held_to_faces`]): a freeform surface against a plane it
+/// strays from, and against a cylinder, a cone, a sphere and a torus
+/// whatever its net (the third review of the band's mend, 2026-12-05, its
+/// finding R3-1: withdrawn from the curved partners, the confirmation let
+/// a ridge between the grid's lines through on a tube against a
+/// cylinder), either way round; not against a plane its net lies within
+/// `near` of, not two freeform surfaces, not two analytic ones (the cost
+/// of the band's mend, 2026-12-04).
+#[cfg(test)]
+mod held_review {
+    #![allow(clippy::unwrap_used)]
+
+    use super::held_to_faces;
+    use craft3d_geom::{BezierPatch, Cone, Cylinder, NurbsSurface, Plane, Sphere, Surface, Torus};
+    use craft3d_math::{Frame, Vec3};
+
+    /// A bilinear patch over the unit square of z = 0, its corner (1, 1)
+    /// raised by `rise`.
+    fn patch(rise: f64) -> BezierPatch {
+        BezierPatch::new(
+            1,
+            1,
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(1.0, 1.0, rise),
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_freeform_face_is_held_against_a_plane_it_strays_from_and_against_any_curved_face() {
+        let near = 5e-7;
+        let frame = Frame::WORLD;
+        let plane = Surface::Plane(Plane::new(frame));
+        let curved = [
+            Surface::Cylinder(Cylinder::new(frame, 5.0).unwrap()),
+            Surface::Cone(Cone::new(frame, 5.0, 0.3).unwrap()),
+            Surface::Sphere(Sphere::new(frame, 5.0).unwrap()),
+            Surface::Torus(Torus::new(frame, 5.0, 1.0).unwrap()),
+        ];
+        let strays = [
+            Surface::Bezier(patch(0.01)),
+            Surface::Nurbs(NurbsSurface::from_bezier(&patch(0.01)).unwrap()),
+        ];
+        let flat = [
+            Surface::Bezier(patch(0.0)),
+            Surface::Nurbs(NurbsSurface::from_bezier(&patch(0.0)).unwrap()),
+        ];
+        for free in strays.iter().chain(&flat) {
+            for other in &curved {
+                assert!(
+                    held_to_faces(free, other, near),
+                    "{free:?} against {other:?}"
+                );
+                assert!(
+                    held_to_faces(other, free, near),
+                    "{other:?} against {free:?}"
+                );
+            }
+        }
+        for free in &strays {
+            assert!(held_to_faces(free, &plane, near));
+            assert!(held_to_faces(&plane, free, near));
+        }
+        for free in &flat {
+            assert!(!held_to_faces(free, &plane, near));
+            assert!(!held_to_faces(&plane, free, near));
+        }
+        for a in strays.iter().chain(&flat) {
+            for b in strays.iter().chain(&flat) {
+                assert!(!held_to_faces(a, b, near), "{a:?} against {b:?}");
+            }
+        }
+        let analytic: Vec<&Surface> = std::iter::once(&plane).chain(&curved).collect();
+        for a in &analytic {
+            for b in &analytic {
+                assert!(!held_to_faces(a, b, near), "{a:?} against {b:?}");
+            }
+        }
+    }
+}
