@@ -283,7 +283,12 @@ fn wall_point(s: f64, h: f64, slope: f64, inward: bool) -> [f64; 2] {
 /// outer wall is the spline laid along the line r = R + slope z, the
 /// other wall at radius `other`.
 fn tube(slope: f64, inward: bool, other: f64, band: f64) -> Vec<SketchCurve> {
-    let wall: Vec<[f64; 2]> = control(band)
+    tube_on(&control(band), slope, inward, other)
+}
+
+/// [`tube`] with the wall's spline on `control`.
+fn tube_on(control: &[[f64; 2]], slope: f64, inward: bool, other: f64) -> Vec<SketchCurve> {
+    let wall: Vec<[f64; 2]> = control
         .iter()
         .map(|&[s, h]| wall_point(s, h, slope, inward))
         .collect();
@@ -1203,6 +1208,139 @@ fn ring_band_against_a_ball() {
             ));
         }
     }
+    finish(wrong);
+}
+
+// ----- a ridge between the lines of the march's grid (2026-12-07) ---------
+
+/// A wall that lies on the reference from s = 10.5 to 8.5, on 74 control
+/// points at their Greville abscissae (so the spline's parameter is its
+/// length's share), each on the reference but control point `m`, `d`
+/// into the tool. The ridge it raises lies over the parameter from
+/// (m − 2)/72 to (m + 1)/72; the march's 9 × 9 grid looks at
+/// (8 j + 4)/72, so for m = 16 and 40 the ridge lies between two of its
+/// lines, two spans clear of each (the third review of the band's mend,
+/// its finding R3-1).
+fn grid_ridge(m: Option<usize>, d: f64) -> Vec<[f64; 2]> {
+    let kn = knots(74);
+    (0..74)
+        .map(|i| {
+            let greville = 0.5 * (kn[i + 1] + kn[i + 2]);
+            [10.5 - 2.0 * greville, if Some(i) == m { d } else { 0.0 }]
+        })
+        .collect()
+}
+
+/// The volume of the tube [`tube_on`] turns (at scale 1), by Green:
+/// 2π |∮ r²/2 dz| round its profile, the wall's part by Gauss–Legendre on
+/// the spline's pieces, the other wall's −other² Δz / 2, the ends none.
+fn tube_volume(control: &[[f64; 2]], slope: f64, inward: bool, other: f64) -> f64 {
+    let wall: Vec<[f64; 2]> = control
+        .iter()
+        .map(|&[s, h]| wall_point(s, h, slope, inward))
+        .collect();
+    let rise = wall[wall.len() - 1][1] - wall[0][1];
+    let on_wall = along(&wall, |_| 1.0, |p, d| 0.5 * p[0] * p[0] * d[1]);
+    2.0 * PI * (on_wall - 0.5 * other * other * rise).abs()
+}
+
+/// A tube whose wall lies on the cylinder r = R (`slope` 0) or the cone
+/// r = R + 0.3 z from z = 0 to 2 but for a ridge 0.003 high (3 000
+/// tolerances) where `m` says ([`grid_ridge`], none for the plain wall),
+/// against that cylinder or cone from z = −1 to 3: around it (its inner
+/// wall the spline, the ridge into the tool) and inside it (its outer
+/// wall the spline, the ridge out of it). The march takes the wall and
+/// the tool's side as one surface from its grid, which misses the ridge;
+/// held to its own samples, eight a span, the wall is shown to lie on the
+/// side over part of where it is over it and apart over the rest. Each
+/// boolean is built at its closed form (those the ridge does not change:
+/// the union around, the tool less the tube inside) or refused in those
+/// words; never another volume. With the confirmation asked of a freeform
+/// face and a plane alone (f5b86c1d, the cost round), the ridge was not
+/// seen: the tube less the cylinder 245.047716871 (the tube unchanged)
+/// where 245.044226981 is true, the cylinder less the tube 314.159265359
+/// (the cylinder) for 314.155775468, the tube inside ∩ the cylinder the
+/// tube for 131.946891451, every check clean; the intersection around
+/// *"the result is empty"* where 0.00349 is shared. The plain wall is
+/// built at the closed forms, its empty results refused as empty.
+fn ridge_held(slope: f64, m: Option<usize>) -> Vec<String> {
+    let name = if slope == 0.0 { "cylinder" } else { "cone" };
+    let ridge = grid_ridge(m, 0.004);
+    let plain = grid_ridge(None, 0.0);
+    let (r0, r1) = (R - slope, R + 3.0 * slope);
+    let tool = PI * 4.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
+    let empty: &'static [&'static str] = &["the result is empty"];
+    let words: &'static [&'static str] = if m.is_some() { &[PARTLY] } else { empty };
+    let mut wrong = Vec::new();
+    for (around, other) in [(true, 8.0), (false, 2.0)] {
+        let tube = tube_volume(&ridge, slope, around, other);
+        let raised = (tube - tube_volume(&plain, slope, around, other)).abs();
+        let (common, apart) = if around {
+            (raised, tube - raised)
+        } else {
+            (tube - raised, raised)
+        };
+        let either = |v: f64| {
+            if v == 0.0 {
+                Expect::Either(0.0, empty)
+            } else {
+                Expect::Either(v, words)
+            }
+        };
+        println!(
+            "BAND gridtube {name} m={m:?} around={around}: tube {tube:.9}, tool {tool:.9}, ridge {raised:.9}"
+        );
+        for k in SCALES {
+            let a = turned(&tube_on(&ridge, slope, around, other), k);
+            let b = turned(&round_tool(slope), k);
+            let k3 = k * k * k;
+            assert!((volume(&a) - tube * k3).abs() <= 1e-8 * tube * k3);
+            wrong.extend(held(
+                &format!(
+                    "gridtube {name} m={m:?} {}",
+                    if around { "around" } else { "inside" }
+                ),
+                &a,
+                &b,
+                &[
+                    (Intersect, false, either(common)),
+                    (Subtract, false, either(apart)),
+                    (Subtract, true, either(tool - common)),
+                    (Union, false, either(tool + apart)),
+                ],
+                k,
+            ));
+        }
+    }
+    wrong
+}
+
+/// [`ridge_held`]: the ridge over the parameter from 14/72 to 17/72,
+/// between the grid's lines at 12/72 and 20/72, on a cylinder.
+#[test]
+fn a_ridge_between_the_grid_lines_of_a_wall_on_a_cylinder() {
+    finish(ridge_held(0.0, Some(16)));
+}
+
+/// [`ridge_held`]: the ridge from 38/72 to 41/72, between the lines at
+/// 36/72 and 44/72, on a cylinder.
+#[test]
+fn a_ridge_further_along_between_the_grid_lines_of_a_wall_on_a_cylinder() {
+    finish(ridge_held(0.0, Some(40)));
+}
+
+/// [`ridge_held`]: the ridge from 38/72 to 41/72 on a cone.
+#[test]
+fn a_ridge_between_the_grid_lines_of_a_wall_on_a_cone() {
+    finish(ridge_held(SLOPE, Some(40)));
+}
+
+/// [`ridge_held`]: the plain wall on the cylinder and on the cone, held
+/// to their faces as one, built at the closed forms.
+#[test]
+fn a_wall_on_a_cylinder_or_a_cone_without_a_ridge_is_built() {
+    let mut wrong = ridge_held(0.0, None);
+    wrong.extend(ridge_held(SLOPE, None));
     finish(wrong);
 }
 
