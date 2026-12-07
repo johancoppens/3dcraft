@@ -5051,7 +5051,21 @@ fn cell_by_cell(
                 wanted.extend(halves.into_iter().map(|p| (cell.key, p, level, doublings)));
                 spans.push(from..wanted.len());
             }
-            let finer_cells = cells_of(at, (rule, coarse), (sense, plan), &wanted, work)?;
+            let finer_cells = match cells_of(at, (rule, coarse), (sense, plan), &wanted, work) {
+                Ok(cells) => cells,
+                Err(error) => {
+                    if error == unsettled(index) {
+                        said(
+                            "the face's work, in the finer cells' sums",
+                            open.first().map(|c| c.key),
+                            &history,
+                            &taken,
+                            &open,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             // Per piece: its open cells and their finer ones.
             let mut pieces: BTreeMap<(usize, usize), Vec<Opened>> = BTreeMap::new();
             for (cell, span) in open.iter().zip(spans) {
@@ -5832,6 +5846,7 @@ fn replay(
             .find(|&&at| before.saturating_add(at) > limit)
         {
             work.spent = before.saturating_add(over);
+            SPENT_FACES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Err(unsettled(index));
         }
         work.spent = before.saturating_add(sum.spent);
