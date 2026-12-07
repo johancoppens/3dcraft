@@ -1180,13 +1180,20 @@ fn saved_and_reopened_the_bodies_are_the_same() {
 /// either side), which takes the whole chamfer face off the tool from a
 /// distance of 0.00207 and 1.3976 on: there is no chamfer face, and the
 /// distance is too large (`ramp_pocket` is the family, reduced). Now:
-/// 109228 is refused as a chamfer face in pieces that no smaller distance
-/// tried builds either (the edge's other end, against the cone, is
-/// refused at every distance as not ending cleanly; until 2026-12-03 it
-/// said *"the distance is too large for what is near the edge"*, which
-/// sent the user to a smaller distance that does not build: an
-/// expectation changed, docs/design/blends.md › *No smaller size said to
-/// fit where none builds*); 117254 as too large,
+/// 109228 is refused as a chamfer face in pieces, the distance too large
+/// for what is near the edge, and a smaller distance builds: the edge's
+/// other end runs into the cone, which until 2026-12-07 was refused at
+/// every distance as not ending cleanly, so that from 2026-12-03 the
+/// refusal said *"no smaller distance tried builds either"*. Since
+/// 2026-12-07 that end is built, cut in the cone's surface
+/// (docs/design/blends.md › *An edge one construction cannot end, built
+/// by the other*): of the distances the search tries, a quarter at a
+/// time, 0.00125 is refused still and 0.0003125 builds, so the words
+/// that none builds would be untrue and are not said (an expectation
+/// changed: the kernel's `blend_end_cut.rs` holds such an end against
+/// the same edge blended before the cone is joined, and the body built
+/// here passes the deep check; no closed form is worked out for this
+/// design). 117254 as too large,
 /// with the largest that fits, which builds. The steps are the fuzzer's
 /// shrunk designs (the build server's fuzz run 44825476736), with ids as
 /// they ran; the last step names its features, `{N5}`, and those are
@@ -1205,11 +1212,12 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 {"command": "feature.boolean", "params": {"keepTool": false, "name": "N5", "op": "subtract", "target": "N3", "tool": "N2"}},
                 {"command": "feature.chamfer", "params": {"chain": false, "distance": 0.005, "edges": [["{N5}:copy(0)/{N3}:face(1)", "{N5}:copy(1)/{N2}:cut(2)"]], "name": "N7"}}
             ]),
-            "edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the chamfer face came out in pieces or not at all, and no smaller distance tried builds either",
-            // Smaller, it is refused for its other end.
+            "edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge",
+            // Smaller, it is refused for its other end still.
             (0.001, Some("the chamfer does not end cleanly")),
-            // The distance whose search's smaller sizes are shown refused.
-            Some(0.005),
+            // The distance asked, and the first of the search's smaller
+            // sizes that builds: those before it are refused.
+            Some((0.005, 0.0003125)),
         ),
         (
             "117254",
@@ -1282,18 +1290,19 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 assert!(reason.contains(words), "{seed}: {reason}");
             }
         }
-        // The smaller distances the search for what fits tried before it
-        // said that none builds: a quarter of the size asked at a time,
-        // down to max(64 tolerances / size, 1/1024) of it (the kernel's
-        // `blend/fit.rs` › `explain`; it says so only where it tried at
-        // least one). There are some, and each, asked for, is refused.
-        if let Some(asked) = searched {
+        // The smaller distances the search for what fits tries: a quarter
+        // of the size asked at a time, down to max(64 tolerances / size,
+        // 1/1024) of it (the kernel's `blend/fit.rs` › `explain`), until
+        // one builds. The refusal does not say that none builds: one of
+        // them does. Each before it, asked for, is refused; that one,
+        // asked for, is built and passes the deep check.
+        if let Some((asked, builds)) = searched {
             let floor = f64::max(64.0 * tolerance / asked, 1.0 / 1024.0);
             let tried: Vec<f64> = std::iter::successors(Some(0.25), |scale| Some(scale * 0.25))
                 .take_while(|&scale| scale >= floor)
                 .map(|scale| asked * scale)
                 .collect();
-            assert!(!tried.is_empty(), "{seed}: no smaller distance tried");
+            assert!(tried.contains(&builds), "{seed}: {builds} is not tried");
             for distance in tried {
                 let result = s
                     .execute(
@@ -1301,6 +1310,12 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                         &json!({"feature": name, "distance": distance}),
                     )
                     .unwrap();
+                if distance == builds {
+                    assert_eq!(result["status"], "ok", "{seed} at {distance}: {result}");
+                    let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+                    assert_eq!(check["ok"], true, "{seed} at {distance}: {check}");
+                    break;
+                }
                 assert_eq!(result["status"], "failed", "{seed} at {distance}: {result}");
                 let reason = result["error"].as_str().unwrap();
                 assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
