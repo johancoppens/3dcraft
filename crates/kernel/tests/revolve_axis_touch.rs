@@ -552,9 +552,12 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
 /// than the tolerance, so it is not cut), turned on a turned plane about a
 /// slanted axis, is built and valid, but `topo::mass_properties` does not
 /// settle on its face ("a boundary integral that does not settle … too
-/// close to where the surface's parametrisation collapses") at 1.1 and 2
-/// tolerances at every scale. Pappus to 1e-10 when it is. Run by hand
-/// (`--ignored --nocapture`): it lists every distance that fails.
+/// close to where the surface's parametrisation collapses"). Measured
+/// (Check 47893346254, release): 55 of the 144 cases below, from 1.1 to
+/// 20 tolerances clear, at every scale, on the turned plane or about the
+/// slanted axis; none on the world plane about its y axis, none at 100 and
+/// 1000 tolerances. Pappus to 1e-10 when it is. Run by hand (`--ignored
+/// --nocapture`): it lists every case that fails.
 #[test]
 #[ignore = "owed: the measure of a rational face that passes a hair clear of the axis"]
 fn an_arc_a_hair_clear_of_the_axis_is_measured() {
