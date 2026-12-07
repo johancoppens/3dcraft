@@ -26,7 +26,10 @@ pub enum ChamferSize {
     Distances { first: f64, second: f64 },
     /// `distance` along the first face; the chamfer face leaves that face
     /// at `angle` (radians, between the first face and the chamfer face,
-    /// measured inside the corner that is cut away or filled).
+    /// measured inside the corner that is cut away or filled, in the plane
+    /// across the edge from the first face's trace at the cut line). Where
+    /// the angle between the faces changes along the edge, the cut along
+    /// the second face moves with it.
     DistanceAngle { distance: f64, angle: f64 },
 }
 
