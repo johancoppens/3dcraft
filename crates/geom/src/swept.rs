@@ -53,6 +53,10 @@
 //! weight of zero or below, no rows) give `None`. The work is one pass
 //! over the net.
 
+// `!(x <= y)` is deliberate: unlike `x > y` it is also true for NaN, which
+// is then not recognised.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use crate::NurbsSurface;
 use craft3d_math::{Portable, Vec3};
 
@@ -165,7 +169,8 @@ fn circle_of(
     largest: f64,
 ) -> Option<ProfileCircle> {
     let n = profile.len();
-    if degree != 2 || !(3..=9).contains(&n) || n % 2 == 0 || !arc_knots(knots, (n - 1) / 2) {
+    if degree != 2 || !(3..=9).contains(&n) || n.is_multiple_of(2) || !arc_knots(knots, (n - 1) / 2)
+    {
         return None;
     }
     let &(_, _, own) = profile.first()?;
@@ -174,7 +179,11 @@ fn circle_of(
         return None;
     }
     for (j, &(_, _, w)) in profile.iter().enumerate() {
-        let expected = if j % 2 == 0 { own } else { own * cosine };
+        let expected = if j.is_multiple_of(2) {
+            own
+        } else {
+            own * cosine
+        };
         if !((w - expected).abs() <= EXACT * own) {
             return None;
         }
@@ -204,7 +213,11 @@ fn circle_of(
     let start = (p0[1] - centre[1]).patan2(p0[0] - centre[0]);
     for j in 0..n {
         let (sin, cos) = (start + sense * half * j as f64).psin_cos();
-        let reach = if j % 2 == 0 { radius } else { radius / cosine };
+        let reach = if j.is_multiple_of(2) {
+            radius
+        } else {
+            radius / cosine
+        };
         let p = at(j)?;
         let off = (p[0] - centre[0] - reach * cos).phypot(p[1] - centre[1] - reach * sin);
         if !(off <= bound) {
@@ -222,7 +235,7 @@ fn circle_of(
 fn revolution(s: &NurbsSurface) -> Option<Revolution> {
     let (degree_u, degree_v) = s.degrees();
     let (rows, columns) = s.counts();
-    if degree_u != 2 || columns == 0 || !(3..=9).contains(&rows) || rows % 2 == 0 {
+    if degree_u != 2 || columns == 0 || !(3..=9).contains(&rows) || rows.is_multiple_of(2) {
         return None;
     }
     let arcs = (rows - 1) / 2;
@@ -258,7 +271,11 @@ fn revolution(s: &NurbsSurface) -> Option<Revolution> {
             return None;
         }
         for i in 0..rows {
-            let expected = if i % 2 == 0 { own } else { own * cosine };
+            let expected = if i.is_multiple_of(2) {
+                own
+            } else {
+                own * cosine
+            };
             if !((weight(i, j)? - expected).abs() <= EXACT * own) {
                 return None;
             }
@@ -302,7 +319,11 @@ fn revolution(s: &NurbsSurface) -> Option<Revolution> {
     // Every control point where the turn puts it.
     for i in 0..rows {
         let (sin, cos) = (half * i as f64).psin_cos();
-        let out = if i % 2 == 0 { 1.0 } else { 1.0 / cosine };
+        let out = if i.is_multiple_of(2) {
+            1.0
+        } else {
+            1.0 / cosine
+        };
         let along = reference * cos + onward * sin;
         for (j, &(rho, height, _)) in profile.iter().enumerate() {
             let at = centre + direction * height + along * (rho * out);
@@ -442,7 +463,7 @@ mod tests {
         let mut ring = Vec::new();
         for k in 0..=2 * arcs {
             let (sin, cos) = (from + half * f64::from(k)).psin_cos();
-            ring.push(if k % 2 == 0 {
+            ring.push(if k.is_multiple_of(2) {
                 (cos, sin, 1.0)
             } else {
                 (cos / cosine, sin / cosine, cosine)

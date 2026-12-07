@@ -2237,7 +2237,8 @@ pub(super) fn one_surface(a: &Surface, b: &Surface, tol: f64) -> Option<bool> {
         return None;
     };
     let (a, b) = (swept(a)?, swept(b)?);
-    if !(a.bound().max(b.bound()) <= tol / 16.0) {
+    let bound = a.bound().max(b.bound());
+    if !bound.is_finite() || bound > tol / 16.0 {
         return None;
     }
     same_surface(&a, &b)
