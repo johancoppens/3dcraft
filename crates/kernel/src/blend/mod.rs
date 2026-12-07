@@ -3463,7 +3463,7 @@ fn blend_inner(
         return Err(error);
     }
     let routed = in_place(body, &uses, &at, edges, &plans);
-    match construct(
+    let first = match construct(
         body,
         &uses,
         &at,
@@ -3473,26 +3473,191 @@ fn blend_inner(
         tolerance,
         snap,
     ) {
-        Ok(made) => Ok(made),
-        // No search for what fits behind the second try of a blend
-        // (`snap`), nor behind the try at the radius on the axis
-        // (`on_axis`, the one caller without `retry`), which reads only
-        // whether it builds: until 2026-12-04 that try was followed by a
-        // whole search whose answer nobody read.
-        Err(failure) if !retry => Err(failure.error),
-        Err(failure) => {
-            // Within the tolerance of the axis: what is said follows from
-            // the radius on the axis when that builds, not from a search
-            // of smaller multiples (it lands below half of it: the sizes
-            // between are spindles).
-            if retry && let Some(error) = on_axis(body, edges, &plans, tolerance, nested, true) {
-                return Err(error);
+        Ok(made) => return Ok(made),
+        Err(failure) => failure,
+    };
+    // An edge one construction cannot end is built by the other; what
+    // that refuses too is said as the first refusal, as before.
+    if let Some(made) = other_ends(
+        body, &uses, &at, edges, &plans, &routed, &first, tolerance, snap,
+    ) {
+        return Ok(made);
+    }
+    // No search for what fits behind the second try of a blend
+    // (`snap`), nor behind the try at the radius on the axis
+    // (`on_axis`, the one caller without `retry`), which reads only
+    // whether it builds: until 2026-12-04 that try was followed by a
+    // whole search whose answer nobody read.
+    if !retry {
+        return Err(first.error);
+    }
+    // Within the tolerance of the axis: what is said follows from
+    // the radius on the axis when that builds, not from a search
+    // of smaller multiples (it lands below half of it: the sizes
+    // between are spindles).
+    if let Some(error) = on_axis(body, edges, &plans, tolerance, nested, true) {
+        return Err(error);
+    }
+    Err(fit::explain(
+        body, &uses, &at, edges, &plans, &routed, first, tolerance,
+    ))
+}
+
+/// Most builds [`other_ends`] makes behind one refusal.
+const OTHER_TRIES: usize = 3;
+
+/// The requests built with the edges at a refused end given to the other
+/// construction, where [`construct`] with the routing `routed` was refused
+/// (`failure`) because one construction cannot end an edge; `None` where
+/// the refusal is not of that kind, names no requested edge, or the other
+/// construction does not build it either (the first refusal then stands,
+/// word for word). It runs only behind a refusal: what the first routing
+/// builds is not touched.
+///
+/// - **The tools leave the end of a tool in the body**
+///   ([`Reason::EndsBadly`]: at the vertex not every edge turns like the
+///   blended one and the third face is not a plane the tool can be cut in,
+///   or the edge is an arc, or the tool's square end did not become part
+///   of the face it lies in). The edge named, with every requested edge
+///   the tools build that shares a vertex with it, in turn (the next arc
+///   of a rim through a seam's vertex, an edge that meets it: [`mixed`]
+///   gathers the edges of a freeform one so), is built in place: there the
+///   blend is followed past the vertex along the edge and its two faces
+///   continued and cut where it crosses the third face's surface, whatever
+///   that surface is (`rolling`, *Where it ends*). The strip is what the
+///   tool would be, kept on the edge's side of the third face's surface:
+///   the solid the boolean makes of a body blended before the third
+///   face's body was united with it or cut out of it. Not a fillet along
+///   an arc whose ball's centre lies past the arc's axis, on it or nearer
+///   it than the radius: the tools' own care ([`spindle`], [`on_axis`]).
+/// - **The construction in place refuses a routed edge at an end**
+///   ([`Reason::FreeEnd`], [`Reason::FreePastEnd`]: it finds no cut in the
+///   third face, or the corner is no longer one of three faces once an
+///   earlier edge of the blend is built): that edge is built by the tools,
+///   as every such edge was before it was routed ([`in_place`]).
+///
+/// A request changes construction once at most, and at most
+/// [`OTHER_TRIES`] builds are made.
+#[allow(clippy::too_many_arguments)]
+fn other_ends(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: &[Plan],
+    routed: &[usize],
+    failure: &Failure,
+    tolerance: &Tolerance,
+    snap: Option<Snap>,
+) -> Option<Blended> {
+    let mut now: BTreeSet<usize> = routed.iter().copied().collect();
+    let mut moved: BTreeSet<usize> = BTreeSet::new();
+    let mut named = match &failure.error {
+        BlendError::Refused {
+            edge: Some(edge),
+            reason,
+            ..
+        } => (*edge, *reason),
+        _ => return None,
+    };
+    for _ in 0..OTHER_TRIES {
+        let (edge, reason) = named;
+        let index = requests.iter().position(|r| r.edge == edge)?;
+        let group: Vec<usize> = match reason {
+            Reason::EndsBadly if !now.contains(&index) => {
+                let group = touching(body, requests, index, &now);
+                // (A plan whose ball lies at or past its arc's axis is the
+                // tools' alone.)
+                let near_axis = |i: &usize| {
+                    let Some(plan) = plans.get(*i) else {
+                        return true;
+                    };
+                    if plan.past_axis.is_some() {
+                        return true;
+                    }
+                    match plan.meridian() {
+                        Ok(Some(section)) => {
+                            section.centre[0] - section.radius <= 1.5 * tolerance.linear
+                        }
+                        Ok(None) => false,
+                        Err(_) => true,
+                    }
+                };
+                if group.iter().any(near_axis) {
+                    return None;
+                }
+                group
             }
-            Err(fit::explain(
-                body, &uses, &at, edges, &plans, &routed, failure, tolerance,
-            ))
+            Reason::FreeEnd | Reason::FreePastEnd if now.contains(&index) => vec![index],
+            _ => return None,
+        };
+        if group.iter().any(|i| moved.contains(i)) {
+            return None;
+        }
+        for i in group {
+            if !now.remove(&i) {
+                now.insert(i);
+            }
+            moved.insert(i);
+        }
+        let routing: Vec<usize> = now.iter().copied().collect();
+        match construct(
+            body,
+            uses,
+            at,
+            requests,
+            plans.to_vec(),
+            &routing,
+            tolerance,
+            snap,
+        ) {
+            Ok(made) => return Some(made),
+            Err(Failure {
+                error:
+                    BlendError::Refused {
+                        edge: Some(edge),
+                        reason,
+                        ..
+                    },
+                ..
+            }) => named = (edge, reason),
+            Err(_) => return None,
         }
     }
+    None
+}
+
+/// The request `index` and every request not in `routed` that shares a
+/// vertex with it, in turn: the edges one construction has to build
+/// together (a chain, edges that meet), in ascending order.
+fn touching(
+    body: &Body,
+    requests: &[Request],
+    index: usize,
+    routed: &BTreeSet<usize>,
+) -> Vec<usize> {
+    let mut group = BTreeSet::from([index]);
+    for _ in 0..=requests.len() {
+        let touched: BTreeSet<VertexId> = group
+            .iter()
+            .filter_map(|i| body.edge(requests.get(*i)?.edge))
+            .flat_map(|e| [e.start, e.end])
+            .collect();
+        let more: Vec<usize> = (0..requests.len())
+            .filter(|i| !group.contains(i) && !routed.contains(i))
+            .filter(|i| {
+                requests
+                    .get(*i)
+                    .and_then(|r| body.edge(r.edge))
+                    .is_some_and(|e| touched.contains(&e.start) || touched.contains(&e.end))
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        group.extend(more);
+    }
+    group.into_iter().collect()
 }
 
 /// What fits along a rim whose ball's centre lies past its axis (by

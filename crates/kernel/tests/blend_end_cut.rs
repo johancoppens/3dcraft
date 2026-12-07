@@ -1,0 +1,651 @@
+//! A fillet or a chamfer of an edge the tools take (a straight edge
+//! between planes, the rim of a rod) that ends in a corner of three faces
+//! where the third face cuts across it, and is not a plane the tool can be
+//! cut in: a wall the edge runs into (a rod, a cone, a ball, a ring, a
+//! spline wall standing on the edge's two faces), an inside corner (the
+//! same wall level with one of the two faces), an end face a concave edge
+//! runs out through (a ball's, a rod's), and a rim that ends in the flat
+//! walls of a block. Until 2026-12-07 refused as "does not end cleanly";
+//! built in place since (`blend::other_ends`).
+//!
+//! **The oracle is another construction of the same solid**, which owes
+//! nothing to how a blend ends: the edge blended on the body it belongs
+//! to *before* the third face's body is united with it (or cut out of
+//! it), where its ends are corners of a block or square end faces, which
+//! the tools have built since the first blend, and the boolean after
+//! that. The blend's strip is the same strip; the boolean keeps of it
+//! what lies on the edge's side of the third face's surface. Held to it:
+//! the volume and the area (by bounds from the tolerance, below), which
+//! points are inside (a grid about the end, by the boolean's own point
+//! classification, which does not use the measure), `check`, the deep
+//! check for self-intersection, a blend face per edge with the surface
+//! kind it should have, and a fillet's tangency to the two faces beside
+//! its edge at 33 points along each border (dense samples, not a bound).
+//! At three scales, in the world's frame and in a turned one.
+
+// Test code: a failure in a helper is a failed test.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod boolean_common;
+
+use boolean_common::{mass, tolerance};
+use craft3d_kernel::KernelError;
+use craft3d_kernel::boolean::{BooleanOp, boolean, contains_points};
+use craft3d_kernel::chamfer::{ChamferEdge, ChamferFace, ChamferSize, chamfer};
+use craft3d_kernel::extrude::extrude;
+use craft3d_kernel::fillet::{FilletEdge, FilletFace, fillet};
+use craft3d_kernel::primitives;
+use craft3d_kernel::profile::{Curve2, SketchCurve, Spline2, detect_profiles};
+use craft3d_math::{Frame, Vec3};
+use craft3d_tess::{SelfCheckParams, body_self_intersections};
+use craft3d_topo::{Body, EdgeId, FaceId, check, edge_faces};
+
+/// The scales every case is built at; the tolerance scales along.
+const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
+
+/// The frames every case is built in: the world's and a turned one.
+fn frames(k: f64) -> [Frame; 2] {
+    [
+        Frame::WORLD,
+        Frame::new(
+            Vec3::new(0.3, -0.2, 0.5) * k,
+            Vec3::new(0.2, 0.3, 1.0),
+            Vec3::new(1.0, 0.0, -0.2),
+        )
+        .unwrap(),
+    ]
+}
+
+fn point(f: &Frame, k: f64, p: [f64; 3]) -> Vec3 {
+    f.point(p[0] * k, p[1] * k, p[2] * k)
+}
+
+/// The block from `lo` to `hi` in `f`, times `k`.
+fn block(f: &Frame, k: f64, lo: [f64; 3], hi: [f64; 3]) -> Body {
+    let at = f.at(point(f, k, lo)).unwrap();
+    primitives::block(
+        &at,
+        (hi[0] - lo[0]) * k,
+        (hi[1] - lo[1]) * k,
+        (hi[2] - lo[2]) * k,
+    )
+    .unwrap()
+}
+
+/// A cylinder along the frame's z, standing on `base`.
+fn rod(f: &Frame, k: f64, base: [f64; 3], radius: f64, height: f64) -> Body {
+    let at = f.at(point(f, k, base)).unwrap();
+    primitives::cylinder(&at, radius * k, height * k).unwrap()
+}
+
+/// A cone along the frame's z, standing on `base`, its apex `height` up.
+fn spike(f: &Frame, k: f64, base: [f64; 3], radius: f64, height: f64) -> Body {
+    let at = f.at(point(f, k, base)).unwrap();
+    primitives::cone(&at, radius * k, height * k).unwrap()
+}
+
+fn ball(f: &Frame, k: f64, centre: [f64; 3], radius: f64) -> Body {
+    let at = f.at(point(f, k, centre)).unwrap();
+    primitives::sphere(&at, radius * k).unwrap()
+}
+
+/// A ring about the frame's z through `centre`.
+fn ring(f: &Frame, k: f64, centre: [f64; 3], major: f64, minor: f64) -> Body {
+    let at = f.at(point(f, k, centre)).unwrap();
+    primitives::torus(&at, major * k, minor * k).unwrap()
+}
+
+/// A prism from `from` to `to` along the frame's z whose wall towards the
+/// block is a cubic spline (a freeform face): it crosses the line y = 0
+/// near x = 6.3, at a slant, bowed.
+fn bowed(f: &Frame, k: f64, from: f64, to: f64) -> Body {
+    let tol = tolerance(k);
+    let p = |x: f64, y: f64| [x * k, y * k];
+    let line = |id: u64, start: [f64; 2], end: [f64; 2]| SketchCurve {
+        id,
+        curve: Curve2::Line { start, end },
+    };
+    let curves = vec![
+        SketchCurve {
+            id: 1,
+            curve: Curve2::Spline(Spline2 {
+                degree: 3,
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                control: vec![p(7.0, -2.0), p(5.5, 0.5), p(8.0, 2.5), p(6.5, 6.0)],
+            }),
+        },
+        line(2, p(6.5, 6.0), p(14.0, 6.0)),
+        line(3, p(14.0, 6.0), p(14.0, -2.0)),
+        line(4, p(14.0, -2.0), p(7.0, -2.0)),
+    ];
+    let profiles = detect_profiles(&curves, &tol).unwrap();
+    let plane = f.at(point(f, k, [0.0, 0.0, from])).unwrap();
+    extrude(&profiles, &plane, 0.0, (to - from) * k, &tol)
+        .unwrap()
+        .body
+}
+
+/// The block every straight convex edge is an edge of: its top front
+/// edge runs along x at y = 0, z = 3.
+fn slab(f: &Frame, k: f64) -> Body {
+    block(f, k, [0.0, 0.0, 0.0], [10.0, 4.0, 3.0])
+}
+
+/// An L along x: its inside (concave) edge runs along x at y = 2, z = 2.
+fn ell(f: &Frame, k: f64) -> Body {
+    let low = block(f, k, [0.0, 0.0, 0.0], [10.0, 6.0, 2.0]);
+    let high = block(f, k, [0.0, 0.0, 0.0], [10.0, 2.0, 6.0]);
+    boolean(&low, &high, BooleanOp::Union, &tolerance(k))
+        .unwrap()
+        .body
+}
+
+fn samples(body: &Body, edge: EdgeId) -> Vec<Vec3> {
+    let e = body.edge(edge).unwrap();
+    (0..=32)
+        .map(|j| {
+            e.curve
+                .eval(e.range.0 + (e.range.1 - e.range.0) * f64::from(j) / 32.0)
+        })
+        .collect()
+}
+
+/// The edge of `body` that passes nearest `p`.
+fn edge_near(body: &Body, p: Vec3) -> EdgeId {
+    let (i, _) = (0..body.edges.len())
+        .map(|i| {
+            let d = samples(body, EdgeId(i as u32))
+                .iter()
+                .map(|q| q.distance(p))
+                .fold(f64::INFINITY, f64::min);
+            (i, d)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    EdgeId(i as u32)
+}
+
+/// The edges of `body` every sampled point of which satisfies `on` (given
+/// in the frame's own coordinates, unscaled).
+fn edges_where(body: &Body, f: &Frame, k: f64, on: &dyn Fn([f64; 3]) -> bool) -> Vec<EdgeId> {
+    (0..body.edges.len())
+        .map(|i| EdgeId(i as u32))
+        .filter(|e| {
+            samples(body, *e).iter().all(|p| {
+                let (x, y, z) = f.local(*p);
+                on([x / k, y / k, z / k])
+            })
+        })
+        .collect()
+}
+
+/// The outward normal of `face` at the point of it nearest `p`.
+fn normal_at(body: &Body, face: FaceId, p: Vec3) -> Vec3 {
+    let face = body.face(face).unwrap();
+    let (u, v) = face.surface.project(p).unwrap();
+    let n = face.surface.normal(u, v).unwrap();
+    if face.reversed { -n } else { n }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Blend {
+    /// A fillet of this radius.
+    Round(f64),
+    /// A chamfer by these distances, the first along the face of the edge
+    /// that looks more along the frame's z.
+    Cut(f64, f64),
+}
+
+/// A blended body: per face, the request indices of a blend face (empty
+/// for a kept face) and the faces a kept face is made of.
+struct Made {
+    body: Body,
+    blends: Vec<Vec<usize>>,
+    kept: Vec<Vec<FaceId>>,
+}
+
+fn blended(
+    body: &Body,
+    edges: &[EdgeId],
+    blend: Blend,
+    f: &Frame,
+    k: f64,
+) -> Result<Made, KernelError> {
+    let tol = tolerance(k);
+    match blend {
+        Blend::Round(r) => {
+            let list: Vec<FilletEdge> = edges
+                .iter()
+                .map(|e| FilletEdge {
+                    edge: *e,
+                    radius: r * k,
+                })
+                .collect();
+            let made = fillet(body, &list, &tol)?;
+            let mut blends = Vec::new();
+            let mut kept = Vec::new();
+            for face in &made.faces {
+                match face {
+                    FilletFace::Fillet(of) => {
+                        blends.push(of.clone());
+                        kept.push(Vec::new());
+                    }
+                    FilletFace::Kept(of) => {
+                        blends.push(Vec::new());
+                        kept.push(of.clone());
+                    }
+                    FilletFace::Corner(_) => panic!("a corner face"),
+                }
+            }
+            Ok(Made {
+                body: made.body,
+                blends,
+                kept,
+            })
+        }
+        Blend::Cut(first, second) => {
+            let uses = edge_faces(body);
+            let list: Vec<ChamferEdge> = edges
+                .iter()
+                .map(|e| {
+                    let middle = samples(body, *e)[16];
+                    let face = uses[e.0 as usize]
+                        .iter()
+                        .copied()
+                        .max_by(|a, b| {
+                            let za = normal_at(body, *a, middle).dot(f.z());
+                            let zb = normal_at(body, *b, middle).dot(f.z());
+                            za.total_cmp(&zb)
+                        })
+                        .unwrap();
+                    ChamferEdge {
+                        edge: *e,
+                        first: face,
+                        size: ChamferSize::Distances {
+                            first: first * k,
+                            second: second * k,
+                        },
+                    }
+                })
+                .collect();
+            let made = chamfer(body, &list, &tol)?;
+            let mut blends = Vec::new();
+            let mut kept = Vec::new();
+            for face in &made.faces {
+                match face {
+                    ChamferFace::Chamfer(of) => {
+                        blends.push(of.clone());
+                        kept.push(Vec::new());
+                    }
+                    ChamferFace::Kept(of) => {
+                        blends.push(Vec::new());
+                        kept.push(of.clone());
+                    }
+                    ChamferFace::Corner(_) => panic!("a corner face"),
+                }
+            }
+            Ok(Made {
+                body: made.body,
+                blends,
+                kept,
+            })
+        }
+    }
+}
+
+/// The largest sine of the angle between the normals of two faces at 33
+/// points along each edge they share; `None` when they share none.
+fn crease(body: &Body, uses: &[Vec<FaceId>], a: FaceId, b: FaceId) -> Option<f64> {
+    let mut worst: Option<f64> = None;
+    for (index, users) in uses.iter().enumerate() {
+        if !(users.contains(&a) && users.contains(&b)) {
+            continue;
+        }
+        for p in samples(body, EdgeId(index as u32)) {
+            let (n, m) = (normal_at(body, a, p), normal_at(body, b, p));
+            let sine = if n.dot(m) > 0.0 {
+                n.cross(m).length()
+            } else {
+                1.0
+            };
+            worst = Some(worst.map_or(sine, |w| w.max(sine)));
+        }
+    }
+    worst
+}
+
+/// One case: `a` and `c` joined by `op`, the edges `pick` finds in the
+/// result blended, held against `a` blended first (the edges `pick` finds
+/// in `a`) and joined after. `kind` is the surface a blend face has to
+/// have; `about` the corner of the grid of points that are classified,
+/// and its size.
+#[allow(clippy::too_many_arguments)]
+fn holds(
+    what: &str,
+    f: &Frame,
+    k: f64,
+    (a, c, op): (&Body, &Body, BooleanOp),
+    pick: &dyn Fn(&Body) -> Vec<EdgeId>,
+    blend: Blend,
+    kind: &str,
+    (about, size): ([f64; 3], [f64; 3]),
+) {
+    let tol = tolerance(k);
+    let joined = boolean(a, c, op, &tol).unwrap().body;
+    let edges = pick(&joined);
+    assert!(!edges.is_empty(), "{what}: no edge found");
+    let made = match blended(&joined, &edges, blend, f, k) {
+        Ok(made) => made,
+        Err(error) => panic!("{what}: {error}"),
+    };
+    assert_eq!(check(&made.body, &tol), [], "{what}");
+    let deep = body_self_intersections(&made.body, &SelfCheckParams::new(tol.linear)).unwrap();
+    assert_eq!(deep.certain_crossings, 0, "{what}: {deep:?}");
+    // A blend face per edge, of the kind it should be; every other face a
+    // face of the body.
+    let faces: Vec<usize> = (0..made.body.faces.len())
+        .filter(|i| !made.blends[*i].is_empty())
+        .collect();
+    assert_eq!(faces.len(), edges.len(), "{what}: a blend face per edge");
+    for i in &faces {
+        assert_eq!(made.body.faces[*i].surface.kind(), kind, "{what}");
+    }
+    for (i, (blends, kept)) in made.blends.iter().zip(&made.kept).enumerate() {
+        assert!(
+            !blends.is_empty() || !kept.is_empty(),
+            "{what}: face {i} has no source"
+        );
+    }
+    // A fillet face is tangent to the faces beside its edge along the
+    // borders it shares with them: to ten times the bound its normals are
+    // refined to (the tolerance over the radius), as the kernel holds it.
+    if let Blend::Round(r) = blend {
+        let before = edge_faces(&joined);
+        let uses = edge_faces(&made.body);
+        let limit = 10.0 * (tol.linear / (r * k)).max(1e-9);
+        for i in &faces {
+            let mut borders = 0;
+            let mut worst = 0.0_f64;
+            for request in &made.blends[*i] {
+                let beside = &before[edges[*request].0 as usize];
+                for (j, of) in made.kept.iter().enumerate() {
+                    if !of.iter().any(|face| beside.contains(face)) {
+                        continue;
+                    }
+                    if let Some(sine) =
+                        crease(&made.body, &uses, FaceId(*i as u32), FaceId(j as u32))
+                    {
+                        borders += 1;
+                        worst = worst.max(sine);
+                    }
+                }
+            }
+            assert!(borders >= 2, "{what}: {borders} borders of face {i}");
+            assert!(
+                worst <= limit,
+                "{what}: a crease of {worst} (at most {limit})"
+            );
+        }
+    }
+    // The other construction: blended first, joined after.
+    let alone = pick(a);
+    assert!(!alone.is_empty(), "{what}: no edge found alone");
+    let first = match blended(a, &alone, blend, f, k) {
+        Ok(first) => first,
+        Err(error) => panic!("{what}, blended first: {error}"),
+    };
+    let oracle = boolean(&first.body, c, op, &tol).unwrap().body;
+    assert_eq!(check(&oracle, &tol), [], "{what}, the oracle");
+    let (m, o) = (mass(&made.body), mass(&oracle));
+    // Both solids' faces and edges lie within the tolerance of the true
+    // ones (fitted curves and surfaces are held to a quarter of it): a
+    // boundary that far off moves the volume by at most the tolerance
+    // times the area, and the area by at most the tolerance times the
+    // length of the edges, each for either solid.
+    let length: f64 = (0..made.body.edges.len())
+        .map(|i| {
+            samples(&made.body, EdgeId(i as u32))
+                .windows(2)
+                .map(|w| w[0].distance(w[1]))
+                .sum::<f64>()
+        })
+        .sum();
+    let (dv, da) = ((m.volume - o.volume).abs(), (m.area - o.area).abs());
+    eprintln!(
+        "{what}: volume off by {:.2e} of the bound, area by {:.2e} of the bound ({:.2e} and {:.2e} relative)",
+        dv / (2.0 * tol.linear * o.area),
+        da / (2.0 * tol.linear * length),
+        dv / o.volume,
+        da / o.area
+    );
+    assert!(
+        dv <= 2.0 * tol.linear * o.area,
+        "{what}: volume {} against {}",
+        m.volume,
+        o.volume
+    );
+    assert!(
+        da <= 2.0 * tol.linear * length,
+        "{what}: area {} against {}",
+        m.area,
+        o.area
+    );
+    // Which points are inside: a grid about the end, off the faces.
+    let mut points = Vec::new();
+    for i in 0..12 {
+        for j in 0..9 {
+            for l in 0..9 {
+                let at = |n: i32, m: f64, lo: f64, w: f64| lo + w * (f64::from(n) + 0.37) / m;
+                points.push(point(
+                    f,
+                    k,
+                    [
+                        at(i, 12.0, about[0], size[0]),
+                        at(j, 9.0, about[1], size[1]),
+                        at(l, 9.0, about[2], size[2]),
+                    ],
+                ));
+            }
+        }
+    }
+    let inside = contains_points(&made.body, &points, &tol).unwrap();
+    let wanted = contains_points(&oracle, &points, &tol).unwrap();
+    let mut compared = 0;
+    let mut within = 0;
+    for ((p, got), want) in points.iter().zip(&inside).zip(&wanted) {
+        if let (Some(got), Some(want)) = (got, want) {
+            assert_eq!(got, want, "{what}: at {p:?}");
+            compared += 1;
+            within += usize::from(*got);
+        }
+    }
+    assert!(compared >= 900, "{what}: {compared} points compared");
+    assert!(
+        within >= 50 && compared - within >= 50,
+        "{what}: {within} of {compared} points inside"
+    );
+}
+
+/// The top front edge of the slab, in whatever is left of it: the edge
+/// through (2, 0, 3).
+fn front(f: &Frame, k: f64) -> impl Fn(&Body) -> Vec<EdgeId> + '_ {
+    move |body: &Body| vec![edge_near(body, point(f, k, [2.0, 0.0, 3.0]))]
+}
+
+/// The grid about the end of the slab's front edge, where the walls stand.
+const END: ([f64; 3], [f64; 3]) = ([4.0, -0.6, 1.4], [5.0, 2.6, 2.2]);
+
+/// Every wall and inside corner of `walls` (a name, the body, the kind of
+/// its face), each blended by `blend` at every scale in both frames.
+fn against_walls(
+    walls: &dyn Fn(&Frame, f64) -> Vec<(&'static str, Body)>,
+    blend: Blend,
+    kind: &str,
+) {
+    for k in SCALES {
+        for (turned, f) in frames(k).iter().enumerate() {
+            let a = slab(f, k);
+            for (name, c) in walls(f, k) {
+                let what = format!("{name}, {blend:?}, scale {k}, frame {turned}");
+                holds(
+                    &what,
+                    f,
+                    k,
+                    (&a, &c, BooleanOp::Union),
+                    &front(f, k),
+                    blend,
+                    kind,
+                    END,
+                );
+            }
+        }
+    }
+}
+
+/// Walls the front edge runs into: each rises above the slab's top and
+/// stands out in front of it, so both other edges at the vertex are
+/// concave, and meets the edge at a slant.
+fn walls(f: &Frame, k: f64) -> Vec<(&'static str, Body)> {
+    vec![
+        ("a rod", rod(f, k, [9.0, 0.8, -1.0], 2.5, 7.0)),
+        ("a cone", spike(f, k, [9.0, 0.8, -1.0], 3.5, 12.0)),
+        ("a ball", ball(f, k, [9.5, 0.5, 2.5], 3.0)),
+        ("a spline wall", bowed(f, k, -1.0, 6.0)),
+    ]
+}
+
+/// The same walls level with the slab's top (their top faces in its
+/// plane, one face with it): an inside corner, the edge between the top
+/// and the wall convex, the one between the front and the wall concave.
+fn inside_corners(f: &Frame, k: f64) -> Vec<(&'static str, Body)> {
+    vec![
+        (
+            "a rod level with the top",
+            rod(f, k, [9.0, 0.8, -1.0], 2.5, 4.0),
+        ),
+        ("a spline wall level with the top", bowed(f, k, -1.0, 3.0)),
+    ]
+}
+
+#[test]
+fn a_fillet_that_runs_into_a_wall_ends_in_its_surface() {
+    against_walls(&walls, Blend::Round(1.0), "cylinder");
+}
+
+#[test]
+fn a_chamfer_that_runs_into_a_wall_ends_in_its_surface() {
+    against_walls(&walls, Blend::Cut(0.8, 0.5), "plane");
+}
+
+#[test]
+fn a_fillet_that_ends_in_an_inside_corner_ends_in_the_wall_continued() {
+    against_walls(&inside_corners, Blend::Round(1.0), "cylinder");
+}
+
+#[test]
+fn a_chamfer_that_ends_in_an_inside_corner_ends_in_the_wall_continued() {
+    against_walls(&inside_corners, Blend::Cut(0.8, 0.5), "plane");
+}
+
+/// A shorter slab whose end lies inside the tube of a ring about the
+/// vertical through (10, 1, 3): the edge runs into the ring's outside.
+#[test]
+fn a_fillet_that_runs_into_a_ring_ends_in_its_surface() {
+    for k in SCALES {
+        for (turned, f) in frames(k).iter().enumerate() {
+            let a = block(f, k, [0.0, 0.0, 0.0], [7.5, 2.0, 3.0]);
+            let c = ring(f, k, [10.0, 1.0, 3.0], 3.0, 1.2);
+            holds(
+                &format!("a ring, scale {k}, frame {turned}"),
+                f,
+                k,
+                (&a, &c, BooleanOp::Union),
+                &front(f, k),
+                Blend::Round(0.8),
+                "cylinder",
+                ([3.6, -0.6, 1.6], [3.4, 2.4, 2.0]),
+            );
+        }
+    }
+}
+
+/// The inside edge of the L, through (5, 2, 2).
+fn inside(f: &Frame, k: f64) -> impl Fn(&Body) -> Vec<EdgeId> + '_ {
+    move |body: &Body| vec![edge_near(body, point(f, k, [5.0, 2.0, 2.0]))]
+}
+
+/// A concave edge that runs out through an end face that is not flat at
+/// both its ends: what a ball, and an upright rod, leave of the L. The
+/// blend adds material up to that face.
+#[test]
+fn a_concave_edge_that_runs_out_through_a_round_end_face() {
+    for blend in [Blend::Round(1.0), Blend::Cut(0.8, 0.5)] {
+        let kind = match blend {
+            Blend::Round(_) => "cylinder",
+            Blend::Cut(..) => "plane",
+        };
+        for k in SCALES {
+            for (turned, f) in frames(k).iter().enumerate() {
+                let a = ell(f, k);
+                let ends = [
+                    ("a ball's end faces", ball(f, k, [5.0, 2.5, 2.5], 4.2)),
+                    ("a rod's end faces", rod(f, k, [5.0, 2.5, -1.0], 4.0, 8.0)),
+                ];
+                for (name, c) in ends {
+                    holds(
+                        &format!("{name}, {blend:?}, scale {k}, frame {turned}"),
+                        f,
+                        k,
+                        (&a, &c, BooleanOp::Intersect),
+                        &inside(f, k),
+                        blend,
+                        kind,
+                        ([0.4, 1.6, 1.6], [2.4, 2.0, 2.0]),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The rim of an upright rod of radius 4 and height 3, where a block
+/// stands in it that rises above its top and out of its side: the rim
+/// ends in the block's two flat walls, at a slant (both other edges at
+/// each end concave). One arc, or two through the seam's vertex, as the
+/// rod's seam falls. The blend face of an arc built in place is a spline
+/// within the tolerance of the torus or the cone, not one of them (the
+/// construction in place sweeps exact faces along straight edges only).
+#[test]
+fn a_rim_that_runs_into_flat_walls_ends_in_them() {
+    for blend in [Blend::Round(1.0), Blend::Cut(0.8, 0.5)] {
+        for k in SCALES {
+            for (turned, f) in frames(k).iter().enumerate() {
+                let a = rod(f, k, [0.0, 0.0, 0.0], 4.0, 3.0);
+                let c = block(f, k, [2.5, -1.5, -1.0], [8.0, 1.5, 5.0]);
+                let rim = |body: &Body| {
+                    edges_where(body, f, k, &|p: [f64; 3]| {
+                        (p[2] - 3.0).abs() <= 1e-6
+                            && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() <= 1e-6
+                    })
+                };
+                // The kind is read off the blended body: an exact face
+                // where the tools build the whole rim, a spline here.
+                holds(
+                    &format!("a rim, {blend:?}, scale {k}, frame {turned}"),
+                    f,
+                    k,
+                    (&a, &c, BooleanOp::Union),
+                    &rim,
+                    blend,
+                    "nurbs surface",
+                    ([1.6, -2.6, 1.4], [3.0, 5.2, 2.2]),
+                );
+            }
+        }
+    }
+}
