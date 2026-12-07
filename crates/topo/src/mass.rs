@@ -625,6 +625,8 @@ pub fn measured_compensated<R>(work: impl FnOnce() -> R) -> R {
 /// Whether give-ups are recorded ([`give_ups_recorded`]), and what the
 /// last one recorded said.
 static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WALKED_FEET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SEARCHED_FEET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GIVE_UP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn recording() -> bool {
@@ -646,6 +648,8 @@ fn record_give_up(said: String) {
 #[doc(hidden)]
 pub fn give_ups_recorded<R>(work: impl FnOnce() -> R) -> (R, Option<String>) {
     RECORDING.store(true, std::sync::atomic::Ordering::Relaxed);
+    WALKED_FEET.store(0, std::sync::atomic::Ordering::Relaxed);
+    SEARCHED_FEET.store(0, std::sync::atomic::Ordering::Relaxed);
     *GIVE_UP
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -1257,7 +1261,13 @@ impl<'a> Follow<'a> {
             && self.is_foot(p, there)
         {
             self.last = Some((u, v));
+            if recording() {
+                WALKED_FEET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             return Ok((((u, v), there), false));
+        }
+        if recording() {
+            SEARCHED_FEET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let (u, v) = self.surface.project(p)?;
         let there = self.surface.derivatives(u, v);
@@ -4894,11 +4904,12 @@ fn cell_by_cell(
     // Recorded only for a diagnosis ([`give_ups_recorded`]): each piece's
     // area summed over its taken and open cells, round by round.
     let mut history: BTreeMap<(usize, usize), Vec<f64>> = BTreeMap::new();
+    let mut opened: Vec<usize> = Vec::new();
     let said = |stop: &str,
                 key: Option<(usize, usize)>,
                 history: &BTreeMap<(usize, usize), Vec<f64>>,
-                taken: &[Group],
-                open: &[Cell]| {
+                (taken, open, opened): (&[Group], &[Cell], &[usize]),
+                (spent, limit): (u64, u64)| {
         if !recording() {
             return;
         }
@@ -4936,13 +4947,15 @@ fn cell_by_cell(
             .map(|c| c.off)
             .fold(0.0_f64, f64::max);
         record_give_up(format!(
-            "stop {stop}; piece {key:?}, {} cells, {} open, rounds {}; its area by round (last {}): {last:?}; differences {diffs:?}; size of its area's terms {size:.6e}; nodes off at most {off:.3e} (reach {:.3e}); the face's inner spans {}",
+            "stop {stop}; piece {key:?}, {} cells, {} open, rounds {}; its area by round (last {}): {last:?}; differences {diffs:?}; size of its area's terms {size:.6e}; nodes off at most {off:.3e} (reach {:.3e}); the face's inner spans {}; open cells by round {opened:?}; work {spent} of {limit}; feet by walk {}, by search {}",
             key.map_or(0, cells),
             open.len(),
             rounds.len(),
             last.len(),
             outline.reach,
-            inner_spans(surface, plan)
+            inner_spans(surface, plan),
+            WALKED_FEET.load(std::sync::atomic::Ordering::Relaxed),
+            SEARCHED_FEET.load(std::sync::atomic::Ordering::Relaxed)
         ));
     };
     // Feet along borders taken for the face on a surface of many spans
@@ -4982,14 +4995,15 @@ fn cell_by_cell(
                         .sum();
                     history.entry(key).or_default().push(area);
                 }
+                opened.push(open.len());
             }
             if work.spent_up() {
                 said(
                     "the face's work",
                     open.first().map(|c| c.key),
                     &history,
-                    &taken,
-                    &open,
+                    (&taken, &open, &opened),
+                    (work.spent, work.limit),
                 );
                 return Err(unsettled(index));
             }
@@ -5006,8 +5020,8 @@ fn cell_by_cell(
                         "more open cells than at the seventh doubling",
                         Some(cell.key),
                         &history,
-                        &taken,
-                        &open,
+                        (&taken, &open, &opened),
+                        (work.spent, work.limit),
                     );
                     return Err(unsettled(index));
                 }
@@ -5020,8 +5034,8 @@ fn cell_by_cell(
                         "a panel not halved",
                         Some(cell.key),
                         &history,
-                        &taken,
-                        &open,
+                        (&taken, &open, &opened),
+                        (work.spent, work.limit),
                     );
                     return Err(unsettled(index));
                 };
@@ -5059,8 +5073,8 @@ fn cell_by_cell(
                             "the face's work, in the finer cells' sums",
                             open.first().map(|c| c.key),
                             &history,
-                            &taken,
-                            &open,
+                            (&taken, &open, &opened),
+                            (work.spent, work.limit),
                         );
                     }
                     return Err(error);
@@ -5141,6 +5155,13 @@ fn cell_by_cell(
             ));
         }
     }
+    said(
+        "none: settled",
+        taken.first().map(|g| g.key),
+        &history,
+        (&taken, &[], &opened),
+        (work.spent, work.limit),
+    );
     for group in &taken {
         let mut finer = Total::default();
         for cell in &group.finer {
