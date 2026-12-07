@@ -755,6 +755,22 @@ fn searched(
         fails = fits;
         fits *= QUARTER;
     }
+    // A smaller size built. An end that is not built at the size asked
+    // says so from here on, whatever else the search finds or does not
+    // find (it is no evidence of room, so no largest size is said of it
+    // below unless an event of the faces gives one).
+    let error = match error {
+        BlendError::Refused {
+            edge,
+            face,
+            reason: Reason::EndsBadly,
+        } => BlendError::Refused {
+            edge,
+            face,
+            reason: Reason::EndsBadlySmaller,
+        },
+        other => other,
+    };
     let events: Vec<Event> = events(body, plans, requests, &group, tol)
         .into_iter()
         .filter(|e| e.scale > fits + PAST * e.unit && e.scale < fails + PAST * e.unit)

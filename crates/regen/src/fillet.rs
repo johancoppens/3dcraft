@@ -69,17 +69,26 @@ fn explain(
             shown: Shown::Builds,
         } => {
             let below = craft3d_kernel::fits_number(largest);
-            let tried = if craft3d_kernel::fits_shown(largest) < radius {
-                format!(", nor the radii tried from {below} {unit} up to it")
+            if craft3d_kernel::fits_shown(largest) < radius {
+                format!(
+                    "radius: too large for {}: the {} {unit} asked does not fit beside the face {}, nor the radii tried from {below} {unit} up to it; the largest found to fit is just below {below} {unit}",
+                    role(edge),
+                    craft3d_kernel::short_number(radius),
+                    face_name(face),
+                )
             } else {
-                String::new()
-            };
-            format!(
-                "radius: too large for {}: the {} {unit} asked does not fit beside the face {}{tried}; the largest found to fit is just below {below} {unit}",
-                role(edge),
-                craft3d_kernel::short_number(radius),
-                face_name(face),
-            )
+                // What fits lies within the six digits shown of the radius
+                // asked: "just below" that same number would read as a
+                // contradiction (the review's F4 of `check/blend-end`,
+                // 2026-12-08). The search builds within a thousand
+                // tolerances below where the room ends (`blend::fit`).
+                format!(
+                    "radius: too large for {}, by a little: the {} {unit} asked does not fit beside the face {}, where the room ends at about this radius; one a little smaller was built (smaller by no more than a thousand times the document's tolerance)",
+                    role(edge),
+                    craft3d_kernel::short_number(radius),
+                    face_name(face),
+                )
+            }
         }
         // It builds, and every radius between it and the one asked is past
         // the rim's axis (worked out).

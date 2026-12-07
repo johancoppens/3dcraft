@@ -67,17 +67,23 @@ fn explain(
                 // those tried, one builds), nor any larger (one may fit that
                 // takes away whatever was in the way).
                 Shown::Builds => {
-                    let tried = if craft3d_kernel::fits_shown(largest) < distance {
-                        format!(", nor the distances tried from {below} {unit} up to it")
+                    if craft3d_kernel::fits_shown(largest) < distance {
+                        format!(
+                            "{parameter}: too large for {}: the {} {unit} asked does not fit along the face {}, nor the distances tried from {below} {unit} up to it; the largest found to fit is just below {below} {unit}",
+                            role(edge),
+                            craft3d_kernel::short_number(distance),
+                            face_name(face),
+                        )
                     } else {
-                        String::new()
-                    };
-                    format!(
-                        "{parameter}: too large for {}: the {} {unit} asked does not fit along the face {}{tried}; the largest found to fit is just below {below} {unit}",
-                        role(edge),
-                        craft3d_kernel::short_number(distance),
-                        face_name(face),
-                    )
+                        // What fits lies within the six digits shown of the
+                        // distance asked (the fillet's words say why).
+                        format!(
+                            "{parameter}: too large for {}, by a little: the {} {unit} asked does not fit along the face {}, where the room ends at about this distance; one a little smaller was built (smaller by no more than a thousand times the document's tolerance)",
+                            role(edge),
+                            craft3d_kernel::short_number(distance),
+                            face_name(face),
+                        )
+                    }
                 }
                 Shown::Itself => format!(
                     "{parameter}: too large for {}: the largest distance that fits along the face {} is {} {unit}",

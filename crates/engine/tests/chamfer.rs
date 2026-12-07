@@ -1190,10 +1190,14 @@ fn saved_and_reopened_the_bodies_are_the_same() {
 /// by the other*): of the distances the search tries, a quarter at a
 /// time, 0.00125 is refused still and 0.0003125 builds, so the words
 /// that none builds would be untrue and are not said (an expectation
-/// changed: the kernel's `blend_end_cut.rs` holds such an end against
-/// the same edge blended before the cone is joined, and the body built
-/// here passes the deep check; no closed form is worked out for this
-/// design). 117254 as too large,
+/// changed: the kernel's `blend_end_cut.rs` holds a straight edge's end
+/// in a cone to a closed form that owes nothing to any blend, the joined
+/// body's volume less an integral over the chamfer's section, and to the
+/// same edge blended before the cone is joined; the body built here
+/// passes the deep check; no closed form is worked out for this design
+/// itself). At 0.001 it is refused for that end still, and says that a
+/// smaller distance builds (since 2026-12-08, the review's F1: until then
+/// in the words of an end no size builds). 117254 as too large,
 /// with the largest that fits, which builds. The steps are the fuzzer's
 /// shrunk designs (the build server's fuzz run 44825476736), with ids as
 /// they ran; the last step names its features, `{N5}`, and those are
@@ -1213,8 +1217,12 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 {"command": "feature.chamfer", "params": {"chain": false, "distance": 0.005, "edges": [["{N5}:copy(0)/{N3}:face(1)", "{N5}:copy(1)/{N2}:cut(2)"]], "name": "N7"}}
             ]),
             "edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the chamfer face came out in pieces or not at all: the distance is too large for what is near the edge",
-            // Smaller, it is refused for its other end still.
-            (0.001, Some("the chamfer does not end cleanly")),
+            // Smaller, it is refused for its other end still, in words
+            // that say a smaller distance builds (0.0003125 does, below).
+            (
+                0.001,
+                Some("the chamfer does not end cleanly at this distance"),
+            ),
             // The distance asked, and the first of the search's smaller
             // sizes that builds: those before it are refused.
             Some((0.005, 0.0003125)),
@@ -1288,6 +1296,12 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 let reason = result["error"].as_str().unwrap();
                 assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
                 assert!(reason.contains(words), "{seed}: {reason}");
+                if words.contains("at this distance") {
+                    assert!(
+                        reason.contains("a smaller distance builds"),
+                        "{seed}: {reason}"
+                    );
+                }
             }
         }
         // The smaller distances the search for what fits tries: a quarter

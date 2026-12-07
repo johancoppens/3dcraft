@@ -42,7 +42,7 @@ use craft3d_kernel::extrude::extrude;
 use craft3d_kernel::fillet::{FilletEdge, FilletFace, fillet};
 use craft3d_kernel::primitives;
 use craft3d_kernel::profile::{Curve2, SketchCurve, Spline2, detect_profiles};
-use craft3d_math::{Frame, Vec3};
+use craft3d_math::{Frame, Portable, Vec3};
 use craft3d_tess::{SelfCheckParams, body_self_intersections};
 use craft3d_topo::{Body, EdgeId, FaceId, check, edge_faces};
 
@@ -593,6 +593,103 @@ fn a_fillet_that_runs_into_a_ring_ends_in_its_surface() {
                 "cylinder",
                 ([3.6, -0.6, 1.6], [3.4, 2.4, 2.0]),
             );
+        }
+    }
+}
+
+/// Simpson's rule on `[a, b]` with `2 n` intervals.
+fn simpson(a: f64, b: f64, n: usize, f: &dyn Fn(f64) -> f64) -> f64 {
+    let h = (b - a) / (2 * n) as f64;
+    let mut sum = f(a) + f(b);
+    for i in 1..2 * n {
+        let weight = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += weight * f(a + h * i as f64);
+    }
+    sum * h / 3.0
+}
+
+/// The volume `blend` takes off the slab's front edge (along x at y = 0,
+/// z = 3) up to a wall, unscaled: the integral over the blend's section
+/// (the corner between the edge and a fillet's arc, a chamfer's triangle)
+/// of `reach(y, z)`, how far along x from the slab's start its material
+/// lies in front of the wall on the line through `(y, z)`.
+fn taken(blend: Blend, reach: &dyn Fn(f64, f64) -> f64) -> f64 {
+    // The section's column at `y`, from its lower end `from` up to the top.
+    let column = |y: f64, from: f64| simpson(from, 3.0, 200, &|z| reach(y, z));
+    let triangle = |first: f64, second: f64| {
+        simpson(0.0, first, 400, &|y| {
+            column(y, 3.0 - second * (1.0 - y / first))
+        })
+    };
+    match blend {
+        // The arc about (r, 3 - r), by its angle (the columns' lower ends
+        // leave the front face square to it, which the angle takes out).
+        Blend::Round(r) => simpson(0.0, std::f64::consts::FRAC_PI_2, 400, &|t: f64| {
+            let (sin, cos) = t.psin_cos();
+            column(r * (1.0 - cos), 3.0 - r + r * sin) * r * sin
+        }),
+        Blend::Cut(first, second) => triangle(first, second),
+        // Between faces at a right angle the second distance is the first
+        // times the tangent of the angle.
+        Blend::Slant(first, degrees) => triangle(first, first * degrees.to_radians().ptan()),
+    }
+}
+
+/// A closed form that owes nothing to any blend: the body joined (a
+/// boolean of primitives, measured) less the integral over the blend's
+/// section of how far the slab's material runs along the edge before the
+/// wall ([`taken`]). The slab's front edge into the rod (about the
+/// vertical through (9, 0.8), radius 2.5) and into the cone (radius 3.5 at
+/// z = -1, its apex 12 above), where the line through a point of the
+/// section enters the wall at x = 9 - sqrt(rho^2 - (y - 0.8)^2) and stays
+/// in it to the slab's end; a fillet, a chamfer by two distances and one
+/// by a distance and an angle, at three scales, in both frames. Held to
+/// twice the tolerance times the body's area.
+#[test]
+fn what_an_end_in_a_rod_or_a_cone_takes_is_the_closed_form() {
+    for blend in [
+        Blend::Round(1.0),
+        Blend::Cut(0.8, 0.5),
+        Blend::Slant(0.8, 30.0),
+    ] {
+        for k in SCALES {
+            for (turned, f) in frames(k).iter().enumerate() {
+                let tol = tolerance(k);
+                let a = slab(f, k);
+                let in_front = |rho: f64, y: f64| 9.0 - (rho * rho - (y - 0.8) * (y - 0.8)).sqrt();
+                let rod_reach = |y: f64, _z: f64| in_front(2.5, y);
+                let cone_reach = |y: f64, z: f64| in_front(3.5 * (1.0 - (z + 1.0) / 12.0), y);
+                let cases: [(&str, Body, &dyn Fn(f64, f64) -> f64); 2] = [
+                    ("a rod", rod(f, k, [9.0, 0.8, -1.0], 2.5, 7.0), &rod_reach),
+                    (
+                        "a cone",
+                        spike(f, k, [9.0, 0.8, -1.0], 3.5, 12.0),
+                        &cone_reach,
+                    ),
+                ];
+                for (name, c, reach) in cases {
+                    let what = format!("{name}, {blend:?}, scale {k}, frame {turned}");
+                    let joined = boolean(&a, &c, BooleanOp::Union, &tol).unwrap().body;
+                    let edges = front(f, k)(&joined);
+                    let made = match blended(&joined, &edges, blend, f, k) {
+                        Ok(made) => made,
+                        Err(error) => panic!("{what}: {error}"),
+                    };
+                    let (before, after) = (mass(&joined), mass(&made.body));
+                    let expected = before.volume - taken(blend, reach) * k * k * k;
+                    let off = (after.volume - expected).abs();
+                    eprintln!(
+                        "{what}: the closed form off by {:.2e} of the bound ({:.2e} relative)",
+                        off / (2.0 * tol.linear * before.area),
+                        off / expected
+                    );
+                    assert!(
+                        off <= 2.0 * tol.linear * before.area,
+                        "{what}: volume {} against {expected}",
+                        after.volume
+                    );
+                }
+            }
         }
     }
 }
