@@ -453,6 +453,7 @@ fn a_touching_circle_beside_other_profiles() {
 #[test]
 fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
     let sweep = (0.0, FRAC_PI_2);
+    let mut failures: Vec<String> = Vec::new();
     for k in [1e-3, 1.0, 1e3] {
         let tol = tolerance(k);
         let plane = frames(k)[1];
@@ -466,14 +467,16 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                     let r = 1.5 * k;
                     let centre = lathe(axis, side, r + off, 0.0);
                     let curves = [circle(7, centre, r)];
-                    let result = build(&curves, &plane, axis, sweep, &tol);
-                    if f > 1.0 && !outside {
-                        assert_eq!(
-                            result.unwrap_err(),
-                            KernelError::CrossesAxis { curves: vec![7] },
-                            "{what}"
-                        );
-                    } else {
+                    let circle_case = || {
+                        let result = build(&curves, &plane, axis, sweep, &tol);
+                        if f > 1.0 && !outside {
+                            assert_eq!(
+                                result.unwrap_err(),
+                                KernelError::CrossesAxis { curves: vec![7] },
+                                "{what}"
+                            );
+                            return;
+                        }
                         let made = result.unwrap_or_else(|e| panic!("{what}: {e}"));
                         assert_eq!(check(&made.body, &tol), vec![], "{what}");
                         let mass =
@@ -492,19 +495,29 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                             assert_eq!(count(&made), (4, 5, 3), "{what}");
                             faces_in_the_wedge(&made, &plane, axis, side, sweep, k, &what);
                         }
-                    }
+                    };
+                    failures.extend(failed("circle", circle_case));
                     // The arc.
                     let (curves, region) = half_disc(axis, side, k, off);
-                    let result = build(&curves, &plane, axis, sweep, &tol);
-                    if f > 1.0 && !outside {
-                        assert_eq!(
-                            result.unwrap_err(),
-                            KernelError::CrossesAxis { curves: vec![5] },
-                            "{what}"
-                        );
-                    } else {
+                    let arc_case = || {
+                        let result = build(&curves, &plane, axis, sweep, &tol);
+                        if f > 1.0 && !outside {
+                            assert_eq!(
+                                result.unwrap_err(),
+                                KernelError::CrossesAxis { curves: vec![5] },
+                                "{what}"
+                            );
+                            return;
+                        }
                         let made = result.unwrap_or_else(|e| panic!("{what}: {e}"));
                         assert_eq!(check(&made.body, &tol), vec![], "{what}");
+                        let halves = made
+                            .origins
+                            .faces
+                            .iter()
+                            .filter(|o| o.role == Role::Side && o.sources == [5])
+                            .count();
+                        assert_eq!(halves, if f > 1.0 { 1 } else { 2 }, "{what}");
                         let mass =
                             mass_properties(&made.body).unwrap_or_else(|e| panic!("{what}: {e}"));
                         let (volume, area) = pappus(&curves, &[region], axis, FRAC_PI_2);
@@ -521,16 +534,22 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                         clean_to_the_deep_check(&made, &tol, &what);
                         meshes_closed_and_manifold(&made, k, &what);
                         faces_in_the_wedge(&made, &plane, axis, side, sweep, k, &what);
-                        let halves = made
-                            .origins
-                            .faces
-                            .iter()
-                            .filter(|o| o.role == Role::Side && o.sources == [5])
-                            .count();
-                        assert_eq!(halves, if f > 1.0 { 1 } else { 2 }, "{what}");
-                    }
+                    };
+                    failures.extend(failed("arc", arc_case));
                 }
             }
         }
     }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Runs `case`; what it panicked with, if it did, named by `kind`.
+fn failed(kind: &str, case: impl FnOnce()) -> Option<String> {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)).err()?;
+    let said = caught
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| caught.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_default();
+    Some(format!("{kind}: {said}"))
 }
