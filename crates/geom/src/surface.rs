@@ -2261,11 +2261,17 @@ impl Bits for Surface {
     }
 }
 
+mod spans;
+pub use spans::{SPANS_LOWS, SPANS_MOST_EVALUATIONS, SPANS_NEAREST, SPANS_SAMPLES, SurfaceFoot};
+
 #[cfg(test)]
 mod project_sweep;
 
 #[cfg(test)]
 mod project_short;
+
+#[cfg(test)]
+mod spans_tests;
 
 #[cfg(test)]
 mod tests {

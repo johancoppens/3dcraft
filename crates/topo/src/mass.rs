@@ -524,6 +524,56 @@ const MANY_STRETCHES: usize = 8;
 /// surface curves with that the search projection handles at all, and a
 /// point further off than this only takes the long way.
 const ON_SURFACE: f64 = 1e-5;
+/// Why a face is not measured where the search for a point's foot could
+/// not finish within the work in force ([`Follow::placed_or_shared`]).
+const NOT_TOLD: &str = "a point of its boundary could not be placed on its surface within the work allowed: the projection's point does not place it, and the search over the surface's spans ran out";
+
+thread_local! {
+    /// Whether the measure reads the boundary as it did before the shared
+    /// foot (2026-12-07): the projection's point stands wherever it is,
+    /// for the tests and the report that compare the two
+    /// ([`measured_as_before`]).
+    static AS_MAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How many boundary points the shared foot has placed, on every thread
+/// ([`shared_feet_taken`]).
+static SHARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn as_main() -> bool {
+    AS_MAIN.with(std::cell::Cell::get)
+}
+
+fn shared_taken() {
+    SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many boundary points the shared foot has placed so far, on every
+/// thread (`Surface::nearest_foot`, where the projection's point did not
+/// place them): for tests that show the case is the one meant. It only
+/// grows; tests that run beside each other add to it.
+#[doc(hidden)]
+pub fn shared_feet_taken() -> u64 {
+    SHARED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `work` with the measure reading every boundary point as before
+/// 2026-12-07 (the projection's point wherever it lies; the measure's work
+/// handed to other threads reads the same way): for the tests and the
+/// report that show where the shared foot changes a number, and by how
+/// much.
+#[doc(hidden)]
+pub fn measured_as_before<R>(work: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AS_MAIN.with(|m| m.set(self.0));
+        }
+    }
+    let _restore = Restore(AS_MAIN.with(|m| m.replace(true)));
+    work()
+}
+
 /// A residual along a tangent of this many units in the last place of the
 /// point's size and the surface's reach is rounding: the walk of a
 /// projection stops when its steps are four of them, and the residual of
@@ -653,6 +703,13 @@ struct Follow<'a> {
     /// nothing is to be taken from the last point (an analytic surface,
     /// whose projection is closed-form anyway).
     touch: f64,
+    /// Within this distance of the point the projection found for a node
+    /// (and square to the surface's tangents there) the node is placed
+    /// ([`Follow::placed`]): [`ON_SURFACE`] of how far the face's boundary
+    /// reaches across, its own extent, not the body's. Zero on an
+    /// analytic surface, whose projection is the nearest point in closed
+    /// form.
+    reach: f64,
     last: Option<(f64, f64)>,
     /// On a freeform surface with a pole: its open borders, along which
     /// a point is looked for whose foot was not found on it
@@ -758,7 +815,7 @@ impl<'a> Follow<'a> {
     /// so that what it finds does not depend on where it runs.
     fn with(
         surface: &'a Surface,
-        touch: f64,
+        (touch, reach): (f64, f64),
         plan: Option<&craft3d_geom::pole::BorderPlan>,
     ) -> Self {
         let freeform = matches!(surface, Surface::Bezier(_) | Surface::Nurbs(_));
@@ -769,6 +826,7 @@ impl<'a> Follow<'a> {
         Follow {
             surface,
             touch: if freeform { touch } else { 0.0 },
+            reach: if freeform { reach } else { 0.0 },
             last: None,
             borders,
             rounding,
@@ -876,8 +934,71 @@ impl<'a> Follow<'a> {
         {
             return Ok(found);
         }
-        let found = self.search(p)?;
-        Ok(self.along_a_border(p, found))
+        let (found, projected) = self.search(p)?;
+        let kept = self.along_a_border(p, found);
+        if projected {
+            return self.placed_or_shared(p, kept);
+        }
+        Ok(kept)
+    }
+
+    /// `found`, the point the surface's projection gave for the node `p`
+    /// (no walk from the last node found a foot; or the point of a border
+    /// that replaced it beside a pole, [`Follow::along_a_border`]), or the
+    /// shared foot where that is nearer (`Surface::nearest_foot`,
+    /// 2026-12-07; docs/design/topology.md › *The measure's foot*).
+    ///
+    /// **The rule.** A point places its node where it lies within
+    /// [`Follow::reach`] of it (a hundred-thousandth of how far the face's
+    /// boundary reaches across: the face's own extent, not the body's)
+    /// and `p − S` is square to both tangents there, to rounding
+    /// ([`Follow::placed`]). The projection's point that places its node
+    /// stands, bit for bit, and nothing more is asked. One that does not
+    /// (farther, or not square: held at a border of the domain, at a pole)
+    /// is put to the shared foot, which is never worse than the projection
+    /// (the projection's own point unless the search over the surface's
+    /// spans finds a point nearer by more than rounding); **the shared
+    /// foot replaces it only where it is nearer than it by more than
+    /// [`Follow::reach`]**. So a node whose nearest point the projection
+    /// found keeps it, also where that point is held at a border (an edge
+    /// that runs on past its face's border, a loose edge off its face
+    /// within its own tolerance) or beside a pole, bit for bit; a node the
+    /// projection put on another turn of a surface wound many turns, or on
+    /// the border of the domain of a surface that passes through it (an
+    /// imported model measured 15.6 % short so: ABC 00008494), is placed
+    /// at its nearest point. Where the search's work runs out (the bound
+    /// in force), the face is not measured ([`NOT_TOLD`]).
+    ///
+    /// **What it cannot catch.** A projection's point within
+    /// [`Follow::reach`] of its node and square to the surface there,
+    /// though not the nearest: another turn of a surface wound so finely
+    /// that its turns lie within a hundred-thousandth of the face's
+    /// extent. It stands, as before.
+    #[allow(clippy::type_complexity)]
+    fn placed_or_shared(
+        &mut self,
+        p: Vec3,
+        found: ((f64, f64), (Vec3, Vec3, Vec3)),
+    ) -> Result<((f64, f64), (Vec3, Vec3, Vec3)), GeomError> {
+        if self.reach <= 0.0 || as_main() || self.placed(p, found.1, self.reach) {
+            return Ok(found);
+        }
+        let shared = self
+            .surface
+            .nearest_foot(p)
+            .map_err(|_| GeomError::Unsupported(NOT_TOLD))?;
+        let off = p.distance(found.1.0);
+        match shared {
+            // Not `>=`: a NaN distance is replaced by any number.
+            Some(shared) if !(shared.distance >= off - self.reach) => {
+                let there = self.surface.derivatives(shared.at.0, shared.at.1);
+                self.last = Some(shared.at);
+                self.on_border = None;
+                shared_taken();
+                Ok((shared.at, there))
+            }
+            _ => Ok(found),
+        }
     }
 
     /// `found`, the foot the search gave for `p`, or the point of a
@@ -989,34 +1110,42 @@ impl<'a> Follow<'a> {
     }
 
     /// The foot the walk from the last point or the search over the
-    /// whole surface finds.
+    /// whole surface finds, and whether it is the search's (the
+    /// projection's, [`Surface::project`]) rather than the walk's.
     #[allow(clippy::type_complexity)]
-    fn search(&mut self, p: Vec3) -> Result<((f64, f64), (Vec3, Vec3, Vec3)), GeomError> {
+    fn search(&mut self, p: Vec3) -> Result<(((f64, f64), (Vec3, Vec3, Vec3)), bool), GeomError> {
         if self.touch > 0.0
             && let Some(start) = self.last
             && let Ok(((u, v), there)) = self.surface.project_from_with_derivatives(p, start)
             && self.is_foot(p, there)
         {
             self.last = Some((u, v));
-            return Ok(((u, v), there));
+            return Ok((((u, v), there), false));
         }
         let (u, v) = self.surface.project(p)?;
         let there = self.surface.derivatives(u, v);
         self.last = Some((u, v));
-        Ok(((u, v), there))
+        Ok((((u, v), there), true))
     }
 
     /// Whether the surface point `s` with tangents `su`, `sv` is the foot
     /// of `p`: within `touch` of it, with `p − s` square to both tangents
     /// to rounding. The domain is finite: the surface is freeform.
-    fn is_foot(&self, p: Vec3, (s, su, sv): (Vec3, Vec3, Vec3)) -> bool {
+    fn is_foot(&self, p: Vec3, at: (Vec3, Vec3, Vec3)) -> bool {
+        self.placed(p, at, self.touch)
+    }
+
+    /// Whether the surface point `s` with tangents `su`, `sv` lies within
+    /// `within` of `p`, with `p − s` square to both tangents to rounding.
+    /// The domain is finite: the surface is freeform.
+    fn placed(&self, p: Vec3, (s, su, sv): (Vec3, Vec3, Vec3), within: f64) -> bool {
         let r = p - s;
         let ((u0, u1), (v0, v1)) = self.surface.domain();
         let reach = su.length() * (u1 - u0) + sv.length() * (v1 - v0);
         let slack = SQUARE * (p.length() + reach);
         let square = |tangent: Vec3| r.dot(tangent).abs() <= slack * tangent.length();
         // Not `>`: a NaN is no foot.
-        r.length() <= self.touch && square(su) && square(sv)
+        r.length() <= within && square(su) && square(sv)
     }
 }
 
@@ -1424,7 +1553,11 @@ fn knot_crossings(
     curve: &Curve3,
     surface: &Surface,
     (low, high): (f64, f64),
-    (touch, plan, looked): (f64, Option<&craft3d_geom::pole::BorderPlan>, &mut u64),
+    (touch, plan, looked): (
+        (f64, f64),
+        Option<&craft3d_geom::pole::BorderPlan>,
+        &mut u64,
+    ),
     (split, seams): (Option<(Along, f64)>, bool),
 ) -> Result<Vec<f64>, GeomError> {
     // Each place from the one looked at before it, and looks of its own
@@ -1932,7 +2065,11 @@ fn stands_still(
     surface: &Surface,
     curve: &Curve3,
     (end, toward): (f64, f64),
-    (touch, plan, looked): (f64, Option<&craft3d_geom::pole::BorderPlan>, &mut u64),
+    (touch, plan, looked): (
+        (f64, f64),
+        Option<&craft3d_geom::pole::BorderPlan>,
+        &mut u64,
+    ),
 ) -> Option<Along> {
     if !matches!(surface, Surface::Bezier(_) | Surface::Nurbs(_)) {
         return None;
@@ -2151,6 +2288,10 @@ struct Outline<'a> {
     /// as on it, for the warm start of the projections ([`ON_SURFACE`] of
     /// the body's size).
     touch: f64,
+    /// How far from a boundary point the projection's point may lie and
+    /// place it ([`ON_SURFACE`] of how far the boundary reaches across,
+    /// `Follow::reach`).
+    reach: f64,
     /// Whether the surface's parametrisation stands still in u, and in v,
     /// at an end of some piece ([`stands_still`]): the boundary integral
     /// is then taken against the rate of the other parameter where it can
@@ -2239,6 +2380,16 @@ fn outline<'a>(
         }
         loops.push(&loop_.coedges);
     }
+    // The face's own reach: how far a point the projection found may lie
+    // from its node and place it (`Follow::placed_or_shared`).
+    let reach_face = {
+        let across = extent.diagonal();
+        if across.is_finite() && across > 0.0 {
+            ON_SURFACE * across
+        } else {
+            0.0
+        }
+    };
 
     // Where an edge passes through a point (an apex, a pole) on its way.
     let passes = |curve: &Curve3, (t0, t1): (f64, f64), point: Vec3, reach: f64| {
@@ -2311,7 +2462,7 @@ fn outline<'a>(
                 curve,
                 surface,
                 (t0, t1),
-                (touch, feet.as_ref(), &mut looked),
+                ((touch, reach_face), feet.as_ref(), &mut looked),
                 (split, seams),
             )
             .map_err(geometry)?;
@@ -2336,13 +2487,13 @@ fn outline<'a>(
                         surface,
                         curve,
                         (start, end),
-                        (touch, feet.as_ref(), &mut looked),
+                        ((touch, reach_face), feet.as_ref(), &mut looked),
                     ),
                     stands_still(
                         surface,
                         curve,
                         (end, start),
-                        (touch, feet.as_ref(), &mut looked),
+                        ((touch, reach_face), feet.as_ref(), &mut looked),
                     ),
                 ];
                 for along in still.iter().flatten() {
@@ -2390,6 +2541,7 @@ fn outline<'a>(
         rounding: 4.0 * f64::EPSILON * furthest,
         across,
         touch,
+        reach: reach_face,
         stills,
         feet,
         looked,
@@ -2558,7 +2710,11 @@ fn sampled(
             let first = samples.len();
             let first_panel = where_.len();
             // Each node from the one before it along the piece.
-            let mut follow = Follow::with(surface, outline.touch, outline.feet.as_ref());
+            let mut follow = Follow::with(
+                surface,
+                (outline.touch, outline.reach),
+                outline.feet.as_ref(),
+            );
             follow.piece = Some((
                 piece.curve,
                 (piece.start.min(piece.end), piece.start.max(piece.end)),
@@ -3476,7 +3632,7 @@ fn divide_crossings(
     // As the search gives the feet: this runs on whichever thread sums
     // the run ([`boundary_integrals`]), where the face's own say on feet
     // along the borders ([`BORDERS`]) is not known (2026-11-15).
-    let mut follow = Follow::with(surface, outline.touch, None);
+    let mut follow = Follow::with(surface, (outline.touch, outline.reach), None);
     let mut across = |curve: &Curve3, t: f64| -> Result<(f64, f64), GeomError> {
         let ((u, v), _) = follow.project(curve.eval(t))?;
         Ok(match poled.along {
@@ -5125,6 +5281,16 @@ static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 fn in_order<T: Send>(count: usize, each: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // How the boundary is read ([`measured_as_before`]) goes with the
+        // work to whichever thread does it.
+        let as_before = as_main();
+        let work = |i: usize| {
+            if as_before {
+                measured_as_before(|| work(i))
+            } else {
+                work(i)
+            }
+        };
         in_order_on(&BUSY, craft3d_math::available_threads(), count, each, work)
     }
     #[cfg(target_arch = "wasm32")]
@@ -6086,7 +6252,7 @@ mod tests {
         assert_eq!(BORDERS.with(|borders| borders.get()), (false, false, false));
         // And a run started without the face's plan looks along nothing.
         let face = body.faces.first().unwrap();
-        let follow = Follow::with(&face.surface, 1e-5, None);
+        let follow = Follow::with(&face.surface, (1e-5, 1e-5), None);
         assert!(follow.borders.is_none());
     }
 
@@ -6843,5 +7009,63 @@ mod tests {
                 "{k}: {least} {want}"
             );
         }
+    }
+
+    /// The measure's rule for a point the projection gave that does not
+    /// place its node (`Follow::placed_or_shared`, 2026-12-07), on a flat
+    /// spline sheet `S(u, v) = (10 u, 10 v, 0)`: a point on the sheet whose
+    /// projection's point were elsewhere is replaced by the shared foot,
+    /// nearer by more than the face's reach; a point past the sheet's
+    /// border whose nearest point of the bounded sheet is the border's
+    /// (held there, not square to it across) keeps it, to the bit; a
+    /// point placed stands without asking.
+    #[test]
+    fn the_projections_point_is_replaced_only_by_a_nearer_foot() {
+        let sheet = Surface::Nurbs(
+            craft3d_geom::NurbsSurface::new(
+                1,
+                1,
+                vec![0.0, 0.0, 1.0, 1.0],
+                vec![0.0, 0.0, 1.0, 1.0],
+                2,
+                2,
+                vec![
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 10.0, 0.0),
+                    Vec3::new(10.0, 0.0, 0.0),
+                    Vec3::new(10.0, 10.0, 0.0),
+                ],
+                vec![1.0; 4],
+            )
+            .unwrap(),
+        );
+        let at = |uv: (f64, f64)| (uv, sheet.derivatives(uv.0, uv.1));
+        let bits = |uv: (f64, f64)| (uv.0.to_bits(), uv.1.to_bits());
+        let mut follow = Follow::with(&sheet, (1e-4, 1e-4), None);
+        // On the sheet; the point given for it 2 away: replaced.
+        let p = Vec3::new(5.0, 5.0, 1e-9);
+        let (uv, _) = follow.placed_or_shared(p, at((0.3, 0.5))).unwrap();
+        assert!(
+            (uv.0 - 0.5).abs() < 1e-9 && (uv.1 - 0.5).abs() < 1e-9,
+            "{uv:?}"
+        );
+        // Past the border at u = 0, above it: the border's point is the
+        // nearest of the bounded sheet, and stays, to the bit.
+        let p = Vec3::new(-1.0, 5.0, 0.5);
+        let given = sheet.project(p).unwrap();
+        assert_eq!(given.0, 0.0);
+        let (uv, _) = follow.placed_or_shared(p, at(given)).unwrap();
+        assert_eq!(bits(uv), bits(given));
+        // Placed: nothing asked.
+        let p = Vec3::new(2.0, 7.0, 0.0);
+        let given = sheet.project(p).unwrap();
+        let (uv, _) = follow.placed_or_shared(p, at(given)).unwrap();
+        assert_eq!(bits(uv), bits(given));
+        // Under a bound that has run out, a point to put to the search is
+        // not placed: an error, not a guess.
+        let p = Vec3::new(5.0, 5.0, 1e-9);
+        let spent =
+            craft3d_geom::allowance::within(0, || follow.placed_or_shared(p, at((0.3, 0.5))));
+        assert!(spent.is_err(), "{spent:?}");
     }
 }
