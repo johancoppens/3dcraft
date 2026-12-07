@@ -238,7 +238,7 @@ fn ball_at(solver: &Solver<'_>, s: f64, across: Across, near: &Section) -> Optio
             };
             solver.ball(across, &near, radius, convex)
         }
-        Shape::Cut { .. } => None,
+        Shape::Cut { .. } | Shape::Angle { .. } => None,
     }
 }
 

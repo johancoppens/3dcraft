@@ -19,7 +19,12 @@
 //! the balls that touch both faces are one family, and the planes only
 //! choose which of them are sampled. A chamfer is, in each such plane,
 //! the line between the two points of the faces the distances away from
-//! the edge's point (a straight distance, measured in the plane).
+//! the edge's point (a straight distance, measured in the plane); a
+//! chamfer by a distance and an angle, the line that leaves the first
+//! face's trace in the plane at the angle, from its point the distance
+//! away, as far as the second face ([`Solver::angled`]), so that where
+//! the angle between the faces changes along the edge, the second cut
+//! line comes nearer or goes further with it.
 //!
 //! **The approximation.** Each arc is a rational quadratic, exact; the
 //! arcs (or the chamfer lines) of a row of planes are joined into one
@@ -63,7 +68,9 @@
 //! **What is refused** (with the reason): an edge that ends in a vertex of
 //! more than three faces, or where blended edges meet in any other way
 //! than a chain or a meet; a closed edge whose vertex other edges pass
-//! through; a chamfer given by an angle; a blend whose borders leave the
+//! through; a chamfer by an angle that, somewhere along its edge, asks for
+//! more than its faces leave of half a turn ([`angle_fits`]), or that is
+//! too narrow at the middle of its edge ([`narrow`]); a blend whose borders leave the
 //! edges at its ends (too large), or run off a face beside the edge along
 //! the way; a surface that cannot be followed (a ball that does not
 //! settle, an arc of half a turn or more); an approximation that does not
@@ -422,6 +429,24 @@ enum Shape {
     Ball { radius: f64, convex: bool },
     /// A chamfer: the distances along the first and the second face.
     Cut { distances: [f64; 2] },
+    /// A chamfer by a distance and an angle ([`Solver::angled`]): in each
+    /// plane across the edge the first cut point is `distance` from the
+    /// edge's point (as a chamfer by two distances has it), and the second
+    /// is where the line that leaves the first face's trace there at
+    /// `angle` (radians, inside the corner the chamfer cuts away at a
+    /// convex edge or fills at a concave one) meets the second face. Where
+    /// the angle between the faces changes along the edge, so does the
+    /// second distance. `reach`: the second distance in the plane at the
+    /// middle of the edge by the faces' tangent planes there (the sine
+    /// rule, [`Shape::angled`]), which sizes what the shape's size sizes
+    /// (the steps along the edge, how far past an end it is followed, the
+    /// scale).
+    Angle {
+        distance: f64,
+        angle: f64,
+        convex: bool,
+        reach: f64,
+    },
 }
 
 impl Shape {
@@ -429,8 +454,112 @@ impl Shape {
         match *self {
             Shape::Ball { radius, .. } => radius,
             Shape::Cut { distances } => distances[0].max(distances[1]),
+            Shape::Angle {
+                distance, reach, ..
+            } => distance.max(reach),
         }
     }
+
+    /// A chamfer of `distance` along the first face and `angle` from it,
+    /// along an edge whose directions into its faces at the middle are
+    /// `into` (the first face's first): refused unless the angle is more
+    /// than zero and less than what is left of half a turn by the angle
+    /// between the faces there, so that the triangle of the edge's point
+    /// and the two cut points in the faces' tangent planes exists (its
+    /// second side, by the sine rule, is `reach`). Along the edge the
+    /// angle is held to the faces where they meet ([`angle_fits`]).
+    fn angled(
+        edge: EdgeId,
+        distance: f64,
+        angle: f64,
+        into: [Vec3; 2],
+        convex: bool,
+    ) -> Result<Shape, BlendError> {
+        let [a, b] = into;
+        let between = a.dot(b).clamp(-1.0, 1.0).pacos();
+        if !(distance.is_finite() && distance > 0.0) {
+            return Err(KernelError::InvalidSize {
+                name: "distance",
+                value: distance,
+            }
+            .into());
+        }
+        if !(angle.is_finite() && angle > 0.0 && angle + between < std::f64::consts::PI) {
+            return Err(refuse(edge, None, Reason::Angle));
+        }
+        let reach = distance * angle.psin() / (angle + between).psin();
+        if !(reach.is_finite() && reach > 0.0) {
+            return Err(refuse(edge, None, Reason::Angle));
+        }
+        Ok(Shape::Angle {
+            distance,
+            angle,
+            convex,
+            reach,
+        })
+    }
+}
+
+/// Planes across an edge in which a chamfer's angle is held to the angle
+/// between its faces ([`angle_fits`]): evenly in its parameter, both ends
+/// included.
+const ANGLE_PLANES: u32 = 64;
+
+/// `Ok` unless the chamfer of `item`, by a distance and an angle, is shown
+/// to ask for more than the faces leave of half a turn somewhere along its
+/// edge: in each of 65 planes across it (evenly in its parameter, both ends
+/// included) the angle between the faces where they meet (between the
+/// directions into them square to the edge, in their tangent planes at the
+/// edge's point) and the angle asked have to come to less than half a turn,
+/// or the chamfer's line at that angle from the first face runs away from
+/// the second face there (between two planes the faces' tangent planes; a
+/// curved face may still turn back to meet it, or a straight one not,
+/// which the construction finds). Refused as [`Reason::Angle`]: in true
+/// words, since in that plane the angle is not less than what is left of
+/// half a turn by the angle between the faces. A plane where a face has no
+/// normal at the edge's point is passed over. A search, not a proof:
+/// between two planes such a stretch is not seen, and the construction,
+/// which finds no section there, refuses the chamfer as not followed.
+fn angle_fits(body: &Body, item: &Item) -> Result<(), BlendError> {
+    let Size::Chamfer(ChamferSize::DistanceAngle { angle, .. }) = item.request.size else {
+        return Ok(());
+    };
+    let edge = item.request.edge;
+    let data = body.edge(edge).ok_or_else(lost)?;
+    let sides = [
+        Side::of(body, item.faces[0])?,
+        Side::of(body, item.faces[1])?,
+    ];
+    let (t0, t1) = data.range;
+    // The direction into a face square to the edge at its parameter `t`,
+    // unsigned.
+    let into_at = |side: &Side<'_>, t: f64| -> Option<Vec3> {
+        let (e, d) = data.curve.derivatives(t);
+        let uv = side.surface.project(e).ok()?;
+        side.normal(uv)?.cross(d).normalized()
+    };
+    // Which way into each face, as at the middle (where a face has no
+    // normal there, nothing is held here: the construction says).
+    let mut signs = [1.0_f64; 2];
+    for (k, (side, sign)) in sides.iter().zip(signs.iter_mut()).enumerate() {
+        let Some(middle) = into_at(side, 0.5 * (t0 + t1)) else {
+            return Ok(());
+        };
+        if middle.dot(*item.into.get(k).ok_or_else(lost)?) < 0.0 {
+            *sign = -1.0;
+        }
+    }
+    for j in 0..=ANGLE_PLANES {
+        let t = t0 + (t1 - t0) * f64::from(j) / f64::from(ANGLE_PLANES);
+        let (Some(a), Some(b)) = (into_at(&sides[0], t), into_at(&sides[1], t)) else {
+            continue;
+        };
+        let between = (a * signs[0]).dot(b * signs[1]).clamp(-1.0, 1.0).pacos();
+        if !(angle + between < std::f64::consts::PI) {
+            return Err(refuse(edge, None, Reason::Angle));
+        }
+    }
+    Ok(())
 }
 
 struct Solver<'a> {
@@ -473,6 +602,12 @@ impl Solver<'_> {
                 None => self.ball(across, near, radius, convex),
             },
             Shape::Cut { distances } => self.cut(across, near, distances),
+            Shape::Angle {
+                distance,
+                angle,
+                convex,
+                ..
+            } => self.angled(across, near, distance, angle, convex),
         }
     }
 
@@ -540,6 +675,11 @@ impl Solver<'_> {
             Shape::Cut {
                 distances: [first, second],
             } => first.min(second),
+            // The second distance at the middle by the faces' tangent
+            // planes, as the angle's shape is sized.
+            Shape::Angle {
+                distance, reach, ..
+            } => distance.min(reach),
         };
         let short = 0.25 * least;
         let same = |a: Vec3, b: Vec3| {
@@ -645,39 +785,7 @@ impl Solver<'_> {
             // Start where the nearby section's foot is, moved into this
             // plane, and walk on the surface: in the plane, `d` from its
             // point.
-            let mut uv = *params.get(k)?;
-            let mut done = false;
-            for _ in 0..FOOT_STEPS {
-                let (s, su, sv) = side.surface.derivatives(uv.0, uv.1);
-                let off = s - across.point;
-                let f = [off.dot(across.normal), off.dot(off) - d * d];
-                let j = [
-                    [su.dot(across.normal), sv.dot(across.normal)],
-                    [2.0 * off.dot(su), 2.0 * off.dot(sv)],
-                ];
-                let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
-                if !(det.abs() > 0.0) || !det.is_finite() {
-                    return None;
-                }
-                let du = (f[0] * j[1][1] - f[1] * j[0][1]) / det;
-                let dv = (f[1] * j[0][0] - f[0] * j[1][0]) / det;
-                uv = side.wrapped((uv.0 - du, uv.1 - dv));
-                if !(uv.0.is_finite() && uv.1.is_finite()) {
-                    return None;
-                }
-                if (su * du + sv * dv).length() <= 1e-15 * self.scale {
-                    done = true;
-                    break;
-                }
-            }
-            let point = side.surface.eval(uv.0, uv.1);
-            let off = point - across.point;
-            if !done
-                || off.dot(across.normal).abs() > 1e-9 * self.scale
-                || (off.length() - d).abs() > 1e-9 * self.scale
-            {
-                return None;
-            }
+            let (uv, point) = cut_point(side, across, *params.get(k)?, d, self.scale)?;
             *feet.get_mut(k)? = point;
             *params.get_mut(k)? = uv;
         }
@@ -688,6 +796,205 @@ impl Solver<'_> {
             pole: None,
         })
     }
+
+    /// A chamfer's section in the plane `across` from `near`, as the shape
+    /// asks (by two distances, or by a distance and an angle), without
+    /// counting it as the construction's work: what the look at a
+    /// chamfer's line against its faces follows its sections by
+    /// ([`shown`]). `None` for a fillet.
+    fn chord(&self, across: Across, near: &Section) -> Option<Section> {
+        match self.shape {
+            Shape::Cut { distances } => self.cut(across, near, distances),
+            Shape::Angle {
+                distance,
+                angle,
+                convex,
+                ..
+            } => self.angled(across, near, distance, angle, convex),
+            Shape::Ball { .. } => None,
+        }
+    }
+
+    /// The section of a chamfer by `distance` along the first face and
+    /// `angle` from it in the plane `across`, from `near` (a section
+    /// nearby): the first cut point as a chamfer by two distances finds
+    /// it, `distance` from the edge's point in the plane; the line that
+    /// leaves the first face's trace there at `angle`, turned into the
+    /// corner ([`angle_line`]); and the point where that line meets the
+    /// second face, ahead of the first cut point ([`on_line`]), each found
+    /// from where `near` has it.
+    fn angled(
+        &self,
+        across: Across,
+        near: &Section,
+        distance: f64,
+        angle: f64,
+        convex: bool,
+    ) -> Option<Section> {
+        let [first, second] = self.sides;
+        let [start1, start2] = near.params;
+        let (uv1, from, along) =
+            angle_line(&first, across, start1, distance, angle, convex, self.scale)?;
+        let (uv2, to) = on_line(&second, across, start2, from, along, self.scale)?;
+        Some(Section {
+            feet: [from, to],
+            params: [uv1, uv2],
+            centre: None,
+            pole: None,
+        })
+    }
+}
+
+/// The point of `side`'s surface in the plane `across` at the straight
+/// distance `d` from the plane's point, walked on the surface from `start`
+/// (its parameters) by Newton's steps on the two equations (in the plane;
+/// `d` from its point): its parameters and the point, or `None` where the
+/// steps do not settle, at `scale`, or land off either equation.
+fn cut_point(
+    side: &Side<'_>,
+    across: Across,
+    start: (f64, f64),
+    d: f64,
+    scale: f64,
+) -> Option<((f64, f64), Vec3)> {
+    let mut uv = start;
+    let mut done = false;
+    for _ in 0..FOOT_STEPS {
+        let (s, su, sv) = side.surface.derivatives(uv.0, uv.1);
+        let off = s - across.point;
+        let f = [off.dot(across.normal), off.dot(off) - d * d];
+        let j = [
+            [su.dot(across.normal), sv.dot(across.normal)],
+            [2.0 * off.dot(su), 2.0 * off.dot(sv)],
+        ];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !(det.abs() > 0.0) || !det.is_finite() {
+            return None;
+        }
+        let du = (f[0] * j[1][1] - f[1] * j[0][1]) / det;
+        let dv = (f[1] * j[0][0] - f[0] * j[1][0]) / det;
+        uv = side.wrapped((uv.0 - du, uv.1 - dv));
+        if !(uv.0.is_finite() && uv.1.is_finite()) {
+            return None;
+        }
+        if (su * du + sv * dv).length() <= 1e-15 * scale {
+            done = true;
+            break;
+        }
+    }
+    let point = side.surface.eval(uv.0, uv.1);
+    let off = point - across.point;
+    if !done
+        || off.dot(across.normal).abs() > 1e-9 * scale
+        || (off.length() - d).abs() > 1e-9 * scale
+    {
+        return None;
+    }
+    Some((uv, point))
+}
+
+/// The first cut point of a chamfer by `distance` and `angle` on the face
+/// of `side` in the plane `across` (found from `start` as [`cut_point`]
+/// finds it), and the unit direction of the chamfer's line from there:
+/// the face's trace in the plane at that point (square to the plane's
+/// normal and to the face's), pointed back the way the trace comes from
+/// the edge's point (the way the distance from it falls), turned by
+/// `angle` in the plane into the corner: towards the inside of the body
+/// at a convex edge (the material the chamfer cuts away lies under the
+/// face there), away from it at a concave one (the space it fills lies
+/// above). Between two planes this is the line at `angle` to the first
+/// face from its cut line, in the triangle of the edge's section, as
+/// [`super::section`] draws it for the closed forms. `None` where the
+/// point is not found, the face has no normal there, the face lies in the
+/// plane there, or the trace there runs square to the line back to the
+/// edge's point (the distance along it neither rising nor falling: no
+/// way back to the edge is told).
+fn angle_line(
+    side: &Side<'_>,
+    across: Across,
+    start: (f64, f64),
+    distance: f64,
+    angle: f64,
+    convex: bool,
+    scale: f64,
+) -> Option<((f64, f64), Vec3, Vec3)> {
+    let (uv, from) = cut_point(side, across, start, distance, scale)?;
+    let n = side.normal(uv)?;
+    let a = across.normal;
+    let trace = a.cross(n).normalized()?;
+    let towards = across.point - from;
+    let rising = trace.dot(towards);
+    if !(rising.abs() > 1e-12 * towards.length()) {
+        return None;
+    }
+    let back = if rising > 0.0 { trace } else { -trace };
+    // In the plane, square to the trace: out of the body along the face's
+    // normal, or into it.
+    let out = (n - a * n.dot(a)).normalized()?;
+    let into = if convex { -out } else { out };
+    let along = back * angle.pcos() + into * angle.psin();
+    along.is_finite().then_some((uv, from, along))
+}
+
+/// Where the line from `from` along the unit `along` (in the plane
+/// `across`) meets the surface of `side`, ahead of `from`: Newton's steps
+/// on its parameters from `start` (in the plane; on the line), as
+/// [`cut_point`] walks. `None` where they do not settle, land off either
+/// equation, or behind `from`.
+fn on_line(
+    side: &Side<'_>,
+    across: Across,
+    start: (f64, f64),
+    from: Vec3,
+    along: Vec3,
+    scale: f64,
+) -> Option<((f64, f64), Vec3)> {
+    // Square to the line in the plane.
+    let square = across.normal.cross(along).normalized()?;
+    let mut uv = start;
+    let mut done = false;
+    for _ in 0..FOOT_STEPS {
+        let (s, su, sv) = side.surface.derivatives(uv.0, uv.1);
+        let f = [
+            (s - across.point).dot(across.normal),
+            (s - from).dot(square),
+        ];
+        let j = [
+            [su.dot(across.normal), sv.dot(across.normal)],
+            [su.dot(square), sv.dot(square)],
+        ];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !(det.abs() > 0.0) || !det.is_finite() {
+            return None;
+        }
+        let du = (f[0] * j[1][1] - f[1] * j[0][1]) / det;
+        let dv = (f[1] * j[0][0] - f[0] * j[1][0]) / det;
+        uv = side.wrapped((uv.0 - du, uv.1 - dv));
+        if !(uv.0.is_finite() && uv.1.is_finite()) {
+            return None;
+        }
+        if (su * du + sv * dv).length() <= 1e-15 * scale {
+            done = true;
+            break;
+        }
+    }
+    let point = side.surface.eval(uv.0, uv.1);
+    let off = point - from;
+    let (in_plane, on) = (
+        (point - across.point).dot(across.normal).abs(),
+        off.dot(square).abs(),
+    );
+    // Settled; or on both equations to a thousandth of what is taken,
+    // where the steps keep above their floor: where the line meets the
+    // face at a shallow angle the rounding of each step is magnified by
+    // one over the sine of that angle (below about 6° past the floor of a
+    // part's size), and until 2026-12-04 such a meeting was not found at
+    // all in some frames and scales and not in others.
+    let settled = done || (in_plane <= 1e-12 * scale && on <= 1e-12 * scale);
+    if !settled || !(in_plane <= 1e-9 * scale) || !(on <= 1e-9 * scale) || !(off.dot(along) > 0.0) {
+        return None;
+    }
+    Some((uv, point))
 }
 
 /// `near`, a ball of another radius in a plane nearby, as the start of
@@ -1054,7 +1361,7 @@ fn past_the_meeting_of(
     tol: f64,
     asked: &dyn Fn(usize) -> bool,
 ) -> Option<usize> {
-    if !matches!(solver.shape, Shape::Cut { .. }) {
+    if !matches!(solver.shape, Shape::Cut { .. } | Shape::Angle { .. }) {
         return None;
     }
     let point = solver.spine.at(s)?.point;
@@ -1669,8 +1976,8 @@ fn blend_one(
         Size::Chamfer(ChamferSize::Distances { first, second }) => Shape::Cut {
             distances: [first, second],
         },
-        Size::Chamfer(ChamferSize::DistanceAngle { .. }) => {
-            return Err(refuse(edge, None, Reason::FreeAngle));
+        Size::Chamfer(ChamferSize::DistanceAngle { distance, angle }) => {
+            Shape::angled(edge, distance, angle, into, convex)?
         }
     };
     let sides = [Side::of(body, first)?, Side::of(body, second)?];
@@ -1708,7 +2015,9 @@ fn blend_one(
         ([first, second], body),
         tolerance,
     )?;
+    narrow(&solver, middle, &seed, edge, tol)?;
     if closed {
+        beyond(&solver, body, &seed, edge, second, tolerance)?;
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
             .map_err(|unfitted| unfitted.refusal(edge, [first, second]))?;
         let outward =
@@ -1782,6 +2091,11 @@ fn blend_one(
         && let Some(crossing) = crossings.first()
     {
         return Err(refuse(edge, Some(crossing.before), Reason::LawAlone));
+    }
+    // A chamfer by an angle whose second cut lies off its face at the
+    // middle, where no smooth edge of that face is crossed.
+    if !crossings.iter().any(|c| c.side == 1) {
+        beyond(&solver, body, &seed, edge, second, tolerance)?;
     }
     for c in &crossings {
         for (j, end) in ends.iter_mut().enumerate() {
@@ -2661,6 +2975,86 @@ impl Steps {
     }
 }
 
+/// `Ok` unless `seed`, the first section (in the plane at `s`) of a
+/// chamfer by a distance and an angle, has its cut point on the second
+/// face within sixteen tolerances of the edge's point: a chamfer face that
+/// narrow is refused ([`Reason::AngleNarrow`]), as the closed forms refuse
+/// a chamfer narrower than what the booleans tell apart (`distances` of
+/// [`super`]). Measured where the chamfer is started, at the middle of its
+/// edge; where the angle between the faces changes along the edge, the cut
+/// may come nearer the edge elsewhere, and is built as it is there.
+fn narrow(
+    solver: &Solver<'_>,
+    s: f64,
+    seed: &Section,
+    edge: EdgeId,
+    tol: f64,
+) -> Result<(), BlendError> {
+    if !matches!(solver.shape, Shape::Angle { .. }) {
+        return Ok(());
+    }
+    let across = solver
+        .spine
+        .at(s)
+        .ok_or_else(|| refuse(edge, None, Reason::FreeSurface))?;
+    let [_, second] = seed.feet;
+    if second.distance(across.point) <= 16.0 * tol {
+        return Err(refuse(edge, None, Reason::AngleNarrow));
+    }
+    Ok(())
+}
+
+/// `Ok` unless `seed`, the first section of a chamfer by a distance and an
+/// angle (at the middle of its edge), has its cut point on the second face
+/// outside that face `face` (past a spline face's surface parameters, or
+/// by the boolean probe's outline test): the line at the angle from the
+/// cut on the first face meets the second face's surface (continued)
+/// beyond one of the face's other edges there
+/// ([`Reason::AngleBeyond`]), where the construction would find its
+/// sections on that surface and fail later in words that are not about it
+/// (an angle near what the faces leave of half a turn sends the cut far
+/// along the second face). Asked only where no smooth edge of the second
+/// face is crossed (where one is, the cut lies on the face beyond it:
+/// [`cross`]); a point the probe cannot place is not refused here.
+fn beyond(
+    solver: &Solver<'_>,
+    body: &Body,
+    seed: &Section,
+    edge: EdgeId,
+    face: FaceId,
+    tolerance: &Tolerance,
+) -> Result<(), BlendError> {
+    use crate::boolean::probe::{OnFace, Probe};
+    if !matches!(solver.shape, Shape::Angle { .. }) {
+        return Ok(());
+    }
+    let [_, second] = seed.feet;
+    // On a spline face's surface continued past its parameters (the end
+    // spans as the polynomials they are), which no face reaches: farther
+    // than the tolerance from the surface's own point nearest in its
+    // parameters. (The outline test takes such a point to the face's
+    // edge.)
+    let [_, surface] = solver.sides.map(|side| side.surface);
+    if surface.is_freeform() {
+        let [_, (u, v)] = seed.params;
+        let ((u0, u1), (v0, v1)) = surface.domain();
+        let inside = surface.eval(
+            u.max(u0.min(u1)).min(u0.max(u1)),
+            v.max(v0.min(v1)).min(v0.max(v1)),
+        );
+        if second.distance(inside) > tolerance.linear {
+            return Err(refuse(edge, Some(face), Reason::AngleBeyond));
+        }
+    }
+    let Ok(probe) = Probe::new(body, tolerance) else {
+        return Ok(());
+    };
+    if matches!(probe.on_face(face.0 as usize, second), Ok(OnFace::Out)) {
+        return Err(refuse(edge, Some(face), Reason::AngleBeyond));
+    }
+    Ok(())
+}
+
 /// The first section of a blend, in the plane at `s`: from the flat
 /// estimate (the ball between the two tangent planes along `into`, the
 /// directions into the faces), settled on the surfaces; where that does
@@ -2687,11 +3081,15 @@ fn first_section(
     // meet, or past it, is a fold (a small cap chamfered by more than its
     // width), not a section not found. What the grown section says (too
     // large, with the most it comes to) comes first.
+    // (A chamfer by an angle's flat estimate is its cut point on the first
+    // face only: on the second it is where the faces' tangent planes would
+    // put it.)
     let on_plane = |k: usize| {
-        solver
-            .sides
-            .get(k)
-            .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
+        (k == 0 || !matches!(solver.shape, Shape::Angle { .. }))
+            && solver
+                .sides
+                .get(k)
+                .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
     };
     match answer {
         Err(BlendError::Refused {
@@ -2761,6 +3159,11 @@ fn grown_answer(
             let size = match solver.shape {
                 Shape::Ball { radius, .. } => radius,
                 Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
+                // Grown on the first face alone, by its distance: the one
+                // length given, which the share scales with the whole
+                // section.
+                Shape::Angle { distance, .. } if side == 0 => distance,
+                Shape::Angle { .. } => return Err(refuse(edge, None, Reason::FreeSurface)),
             };
             Err(BlendError::TooLarge {
                 edge,
@@ -2770,7 +3173,14 @@ fn grown_answer(
                 shown: crate::Shown::Across,
             })
         }
-        grow::Grown::Short { .. } | grow::Grown::Lost => {
+        // The line at the angle from the cut on the first face stops
+        // meeting the second face before that cut comes to the distance.
+        grow::Grown::Misses if solver.law.is_none() => Err(refuse(
+            edge,
+            Some(*faces.get(1).ok_or_else(lost)?),
+            Reason::AngleMisses,
+        )),
+        grow::Grown::Short { .. } | grow::Grown::Misses | grow::Grown::Lost => {
             Err(refuse(edge, None, Reason::FreeSurface))
         }
     }
@@ -2938,13 +3348,25 @@ fn flat_seed_at(
         }
     }
     let size = share * solver.size_at(s).ok_or_else(unsolvable)?;
+    // A chamfer by a distance and an angle: each foot started its own
+    // distance along its face (the second the one the faces' tangent
+    // planes give at the middle).
+    let sizes = match solver.shape {
+        Shape::Angle {
+            distance, reach, ..
+        } => [share * distance, share * reach],
+        Shape::Ball { .. } | Shape::Cut { .. } => [size, size],
+    };
     for k in 0..2 {
-        if let (Some(f), Some(i), Some(p)) =
-            (seed_feet.get_mut(k), into.get(k), seed_params.get_mut(k))
-        {
+        if let (Some(f), Some(i), Some(p), Some(size)) = (
+            seed_feet.get_mut(k),
+            into.get(k),
+            seed_params.get_mut(k),
+            sizes.get(k),
+        ) {
             let side = sides.get(k).ok_or_else(lost)?;
             let (uv, foot) = side
-                .foot(middle.point + *i * size, *p)
+                .foot(middle.point + *i * *size, *p)
                 .ok_or_else(unsolvable)?;
             *f = foot;
             *p = uv;
@@ -2971,7 +3393,7 @@ fn flat_seed_at(
         // that, not as an edge tangent all along (which `oriented` has
         // ruled out at this middle, or said).
         Shape::Ball { .. } => return Err(refused(edge, Reason::FreeNearlySmooth)),
-        Shape::Cut { .. } => None,
+        Shape::Cut { .. } | Shape::Angle { .. } => None,
     };
     Ok(Section {
         feet: seed_feet,
@@ -3126,7 +3548,7 @@ fn outward_from(
             }
         }
         (Shape::Ball { .. }, None) => return None,
-        (Shape::Cut { .. }, _) => {
+        (Shape::Cut { .. } | Shape::Angle { .. }, _) => {
             let e = solver.spine.at(*s)?.point;
             if convex { e - p } else { p - e }
         }
@@ -3707,7 +4129,7 @@ fn ring(
             let (curve, at) = closed_path(&balls).ok_or(not)?;
             Some((curve, at, balls))
         }
-        Shape::Cut { .. } => None,
+        Shape::Cut { .. } | Shape::Angle { .. } => None,
     };
     let along_path;
     let (solver, mut params, mut sections) = match &path {
@@ -4950,6 +5372,12 @@ pub(super) fn blend(
                 pinch,
             });
         }
+    }
+    // A chamfer by a distance and an angle that asks, somewhere along its
+    // edge, for more than its faces leave of half a turn there: refused
+    // before anything is built ([`angle_fits`]).
+    for item in &items {
+        angle_fits(body, item)?;
     }
     // Every chamfer and fillet held to keeping clear of the faces beside
     // its edge in the planes across it looked at (`shown`). What it refuses

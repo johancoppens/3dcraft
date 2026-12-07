@@ -31,7 +31,9 @@
 //! the ball touching the side's face there (its centre the radius in
 //! along the face's normal) is nearer the other face than the radius (a
 //! chamfer: when it is nearer the edge, in the plane across the edge, than
-//! the distance). The candidate's vertex inside, and a change from inside
+//! the distance; on the second face of a chamfer by a distance and an
+//! angle, when it lies on the edge's side of the chamfer's line in that
+//! plane). The candidate's vertex inside, and a change from inside
 //! to outside once along it: the border crosses it there, at the point
 //! found by bisection, where the ball touches both faces and the plane
 //! across the edge through its centre gives the place along the blend
@@ -277,7 +279,68 @@ impl Blend<'_> {
                 let g = q.distance(e) / d - 1.0;
                 g.is_finite().then_some(g)
             }
+            // The first face is cut at the distance, as by two distances.
+            Shape::Angle { distance, .. } if k == 0 => {
+                let t = self.data.curve.project(q).ok()?;
+                let e = self.data.curve.eval(t);
+                let g = q.distance(e) / distance - 1.0;
+                g.is_finite().then_some(g)
+            }
+            // The second face where the chamfer's line meets it: inside
+            // where the point lies on the edge's side of that line, in the
+            // plane across the edge through it, by how far over the second
+            // distance at the middle.
+            Shape::Angle {
+                distance,
+                angle,
+                convex,
+                reach,
+            } => {
+                let t = self.data.curve.project(q).ok()?;
+                let (e, d) = self.data.curve.derivatives(t);
+                let across = super::Across {
+                    point: e,
+                    normal: d.normalized()?,
+                };
+                let first = self.sides.first()?;
+                let start = first
+                    .surface
+                    .project(e + self.direction_into(0, t)? * distance)
+                    .ok()?;
+                let scale = super::scale_of(self.data, self.shape.size(), self.tol);
+                let (_, from, along) =
+                    super::angle_line(first, across, start, distance, angle, convex, scale)?;
+                let square = across.normal.cross(along);
+                let towards = if square.dot(e - from) < 0.0 {
+                    -square
+                } else {
+                    square
+                };
+                let g = -(q - from).dot(towards) / reach;
+                g.is_finite().then_some(g)
+            }
         }
+    }
+
+    /// The direction into the face of side `k` square to the edge at its
+    /// parameter `t`, in the face's tangent plane at the edge's point,
+    /// turned the way `into` is at the middle (as [`Blend::ahead`] turns
+    /// it).
+    fn direction_into(&self, k: usize, t: f64) -> Option<Vec3> {
+        let side = self.sides.get(k)?;
+        let across = |t: f64| -> Option<Vec3> {
+            let (e, d) = self.data.curve.derivatives(t);
+            let uv = side.surface.project(e).ok()?;
+            side.normal(uv)?.cross(d).normalized()
+        };
+        let (t0, t1) = self.data.range;
+        let middle = across(0.5 * (t0 + t1))?;
+        let sign = if middle.dot(*self.into.get(k)?) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(across(t)? * sign)
     }
 
     /// The radius of the ball that rests on `q` of a face whose normal out
@@ -306,6 +369,8 @@ impl Blend<'_> {
         let size = match self.shape {
             Shape::Ball { radius, .. } => radius,
             Shape::Cut { distances } => *distances.get(k)?,
+            Shape::Angle { distance, .. } if k == 0 => distance,
+            Shape::Angle { reach, .. } => reach,
         };
         let margin = self.tol / size;
         (margin.is_finite() && margin >= 0.0).then_some(margin)
@@ -323,7 +388,7 @@ impl Blend<'_> {
                 let inward = if convex { -radius } else { radius };
                 q + n * inward
             }
-            Shape::Cut { .. } => q,
+            Shape::Cut { .. } | Shape::Angle { .. } => q,
         };
         // The spine runs on past the edge's ends: the whole curve's foot,
         // turned towards the range on a periodic curve.
