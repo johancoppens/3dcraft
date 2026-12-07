@@ -21,8 +21,8 @@
 use craft3d_geom::{Curve3, Line, NurbsCurve, NurbsSurface, Plane, Surface};
 use craft3d_math::{Frame, Portable, Vec3};
 use craft3d_topo::{
-    Body, BodyKind, Coedge, EdgeId, LoopId, mass_properties, measure_feet_counts,
-    measured_as_before, shared_feet_taken,
+    Body, BodyKind, Coedge, EdgeId, LoopId, give_ups_recorded, mass_properties,
+    measure_feet_counts, measured_as_before, measured_compensated, shared_feet_taken,
 };
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
@@ -479,21 +479,38 @@ fn what_the_faces_not_measured_meet() {
                 let (body, _) = sheet(strip, frame, k, range);
                 let truth = strip.area(frame, k, range);
                 let before = measure_feet_counts();
-                let measured = mass_properties(&body);
+                let (measured, gave_up) = give_ups_recorded(|| mass_properties(&body));
                 let after = measure_feet_counts();
                 let d: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+                let said =
+                    |m: &Result<craft3d_topo::MassProperties, craft3d_topo::MassError>| match m {
+                        Ok(m) => {
+                            format!("measured, {:.3e} of it off", (m.area - truth).abs() / truth)
+                        }
+                        Err(e) => format!("not measured: {e}"),
+                    };
                 println!(
                     "DIAG {name}, scale {k}, frame {f}: asked {}, placed {}, kept unplaced {}, faces out of work {}; {}",
                     d[0],
                     d[1],
                     d[2],
                     d[3],
-                    match measured {
-                        Ok(m) =>
-                            format!("measured, {:.3e} of it off", (m.area - truth).abs() / truth),
-                        Err(e) => format!("not measured: {e}"),
-                    }
+                    said(&measured)
                 );
+                if let Some(why) = gave_up {
+                    println!("DIAG {name}, scale {k}, frame {f}: gave up: {why}");
+                }
+                // The same face with every sum compensated (Neumaier),
+                // held to the same CONVERGED.
+                let (summed, gave_up) =
+                    give_ups_recorded(|| measured_compensated(|| mass_properties(&body)));
+                println!(
+                    "DIAG {name}, scale {k}, frame {f}: compensated: {}",
+                    said(&summed)
+                );
+                if let Some(why) = gave_up {
+                    println!("DIAG {name}, scale {k}, frame {f}: compensated, gave up: {why}");
+                }
             }
         }
     }

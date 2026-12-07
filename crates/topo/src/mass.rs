@@ -359,10 +359,31 @@ struct Sums {
     volume: f64,
     moment: Vec3,
     second: [f64; 6],
+    /// What plain addition lost of each part ([`Sums::parts`]' order),
+    /// kept only where the measure is asked to sum compensated
+    /// ([`measured_compensated`], a diagnosis; Neumaier's summation);
+    /// zero, and never read, otherwise.
+    carry: [f64; SUMS],
 }
 
 impl Sums {
     fn add_scaled(&mut self, o: Sums, s: f64) {
+        if compensated() {
+            let theirs = o.parts();
+            let mut mine = self.plain_parts();
+            for ((sum, carry), x) in mine.iter_mut().zip(self.carry.iter_mut()).zip(theirs) {
+                let x = x * s;
+                let t = *sum + x;
+                if sum.abs() >= x.abs() {
+                    *carry += (*sum - t) + x;
+                } else {
+                    *carry += (x - t) + *sum;
+                }
+                *sum = t;
+            }
+            self.set_plain_parts(mine);
+            return;
+        }
         self.area += o.area * s;
         self.volume += o.volume * s;
         self.moment += o.moment * s;
@@ -371,7 +392,28 @@ impl Sums {
         }
     }
 
+    /// The parts as summed plainly, without what compensated summation
+    /// kept apart.
+    fn set_plain_parts(&mut self, p: [f64; SUMS]) {
+        let [area, volume, mx, my, mz, xx, yy, zz, xy, yz, zx] = p;
+        self.area = area;
+        self.volume = volume;
+        self.moment = Vec3::new(mx, my, mz);
+        self.second = [xx, yy, zz, xy, yz, zx];
+    }
+
     fn parts(self) -> [f64; SUMS] {
+        if compensated() {
+            let mut p = self.plain_parts();
+            for (x, c) in p.iter_mut().zip(self.carry) {
+                *x += c;
+            }
+            return p;
+        }
+        self.plain_parts()
+    }
+
+    fn plain_parts(self) -> [f64; SUMS] {
         let [xx, yy, zz, xy, yz, zx] = self.second;
         [
             self.area,
@@ -444,10 +486,12 @@ fn integrand((at, su, sv): (Vec3, Vec3, Vec3), about: Vec3, second: bool) -> Tot
         volume: s.dot(n) / 3.0,
         moment: Vec3::new(s.x * s.x * n.x, s.y * s.y * n.y, s.z * s.z * n.z) * 0.5,
         second: seconds,
+        carry: [0.0; SUMS],
     };
     Total {
         sum,
         size: Sums {
+            carry: [0.0; SUMS],
             second: second_sizes,
             area: n.length(),
             // The offset from `about` is known no better than the point
@@ -551,6 +595,67 @@ static SPENT_FACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 fn as_main() -> bool {
     AS_MAIN.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    /// Whether the measure sums compensated ([`measured_compensated`]).
+    static COMPENSATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn compensated() -> bool {
+    COMPENSATED.with(std::cell::Cell::get)
+}
+
+/// `work` with every sum of the measure taken with Neumaier's compensated
+/// summation (the measure's work handed to other threads sums the same
+/// way): a diagnosis of faces whose sums do not settle, to tell rounding
+/// from what the panels miss. Not how anything is measured.
+#[doc(hidden)]
+pub fn measured_compensated<R>(work: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COMPENSATED.with(|m| m.set(self.0));
+        }
+    }
+    let _restore = Restore(COMPENSATED.with(|m| m.replace(true)));
+    work()
+}
+
+/// Whether give-ups are recorded ([`give_ups_recorded`]), and what the
+/// last one recorded said.
+static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GIVE_UP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn recording() -> bool {
+    RECORDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn record_give_up(said: String) {
+    if recording() {
+        *GIVE_UP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said);
+    }
+}
+
+/// `work` with the measure recording, at every face it gives up as not
+/// settling, why (which stop), and the piece's sums at its last rounds:
+/// the last such record with what `work` returned. A diagnosis; a switch
+/// for the whole process, for a test run alone.
+#[doc(hidden)]
+pub fn give_ups_recorded<R>(work: impl FnOnce() -> R) -> (R, Option<String>) {
+    RECORDING.store(true, std::sync::atomic::Ordering::Relaxed);
+    *GIVE_UP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    let made = work();
+    RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
+    let said = GIVE_UP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    (made, said)
 }
 
 fn shared_taken() {
@@ -4440,6 +4545,13 @@ fn part_by_part(
                 part.noise = noise;
                 part.level = None;
             } else if doublings >= MAX_DOUBLINGS {
+                record_give_up(format!(
+                    "stop the doublings of a part; part {at:?}; its last two areas {:?}, {:?}; their size {:.6e}",
+                    part.coarser
+                        .map(|c| c.sum.parts().first().copied().unwrap_or(0.0)),
+                    total.sum.parts().first().copied(),
+                    total.size.area
+                ));
                 return Err(unsettled(index));
             } else {
                 part.coarser = Some(total);
@@ -4779,6 +4891,60 @@ fn cell_by_cell(
         *widest.entry(cell.key).or_insert(0) += 1 << MAX_DOUBLINGS;
     }
     let mut taken: Vec<Group> = Vec::new();
+    // Recorded only for a diagnosis ([`give_ups_recorded`]): each piece's
+    // area summed over its taken and open cells, round by round.
+    let mut history: BTreeMap<(usize, usize), Vec<f64>> = BTreeMap::new();
+    let said = |stop: &str,
+                key: Option<(usize, usize)>,
+                history: &BTreeMap<(usize, usize), Vec<f64>>,
+                taken: &[Group],
+                open: &[Cell]| {
+        if !recording() {
+            return;
+        }
+        let rounds = key
+            .and_then(|k| history.get(&k))
+            .cloned()
+            .unwrap_or_default();
+        let last: Vec<f64> = rounds.iter().rev().take(4).rev().copied().collect();
+        let diffs: Vec<String> = last
+            .windows(2)
+            .map(|w| match w {
+                &[a, b] => format!("{:.3e}", b - a),
+                _ => String::new(),
+            })
+            .collect();
+        let cells = |k: (usize, usize)| {
+            taken
+                .iter()
+                .filter(|g| g.key == k)
+                .map(|g| g.finer.len())
+                .sum::<usize>()
+                + open.iter().filter(|c| c.key == k).count()
+        };
+        let size: f64 = taken
+            .iter()
+            .flat_map(|g| g.finer.iter())
+            .chain(open.iter())
+            .filter(|c| key.is_none_or(|k| c.key == k))
+            .map(|c| c.total.size.area)
+            .sum();
+        let off = taken
+            .iter()
+            .flat_map(|g| g.finer.iter())
+            .chain(open.iter())
+            .map(|c| c.off)
+            .fold(0.0_f64, f64::max);
+        record_give_up(format!(
+            "stop {stop}; piece {key:?}, {} cells, {} open, rounds {}; its area by round (last {}): {last:?}; differences {diffs:?}; size of its area's terms {size:.6e}; nodes off at most {off:.3e} (reach {:.3e}); the face's inner spans {}",
+            key.map_or(0, cells),
+            open.len(),
+            rounds.len(),
+            last.len(),
+            outline.reach,
+            inner_spans(surface, plan)
+        ));
+    };
     // Feet along borders taken for the face on a surface of many spans
     // ([`PROOF_SPANS`]), and its inner integrals not proven: the bound is
     // held as it was before such feet ([`unproven_share`]).
@@ -4802,7 +4968,29 @@ fn cell_by_cell(
             taken = kept;
         }
         while !open.is_empty() {
+            if recording() {
+                let mut keys: Vec<(usize, usize)> = open.iter().map(|c| c.key).collect();
+                keys.sort_unstable();
+                keys.dedup();
+                for key in keys {
+                    let area: f64 = taken
+                        .iter()
+                        .filter(|g| g.key == key)
+                        .flat_map(|g| g.finer.iter())
+                        .chain(open.iter().filter(|c| c.key == key))
+                        .map(|c| c.total.sum.parts().first().copied().unwrap_or(0.0))
+                        .sum();
+                    history.entry(key).or_default().push(area);
+                }
+            }
             if work.spent_up() {
+                said(
+                    "the face's work",
+                    open.first().map(|c| c.key),
+                    &history,
+                    &taken,
+                    &open,
+                );
                 return Err(unsettled(index));
             }
             // A piece with more open cells than that is not closing in on
@@ -4814,6 +5002,13 @@ fn cell_by_cell(
                 let count = wide.entry(cell.key).or_insert(0);
                 *count += 1;
                 if *count > widest.get(&cell.key).copied().unwrap_or(0) {
+                    said(
+                        "more open cells than at the seventh doubling",
+                        Some(cell.key),
+                        &history,
+                        &taken,
+                        &open,
+                    );
                     return Err(unsettled(index));
                 }
             }
@@ -4821,6 +5016,13 @@ fn cell_by_cell(
             let mut spans = Vec::with_capacity(open.len());
             for cell in &open {
                 let Some(halves) = finer(cell) else {
+                    said(
+                        "a panel not halved",
+                        Some(cell.key),
+                        &history,
+                        &taken,
+                        &open,
+                    );
                     return Err(unsettled(index));
                 };
                 let level = cell.level + 1;
@@ -5316,11 +5518,19 @@ fn in_order<T: Send>(count: usize, each: usize, work: impl Fn(usize) -> T + Sync
         // How the boundary is read ([`measured_as_before`]) goes with the
         // work to whichever thread does it.
         let as_before = as_main();
+        let summed = compensated();
         let work = |i: usize| {
-            if as_before {
-                measured_as_before(|| work(i))
+            let run = || {
+                if as_before {
+                    measured_as_before(|| work(i))
+                } else {
+                    work(i)
+                }
+            };
+            if summed {
+                measured_compensated(run)
             } else {
-                work(i)
+                run()
             }
         };
         in_order_on(&BUSY, craft3d_math::available_threads(), count, each, work)
