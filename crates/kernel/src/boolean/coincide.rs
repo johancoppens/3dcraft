@@ -548,6 +548,7 @@ fn over_from_afar(
         }
         match other.side_drawn(
             q,
+            Some((pu, pv)),
             tol,
             other_drawn.get_or_insert_with(|| other.draw()).as_mut(),
         ) {
@@ -555,7 +556,12 @@ fn over_from_afar(
             Ok(_) => continue,
             Err(_) => return None,
         }
-        match own.side_drawn(p, tol, own_drawn.get_or_insert_with(|| own.draw()).as_mut()) {
+        match own.side_drawn(
+            p,
+            None,
+            tol,
+            own_drawn.get_or_insert_with(|| own.draw()).as_mut(),
+        ) {
             Ok(Side::In) => return Some(true),
             Ok(_) => {}
             Err(_) => return None,
@@ -609,6 +615,7 @@ fn sample(
             // be taken for the same orientation.
             let other_side = other.side_drawn(
                 q,
+                Some((pu, pv)),
                 tol,
                 other_drawn.get_or_insert_with(|| other.draw()).as_mut(),
             );
@@ -616,6 +623,7 @@ fn sample(
                 Ok(Side::In) => {
                     match own.side_drawn(
                         p,
+                        Some((u, v)),
                         tol,
                         own_drawn.get_or_insert_with(|| own.draw()).as_mut(),
                     ) {

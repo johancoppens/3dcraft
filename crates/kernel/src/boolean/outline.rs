@@ -904,6 +904,13 @@ impl Outline {
     /// tell many points of the face by; `None` where the chart is not
     /// drawn ([`Chart::draw`]).
     pub fn draw(&self) -> Option<Drawn> {
+        // A freeform face drawn in its surface's own parameters, which its
+        // samples come with; in its own chart where that cannot be.
+        if let Some(tree) = &self.tree
+            && let Some(drawn) = Chart::draw_in_own_parameters(tree, &self.loops)
+        {
+            return Some(drawn);
+        }
         self.chart.draw(&self.loops)
     }
 
@@ -912,7 +919,13 @@ impl Outline {
     /// the point is clear of them in the chart, and asked the long way
     /// where it is not (or nothing is drawn). Within the tolerance of the
     /// boundary it is on it, as there.
-    pub fn side_drawn(&self, p: Vec3, tol: f64, drawn: Option<&mut Drawn>) -> Result<Side, Reason> {
+    pub fn side_drawn(
+        &self,
+        p: Vec3,
+        params: Option<(f64, f64)>,
+        tol: f64,
+        drawn: Option<&mut Drawn>,
+    ) -> Result<Side, Reason> {
         if self.boxes.nearer(&self.loops, p, tol, true) {
             return Ok(Side::On);
         }
@@ -920,7 +933,7 @@ impl Outline {
             return Ok(Side::In);
         }
         if let Some(drawn) = drawn
-            && let Some(at) = drawn.image(&self.chart, p)
+            && let Some(at) = drawn.image(&self.chart, p, params)
             && let Some(winding) = drawn.winding(at)
         {
             return self.side_of(winding);

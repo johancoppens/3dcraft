@@ -31,10 +31,12 @@
 //! freeform surface's that closes both ways or round a sphere.
 
 use super::{Chart, Layout, speed_bound};
+use crate::boolean::freeform::PatchTree;
 use crate::boolean::outline::Seg;
 use craft3d_math::Portable;
 use craft3d_math::Vec3;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 /// The most stretches the loops of a face are cut into; past it, nothing
 /// is drawn (every point asked the long way).
@@ -75,6 +77,9 @@ pub(in crate::boolean) struct Drawn {
     /// On a freeform surface, the parameters of the point asked last
     /// ([`Drawn::image`]).
     hint: Option<(f64, f64)>,
+    /// The chart the loops are drawn in where it is not the face's own
+    /// ([`Chart::of_own_parameters`]).
+    chart: Option<Chart>,
 }
 
 impl Chart {
@@ -261,7 +266,42 @@ impl Chart {
             side,
             cells,
             hint: None,
+            chart: None,
         })
+    }
+
+    /// The chart of the freeform surface of `tree` itself, in its own
+    /// parameters ([`Chart::new`] draws a freeform surface evened, for
+    /// the fewest steps along its loops): a chart of the same point set,
+    /// so the loops wind about every point as many times in it as in the
+    /// face's own chart. The face's samples come with their parameters on
+    /// that surface, so their images are worked out from those, with no
+    /// point found on the surface ([`Drawn::image`]). `None` where the
+    /// surface's chart cannot be made.
+    fn of_own_parameters(tree: &Arc<PatchTree>, loops: &[Vec<Seg>]) -> Option<Chart> {
+        match tree.closure() {
+            None => Some(Chart::Patch {
+                tree: Arc::clone(tree),
+                speed: tree.chart_speed().ok()?,
+                around_u: true,
+                layout: Layout::Open,
+            }),
+            Some(closure) => Chart::closed_patch(tree, &closure.ok()?, loops).ok(),
+        }
+    }
+
+    /// The loops drawn in the chart of the freeform surface of `tree` in
+    /// its own parameters ([`Chart::of_own_parameters`]), for points that
+    /// come with those parameters; `None` where that chart cannot be made
+    /// or drawn.
+    pub(in crate::boolean) fn draw_in_own_parameters(
+        tree: &Arc<PatchTree>,
+        loops: &[Vec<Seg>],
+    ) -> Option<Drawn> {
+        let chart = Chart::of_own_parameters(tree, loops)?;
+        let mut drawn = chart.draw(loops)?;
+        drawn.chart = Some(chart);
+        Some(drawn)
     }
 
     /// The chart's coordinates of the point of a freeform surface at
@@ -307,7 +347,12 @@ fn gap(discs: &mut Vec<(f64, f64, f64)>, from: (f64, f64), to: (f64, f64)) {
 
 impl Drawn {
     /// The image of `p`, a point of the face's surface, as
-    /// [`Chart::drawn_image`] gives it; on a freeform surface found by a
+    /// [`Chart::drawn_image`] gives it in the chart the loops are drawn in
+    /// (`chart`, or the surface's own, [`Chart::draw_in_own_parameters`]).
+    /// Drawn in the surface's own parameters and given `params`, `p`'s
+    /// parameters on it, worked out from them: the image of the point
+    /// there, to the rounding of finding it. Otherwise, on a freeform
+    /// surface, found by a
     /// walk onto the chart's surface from the parameters of the point
     /// asked before it (`Surface::project_from`, a few steps where the
     /// points come one beside the other, as a face's samples do), where
@@ -317,7 +362,19 @@ impl Drawn {
     /// nearest point a search from scratch finds, to the rounding of the
     /// two (far below the [`MARGIN`] every answer is read with). Where the
     /// walk does not land, the search from scratch, as there.
-    pub(in crate::boolean) fn image(&mut self, chart: &Chart, p: Vec3) -> Option<(f64, f64)> {
+    pub(in crate::boolean) fn image(
+        &mut self,
+        chart: &Chart,
+        p: Vec3,
+        params: Option<(f64, f64)>,
+    ) -> Option<(f64, f64)> {
+        // Drawn in the surface's own parameters, a point that comes with
+        // them is drawn from them.
+        if let (Some(own), Some((u, v))) = (&self.chart, params) {
+            return own.image_at(u, v);
+        }
+        let own = self.chart.clone();
+        let chart = own.as_ref().unwrap_or(chart);
         let Chart::Patch {
             tree,
             layout: Layout::Open | Layout::Annulus | Layout::Disc { .. },
@@ -440,7 +497,7 @@ mod tests {
         let mut drawn = chart.draw(loops).expect("drawn");
         let mut answered = 0;
         for &p in points {
-            let Some(at) = drawn.image(chart, p) else {
+            let Some(at) = drawn.image(chart, p, None) else {
                 continue;
             };
             if let Some(winding) = drawn.winding(at) {
