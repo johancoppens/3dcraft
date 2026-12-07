@@ -539,6 +539,15 @@ thread_local! {
 /// How many boundary points the shared foot has placed, on every thread
 /// ([`shared_feet_taken`]).
 static SHARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How many boundary points the rule asked the shared foot about, and of
+/// those how many kept a point that does not place them (the shared foot
+/// not nearer by more than the face's reach), on every thread
+/// ([`measure_feet_counts`]).
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STOOD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How many faces were given up because their work ran out, rather than
+/// at the end of their doublings ([`measure_feet_counts`]).
+static SPENT_FACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn as_main() -> bool {
     AS_MAIN.with(std::cell::Cell::get)
@@ -555,6 +564,21 @@ fn shared_taken() {
 #[doc(hidden)]
 pub fn shared_feet_taken() -> u64 {
     SHARED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// So far, on every thread: the boundary points the rule asked the shared
+/// foot about, those it placed, those that kept a point that does not
+/// place them, and the faces given up because their work ran out. For
+/// tests that look into a face that is not measured; it only grows.
+#[doc(hidden)]
+pub fn measure_feet_counts() -> [u64; 4] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [
+        ASKED.load(Relaxed),
+        SHARED.load(Relaxed),
+        STOOD.load(Relaxed),
+        SPENT_FACES.load(Relaxed),
+    ]
 }
 
 /// `work` with the measure reading every boundary point as before
@@ -681,7 +705,11 @@ impl Work {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(self.spent);
         }
-        self.spent > self.limit
+        let spent = self.spent > self.limit;
+        if spent {
+            SPENT_FACES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        spent
     }
 }
 
@@ -983,6 +1011,7 @@ impl<'a> Follow<'a> {
         if self.reach <= 0.0 || as_main() || self.placed(p, found.1, self.reach) {
             return Ok(found);
         }
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let shared = self
             .surface
             .nearest_foot(p)
@@ -997,7 +1026,10 @@ impl<'a> Follow<'a> {
                 shared_taken();
                 Ok((shared.at, there))
             }
-            _ => Ok(found),
+            _ => {
+                STOOD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(found)
+            }
         }
     }
 

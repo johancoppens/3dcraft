@@ -48,7 +48,7 @@ pub use mass::{
     Inertia, MassBound, MassError, MassProperties, ShellVolume, face_areas, gap_bound, inertia,
     mass_and_inertia, mass_bound, mass_properties, mass_properties_each,
     mass_properties_each_while, mass_with_shells, mass_with_shells_each_while, mass_work,
-    measured_again, measured_as_before, shared_feet_taken, shell_volumes,
+    measure_feet_counts, measured_again, measured_as_before, shared_feet_taken, shell_volumes,
 };
 pub use query::{
     EdgeUse, Outward, common, edge_faces, edge_uses, face_edges, face_vertices, share,
