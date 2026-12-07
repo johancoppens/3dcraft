@@ -1,0 +1,182 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "zx"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        -7.5,
+        0.0
+       ],
+       [
+        7.5,
+        0.0
+       ],
+       [
+        7.5,
+        7.5
+       ],
+       [
+        -7.5,
+        7.5
+       ]
+      ],
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 7.5,
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.transform",
+     "params": {
+      "keep": false,
+      "name": "N1",
+      "source": "N0",
+      "translate": [
+       1.25,
+       -2.5,
+       -5.0
+      ]
+     }
+    }
+   ],
+   "step": "transform"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N1}:copy(0)/{N0}:side(e8)",
+        "{N1}:copy(0)/{N0}:endCap(e5,e6,e7,e8)"
+       ]
+      ],
+      "name": "N2",
+      "radius": 0.625
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.transform",
+     "params": {
+      "keep": true,
+      "name": "N3",
+      "source": "N2",
+      "translate": [
+       3.75,
+       0.0,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "transform"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.transform",
+     "params": {
+      "keep": true,
+      "name": "N4",
+      "source": "N2",
+      "translate": [
+       -5.0,
+       2.5,
+       -1.25
+      ]
+     }
+    }
+   ],
+   "step": "transform"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N5",
+      "open": [],
+      "source": "N3",
+      "thickness": 1.25
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.shell",
+     "params": {
+      "name": "N6",
+      "open": [
+       "{N4}:copy(0)/{N0}:side(e7)"
+      ],
+      "source": "N4",
+      "thickness": 0.625
+     }
+    }
+   ],
+   "step": "shell"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": true,
+      "edges": [
+       [
+        "{N5}:copy(1)/{N0}:side(e6)",
+        "{N5}:copy(1)/{N0}:endCap(e5,e6,e7,e8)"
+       ],
+       [
+        "{N5}:copy(1)/{N0}:side(e5)",
+        "{N5}:copy(1)/{N0}:side(e6)"
+       ],
+       [
+        "{N5}:copy(0)/{N0}:side(e6)",
+        "{N5}:copy(0)/{N0}:side(e7)"
+       ]
+      ],
+      "name": "N7",
+      "radius": 1.25
+     }
+    }
+   ],
+   "step": "blend"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20796331
+}

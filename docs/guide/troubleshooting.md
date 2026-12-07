@@ -63,8 +63,8 @@ the first:
   the newer feature; the message gives the `feature.edit` that does it (`{"feature": "Drilled",
   "target": "Bevel"}` for a boolean; for a fillet, a chamfer or a face operation, its `edges` or `faces`
   named by faces of the newer body).
-- **Not built yet**: some cases are refused as *not supported*, such as a fillet of a radius that would
-  make a torus reach its own axis, a shell at a vertex where four faces meet, or a boolean the kernel
+- **Not built yet**: some cases are refused as *not supported*, such as three fillets of different
+  radii that meet in a corner, a shell at a vertex where four faces meet, or a boolean the kernel
   cannot settle within the tolerance. The message says which faces. Change the design around it (a
   slightly different size, another order of features), and report it: every refusal is work owed.
 

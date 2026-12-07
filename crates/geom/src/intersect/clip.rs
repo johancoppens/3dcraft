@@ -43,12 +43,30 @@ pub(super) enum Shape {
         k: f64,
         slack: f64,
     },
+    /// `o + a cos θ + b sin θ + c √(p + q cos θ + s cos² θ)`, the radicand
+    /// positive all round (held where it is made): the curves in which two
+    /// equal rings meet whose axes are parallel and whose centres lie in
+    /// one plane square to them, one a translate of the other (see
+    /// `exact::translated_tori`). It has no exact NURBS: a piece of it is
+    /// fitted, as a [`Shape::Lobe`] is, and `slack` is how far the second
+    /// ring is from the translate the formula is for.
+    Rooted {
+        o: Vec3,
+        a: Vec3,
+        b: Vec3,
+        c: Vec3,
+        p: f64,
+        q: f64,
+        s: f64,
+        slack: f64,
+    },
 }
 
-/// The samples per turn in which a [`Shape::Lobe`] is searched for the
-/// places where it passes a side of the box.
+/// The samples per turn in which a [`Shape::Lobe`] or a [`Shape::Rooted`]
+/// is searched for the places where it passes a side of the box.
 const LOBE_SAMPLES: u32 = 720;
-/// The most spans a fitted piece of a [`Shape::Lobe`] may need.
+/// The most spans a fitted piece of a [`Shape::Lobe`] or a
+/// [`Shape::Rooted`] may need.
 const LOBE_SPANS: usize = 1 << 14;
 
 /// An exact curve and the part of it that is meant; the full turn
@@ -121,6 +139,45 @@ impl Shape {
                     + *b * (co * co)
                     + *c * (s * (1.0 + co * co).sqrt())
             }
+            Shape::Rooted {
+                o,
+                a,
+                b,
+                c,
+                p,
+                q,
+                s: ss,
+                ..
+            } => {
+                let (s, co) = t.psin_cos();
+                let radicand = p + co * (q + ss * co);
+                *o + *a * co + *b * s + *c * radicand.max(0.0).sqrt()
+            }
+        }
+    }
+
+    /// The derivative of a fitted shape ([`Shape::Lobe`],
+    /// [`Shape::Rooted`]) by its parameter; `None` for any other.
+    fn fitted_derivative(&self, t: f64) -> Option<Vec3> {
+        match self {
+            Shape::Lobe { .. } => self.lobe_derivative(t),
+            Shape::Rooted {
+                a,
+                b,
+                c,
+                p,
+                q,
+                s: ss,
+                ..
+            } => {
+                let (s, co) = t.psin_cos();
+                let root = (p + co * (q + ss * co)).sqrt();
+                if !(root > 0.0) {
+                    return None;
+                }
+                Some(*a * -s + *b * co + *c * (-(q + 2.0 * ss * co) * s / (2.0 * root)))
+            }
+            _ => None,
         }
     }
 
@@ -189,7 +246,7 @@ impl Shape {
                 );
                 out.extend(ys.into_iter().filter(|y| *y > 0.0).map(f64::pln));
             }
-            Shape::Lobe { .. } => {
+            Shape::Lobe { .. } | Shape::Rooted { .. } => {
                 // No closed form: a change of sign between samples, then
                 // bisection. (A curve that only touches a side of the box
                 // from inside is not cut there, which loses nothing.) Two
@@ -222,7 +279,8 @@ impl Shape {
     }
 
     /// The C¹ cubic within a quarter of the tolerance of the piece
-    /// `[t0, t1]` of a [`Shape::Lobe`], the length of its parameter range
+    /// `[t0, t1]` of a [`Shape::Lobe`] or a [`Shape::Rooted`], the length
+    /// of its parameter range
     /// and how far it is from the curve where that was measured: the spans
     /// are halved until every one is that near at seven places, each held
     /// against the nearest point of the curve itself.
@@ -233,7 +291,15 @@ impl Shape {
         tol: &Tolerance,
     ) -> Result<(NurbsCurve, f64, f64), GeomError> {
         let degenerate = || GeomError::InvalidParameter("an intersection has no finite position");
-        let target = 0.25 * tol.linear;
+        // A rooted curve is held to half of a lobe's mark, and said to be
+        // within the lobe's: held at a quarter of the tolerance, its first
+        // fits were further off a ring between the seven places a span
+        // measured than any of them said (the test of 2026-12-03, Check
+        // 47177915732: 1.98e-10 at a tolerance of 1e-9).
+        let target = match self {
+            Shape::Rooted { .. } => 0.125 * tol.linear,
+            _ => 0.25 * tol.linear,
+        };
         let mut spans = 4_usize;
         loop {
             let mut nodes = Vec::with_capacity(spans + 1);
@@ -244,7 +310,7 @@ impl Shape {
                     t0 + (t1 - t0) * (k as f64 / spans as f64)
                 };
                 let tangent = self
-                    .lobe_derivative(t)
+                    .fitted_derivative(t)
                     .and_then(Vec3::normalized)
                     .ok_or_else(degenerate)?;
                 nodes.push((t, self.eval(t), tangent));
@@ -286,7 +352,7 @@ impl Shape {
                     // the same share of the way along the span.
                     let mut t = ta + (tb - ta) * s;
                     for _ in 0..4 {
-                        let Some(d) = self.lobe_derivative(t) else {
+                        let Some(d) = self.fitted_derivative(t) else {
                             break;
                         };
                         let step = (q - self.eval(t)).dot(d) / d.length_squared();
@@ -458,8 +524,12 @@ pub(super) fn clip(
             Shape::Hyperbola { c, e1, e2 } => {
                 (Curve3::Nurbs(hyperbola_arc(*c, *e1, *e2, a, b)?), (a, b))
             }
-            Shape::Lobe { slack, .. } => {
+            Shape::Lobe { slack, .. } | Shape::Rooted { slack, .. } => {
                 let (fitted, length, deviation) = shape.lobe_arc(a, b, tol)?;
+                let deviation = match shape {
+                    Shape::Rooted { .. } => 0.25 * tol.linear,
+                    _ => deviation,
+                };
                 out.push(MeetingCurve {
                     curve: Curve3::Nurbs(fitted),
                     range: (0.0, length),

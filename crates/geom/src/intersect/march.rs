@@ -249,6 +249,16 @@ const SHORTER: f64 = 0.25;
 /// the span: a step ends no further than twice what it was asked, so what
 /// the step that made the span passed over lies within that of its start.
 const HELD_OVER: f64 = 2.0;
+/// How well the control points of a fitted span have to tell its
+/// tangents, as a share of their length, for the span to be one
+/// ([`Marcher::carried`]): a direction told to a ten-thousandth of a
+/// radian. The boolean reads the order of the curves about a point from
+/// their directions at their ends and trusts that order only where two
+/// directions are more than a thousandth of a radian apart (it looks
+/// further along the curves where they are nearer,
+/// `kernel::boolean::regions`): a direction told ten times better than
+/// that cannot put two such curves in the wrong order.
+const CARRIED: f64 = 1e-4;
 /// The cosine of the turn between two spans in a row of a fitted branch
 /// below which the branch runs back over itself there (a turn of more
 /// than 120 degrees: [`Marcher::folds`]).
@@ -266,6 +276,11 @@ const EDGE: f64 = 4.0;
 /// a graze; two crossings of two sides so near are one, at their edge
 /// ([`Marcher::off_the_crossing`]).
 const GRAZE: f64 = 4.0;
+/// How often a span of a branch between two points outside the box is
+/// halved, at most, to tell whether it passes through the box
+/// ([`Marcher::dips`]): a span of the longest step halved so often is far
+/// shorter than any tolerance the box allows.
+const DIP_HALVINGS: u32 = 64;
 
 fn stalled() -> GeomError {
     GeomError::NoConvergence(
@@ -295,6 +310,15 @@ fn halved(h: f64, hmin: f64) -> Result<f64, GeomError> {
     } else {
         Ok(0.5 * h)
     }
+}
+
+/// A span of a branch between two points outside the box whose curve may
+/// pass through the box, where no point of the branch could be found
+/// between them to tell ([`Marcher::dips`]).
+fn unseen_in_box() -> GeomError {
+    GeomError::NoConvergence(
+        "an intersection curve may pass through the box between two of its points outside it, and no point of it could be found there",
+    )
 }
 
 /// The fit's refusal: no points it could add brought a span within the
@@ -3722,13 +3746,29 @@ impl Marcher {
         loop {
             self.spent()?;
             if pts.len() + taken > MAX_POINTS {
+                // A run followed past the box that came to the cap ends
+                // where it first left the box after being in it: past the
+                // box no crossing point is looked for, so a run there can
+                // go on through one onto another curve, and round and round
+                // without coming back to its start. What lies outside is
+                // cut off, and a curve that comes back into the box has
+                // seeds of its own there (docs/design/geometry.md › *A run
+                // past the box that comes to the cap on points*).
+                if self.cut_where_it_left(&first, &mut pts) {
+                    return Ok((pts, End::Open));
+                }
                 return Err(GeomError::NoConvergence(
                     "an intersection curve needs more points than the cap allows",
                 ));
             }
             self.heading_in(&mut passing, &cur, pts.len());
-            // A crossing point or an apex straight ahead ends the branch.
-            let mut snapped = None;
+            // A crossing point or an apex straight ahead ends the branch:
+            // the nearest of them that the curve goes to, so that a run
+            // that has two crossing points ahead within its reach ends on
+            // the first it comes to, not on one beyond it, over the other
+            // (docs/design/geometry.md › *A run that ends on a crossing
+            // point beyond the next*).
+            let mut ahead: Vec<(f64, &Singular)> = Vec::new();
             for s in singular {
                 if s.kind == SingularKind::Touch {
                     continue;
@@ -3747,9 +3787,16 @@ impl Marcher {
                     SingularKind::Tacnode => s.arm,
                     _ => h,
                 };
-                if !(dist > self.on && dist <= reach && along > 0.0) {
-                    continue;
+                if dist > self.on && dist <= reach && along > 0.0 {
+                    ahead.push((dist, s));
                 }
+            }
+            // (Nearest first; at one distance, in the order found.)
+            ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut snapped = None;
+            for (dist, s) in ahead {
+                let d = s.p - cur.p;
+                let along = d.dot(cur.t);
                 let (su, sv) = self.near((s.u, s.v), &cur);
                 // Inside a tacnode's radius its arms are made, not marched
                 // (`tacnode.rs`): every branch heading in ends on it.
@@ -3939,6 +3986,40 @@ impl Marcher {
                 h = (1.5 * h).min(most);
             }
         }
+    }
+
+    /// A run that came to the cap on points, from `first` through `pts`:
+    /// cut after its first point outside the box where it left the box
+    /// after being in it ([`Marcher::first_left`]), true; and the notes of
+    /// the arms it went out along round the points of zones
+    /// (`went_round`) that keep more points than are left dropped: they
+    /// were made on what is cut off, and the trace would end the run at
+    /// such a point from where it no longer reaches (the review of
+    /// 2026-12-04, finding 2). False, nothing changed, where it never was
+    /// inside, or never left.
+    fn cut_where_it_left(&mut self, first: &Pt, pts: &mut Vec<Pt>) -> bool {
+        let Some(k) = self.first_left(first, pts) else {
+            return false;
+        };
+        pts.truncate(k + 1);
+        let kept = pts.len();
+        self.went_round.retain(|&(_, keep, _)| keep <= kept);
+        true
+    }
+
+    /// Where a run that went on from `first` through `pts` first left the
+    /// box after being inside it (the index of its first point outside);
+    /// `None` where it never was inside, or never left.
+    fn first_left(&self, first: &Pt, pts: &[Pt]) -> Option<usize> {
+        let mut inside = self.within.contains(first.p, 0.0);
+        for (k, p) in pts.iter().enumerate() {
+            let here = self.within.contains(p.p, 0.0);
+            if inside && !here {
+                return Some(k);
+            }
+            inside = here;
+        }
+        None
     }
 
     /// Whether a step of length `len` from `cur` comes back to `start`: the
@@ -5236,22 +5317,67 @@ impl Marcher {
         }))
     }
 
+    /// Whether the coordinates carry the tangents of the span from `a` to
+    /// `b`, whose Bézier points are `c`: the span's tangent at an end is
+    /// what its inner control point there lies off the end, a handle
+    /// along the unit tangent, and where the handle is a few units in the
+    /// last place of the coordinates that difference is rounding (at two
+    /// units the inner points are the ends themselves, and the curve has
+    /// no direction there at all). Held to [`CARRIED`] of the handle.
+    ///
+    /// The measure is of the coordinates, not of the tolerance: a handle
+    /// is carried from some ten thousand units in the last place of the
+    /// coordinates on, wherever the tolerance lies. Near the origin every
+    /// span is carried; at the largest sizes the marcher takes (a box
+    /// 1.4e12 tolerances from the origin, [`Marcher::new`]) a span up to
+    /// about two tolerances long is not, and leaving it out moves the
+    /// curve by under a hundredth of a tolerance and no end of it
+    /// (measured by the review of 2026-12-04 at a tolerance of 1e-6:
+    /// spans left out at 1e5 from the origin from a tenth of a tolerance
+    /// down, at 1e6 from one tolerance down, none at 1e3; the curve
+    /// within 8.5e-3 tolerances of the circle it follows, left out or
+    /// not).
+    fn carried(a: &Pt, b: &Pt, c: &[Vec3; 4]) -> bool {
+        let l = a.p.distance(b.p) * Self::handle(a, b);
+        let [c0, c1, c2, c3] = *c;
+        let told = |made: Vec3, meant: Vec3| (made - meant * l).length() <= CARRIED * l;
+        told(c1 - c0, a.t) && told(c3 - c2, b.t)
+    }
+
     /// The C¹ cubic through the points, and how far it is from the
     /// surfaces where that was measured.
+    ///
+    /// Two points in a row that are one place make no span: the same
+    /// point twice, and (since 2026-12-03) two points so near each other
+    /// that the coordinates do not carry a tangent between them
+    /// ([`Marcher::carried`]): a branch's own end and the place it was
+    /// taken to, the same point to two units in the last place, made a
+    /// span whose inner control points rounded onto its ends, and the
+    /// curve had no direction at its end (random design 20791229: a plane
+    /// through a corner of a spline face's parameters). The curve still
+    /// starts at the first point and ends at the last.
     fn fit(&mut self, pts: &[Pt]) -> Result<(NurbsCurve, f64, f64), GeomError> {
         let mut knots = vec![0.0; 4];
         let mut ctrl = Vec::with_capacity(2 * pts.len());
         let mut total = 0.0;
         let mut worst = 0.0_f64;
         let mut spans = 0;
+        // Where the branch starts, when its first spans were none.
+        let mut start = None;
         for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
             let chord = a.p.distance(b.p);
             if !(chord > 0.0) {
                 continue;
             }
             let c = Self::span(a, b);
+            if !Self::carried(a, b, &c) {
+                if spans == 0 && start.is_none() {
+                    start = Some(a.p);
+                }
+                continue;
+            }
             if spans == 0 {
-                ctrl.push(a.p);
+                ctrl.push(start.unwrap_or(a.p));
             } else {
                 knots.push(total);
                 knots.push(total);
@@ -5372,12 +5498,101 @@ impl Marcher {
         best
     }
 
-    /// The pieces of a branch inside the box.
-    fn clip(&mut self, branch: &Branch, within: &Bbox3) -> Vec<(Vec<Pt>, bool)> {
-        let pts = &branch.pts;
+    /// The points of a branch, with points of it put between two that are
+    /// both outside the box wherever the curve between them may pass
+    /// through the box: a corner of the box, or a side the curve bulges
+    /// across between two of its points (docs/design/geometry.md › *A curve
+    /// through a corner of the box between two of its points*).
+    ///
+    /// A span may pass through the box where the box of its Bézier points
+    /// (the fitted span lies in their hull, and the branch within a
+    /// fraction of the tolerance of the span: it was refined so) reaches
+    /// into the box by more than `cut`, as deep as an end of a piece must
+    /// lie inside it to be one ([`Marcher::solve`]). Such a span is halved
+    /// at a point of the branch between its ends, as the refinement halves
+    /// a span ([`Marcher::between`], or [`Marcher::straight`] into the zone
+    /// of a crossing point), and each half that has both ends outside is
+    /// looked at again, until its points' box keeps out of the box, a point
+    /// inside is found (where `clip` cuts the curve as at any point
+    /// inside), or the span is shorter than twice `cut` (it cannot then
+    /// reach into the box further than its ends do, by `cut`). Where no
+    /// point between can be found, refused: the curve may pass through the
+    /// box there, and leaving it out could leave out a piece of the
+    /// crossing.
+    ///
+    /// The quarter tolerance is the hull's: the curve, within a fraction of
+    /// the tolerance of its fitted span, can still pass through a corner of
+    /// the box up to about 0.3 to 0.4 tolerances deep and be left out (the
+    /// review of 2026-12-04 found every dip 0.45 tolerances deep or more,
+    /// and left out 48 of 54 corner dips 0.15 deep and 15 of 54 at 0.3):
+    /// below the tolerance, as the ends of a piece are.
+    ///
+    /// A span the box keeps clear of is not looked at: a branch with no
+    /// such span keeps its points, bit for bit, as before this was looked
+    /// for.
+    fn dips(&mut self, pts: &[Pt], within: &Bbox3) -> Result<Vec<Pt>, GeomError> {
+        let mut out: Vec<Pt> = Vec::with_capacity(pts.len());
+        // (The points put between, against the cap on a curve's points.)
+        let mut added = 0_usize;
+        for p in pts {
+            if let Some(a) = out.last().copied()
+                && !within.contains(a.p, 0.0)
+                && !within.contains(p.p, 0.0)
+            {
+                self.dip(&a, p, within, (0, &mut added), &mut out)?;
+            }
+            out.push(*p);
+        }
+        Ok(out)
+    }
+
+    /// [`Marcher::dips`] on the span from `a` to `b`, both outside the box:
+    /// the points of the branch put between them, in their order, pushed
+    /// onto `out` (`a` already on it, `b` not).
+    fn dip(
+        &mut self,
+        a: &Pt,
+        b: &Pt,
+        within: &Bbox3,
+        (halvings, added): (u32, &mut usize),
+        out: &mut Vec<Pt>,
+    ) -> Result<(), GeomError> {
+        let reaches = Bbox3::from_points(Self::span(a, b)).meets(within, -self.cut);
+        if !reaches || !(a.p.distance(b.p) > 2.0 * self.cut) {
+            return Ok(());
+        }
+        self.spent()?;
+        if halvings >= DIP_HALVINGS || *added >= MAX_POINTS {
+            return Err(unseen_in_box());
+        }
+        let middle = if self.modelled(a, b) {
+            self.straight(a, b)
+        } else {
+            self.between(a, b)
+        };
+        let Some(m) = middle else {
+            return Err(unseen_in_box());
+        };
+        *added += 1;
+        let outside = !within.contains(m.p, 0.0);
+        if outside {
+            self.dip(a, &m, within, (halvings + 1, added), out)?;
+        }
+        out.push(m);
+        if outside {
+            self.dip(&m, b, within, (halvings + 1, added), out)?;
+        }
+        Ok(())
+    }
+
+    /// The pieces of a branch inside the box: between its points, and on
+    /// the spans between two points outside it that pass through it
+    /// ([`Marcher::dips`]).
+    fn clip(&mut self, branch: &Branch, within: &Bbox3) -> Result<Vec<(Vec<Pt>, bool)>, GeomError> {
+        let pts = &self.dips(&branch.pts, within)?;
         let inside: Vec<bool> = pts.iter().map(|p| within.contains(p.p, 0.0)).collect();
         if inside.iter().all(|x| *x) {
-            return vec![(pts.clone(), branch.closed)];
+            return Ok(vec![(pts.clone(), branch.closed)]);
         }
         // Start a closed branch at a point outside, so no piece spans the seam.
         let order: Vec<usize> = match (branch.closed, inside.iter().position(|x| !*x)) {
@@ -5416,11 +5631,11 @@ impl Marcher {
             prev = Some((pt, is_in));
         }
         pieces.push(piece);
-        pieces
+        Ok(pieces
             .into_iter()
             .filter(|p| p.len() >= 2)
             .map(|p| (p, false))
-            .collect()
+            .collect())
     }
 
     // ----- the whole intersection -----------------------------------------------
@@ -5606,7 +5821,7 @@ impl Marcher {
         for branch in &branches {
             let whole = branch.pts.iter().all(|p| within.contains(p.p, 0.0));
             let mut pieces = Vec::new();
-            for (pts, closed) in self.clip(branch, within) {
+            for (pts, closed) in self.clip(branch, within)? {
                 // Where the box cut the branch, the span to the new end is
                 // a new cubic (the end and its tangent are new), held to
                 // nothing yet: it is refined as the branch was.
@@ -7402,6 +7617,102 @@ mod tests {
             .collect()
     }
 
+    /// Two points of a branch a few units in the last place apart make no
+    /// span (random design 20791229, 2026-12-03: a branch's own end at a
+    /// corner of a spline face's parameters and the place it was taken
+    /// to, the same point to two units in the last place, made a span
+    /// whose inner control points rounded onto its ends, and the curve
+    /// had no direction at its end; the boolean said so in the words of a
+    /// bug). A branch along a slanted line (so that rounding takes from
+    /// both coordinates), away from the origin (near it a coordinate
+    /// carries any handle): with such a pair at its end, at its start
+    /// and in its middle it is fitted in the spans of the branch without
+    /// the pair, from its first point to its last, its derivative the
+    /// unit tangent at every knot. A pair a hundredth of the tolerance
+    /// apart, which the coordinates carry, is a span as it was. (`fit`
+    /// takes the points as they are given; where they lie from the
+    /// marcher's two surfaces only what it returns as the deviation
+    /// says, which is not looked at here.)
+    #[test]
+    fn a_span_too_short_to_carry_its_tangents_is_no_span() {
+        let along = Vec3::new(1.0, 0.7, 0.0).normalized().unwrap();
+        for k in [1e-3, 1.0, 1e6] {
+            // The plane's chart is x and y.
+            let at = |s: f64| {
+                let p = Vec3::new(s * k, (0.7 * s + 1.0) * k, 0.0);
+                Pt {
+                    u: p.x,
+                    v: p.y,
+                    p,
+                    t: along,
+                    du: along.x,
+                    dv: along.y,
+                }
+            };
+            let whole = [at(1.0), at(1.5), at(2.0)];
+            let mut m = marcher(k);
+            let (plain, _, _) = m.fit(&whole).unwrap();
+            let unit = |curve: &NurbsCurve, what: &str| {
+                for &t in curve.knots() {
+                    let (_, d) = curve.derivatives(t);
+                    assert!(
+                        (d - along).length() <= 1e-4,
+                        "{what} at scale {k}: the derivative at {t} is {d:?}"
+                    );
+                }
+            };
+            unit(&plain, "the branch itself");
+            for ulps in [1.0, 2.0, 4.0] {
+                let beside = ulps * f64::EPSILON;
+                let what = format!("{ulps} units in the last place");
+                // At the end.
+                let mut pts = whole.to_vec();
+                pts.push(at(2.0 * (1.0 + beside)));
+                assert!(pts[3].p != pts[2].p, "{what} at scale {k}");
+                let (curve, total, _) = m.fit(&pts).unwrap();
+                assert_eq!(curve.knots().len(), plain.knots().len(), "{what}, the end");
+                assert_eq!(curve.eval(total), pts[3].p, "{what}, the end");
+                assert_eq!(curve.eval(0.0), pts[0].p, "{what}, the end");
+                unit(&curve, &format!("{what}, the end"));
+                // At the start.
+                let mut pts = vec![at(1.0 - beside)];
+                pts.extend(whole);
+                assert!(pts[0].p != pts[1].p, "{what} at scale {k}");
+                let (curve, total, _) = m.fit(&pts).unwrap();
+                assert_eq!(
+                    curve.knots().len(),
+                    plain.knots().len(),
+                    "{what}, the start"
+                );
+                assert_eq!(curve.eval(0.0), pts[0].p, "{what}, the start");
+                assert_eq!(curve.eval(total), pts[3].p, "{what}, the start");
+                unit(&curve, &format!("{what}, the start"));
+                // In the middle.
+                let pts = [at(1.0), at(1.5), at(1.5 * (1.0 + beside)), at(2.0)];
+                assert!(pts[1].p != pts[2].p, "{what} at scale {k}");
+                let (curve, total, _) = m.fit(&pts).unwrap();
+                assert_eq!(
+                    curve.knots().len(),
+                    plain.knots().len(),
+                    "{what}, the middle"
+                );
+                assert_eq!(curve.eval(total), pts[3].p, "{what}, the middle");
+                unit(&curve, &format!("{what}, the middle"));
+            }
+            // A hundredth of the tolerance apart: a span of its own.
+            let mut pts = whole.to_vec();
+            pts.push(at(2.0 + 1e-8));
+            let (curve, total, _) = m.fit(&pts).unwrap();
+            assert_eq!(curve.knots().len(), plain.knots().len() + 2);
+            assert_eq!(curve.eval(total), pts[3].p);
+            unit(&curve, "a hundredth of the tolerance");
+            // Nothing but such a pair is no curve.
+            let pair = [at(1.0), at(1.0 + f64::EPSILON)];
+            assert!(pair[0].p != pair[1].p);
+            assert!(m.fit(&pair).is_err());
+        }
+    }
+
     /// What runs back over itself and what does not: two spans in a row
     /// whose chords turn by more than 120 degrees, each longer than four
     /// tolerances, at a point with a tangent of its own. Not a right
@@ -7592,6 +7903,36 @@ mod tests {
             let (more, end) = m.run_on(&start, 1.0, &[], true, Some(again)).unwrap();
             assert_eq!(end, End::Closed, "{k}");
             assert!(more.is_empty(), "{k}: {} points past the start", more.len());
+        }
+    }
+
+    /// A run cut where it first left the box after coming to the cap keeps
+    /// only the notes of arms gone round that keep no more points than are
+    /// left; a run that never was inside the box, or never left it, is
+    /// not cut and its notes stand (the review of 2026-12-04, finding 2).
+    #[test]
+    fn a_run_cut_at_the_cap_drops_the_notes_made_past_its_cut() {
+        for k in [1e-3, 1.0, 1e6] {
+            let mut m = marcher(k);
+            let t = Vec3::new(1.0, 0.0, 0.0);
+            let at = |x: f64| placed_at(x, Vec3::new(x * k, 0.0, 0.0), t);
+            let first = at(-2.0);
+            // In, in, out (the first exit, index 2), back in, out again.
+            let mut pts = vec![at(-1.0), at(2.0), at(4.0), at(1.0), at(5.0)];
+            m.went_round = vec![(0, 2, 1), (0, 3, 2), (1, 4, 0), (0, 5, 3)];
+            assert!(m.cut_where_it_left(&first, &mut pts));
+            assert_eq!(pts.len(), 3, "cut after its first point outside, at {k}");
+            assert_eq!(m.went_round, vec![(0, 2, 1), (0, 3, 2)], "at {k}");
+            // Never inside: nothing cut, the notes stand.
+            let mut outside = vec![at(4.0), at(5.0)];
+            m.went_round = vec![(0, 9, 1)];
+            assert!(!m.cut_where_it_left(&at(6.0), &mut outside));
+            assert_eq!(outside.len(), 2);
+            assert_eq!(m.went_round, vec![(0, 9, 1)]);
+            // Inside all the while: nothing cut either.
+            let mut inside = vec![at(-1.0), at(1.0)];
+            assert!(!m.cut_where_it_left(&first, &mut inside));
+            assert_eq!((inside.len(), m.went_round.len()), (2, 1));
         }
     }
 }

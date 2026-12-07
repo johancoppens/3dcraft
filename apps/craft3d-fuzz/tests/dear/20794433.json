@@ -1,0 +1,130 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "xy"
+     }
+    },
+    {
+     "command": "sketch.circle",
+     "params": {
+      "center": [
+       2.5,
+       0.0
+      ],
+      "radius": 2.5,
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.extrude",
+     "params": {
+      "distance": 7.5,
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "extrude"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.edit",
+     "params": {
+      "distance": 2.5,
+      "feature": "N0"
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "count": "if(3 > 2, 3, 1 / 0)",
+      "name": "N2",
+      "source": "N0",
+      "step": [
+       7.5,
+       0.0,
+       0.0
+      ]
+     }
+    }
+   ],
+   "step": "pattern"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N2}:copy(2)/{N0}:side(e2)",
+        "{N2}:copy(2)/{N0}:endCap(e2)"
+       ],
+       [
+        "{N2}:copy(1)/{N0}:side(e2)",
+        "{N2}:copy(1)/{N0}:startCap(e2)"
+       ]
+      ],
+      "name": "N3",
+      "radius": 1.25
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.edit",
+     "params": {
+      "feature": "N3",
+      "radius": 2.5
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.fillet",
+     "params": {
+      "chain": false,
+      "edges": [
+       [
+        "{N3}:copy(0)/{N2}:copy(2)/{N0}:side(e2)",
+        "{N3}:copy(0)/{N2}:copy(2)/{N0}:startCap(e2)"
+       ],
+       [
+        "{N3}:copy(0)/{N0}:side(e2)",
+        "{N3}:copy(0)/{N0}:endCap(e2)"
+       ],
+       [
+        "{N3}:copy(0)/{N0}:side(e2)",
+        "{N3}:copy(0)/{N0}:startCap(e2)"
+       ]
+      ],
+      "name": "N5",
+      "radius": 5.0
+     }
+    }
+   ],
+   "step": "blend"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20794433
+}

@@ -411,15 +411,28 @@ fn the_rim_of_a_rod_and_the_base_of_a_cone_become_tori() {
                    "edges": [["F1:face(2)", "F1:face(0)"], ["F1:face(1)", "F1:face(0)"]]}),
         );
         assert_solid(&mut s, "Round", PI * rr * rr * h - 2.0 * removed, None, k);
-        // Half the rod's radius: the torus would reach its own axis.
-        let reason = failed(
+        // Half the rod's radius: the ball's centre is as far from the
+        // axis as its radius, and the round's face a piece of a torus
+        // that reaches its own axis. Built since 2026-12-03 (an
+        // expectation changed: refused until then), both ends, with the
+        // same closed form.
+        built(
             &mut s,
             "feature.edit",
             json!({"feature": "Round", "radius": 0.5 * k}),
         );
-        // Said with the sizes (2026-10-22; their values are checked in
-        // the kernel's tests and in agent_results.rs).
-        for words in ["reaches its own axis", "every radius from", "exactly"] {
+        let (removed, _) = ring([rr, h], [-1.0, 0.0], [0.0, -1.0], 0.5);
+        assert_solid(&mut s, "Round", PI * rr * rr * h - 2.0 * removed, None, k);
+        // So near the rod's own radius that the flat left of its end
+        // lies within the tolerance of the ball: refused, with the sizes
+        // (their values are checked in the kernel's tests and in
+        // fillet_spindle.rs).
+        let reason = failed(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Round", "radius": 0.9995 * k}),
+        );
+        for words in ["so close round the rim's axis", "a radius up to", "exactly"] {
             assert!(reason.contains(words), "{reason}");
         }
         // The base of a cone: the faces meet at atan(h / r).
@@ -468,10 +481,19 @@ fn the_mouth_of_a_hole_loses_material_and_inside_rims_gain_it() {
         for index in 0..3 {
             assert!(names.contains(&format!("F8:fillet({index})")), "{names:?}");
         }
-        // A ball that does not fit in the blind hole. What fits is below
-        // half the hole's radius: from there on the torus would reach its
-        // own axis (until 2026-10-15 the estimate said the hole's radius,
-        // while every radius from half of it up was refused that way).
+        // A ball that does not fit in the blind hole: at the hole's own
+        // radius its tangent circle on the bottom would run into the axis.
+        // What fits is what keeps that circle clear of the axis: the ball
+        // stands `(rh - r)² / 2 r` off the bottom there, and within
+        // sixteen times the tolerance of it no such round is built
+        // (docs/design/blends.md › *A fillet whose torus reaches its own
+        // axis*), so the smaller root of `(rh - r)² = 32 r tol`. An
+        // expectation changed on 2026-12-03: until then half the hole's
+        // radius, from which on the ball's torus reaches its own axis,
+        // which is built now.
+        let q = 32.0 * 1e-6;
+        let clear = (2.0 * rh + q - (q * (4.0 * rh + q)).sqrt()) / 2.0;
+        let fits = craft3d_kernel::fits_number(clear * k);
         let reason = failed(
             &mut s,
             "feature.edit",
@@ -484,16 +506,12 @@ fn the_mouth_of_a_hole_loses_material_and_inside_rims_gain_it() {
         // What the builds showed (until 2026-11-25 "the largest radius
         // that fits there is below 0.25 mm").
         assert!(
-            reason.contains(&format!(
-                ", nor the radii tried from {} mm up to it",
-                0.25 * k
-            )),
+            reason.contains(&format!(", nor the radii tried from {fits} mm up to it")),
             "{reason}"
         );
         assert!(
             reason.ends_with(&format!(
-                "; the largest found to fit is just below {} mm",
-                0.25 * k
+                "; the largest found to fit is just below {fits} mm"
             )),
             "{reason}"
         );

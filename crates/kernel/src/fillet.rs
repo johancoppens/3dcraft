@@ -69,6 +69,9 @@ pub struct FilletResult {
 /// A blend's refusal in the words of a fillet.
 fn said(error: BlendError) -> KernelError {
     match error {
+        BlendError::Unsearched(inner) => KernelError::BlendUnsearched {
+            error: Box::new(said(*inner)),
+        },
         BlendError::Kernel(error) => error,
         BlendError::TooLarge {
             edge,
@@ -88,12 +91,12 @@ fn said(error: BlendError) -> KernelError {
             face,
             reason: reason.text(Kind::Fillet),
         },
-        BlendError::Spindle {
+        BlendError::NearAxis {
             edge,
             radius,
             below,
             own,
-        } => KernelError::FilletSpindle {
+        } => KernelError::FilletNearAxis {
             edge,
             radius,
             below,

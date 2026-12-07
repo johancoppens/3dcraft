@@ -71,6 +71,7 @@ pub(super) struct WorkFace {
 
 /// A body in the making. Removed edges and faces leave a gap, so that
 /// indices stay put; vertices that nothing uses are left out at the end.
+#[derive(Clone)]
 pub(super) struct Work {
     pub vertices: Vec<WorkVertex>,
     pub edges: Vec<Option<WorkEdge>>,

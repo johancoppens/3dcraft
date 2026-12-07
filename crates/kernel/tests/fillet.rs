@@ -888,6 +888,19 @@ fn rod(frame: &Frame, k: f64, radius: f64, height: f64) -> Body {
     primitives::cylinder(frame, radius * k, height * k).unwrap()
 }
 
+/// The largest radius of a fillet round a rim of radius `rim` (at scale
+/// 1, where the tolerance is 1e-6) between a wall along the axis and a
+/// flat across it, whose border on the flat keeps clear of the axis: the
+/// border is a circle `rim - r` from the axis, and the ball stands
+/// `(rim - r)² / 2 r` off the flat on the axis (its sagitta over that
+/// circle). Where that is within sixteen times the tolerance the kernel
+/// builds no such fillet (docs/design/blends.md › *A fillet whose torus
+/// reaches its own axis*): the smaller root of `(rim - r)² = 32 r tol`.
+fn clear_of_axis(rim: f64) -> f64 {
+    let q = 32.0 * 1e-6;
+    (2.0 * rim + q - (q * (4.0 * rim + q)).sqrt()) / 2.0
+}
+
 #[test]
 fn the_rim_of_a_rod_becomes_a_quarter_of_a_torus() {
     // The square corner by hand: the square less the quarter disc, each
@@ -1054,12 +1067,11 @@ fn the_mouth_of_a_hole_loses_material_and_the_foot_of_a_boss_gains_it() {
             "volume",
         );
         // A ball that does not fit in the hole: the bottom's tangent
-        // circle would run into the axis. What fits is less than that:
-        // from half the hole's radius on, the ball's centre (rh - r from
-        // the axis) comes as near to the axis as its radius, and the
-        // torus would reach its own axis, which is refused (until
-        // 2026-10-15 the estimate said rh, while every radius from rh / 2
-        // up to it was refused that way).
+        // circle would run into the axis at the hole's own radius. What
+        // fits is what keeps that circle clear of the axis
+        // (`clear_of_axis`). An expectation changed on 2026-12-03: until
+        // then half the hole's radius, the kernel's limit where the
+        // ball's torus comes to reach its own axis, which is built now.
         match fillet(
             &blind,
             &[round(&blind, k, [2.0 - rh, 1.5, 1.0], 0.6)],
@@ -1069,27 +1081,22 @@ fn the_mouth_of_a_hole_loses_material_and_the_foot_of_a_boss_gains_it() {
                 radius, largest, ..
             }) => {
                 assert_close(radius, 0.6 * k, "radius");
-                assert_close(largest, rh / 2.0 * k, "largest");
+                assert_close(largest, clear_of_axis(rh) * k, "largest");
             }
             other => panic!("expected too large, got {other:?}"),
         }
-        match fillet(
-            &blind,
-            &[round(&blind, k, [2.0 - rh, 1.5, 1.0], 0.26)],
-            &tolerance(k),
-        ) {
-            // The ball's centre is rh - r from the axis: as far as the
-            // radius at r = rh / 2, on the axis at r = rh (closed form;
-            // until 2026-10-22 a text without the numbers).
-            Err(KernelError::FilletSpindle {
-                radius, below, own, ..
-            }) => {
-                assert_close(radius, 0.26 * k, "radius");
-                assert_close(below, rh / 2.0 * k, "below");
-                assert_close(own, rh * k, "own");
-            }
-            other => panic!("expected a refusal, got {other:?}"),
-        }
+        // Past half the hole's radius the ball's centre (rh - r from the
+        // axis) is nearer the axis than its radius: the face is a piece
+        // of a torus that reaches its own axis, the same closed form
+        // (refused until 2026-12-03; more in fillet_spindle.rs).
+        let r = 0.26;
+        let made = solve(&blind, &[round(&blind, k, [2.0 - rh, 1.5, 1.0], r)], k);
+        let (added, _) = ring([rh, 1.0], [-1.0, 0.0], [0.0, 1.0], r);
+        assert_close(
+            mass(&made.body).volume,
+            (24.0 - PI * rh * rh * 1.0 + added) * k * k * k,
+            "volume just past half the hole's radius",
+        );
         let r = 0.24;
         let made = solve(&blind, &[round(&blind, k, [2.0 - rh, 1.5, 1.0], r)], k);
         let (added, _) = ring([rh, 1.0], [-1.0, 0.0], [0.0, 1.0], r);
@@ -1307,41 +1314,56 @@ fn a_radius_too_large_names_the_edge_the_face_and_what_fits() {
             }
             other => panic!("expected too large, got {other:?}"),
         }
-        // The rim of a rod: at half its radius the torus would reach its
-        // own axis.
+        // The rim of a rod: from half its radius on the ball's torus
+        // reaches its own axis, and the face is the piece of it between
+        // the ball's feet (refused until 2026-12-03; more in
+        // fillet_spindle.rs).
         let part = rod(&Frame::WORLD, k, 1.0, 3.0);
+        let r = 0.6;
+        let made = solve(&part, &[round(&part, k, [-1.0, 0.0, 3.0], r)], k);
+        let (removed, _) = ring([1.0, 3.0], [-1.0, 0.0], [0.0, -1.0], r);
+        assert_close(
+            mass(&made.body).volume,
+            (PI * 3.0 - removed) * k * k * k,
+            "volume past half the rod's radius",
+        );
+        // So near the rod's own radius that the circle left of its end
+        // lies within the tolerance of the ball: refused with the radius
+        // up to which it is clear, and the rod's own.
         match fillet(
             &part,
-            &[round(&part, k, [-1.0, 0.0, 3.0], 0.6)],
+            &[round(&part, k, [-1.0, 0.0, 3.0], 0.9995)],
             &tolerance(k),
         ) {
-            // The ball's centre is 1 - r from the axis: as far as the
-            // radius at r = 1 / 2, on it at r = 1 (closed form; until
-            // 2026-10-22 a text without the numbers).
             Err(
-                error @ KernelError::FilletSpindle {
+                error @ KernelError::FilletNearAxis {
                     radius, below, own, ..
                 },
             ) => {
-                assert_close(radius, 0.6 * k, "radius");
-                assert_close(below, 0.5 * k, "below");
+                assert_close(radius, 0.9995 * k, "radius");
+                assert_close(below, clear_of_axis(1.0) * k, "below");
                 assert_close(own, k, "own");
                 let text = error.to_string();
-                assert!(text.contains("reaches its own axis"), "{text}");
+                assert!(text.contains("so close round the rim's axis"), "{text}");
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
-        // Far too large: what fits is below half the rod's radius, where
-        // the torus would reach its axis (until 2026-10-15 the estimate
-        // said the whole radius, where the end's tangent circle runs into
-        // the axis, while 0.6 above is refused).
+        // Far too large: what fits is what keeps the end's tangent
+        // circle clear of the axis (`clear_of_axis`). An expectation
+        // changed on 2026-12-03: until then half the rod's radius, the
+        // kernel's limit where the ball's torus comes to reach its own
+        // axis, which is built now.
         match fillet(
             &part,
             &[round(&part, k, [-1.0, 0.0, 3.0], 1.5)],
             &tolerance(k),
         ) {
             Err(KernelError::FilletTooLarge { largest, .. }) => {
-                assert_close(largest, 0.5 * k, "largest on the end of a rod");
+                assert_close(
+                    largest,
+                    clear_of_axis(1.0) * k,
+                    "largest on the end of a rod",
+                );
             }
             other => panic!("expected too large, got {other:?}"),
         }
@@ -1905,12 +1927,18 @@ fn a_ball_corner_where_the_outline_turns_by_less_than_a_right_angle() {
 /// touches exactly the line where the wall goes over into the round of a
 /// rail below it. The root of the rib, rounded as one chain, would have
 /// to run onto that round; and the wall pinches to nothing between the
-/// rib's foot and the round where they touch. The boolean refuses the
-/// tool ("an imprinted curve that does not fit"), and a quarter of the
-/// radius fails the same way: it is refused with the boolean's reason,
-/// saying that smaller radii fail too (until 2026-10-15 it was called too
-/// large with nothing that fits, which nothing in the result showed).
-/// Moved clear by more than the radius, the same chain is built.
+/// rib's foot and the round where they touch. It is refused, naming an
+/// edge of the chain, in the fillet's words: the fillet reaches a face
+/// that is neither next to the edge nor at one of its ends (the rail's
+/// round), and no smaller radius tried builds either (0.3 down to a
+/// thousandth of it). Until 2026-12-03 the boolean refused the tool first (the cap of
+/// the tool's corner has a spike where its arc and its straight edge are
+/// within the tolerance of each other next to the round: *"an imprinted
+/// face could not be divided into regions"*, before that *"an imprinted
+/// curve that does not fit"*), and the refusal was the boolean's, saying
+/// that smaller radii fail too (until 2026-10-15 it was called too large
+/// with nothing that fits, which nothing in the result showed). Moved
+/// clear by more than the radius, the same chain is built.
 #[test]
 fn a_rib_that_touches_the_round_below_it() {
     let r = 0.3;
@@ -1983,15 +2011,118 @@ fn a_rib_that_touches_the_round_below_it() {
                             + SPANDREL * r * r * (2.0 * long + 2.0 * PI * (0.5 + inset));
                         assert_close(mass(&made.body).volume, volume * k * k * k, "volume");
                     }
-                    Err(KernelError::FilletBoolean {
-                        edge,
-                        smaller_fails,
+                    // Changed 2026-12-03 (docs/design/booleans.md › *Two
+                    // edges of a face within the tolerance of each other
+                    // from a vertex they leave tangent*): the tool's
+                    // boolean is built now, and the fillet says what it
+                    // finds in it. The rib's foot (the slot's low end, at
+                    // -2.7 less its half width 0.5) lies on the line
+                    // z = -3.2 where the wall goes over into the rail's
+                    // round, so the root's fillet runs onto that round, a
+                    // face neither next to the edge nor at one of its
+                    // ends, at any radius: a fact of the geometry, not of
+                    // the code, and the words say that no smaller radius
+                    // tried builds (as the boolean's refusal said that
+                    // smaller radii fail). Lifted 0.5, the same chain is
+                    // built at the closed form below, as before.
+                    Err(KernelError::Fillet {
+                        edge: Some(edge),
+                        reason,
                         ..
                     }) if !builds => {
                         assert!(edges.iter().any(|e| e.edge == edge), "{edge:?}");
-                        assert!(smaller_fails, "lift {lift} at scale {k}");
+                        assert_eq!(
+                            reason,
+                            "the fillet reaches a face that is neither next to the edge nor at one of its ends, and no smaller radius tried builds either",
+                            "lift {lift} at scale {k}"
+                        );
                     }
                     other => panic!("lift {lift} at scale {k}: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// The rib of [`a_rib_that_touches_the_round_below_it`] at a document
+/// tolerance of 1.5e-3, where its radii are 33 to 200 tolerances: the
+/// search for what fits tries sizes a quarter at a time down to
+/// max(64 tolerances / size, 1/1024) of the size asked, and below 256
+/// tolerances that floor is above a quarter, so it tries no smaller size.
+/// Its refusal then says nothing of smaller sizes. Until the review of
+/// 2026-12-04 (R2, the reviewer's `review_rib_words_floor`) the boolean's
+/// refusal said *"smaller radii tried fail the same way"* there (an
+/// expectation of main changed where its words were untrue): lifted 0.2,
+/// 0.3 and 0.2 were refused so, while 0.15, 0.1 and 0.05 build, at the
+/// closed form; at lift 0, the rib's foot on the round, every radius is
+/// refused, none of them saying it tried a smaller one.
+#[test]
+fn a_rib_at_a_coarse_tolerance_says_nothing_of_smaller_radii_it_did_not_try() {
+    let k = 1.0;
+    let tol = Tolerance::new(1.5e-3, 1e-9).unwrap();
+    for frame in frames(k) {
+        let block = |lo: [f64; 3], size: [f64; 3]| {
+            let at = frame.at(frame.point(lo[0], lo[1], lo[2])).unwrap();
+            primitives::block(&at, size[0], size[1], size[2]).unwrap()
+        };
+        let wall = block([-10.0, -9.8, -6.0], [20.0, 4.0, 12.0]);
+        let ledge = block([-10.0, -11.0, -6.0], [20.0, 1.2, 2.0]);
+        let joined = boolean(&wall, &ledge, BooleanOp::Union, &tol).unwrap().body;
+        let rail = round_in(&joined, &frame, k, [0.0, -9.8, -4.0], 0.8);
+        let railed = fillet(&joined, &[rail], &tol).unwrap().body;
+        for lift in [0.0, 0.2] {
+            let (low, high) = (-2.7 + lift, 4.0);
+            let curves = [
+                line(1, [low, -0.5], [high, -0.5]),
+                arc(2, [high, 0.0], [high, -0.5], [high, 0.5]),
+                line(3, [high, 0.5], [low, 0.5]),
+                arc(4, [low, 0.0], [low, 0.5], [low, -0.5]),
+            ];
+            let rib_frame = Frame::new(frame.point(0.0, -9.6, 0.0), -frame.y(), frame.z()).unwrap();
+            let profiles = detect_profiles(&curves, &tol).unwrap();
+            let rib = extrude(&profiles, &rib_frame, 0.0, 0.9, &tol).unwrap().body;
+            let part = boolean(&railed, &rib, BooleanOp::Union, &tol).unwrap().body;
+            let seed = edge_in(&part, &frame, k, [0.5, -9.8, 1.0]);
+            let wall_face = faces_of(&part, seed)
+                .into_iter()
+                .find(|f| {
+                    part.face(*f).unwrap().surface.kind() == "plane" && {
+                        let n = normal_at(&part, *f, frame.point(0.5, -9.8, 1.0));
+                        n.dot(-frame.y()) > 0.99
+                    }
+                })
+                .unwrap();
+            let chain = tangent_chain(&part, seed, wall_face).unwrap().unwrap();
+            for r in [0.3, 0.2, 0.15, 0.1, 0.05] {
+                let edges: Vec<FilletEdge> = chain
+                    .iter()
+                    .map(|(edge, _)| FilletEdge {
+                        edge: *edge,
+                        radius: r,
+                    })
+                    .collect();
+                let what = format!("lift {lift}, radius {r}");
+                match fillet(&part, &edges, &tol) {
+                    Ok(made) if lift > 0.0 && r < 0.2 => {
+                        assert_eq!(check(&made.body, &tol), [], "{what}");
+                        let inset = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+                        let long = high - low;
+                        let volume = 20.0 * 4.0 * 12.0
+                            + 20.0 * 1.2 * 2.0
+                            + SPANDREL * 0.8 * 0.8 * 20.0
+                            + (long + PI * 0.25) * 0.7
+                            + SPANDREL * r * r * (2.0 * long + 2.0 * PI * (0.5 + inset));
+                        assert_close(mass(&made.body).volume, volume, &what);
+                    }
+                    Err(e) if lift < 0.1 || r >= 0.2 => {
+                        let said = e.to_string();
+                        assert!(
+                            !said.contains("smaller radii tried fail the same way")
+                                && !said.contains("no smaller radius tried builds either"),
+                            "{what}: {said}"
+                        );
+                    }
+                    other => panic!("{what}: {other:?}"),
                 }
             }
         }

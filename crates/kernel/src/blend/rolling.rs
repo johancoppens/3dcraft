@@ -92,6 +92,7 @@ use craft3d_topo::{Body, BodyKind, Coedge, Edge, EdgeId, FaceId, Loop, LoopId, V
 mod chain;
 mod cross;
 mod exact;
+mod grow;
 pub(crate) mod rebuild;
 mod shown;
 pub(super) use shown::extrusion;
@@ -147,21 +148,89 @@ fn refuse(edge: EdgeId, face: Option<FaceId>, reason: Reason) -> BlendError {
 struct Side<'a> {
     surface: &'a Surface,
     reversed: bool,
+    /// Whether the surface, a spline, closes on itself along `u` and
+    /// along `v` ([`craft3d_geom::closure::closes`]), for [`Side::wrapped`].
+    closes: [bool; 2],
 }
 
 impl<'a> Side<'a> {
+    /// `surface` as a side, out on its normal's side or (`reversed`) the
+    /// other.
+    fn on(surface: &'a Surface, reversed: bool) -> Side<'a> {
+        Side {
+            surface,
+            reversed,
+            closes: craft3d_geom::closure::closes(surface),
+        }
+    }
+
     /// The face `face` of `body` as a side: its surface, out of the body.
     fn of(body: &'a Body, face: FaceId) -> Result<Side<'a>, BlendError> {
         let f = body.face(face).ok_or_else(lost)?;
-        Ok(Side {
-            surface: &f.surface,
-            reversed: f.reversed,
-        })
+        Ok(Side::on(&f.surface, f.reversed))
     }
 
     fn normal(&self, (u, v): (f64, f64)) -> Option<Vec3> {
         let n = self.surface.normal(u, v)?;
         Some(if self.reversed { -n } else { n })
+    }
+
+    /// `uv` brought back onto the surface's own parameters where a walk
+    /// on it has run round. On the analytic kinds that turn on themselves
+    /// (a cylinder, a cone and a sphere about their axis, a torus both
+    /// ways) a parameter more than a turn outside its range, by whole
+    /// turns: its point is the same, but far out its sines and cosines
+    /// lose the digits a walk settles to (a chamfer's foot on a torus
+    /// that ran to 44 radians, whose walk then stopped short of settling).
+    /// On a spline face that closes on itself (its rows at both ends of a
+    /// direction one curve, [`craft3d_geom::closure::closes`]) a parameter
+    /// past an end of that direction, by the domain's length: the walk
+    /// goes on round the face, not along its end span continued as its
+    /// polynomial, which leaves the face's surface past the seam (the
+    /// ring of an earlier ring blend's border, its feet lost a few steps
+    /// past the seam). Anything else as it is.
+    fn wrapped(&self, (u, v): (f64, f64)) -> (f64, f64) {
+        let ((u0, u1), (v0, v1)) = self.surface.domain();
+        let round = |x: f64, (lo, hi): (f64, f64)| {
+            let period = hi - lo;
+            if x.is_finite() && period > 0.0 && period.is_finite() {
+                lo + (x - lo).rem_euclid(period)
+            } else {
+                x
+            }
+        };
+        match self.surface {
+            Surface::Bezier(_) | Surface::Nurbs(_) => {
+                let past_u = !(u >= u0 && u <= u1);
+                let past_v = !(v >= v0 && v <= v1);
+                if !(past_u || past_v) {
+                    return (u, v);
+                }
+                let [closes_u, closes_v] = self.closes;
+                (
+                    if past_u && closes_u {
+                        round(u, (u0, u1))
+                    } else {
+                        u
+                    },
+                    if past_v && closes_v {
+                        round(v, (v0, v1))
+                    } else {
+                        v
+                    },
+                )
+            }
+            _ => {
+                let far = |x: f64, period: Option<f64>, (lo, hi): (f64, f64)| match period {
+                    Some(p) if x < lo - p || x > hi + p => round(x, (lo, lo + p)),
+                    _ => x,
+                };
+                (
+                    far(u, self.surface.period_u(), (u0, u1)),
+                    far(v, self.surface.period_v(), (v0, v1)),
+                )
+            }
+        }
     }
 
     /// The point of the surface nearest `p`, from parameters near it: in
@@ -186,8 +255,7 @@ impl<'a> Side<'a> {
             let (ru, rv) = (su.dot(r), sv.dot(r));
             let du = (c * ru - b * rv) / det;
             let dv = (a * rv - b * ru) / det;
-            u += du;
-            v += dv;
+            (u, v) = self.wrapped((u + du, v + dv));
             if !(u.is_finite() && v.is_finite()) {
                 return None;
             }
@@ -243,6 +311,20 @@ impl Spine<'_> {
         let (point, d) = self.curve.derivatives(t);
         let normal = (d * (t1 - t0)).normalized()?;
         point.is_finite().then_some(Across { point, normal })
+    }
+
+    /// The edge's curvature vector at `s` (its curvature times the unit
+    /// normal towards the centre of curvature): the planes across the edge
+    /// at `s` and next to it meet in the line through the edge's point a
+    /// curvature's reciprocal along that normal. `None` with joints (the
+    /// planes are turned there) or where the curve has none.
+    fn meeting(&self, s: f64) -> Option<Vec3> {
+        if self.joints.iter().any(Option::is_some) {
+            return None;
+        }
+        let (t0, t1) = self.range;
+        let s = if self.closed { s.rem_euclid(1.0) } else { s };
+        craft3d_geom::curvature::curve_curvature(self.curve, t0 + s * (t1 - t0)).map(|(k, _)| k)
     }
 
     fn at(&self, s: f64) -> Option<Across> {
@@ -405,10 +487,13 @@ impl Solver<'_> {
 
     /// The section at `to`, followed from `near` (the section at `from`):
     /// directly, or where that does not settle (the ball moves a long way
-    /// for the step, under a face that curves tightly) through sections
-    /// in between, halving the step up to `depth` times.
+    /// for the step, under a face that curves tightly) or settles on
+    /// another section than the one `near` goes on into ([`Solver::goes_on`])
+    /// through sections in between, halving the step up to `depth` times.
     fn follow(&self, from: f64, near: &Section, to: f64, depth: u32) -> Option<Section> {
-        if let Some(found) = self.section(to, near) {
+        if let Some(found) = self.section(to, near)
+            && self.goes_on(from, near, to, &found)
+        {
             return Some(found);
         }
         if depth == 0 {
@@ -417,6 +502,66 @@ impl Solver<'_> {
         let middle = 0.5 * (from + to);
         let half = self.follow(from, near, middle, depth - 1)?;
         self.follow(middle, &half, to, depth - 1)
+    }
+
+    /// Whether `found`, the section at `to` found from `near` (the section
+    /// at `from`), is the one `near` goes on into: each of its feet, and a
+    /// ball's centre, offset from the plane's point less than a right angle
+    /// from where it was in `near`; and the turn from the first foot's
+    /// offset to the second's the same way round in both (the triangle of
+    /// the plane's point and the feet keeps its orientation about the
+    /// plane's normal). The second holds where the first cannot: a foot
+    /// and its mirror across the other face's trace (a torus's cut point
+    /// above the cap's plane and below it) are less than a right angle
+    /// apart once the cut lies less than 45 degrees above that plane (a
+    /// chamfer longer than the tube's radius times the square root of two
+    /// along it), and the triangle turns over all the same; a family of
+    /// sections turns its triangle only through a pinch, where the two
+    /// feet lie on one line from the edge (and a turn under a twentieth of
+    /// a radian says nothing). A step's search settles on the nearest section
+    /// its start lies in the pull of, and where a face's trace across the
+    /// edge holds a second point the distance from the edge (the torus
+    /// beside a revolved circle's rim, on both sides of the cap's plane: a
+    /// chamfer's cut point 0.625 up the torus and its mirror 0.625 down,
+    /// 1.24 apart, with a step of 2.4 along the rim) a long step can settle
+    /// on that one: the sections then jump to a family that is no face of
+    /// the blend. An offset shorter than a quarter of the blend's least
+    /// size there (a ball's radius, a chamfer's smaller distance) says
+    /// nothing and holds: a section drawn into a point, and a ball's
+    /// centre in the planes square to the path of the centres it is
+    /// followed along, which lies off that path's point only by how far
+    /// the path's cubic is from the centres between those it went through.
+    fn goes_on(&self, from: f64, near: &Section, to: f64, found: &Section) -> bool {
+        let (Some(was), Some(is)) = (self.spine.at(from), self.spine.at(to)) else {
+            return true;
+        };
+        let least = match self.shape {
+            Shape::Ball { .. } => self.size_at(to).unwrap_or(0.0),
+            Shape::Cut {
+                distances: [first, second],
+            } => first.min(second),
+        };
+        let short = 0.25 * least;
+        let same = |a: Vec3, b: Vec3| {
+            let (x, y) = (a - was.point, b - is.point);
+            !(x.length() > short && y.length() > short) || x.dot(y) > 0.0
+        };
+        // The sine of the turn from the first foot's offset to the second's,
+        // about the plane's normal (`None`: an offset too short to say).
+        let turn = |x: &Section, at: &Across| {
+            let [a, b] = x.feet.map(|f| f - at.point);
+            let (la, lb) = (a.length(), b.length());
+            (la > short && lb > short).then(|| a.cross(b).dot(at.normal) / (la * lb))
+        };
+        let kept = match (turn(near, &was), turn(found, &is)) {
+            (Some(x), Some(y)) if x.abs() > 0.05 && y.abs() > 0.05 => x * y > 0.0,
+            _ => true,
+        };
+        kept && near.feet.iter().zip(&found.feet).all(|(a, b)| same(*a, *b))
+            && match (near.centre, found.centre) {
+                (Some(a), Some(b)) => same(a, b),
+                _ => true,
+            }
     }
 
     fn ball(&self, across: Across, near: &Section, radius: f64, convex: bool) -> Option<Section> {
@@ -516,7 +661,7 @@ impl Solver<'_> {
                 }
                 let du = (f[0] * j[1][1] - f[1] * j[0][1]) / det;
                 let dv = (f[1] * j[0][0] - f[0] * j[1][0]) / det;
-                uv = (uv.0 - du, uv.1 - dv);
+                uv = side.wrapped((uv.0 - du, uv.1 - dv));
                 if !(uv.0.is_finite() && uv.1.is_finite()) {
                     return None;
                 }
@@ -848,6 +993,85 @@ impl End {
     }
 }
 
+/// Why [`refine`] made no surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unfitted {
+    /// The blend has no section where it has to have one: none is found
+    /// at the middle of two samples, from either of them in steps, or the
+    /// section found there from one is another than the one found from
+    /// the other (the sections jump from one family of balls or cut lines
+    /// to another, which no one face follows). What the open edge's march
+    /// says when it finds no section ([`Reason::FreeSurface`]).
+    NoSection,
+    /// The surface did not come within its bounds in the passes and the
+    /// samples allowed.
+    NotWithin,
+    /// A chamfer's cut point on the face of this side (0 or 1) lies where
+    /// the planes across the edge meet, or past it ([`past_the_meeting`]):
+    /// the face folds through itself there ([`Reason::FreeFolds`]).
+    Folds(usize),
+}
+
+impl Unfitted {
+    /// The reason a blend is refused for.
+    fn reason(self) -> Reason {
+        match self {
+            Unfitted::NoSection => Reason::FreeSurface,
+            Unfitted::NotWithin => Reason::FreeApproximation,
+            Unfitted::Folds(_) => Reason::FreeFolds,
+        }
+    }
+
+    /// The refusal of a blend of `edge` between `faces`: a fold names the
+    /// face it lies on.
+    fn refusal(self, edge: EdgeId, faces: [FaceId; 2]) -> BlendError {
+        let face = match self {
+            Unfitted::Folds(side) => faces.get(side).copied(),
+            _ => None,
+        };
+        refuse(edge, face, self.reason())
+    }
+}
+
+/// The side (0 or 1) of a chamfer's section at `s` whose cut point lies
+/// where the planes across the edge meet, or past it, within the
+/// tolerance: `(foot − P) · κN ≥ 1 − κ tol`, with `P` the edge's point and
+/// `κN` the edge's curvature vector there ([`Spine::meeting`]). A cut point
+/// there is on the line every neighbouring plane across the edge passes
+/// through, so the cut lines of the planes around it meet in it, and past
+/// it they cross: the face folds through itself (a cap's rim chamfered by
+/// the cap's radius along the cap, every cut line ending at the cap's
+/// centre). Only a chamfer's (a fillet's sections are held by `folds`).
+fn past_the_meeting(solver: &Solver<'_>, s: f64, section: &Section, tol: f64) -> Option<usize> {
+    past_the_meeting_of(solver, s, section, tol, &|_| true)
+}
+
+/// [`past_the_meeting`], of the sides `asked` says.
+fn past_the_meeting_of(
+    solver: &Solver<'_>,
+    s: f64,
+    section: &Section,
+    tol: f64,
+    asked: &dyn Fn(usize) -> bool,
+) -> Option<usize> {
+    if !matches!(solver.shape, Shape::Cut { .. }) {
+        return None;
+    }
+    let point = solver.spine.at(s)?.point;
+    let k = solver.spine.meeting(s)?;
+    let kappa = k.length();
+    if !(kappa > 0.0 && kappa.is_finite()) {
+        return None;
+    }
+    (0..2).find(|side| {
+        asked(*side)
+            && section
+                .feet
+                .get(*side)
+                .is_some_and(|f| (*f - point).dot(k) >= 1.0 - kappa * tol)
+    })
+}
+
 /// Fills `params`/`sections` until the surface through them is within
 /// `limit` of the exact sections everywhere between two samples: an open
 /// surface (through the samples, `surface_through`) or a closed one
@@ -861,6 +1085,23 @@ impl End {
 /// every two samples (`geom::certify`, at most [`STEP_PROOF_PIECES`]
 /// pieces a step), and a step where it is not is halved. At most
 /// [`PASSES`] passes and [`MAX_SAMPLES`] samples.
+///
+/// A section at a middle that is not found from the sample before it, or
+/// is found but is not the one that sample goes on into
+/// ([`Solver::goes_on`]), is followed to in steps from it, and then from
+/// the sample after it ([`Solver::follow`]); none: [`Unfitted::NoSection`]. Where the passes
+/// end with steps still over their bounds, the section at the middle of
+/// each such step is found again from the step's other end: where the
+/// two differ by more than the tolerance (four times `limit`), the
+/// sections jump there, [`Unfitted::NoSection`]. Where they agree, the
+/// steps over their bounds sit in a run of steps just within them, and
+/// the halving creeps along it one step a pass (a ring of evenly spaced
+/// samples a little within its bound, each step's error raised past it
+/// by the halved step beside it: [`CREEP_PASSES`]); up to
+/// [`CREEP_PASSES`] more passes halve, with each step over its bound, the
+/// whole run of steps beside it over [`CREEP_SHARE`] of their bound
+/// ([`creep_runs`]). A surface every step of which holds is returned as
+/// before; the passes that follow change nothing that was built.
 fn refine(
     solver: &Solver<'_>,
     params: &mut Vec<f64>,
@@ -868,22 +1109,24 @@ fn refine(
     limit: f64,
     bend: f64,
     closed: bool,
-) -> Option<NurbsSurface> {
+) -> Result<NurbsSurface, Unfitted> {
+    let not = Unfitted::NotWithin;
     let faces = [
-        SurfaceBound::new(solver.sides[0].surface)?,
-        SurfaceBound::new(solver.sides[1].surface)?,
+        SurfaceBound::new(solver.sides[0].surface).ok_or(not)?,
+        SurfaceBound::new(solver.sides[1].surface).ok_or(not)?,
     ];
     let passes = match solver.law {
         Some(_) => LAW_PASSES,
         None => PASSES,
     };
-    for _ in 0..passes {
+    for pass in 0..passes + CREEP_PASSES {
         let surface = if closed {
-            ring_surface(params, sections)?
+            ring_surface(params, sections)
         } else {
-            surface_through(params, sections)?
-        };
-        let first = *params.first()?;
+            surface_through(params, sections)
+        }
+        .ok_or(not)?;
+        let first = *params.first().ok_or(not)?;
         let pairs = if closed {
             params.len()
         } else {
@@ -893,25 +1136,37 @@ fn refine(
         // the middle, the middle and its section, and whether to add it.
         let mut middles: Vec<(f64, f64, Section, bool)> = Vec::with_capacity(pairs);
         for index in 0..pairs {
-            let a = *params.get(index)?;
+            let a = *params.get(index).ok_or(not)?;
             let b = match params.get(index + 1) {
                 Some(b) => *b,
                 None if closed => first + 1.0,
-                None => return None,
+                None => return Err(not),
             };
-            let first = sections.get(index)?;
+            let first = sections.get(index).ok_or(not)?;
             // From a section drawn into a point no ball is started: from
             // the one after it.
-            let near = match first.pole {
-                Some(_) => sections.get(index + 1)?,
-                None => first,
+            let (near, at) = match first.pole {
+                Some(_) => (sections.get(index + 1).ok_or(not)?, b),
+                None => (first, a),
             };
             let s = 0.5 * (a + b);
-            let exact = solver.section(s, near)?;
+            let exact = match solver
+                .section(s, near)
+                .filter(|found| solver.goes_on(at, near, s, found))
+            {
+                Some(found) => found,
+                None => solver
+                    .follow(at, near, s, FOLLOW_DEPTH)
+                    .or_else(|| {
+                        let next = after(sections, index, closed)?;
+                        solver.follow(b, next, s, FOLLOW_DEPTH)
+                    })
+                    .ok_or(Unfitted::NoSection)?,
+            };
             let mut worst = 0.0_f64;
             for k in 0..=8 {
                 let v = f64::from(k) / 8.0;
-                let d = surface.eval(s, v).distance(exact.eval(v)?);
+                let d = surface.eval(s, v).distance(exact.eval(v).ok_or(not)?);
                 worst = worst.max(d);
             }
             // Tangent to the faces along its borders, to `bend`.
@@ -919,26 +1174,26 @@ fn refine(
             if matches!(solver.shape, Shape::Ball { .. }) {
                 for (k, v) in [(0_usize, 0.0), (1, 1.0)] {
                     let (point, du, dv) = surface.derivatives(s, v);
-                    let side = solver.sides.get(k)?;
-                    let start = *exact.params.get(k)?;
-                    let (uv, _) = side.foot(point, start)?;
-                    let n = side.normal(uv)?;
-                    let own = du.cross(dv).normalized()?;
+                    let side = solver.sides.get(k).ok_or(not)?;
+                    let start = *exact.params.get(k).ok_or(not)?;
+                    let (uv, _) = side.foot(point, start).ok_or(not)?;
+                    let n = side.normal(uv).ok_or(not)?;
+                    let own = du.cross(dv).normalized().ok_or(not)?;
                     kink = kink.max(own.cross(n).length());
                 }
                 // Across the face, along the ball's radius: here, and at
                 // the first and the last sample of an open face (where
                 // the next face of a chain goes on from it, and has to be
                 // tangent).
-                kink = kink.max(solver.kink_across(&surface, s, &exact)?);
+                kink = kink.max(solver.kink_across(&surface, s, &exact).ok_or(not)?);
                 // (A face has no normal at a section drawn into a point.)
                 if !closed && index == 0 && first.pole.is_none() {
-                    kink = kink.max(solver.kink_across(&surface, a, first)?);
+                    kink = kink.max(solver.kink_across(&surface, a, first).ok_or(not)?);
                 }
                 if !closed && index + 1 == pairs {
-                    let last = sections.get(index + 1)?;
+                    let last = sections.get(index + 1).ok_or(not)?;
                     if last.pole.is_none() {
-                        kink = kink.max(solver.kink_across(&surface, b, last)?);
+                        kink = kink.max(solver.kink_across(&surface, b, last).ok_or(not)?);
                     }
                 }
             }
@@ -949,7 +1204,7 @@ fn refine(
             // a face within the tolerance of the arcs may lean by that
             // much, and no closer is asked.
             let bend = match solver.law {
-                Some(law) => bend.max(4.0 * limit / law.radius(s)?),
+                Some(law) => bend.max(4.0 * limit / law.radius(s).ok_or(not)?),
                 None => bend,
             };
             // How far over its bound the worse of the two is (NaN: over).
@@ -967,12 +1222,12 @@ fn refine(
             // not is halved.
             let mut unproven = false;
             for (k, face) in faces.iter().enumerate() {
-                let curve = border(&surface, k == 1)?;
+                let curve = border(&surface, k == 1).ok_or(not)?;
                 let curve = CurveBound::nurbs(&curve);
                 for (index, m) in middles.iter_mut().enumerate() {
-                    let a = *params.get(index)?;
+                    let a = *params.get(index).ok_or(not)?;
                     let b = params.get(index + 1).copied().unwrap_or(first + 1.0);
-                    let start = *sections.get(index)?.params.get(k)?;
+                    let start = *sections.get(index).ok_or(not)?.params.get(k).ok_or(not)?;
                     if face
                         .curve_within(&curve, (a, b), start, &[], limit, STEP_PROOF_PIECES)
                         .is_err()
@@ -983,11 +1238,45 @@ fn refine(
                 }
             }
             if !unproven {
-                return Some(surface);
+                return Ok(surface);
+            }
+        }
+        // The passes spent, or a creeping pass: where the sections jump,
+        // no face is fitted by more of them.
+        if pass + 1 >= passes {
+            for (index, m) in middles.iter().enumerate() {
+                if m.0 <= 1.0 {
+                    continue;
+                }
+                let Some(next) = after(sections, index, closed) else {
+                    continue;
+                };
+                // One search from the step's other end (a step this far
+                // halved is short): a section it goes on into, other than
+                // the one found from the step's first end, is the jump; a
+                // search that finds none, or one on the other side of the
+                // edge, says nothing.
+                let b = params.get(index + 1).copied().unwrap_or(first + 1.0);
+                let again = solver
+                    .section(m.1, next)
+                    .filter(|found| solver.goes_on(b, next, m.1, found));
+                if let Some(again) = again
+                    && !apart_within(&again, &m.2, 4.0 * limit).ok_or(not)?
+                {
+                    return Err(Unfitted::NoSection);
+                }
+            }
+            if pass + 1 == passes + CREEP_PASSES {
+                return Err(not);
             }
         }
         let over: Vec<f64> = middles.iter().map(|m| m.0).collect();
-        for (m, split) in middles.iter_mut().zip(to_split(&over, closed)) {
+        let split = if pass >= passes {
+            creep_runs(&over, closed)
+        } else {
+            to_split(&over, closed)
+        };
+        for (m, split) in middles.iter_mut().zip(split) {
             m.3 = split;
         }
         let added: Vec<(f64, Section)> = middles
@@ -996,7 +1285,7 @@ fn refine(
             .map(|(_, s, exact, _)| (if closed { s.rem_euclid(1.0) } else { s }, exact))
             .collect();
         if params.len() + added.len() > MAX_SAMPLES {
-            return None;
+            return Err(not);
         }
         for (s, section) in added {
             let at = params.partition_point(|p| *p < s);
@@ -1004,7 +1293,77 @@ fn refine(
             sections.insert(at, section);
         }
     }
-    None
+    Err(not)
+}
+
+/// The sample after the one at `index` of `sections` (round, when
+/// `closed`), unless it is drawn into a point, from which no ball is
+/// started.
+fn after(sections: &[Section], index: usize, closed: bool) -> Option<&Section> {
+    let next = match sections.get(index + 1) {
+        Some(next) => next,
+        None if closed => sections.first()?,
+        None => return None,
+    };
+    next.pole.is_none().then_some(next)
+}
+
+/// Whether the curves of two sections lie within `within` of each other
+/// at nine places across, in their own parameters.
+fn apart_within(a: &Section, b: &Section, within: f64) -> Option<bool> {
+    let mut far = 0.0_f64;
+    for k in 0..=8 {
+        let v = f64::from(k) / 8.0;
+        far = far.max(a.eval(v)?.distance(b.eval(v)?));
+    }
+    Some(far <= within)
+}
+
+/// Passes of [`refine`] after its own, where steps over their bounds sit
+/// in a run of steps just within them (a creep).
+const CREEP_PASSES: usize = 4;
+
+/// The share of its bound above which a step beside one that is halved is
+/// halved too in a creeping pass ([`creep_runs`]). Halving a step raises
+/// the error at the middle of the unhalved step beside it, where the
+/// spacing of the samples changes: by a quarter on the ring of a fillet
+/// between a torus and a plane (0.875 to 1.085 of the bound, pass after
+/// pass along the ring, `kernel/tests/blend_rings.rs`); a step within
+/// half its bound is not taken over it by that.
+const CREEP_SHARE: f64 = 0.5;
+
+/// Which steps to halve in a creeping pass: every step over its bound,
+/// and from each, on both sides, the whole run of steps beside it above
+/// [`CREEP_SHARE`] of their bound (round, when `closed`), so that the
+/// halving does not move along the run one step a pass.
+fn creep_runs(over: &[f64], closed: bool) -> Vec<bool> {
+    let n = over.len();
+    let mut split: Vec<bool> = over.iter().map(|o| !(*o <= 1.0)).collect();
+    let high = |j: usize| over.get(j).is_some_and(|o| !(*o <= CREEP_SHARE));
+    for i in 0..n {
+        if over.get(i).is_some_and(|o| *o <= 1.0) {
+            continue;
+        }
+        for forward in [true, false] {
+            let mut j = i;
+            for _ in 1..n {
+                j = match (forward, closed) {
+                    (true, _) if j + 1 < n => j + 1,
+                    (true, true) => 0,
+                    (false, _) if j > 0 => j - 1,
+                    (false, true) => n - 1,
+                    _ => break,
+                };
+                if !high(j) {
+                    break;
+                }
+                if let Some(slot) = split.get_mut(j) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    split
 }
 
 /// Which steps of an interpolating cubic to halve, from how far over its
@@ -1223,6 +1582,16 @@ fn cut_curve(
 /// (`geom::certify`): bounded work; a proof that needs more is not had,
 /// and the curve is refined or refused.
 const PROOF_PIECES: usize = 1 << 16;
+
+/// Most pieces a proof that a border is clear of its face's other edges,
+/// or of itself, may take once [`PROOF_PIECES`] did not settle it: a
+/// border fitted through thousands of sections, held against a circle a
+/// sixth of its distance from the edge away (a ball cut by a plane, a
+/// hole through it, the rim chamfered 2.25 along the plane: the review's
+/// second round), wants more pairs than that before every pair is seen
+/// apart. Bounded: a proof that needs more is not had, and the border is
+/// refused as not shown clear.
+const CLEAR_PROOF_PIECES: usize = 1 << 20;
 /// Most pieces the proof that a blend face's border stays on its face may
 /// take over one step between two samples: a step that needs more is
 /// halved instead.
@@ -1331,10 +1700,17 @@ fn blend_one(
         }
         None => 0.5,
     };
-    let seed = first_section(&solver, middle, into, edge)?;
+    let seed = first_section(
+        &solver,
+        middle,
+        into,
+        edge,
+        ([first, second], body),
+        tolerance,
+    )?;
     if closed {
         let (surface, params, sections) = ring(&solver, seed, &data, tolerance)
-            .ok_or_else(|| refuse(edge, None, Reason::FreeApproximation))?;
+            .map_err(|unfitted| unfitted.refusal(edge, [first, second]))?;
         let outward =
             outward_from(&solver, &surface, &params, &sections, convex).ok_or_else(unsolvable)?;
         // A ring is kept whole.
@@ -1342,6 +1718,15 @@ fn blend_one(
         if let Some(fold) = fold {
             return Err(fold.refusal(edge, [first, second]));
         }
+        // Each border on its face, asked of the body as it is before.
+        let firsts = border(&surface, false).ok_or_else(lost)?;
+        let seconds = border(&surface, true).ok_or_else(lost)?;
+        borders_on_faces(
+            body,
+            edge,
+            [(&firsts, first), (&seconds, second)],
+            tolerance,
+        )?;
         let (blend_face, second_border) =
             splice_ring(body, edge, [first, second], surface, outward)?;
         // A border that runs off its face first (the more telling reason),
@@ -1574,7 +1959,25 @@ fn blend_open(
     let seed = if pieces.get(home) == Some(&faces) {
         seed
     } else {
-        first_section(solvers.get(home).ok_or_else(lost)?, centre, into, edge)?
+        // Against faces across a smooth edge from the edge's own: a section
+        // that cannot grow to the size there is the carry's limit (said so
+        // below, and searched for what fits where the tools are), not a
+        // size shown too large between the edge's own faces.
+        first_section(
+            solvers.get(home).ok_or_else(lost)?,
+            centre,
+            into,
+            edge,
+            (faces, body),
+            tolerance,
+        )
+        .map_err(|error| match error {
+            BlendError::TooLarge {
+                shown: crate::Shown::Across,
+                ..
+            } => unsolvable(),
+            other => other,
+        })?
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
@@ -1719,7 +2122,19 @@ fn blend_open(
         let solver = solvers.get(piece).ok_or_else(lost)?;
         let (more, past) =
             march_out(solver, at, end, third, allowed, tol).map_err(|stop| match stop {
-                Stop::Unsolvable => unsolvable(),
+                Stop::Unsolvable | Stop::Stuck(_) => unsolvable(),
+                Stop::PastEnd => refuse(edge, Some(end_data.third), Reason::FreePastEnd),
+                // On the edge's own faces alone: across a smooth edge the
+                // loss is the carry's limit, said so by the caller.
+                Stop::Lost { from, near, at } if crossings.is_empty() => lost_at(
+                    solver,
+                    (from, near.as_ref()),
+                    at,
+                    edge,
+                    (faces, end_data.third, body),
+                    tolerance,
+                ),
+                Stop::Lost { .. } => unsolvable(),
                 Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
             })?;
         tagged.extend(more.into_iter().map(|(s, x)| (s, piece, x)));
@@ -1779,22 +2194,25 @@ fn blend_open(
                 ) else {
                     return Err(unsolvable());
                 };
-                surface_through(&[*p0, *p1], &[*c0, *c1])
+                surface_through(&[*p0, *p1], &[*c0, *c1]).ok_or(Unfitted::NotWithin)
             }
             None => refine(solver, &mut params, &mut sections, limit, bend, false),
         };
-        let Some(surface) = surface else {
-            // A radius that varies and a face that cannot be made: said
-            // with the place, where it is the face turning back on itself
-            // that stands in the way (the sections refined so far show
-            // it).
-            if law.is_some()
-                && index == home
-                && let Some(fault) = turned_back(solver, data, &params, &sections, centre)
-            {
-                return Err(BlendError::Fade { edge, fault });
+        let surface = match surface {
+            Ok(surface) => surface,
+            Err(unfitted) => {
+                // A radius that varies and a face that cannot be made: said
+                // with the place, where it is the face turning back on itself
+                // that stands in the way (the sections refined so far show
+                // it).
+                if law.is_some()
+                    && index == home
+                    && let Some(fault) = turned_back(solver, data, &params, &sections, centre)
+                {
+                    return Err(BlendError::Fade { edge, fault });
+                }
+                return Err(refuse(edge, None, unfitted.reason()));
             }
-            return Err(refuse(edge, None, Reason::FreeApproximation));
         };
         parts.push(surface);
         for (s, x) in params.into_iter().zip(sections) {
@@ -2245,8 +2663,52 @@ impl Steps {
 
 /// The first section of a blend, in the plane at `s`: from the flat
 /// estimate (the ball between the two tangent planes along `into`, the
-/// directions into the faces), settled on the surfaces.
+/// directions into the faces), settled on the surfaces; where that does
+/// not settle, grown from the edge ([`grow`], since 2026-12-03, and
+/// answered by [`grown_answer`]); where that finds no section either and a
+/// chamfer's flat estimate on a plane already lies where the planes across
+/// the edge meet: a fold ([`past_the_meeting_of`], since 2026-12-04).
 fn first_section(
+    solver: &Solver<'_>,
+    s: f64,
+    into: [Vec3; 2],
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> Result<Section, BlendError> {
+    let seed = flat_seed(solver, s, into, edge)?;
+    if let Some(section) = solver.section(s, &seed) {
+        return Ok(section);
+    }
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
+    let answer = grown_answer(solver, grown, edge, (faces, body), tolerance);
+    // No section grown either: a chamfer's flat estimate is its cut point
+    // itself on a plane, and one there where the planes across the edge
+    // meet, or past it, is a fold (a small cap chamfered by more than its
+    // width), not a section not found. What the grown section says (too
+    // large, with the most it comes to) comes first.
+    let on_plane = |k: usize| {
+        solver
+            .sides
+            .get(k)
+            .is_some_and(|side| matches!(side.surface, Surface::Plane(_)))
+    };
+    match answer {
+        Err(BlendError::Refused {
+            reason: Reason::FreeSurface,
+            ..
+        }) if past_the_meeting_of(solver, s, &seed, 0.0, &on_plane).is_some() => {
+            Err(refuse(edge, None, Reason::FreeFolds))
+        }
+        answer => answer,
+    }
+}
+
+/// The section in the plane at `s` settled from the flat estimate alone,
+/// as the construction found its first section until 2026-12-03: what
+/// the look at a chamfer's line against its faces ([`shown`]) starts
+/// from, so that it looks where it looked before.
+fn settled_section(
     solver: &Solver<'_>,
     s: f64,
     into: [Vec3; 2],
@@ -2258,6 +2720,188 @@ fn first_section(
         .ok_or_else(|| refuse(edge, None, Reason::FreeSurface))
 }
 
+/// What a section grown from the edge ([`grow`]) answers for the blend of
+/// `edge` between `faces` of `body`:
+///
+/// - the section of the size (past a turn of the curve, only where its
+///   feet lie on the faces themselves), held afterwards as every section
+///   is (`shown`: a ball that takes in a face between the edge and its
+///   foot is refused; one a face enters only beyond its foot, behind the
+///   arc, is the fillet, as where the section settles from the flat
+///   estimate);
+/// - where the curve of sections grown from the edge, followed to its
+///   end, comes to no more than a share of the size short of it, that
+///   share, as what the faces show in that plane ([`crate::Shown::Across`]:
+///   not a bound on what fits, nor a size shown to build), where its
+///   section of that share touches the faces themselves (its feet on them
+///   within the tolerance: a section on their surfaces past them, beyond
+///   the face at an end of the edge or across a smooth edge where the face
+///   beyond takes over, shows nothing);
+/// - not followed otherwise (and for a fillet whose radius varies, whose
+///   size there is not the one asked).
+fn grown_answer(
+    solver: &Solver<'_>,
+    grown: grow::Grown,
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> Result<Section, BlendError> {
+    match grown {
+        // Past a turn, a section whose feet are not on the faces themselves
+        // is not this edge's.
+        grow::Grown::Reached { section, past }
+            if past && !on_faces(body, faces, section.feet.map(Some), tolerance) =>
+        {
+            Err(refuse(edge, None, Reason::FreeSurface))
+        }
+        grow::Grown::Reached { section, .. } => Ok(section),
+        grow::Grown::Short { share, side, feet }
+            if solver.law.is_none() && share < 1.0 && on_faces(body, faces, feet, tolerance) =>
+        {
+            let size = match solver.shape {
+                Shape::Ball { radius, .. } => radius,
+                Shape::Cut { distances } => *distances.get(side).ok_or_else(lost)?,
+            };
+            Err(BlendError::TooLarge {
+                edge,
+                face: *faces.get(side).ok_or_else(lost)?,
+                size,
+                largest: share * size,
+                shown: crate::Shown::Across,
+            })
+        }
+        grow::Grown::Short { .. } | grow::Grown::Lost => {
+            Err(refuse(edge, None, Reason::FreeSurface))
+        }
+    }
+}
+
+/// Whether each of `feet` given lies on the face of its side of `faces`,
+/// within the tolerance (inside its loops or on them).
+fn on_faces(
+    body: &Body,
+    faces: [FaceId; 2],
+    feet: [Option<Vec3>; 2],
+    tolerance: &Tolerance,
+) -> bool {
+    use crate::boolean::probe::{OnFace, Probe};
+    let Ok(probe) = Probe::new(body, tolerance) else {
+        return false;
+    };
+    faces.iter().zip(feet).all(|(face, foot)| match foot {
+        None => true,
+        Some(p) => matches!(
+            probe.on_face(face.0 as usize, p),
+            Ok(OnFace::In | OnFace::Boundary)
+        ),
+    })
+}
+
+/// Where a march lost its blend, with respect to the ends of the edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LostWhere {
+    /// Within the edge.
+    Within,
+    /// Past an end: the section it came from at that end or past it.
+    PastEnd,
+    /// On a step from inside the edge to past its end at `s` (a step that
+    /// does not divide the way to the end): past the end only where the
+    /// sections are followed to the end itself.
+    Across(f64),
+}
+
+/// Where a march that lost its blend in the plane at `at`, followed from
+/// the section at `from`, lost it ([`LostWhere`]).
+fn lost_where(from: f64, at: f64) -> LostWhere {
+    const AT_END: f64 = 1e-9;
+    for (end, out) in [(0.0, -1.0), (1.0, 1.0)] {
+        if (at - end) * out > AT_END {
+            return if (from - end) * out >= -AT_END {
+                LostWhere::PastEnd
+            } else {
+                LostWhere::Across(end)
+            };
+        }
+    }
+    LostWhere::Within
+}
+
+/// Why the march of the blend of `edge` between `faces` lost it in the
+/// plane at `at`, followed from `near` (the section at `from`): past the
+/// end of the edge ([`lost_where`]; on a step from inside the edge to past
+/// its end, where the sections are followed to the end itself), short of
+/// being cut by its face there (`third`), not followed on past the end by
+/// the construction; within the edge, the section grown from the edge
+/// where it was lost (at the end, where the step ran past it from inside
+/// and the sections are not followed to it) answers ([`grown_answer`]);
+/// otherwise not followed.
+fn lost_at(
+    solver: &Solver<'_>,
+    (from, near): (f64, &Section),
+    at: f64,
+    edge: EdgeId,
+    (faces, third, body): ([FaceId; 2], FaceId, &Body),
+    tolerance: &Tolerance,
+) -> BlendError {
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    let at = match lost_where(from, at) {
+        LostWhere::PastEnd => return refuse(edge, Some(third), Reason::FreePastEnd),
+        LostWhere::Across(end) if solver.follow(from, near, end, FOLLOW_DEPTH).is_some() => {
+            return refuse(edge, Some(third), Reason::FreePastEnd);
+        }
+        LostWhere::Across(end) => end,
+        LostWhere::Within => at,
+    };
+    if solver.law.is_some() {
+        return unsolvable();
+    }
+    let Some(into) = grow::into_at(solver, at, from, near) else {
+        return unsolvable();
+    };
+    let grown = grow::grown(solver, at, into, edge, tolerance.linear);
+    match grown_answer(solver, grown, edge, (faces, body), tolerance) {
+        Err(error) => error,
+        // A section there that the march did not come to: not followed.
+        Ok(_) => unsolvable(),
+    }
+}
+
+/// Why a walk along the balls' path of the blend of `edge` between
+/// `faces` stopped short of the end after `ball` ([`Stop::Stuck`]): the
+/// section grown from the edge in the plane across it where `ball` lies
+/// (by the point of the edge nearest the middle of its feet) answers as
+/// where a march loses it ([`lost_at`]); not followed otherwise.
+fn stuck_at(
+    solver: &Solver<'_>,
+    ball: &Section,
+    edge: EdgeId,
+    (faces, body): ([FaceId; 2], &Body),
+    tolerance: &Tolerance,
+) -> BlendError {
+    let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+    let [a, b] = ball.feet;
+    let (t0, t1) = solver.spine.range;
+    let Some((t, _)) = solver
+        .spine
+        .curve
+        .nearest_in((t0.min(t1), t0.max(t1)), (a + b) * 0.5)
+    else {
+        return unsolvable();
+    };
+    let s = (t - t0) / (t1 - t0);
+    if !s.is_finite() || solver.spine.closed || solver.law.is_some() {
+        return unsolvable();
+    }
+    let Some(into) = grow::into_at(solver, s, s, ball) else {
+        return unsolvable();
+    };
+    let grown = grow::grown(solver, s, into, edge, tolerance.linear);
+    match grown_answer(solver, grown, edge, (faces, body), tolerance) {
+        Err(error) => error,
+        Ok(_) => unsolvable(),
+    }
+}
+
 /// What [`first_section`] settles from: the flat estimate in the plane at
 /// `s` (the feet the size along `into` from the edge's point, a fillet's
 /// centre between the two tangent planes).
@@ -2266,6 +2910,17 @@ fn flat_seed(
     s: f64,
     into: [Vec3; 2],
     edge: EdgeId,
+) -> Result<Section, BlendError> {
+    flat_seed_at(solver, s, into, edge, 1.0)
+}
+
+/// [`flat_seed`] for `share` of the size.
+fn flat_seed_at(
+    solver: &Solver<'_>,
+    s: f64,
+    into: [Vec3; 2],
+    edge: EdgeId,
+    share: f64,
 ) -> Result<Section, BlendError> {
     let unsolvable = || refuse(edge, None, Reason::FreeSurface);
     let middle = solver.spine.at(s).ok_or_else(unsolvable)?;
@@ -2282,7 +2937,7 @@ fn flat_seed(
             *p = uv;
         }
     }
-    let size = solver.size_at(s).ok_or_else(unsolvable)?;
+    let size = share * solver.size_at(s).ok_or_else(unsolvable)?;
     for k in 0..2 {
         if let (Some(f), Some(i), Some(p)) =
             (seed_feet.get_mut(k), into.get(k), seed_params.get_mut(k))
@@ -2327,10 +2982,24 @@ fn flat_seed(
 }
 
 /// Why a march past the end of an edge stopped.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Stop {
     /// A section could not be found.
     Unsolvable,
+    /// The section in the plane at `at` could not be followed from
+    /// `near`, the one at `from` ([`march_out`]).
+    Lost {
+        from: f64,
+        near: Box<Section>,
+        at: f64,
+    },
+    /// A ball past the end of the edge could not be followed on (`walk`
+    /// of [`chain`]).
+    PastEnd,
+    /// The ball ahead of this one, the last a walk along the balls' path
+    /// came to short of the end, could not be found (`walk` of
+    /// [`chain`]).
+    Stuck(Box<Section>),
     /// The blend went too far past the end without leaving the third
     /// face.
     TooFar,
@@ -2377,7 +3046,17 @@ fn march_out(
             steps.inside
         };
         let next = s + direction * step;
-        last = solver.section(next, &last).ok_or(Stop::Unsolvable)?;
+        // Followed as along the edge: where the ball moves a long way for
+        // the step (the faces curving tightly under it), through sections
+        // between (until 2026-12-03 in one step, and the blend refused as
+        // not followed where that did not settle).
+        last = solver
+            .follow(s, &last, next, FOLLOW_DEPTH)
+            .ok_or_else(|| Stop::Lost {
+                from: s,
+                near: Box::new(last),
+                at: next,
+            })?;
         s = next;
         solved.push((s, last));
         let past = (s - end) * direction;
@@ -2598,6 +3277,159 @@ impl Fold {
     }
 }
 
+/// Whether the borders of a ring blend (each a curve with the face it is
+/// to lie on) lie on their faces, in `body` as it is before the blend. A
+/// border has to lie inside its face all along: inside the face's outer
+/// loop and outside its holes, and clear of itself. Held so: clear of the
+/// face's other edges by ten tolerances ([`stays_on`], after the splice);
+/// clear of itself ([`clear_of_itself`]: where the edge comes back near
+/// itself, a torus cut by a plane just past its hole's edge, a section
+/// with a waist, the borders from the waist's two sides cross,
+/// [`Reason::FreeCrossesItself`]; random designs 20790874 and 20816286,
+/// built until the review of 2026-12-04 and refused only where they could
+/// not be meshed); and with one point inside the face, its middle
+/// (`Probe::on_face`: the boolean's own outline of the face;
+/// [`Reason::FreeOffFace`] where it is outside). A connected curve that
+/// comes near none of the face's edges and has one point inside it lies
+/// inside it all along. (Found on spheres with a small cap cut off, the
+/// cap's rim chamfered by the sphere's diameter: the cut line on the cap
+/// lay in the cap's plane far past the cap, the body passed `topo::check`
+/// and could not be meshed, random designs 20838686, 20842299, 20842508.)
+/// A face the probe cannot outline, or a middle it cannot place, is not
+/// looked at: the blend is refused as not shown clear
+/// ([`Reason::FreeNotShownClear`]), never taken to lie on its face unseen.
+/// Apart from `shown::shown_wrong`, which holds a chamfer's line against
+/// the faces beside the edge in planes across it; this holds the border,
+/// the line's end, against its own face.
+fn borders_on_faces(
+    body: &Body,
+    edge: EdgeId,
+    borders: [(&NurbsCurve, FaceId); 2],
+    tolerance: &Tolerance,
+) -> Result<(), BlendError> {
+    let tol = tolerance.linear;
+    let probe = crate::boolean::probe::Probe::new(body, tolerance).ok();
+    for (curve, face) in borders {
+        match clear_of_itself(curve, tol) {
+            Apart::Yes => {}
+            Apart::No { .. } => return Err(refuse(edge, Some(face), Reason::FreeCrossesItself)),
+            Apart::Unknown => return Err(refuse(edge, Some(face), Reason::FreeNotShownClear)),
+        }
+        let range = curve.domain();
+        let middle = curve.eval(0.5 * (range.0 + range.1));
+        let place = probe
+            .as_ref()
+            .and_then(|probe| probe.on_face(face.0 as usize, middle).ok());
+        match place {
+            Some(crate::boolean::probe::OnFace::In) => {}
+            Some(_) => return Err(refuse(edge, Some(face), Reason::FreeOffFace)),
+            None => return Err(refuse(edge, Some(face), Reason::FreeNotShownClear)),
+        }
+    }
+    Ok(())
+}
+
+/// How many pieces [`clear_of_itself`] cuts a border into, at the most.
+const SELF_PIECES: u32 = 32;
+
+/// How many chords [`clear_of_itself`] measures a border's length along
+/// by.
+const SELF_CHORDS: u32 = 4096;
+
+/// Whether the closed border `curve` (a ring blend's, once round over its
+/// domain) is clear of itself: no two of its points near each other that
+/// are not neighbours along it, proven (`geom::certify`). Neighbours are
+/// told by their place along the border: it is measured by its length
+/// (4096 chords, [`SELF_CHORDS`]) and cut into pieces of equal length,
+/// each held against all of the border that comes after it
+/// (`curves_apart`, with the larger budget [`CLEAR_PROOF_PIECES`]), less a
+/// gap along the border at each piece's ends, where the border is its
+/// own neighbour. The gap reaches fifteen tolerances each way from the
+/// point where two pieces meet, and two points count as near within
+/// twenty: neighbouring pieces lie about thirty apart there, past the
+/// twenty, and a part of the border that crosses inside a gap comes
+/// within fifteen of a piece beside it, inside the twenty. Thirty-two
+/// pieces, or sixteen or eight where a piece would be shorter than eight
+/// gaps; on a border shorter than 64 gaps of fifteen tolerances (960
+/// tolerances), eight pieces, the gap a sixty-fourth of the border and
+/// near four thirds of that: a short border is answered, not taken for
+/// crossing itself (with gaps held to a quarter of a piece and near held
+/// at twenty tolerances, every ring border under 1 280 tolerances was
+/// refused so, which main built right: the review's third round).
+/// [`Apart::No`] where two such points are seen (the border crosses or
+/// touches itself), [`Apart::Unknown`] where the proof does not settle; a
+/// loop inside one piece (an eighth of the border at the most) is not
+/// looked at. Bounded and deterministic: at most [`SELF_PIECES`] proofs,
+/// each within its budget. The test of the thing itself, not of a
+/// distance that stands for it: a chamfer's cut line nearer another part
+/// of the edge than half its own distance (the rule of the review's first
+/// round) let through a band of sizes that cross (a waist of half-width
+/// 1.308 chamfered 1.32 to 1.74 along its plane; the second round).
+fn clear_of_itself(curve: &NurbsCurve, tol: f64) -> Apart {
+    let (a, b) = curve.domain();
+    if !(b > a && tol.is_finite() && tol > 0.0) {
+        return Apart::Unknown;
+    }
+    // The border's length from its start at each of the chords' ends.
+    let chords = f64::from(SELF_CHORDS);
+    let ts: Vec<f64> = (0..=SELF_CHORDS)
+        .map(|i| a + (b - a) * f64::from(i) / chords)
+        .collect();
+    let mut along = Vec::with_capacity(ts.len());
+    let mut length = 0.0;
+    let mut last = curve.eval(a);
+    for t in &ts {
+        let p = curve.eval(*t);
+        length += p.distance(last);
+        along.push(length);
+        last = p;
+    }
+    if !(length > 0.0 && length.is_finite()) {
+        return Apart::Unknown;
+    }
+    // The parameter at `s` along the border, between the chords' ends.
+    let at = |s: f64| -> Option<f64> {
+        let i = along.partition_point(|x| *x < s).max(1);
+        let (s0, s1) = (*along.get(i - 1)?, *along.get(i)?);
+        let (t0, t1) = (*ts.get(i - 1)?, *ts.get(i)?);
+        let share = if s1 > s0 {
+            ((s - s0) / (s1 - s0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(t0 + (t1 - t0) * share)
+    };
+    let gap = (15.0 * tol).min(length / 64.0);
+    let near = gap * 4.0 / 3.0;
+    let mut pieces = SELF_PIECES;
+    while pieces > 8 && length / f64::from(pieces) < 8.0 * gap {
+        pieces /= 2;
+    }
+    let span = length / f64::from(pieces);
+    let bound = CurveBound::nurbs(curve);
+    let mut unknown = false;
+    for k in 0..pieces.saturating_sub(1) {
+        let start = span * f64::from(k);
+        let (Some(p0), Some(p1), Some(r0), Some(r1)) = (
+            at(start + gap),
+            at(start + span - gap),
+            at(start + span + gap),
+            at(length - gap),
+        ) else {
+            return Apart::Unknown;
+        };
+        if !(p1 > p0 && r1 > r0) {
+            continue;
+        }
+        match curves_apart(&bound, (p0, p1), &bound, (r0, r1), near, CLEAR_PROOF_PIECES) {
+            Apart::Yes => {}
+            Apart::Unknown => unknown = true,
+            no @ Apart::No { .. } => return no,
+        }
+    }
+    if unknown { Apart::Unknown } else { Apart::Yes }
+}
+
 /// The border `border` of a blend face lies on `face` and stays on it:
 /// it comes within ten tolerances of no other edge of that face but the
 /// ones at its own ends. Proven (`geom::certify::curves_apart`): both
@@ -2618,11 +3450,23 @@ fn stays_on(
     face: FaceId,
     tolerance: &Tolerance,
 ) -> Result<(), BlendError> {
-    if keeps_clear(body, border, face, &|_| false, tolerance)? {
-        Ok(())
-    } else {
-        Err(refuse(edge, Some(face), Reason::FreeRunsOver))
+    match keeps_clear(body, border, face, &|_| false, tolerance)? {
+        Clear::Yes => Ok(()),
+        Clear::Meets => Err(refuse(edge, Some(face), Reason::FreeRunsOver)),
+        Clear::NotShown => Err(refuse(edge, Some(face), Reason::FreeNotShownClear)),
     }
+}
+
+/// How an edge lies against the other edges of its face
+/// ([`clear_of_others`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Clear {
+    /// Proven ten tolerances clear of every one held against it.
+    Yes,
+    /// Seen within ten tolerances of one.
+    Meets,
+    /// Neither, in the work the proof is allowed ([`CLEAR_PROOF_PIECES`]).
+    NotShown,
 }
 
 /// Whether `edge`, laid on `face` by a blend (a border, the cut at an end
@@ -2640,13 +3484,14 @@ fn keeps_clear(
     face: FaceId,
     made: &dyn Fn(EdgeId) -> bool,
     tolerance: &Tolerance,
-) -> Result<bool, BlendError> {
-    if clear_of_others(body, edge, face, made, tolerance)? {
-        return Ok(true);
+) -> Result<Clear, BlendError> {
+    let first = clear_of_others(body, edge, face, made, tolerance)?;
+    if first == Clear::Yes {
+        return Ok(Clear::Yes);
     }
     let mut settled = body.clone();
     if !stretch::cancel_in(&mut settled, face, tolerance) {
-        return Ok(false);
+        return Ok(first);
     }
     let still = settled.face(face).is_some_and(|f| {
         f.loops
@@ -2655,7 +3500,7 @@ fn keeps_clear(
             .any(|l| l.coedges.iter().any(|c| c.edge == edge))
     });
     if !still {
-        return Ok(true);
+        return Ok(Clear::Yes);
     }
     clear_of_others(&settled, edge, face, made, tolerance)
 }
@@ -2678,13 +3523,14 @@ fn clear_of_others(
     face: FaceId,
     made: &dyn Fn(EdgeId) -> bool,
     tolerance: &Tolerance,
-) -> Result<bool, BlendError> {
+) -> Result<Clear, BlendError> {
     let tol = tolerance.linear;
     let data = body.edge(edge).ok_or_else(lost)?;
     let ordered = |(a, b): (f64, f64)| (a.min(b), a.max(b));
     let mine = CurveBound::new(&data.curve);
     let ends = [data.start, data.end];
     let loops = &body.face(face).ok_or_else(lost)?.loops;
+    let mut not_shown = false;
     let meets = |a: &Edge, b: &Edge| {
         a.start == b.start || a.start == b.end || a.end == b.start || a.end == b.end
     };
@@ -2698,14 +3544,22 @@ fn clear_of_others(
                 continue;
             }
             let theirs = CurveBound::new(&other.curve);
-            let apart = curves_apart(
-                &mine,
-                ordered(data.range),
-                &theirs,
-                ordered(other.range),
-                10.0 * tol,
-                PROOF_PIECES,
-            );
+            let prove = |most| {
+                curves_apart(
+                    &mine,
+                    ordered(data.range),
+                    &theirs,
+                    ordered(other.range),
+                    10.0 * tol,
+                    most,
+                )
+            };
+            // Not settled in the usual work: once more with the larger
+            // budget before it is said either way.
+            let apart = match prove(PROOF_PIECES) {
+                Apart::Unknown => prove(CLEAR_PROOF_PIECES),
+                apart => apart,
+            };
             if apart == Apart::Yes {
                 continue;
             }
@@ -2717,11 +3571,18 @@ fn clear_of_others(
                 .filter_map(|c| body.edge(c.edge))
                 .any(|between| meets(between, data) && meets(between, other));
             if !joined {
-                return Ok(false);
+                match apart {
+                    Apart::No { .. } => return Ok(Clear::Meets),
+                    _ => not_shown = true,
+                }
             }
         }
     }
-    Ok(true)
+    Ok(if not_shown {
+        Clear::NotShown
+    } else {
+        Clear::Yes
+    })
 }
 
 /// The borders `borders` of a blend face, each with the face it lies on:
@@ -2779,7 +3640,13 @@ fn tangent_along(
 /// With the samples it went through.
 type Ring = (NurbsSurface, Vec<f64>, Vec<Section>);
 
-fn ring(solver: &Solver<'_>, seed: Section, data: &Edge, tolerance: &Tolerance) -> Option<Ring> {
+fn ring(
+    solver: &Solver<'_>,
+    seed: Section,
+    data: &Edge,
+    tolerance: &Tolerance,
+) -> Result<Ring, Unfitted> {
+    let not = Unfitted::NotWithin;
     let size = solver.shape.size();
     let mut length = 0.0;
     let mut last = data.curve.eval(data.range.0);
@@ -2790,18 +3657,37 @@ fn ring(solver: &Solver<'_>, seed: Section, data: &Edge, tolerance: &Tolerance) 
         last = p;
     }
     if !(length > 0.0 && size > 0.0) {
-        return None;
+        return Err(not);
     }
     let count = (length / size).ceil().clamp(12.0, 200.0);
     let step = 1.0 / count;
-    // Round from the seed at s = 1/2, each section from the one before.
+    // Round from the seed at s = 1/2, each section from the one before,
+    // followed in steps where it is not found at once (as along an open
+    // edge, `march_to`): none, and the ring has no section there.
     let mut solved = Vec::new();
     let mut near = seed;
-    let mut s = 0.5;
+    let (mut s, mut from) = (0.5, 0.5);
+    let tol = tolerance.linear;
+    // A chamfer's section whose cut point lies where the planes across the
+    // edge meet: the face folds there (the march, if it stops, stops for
+    // that).
+    let folded = |solved: &[(f64, Section)]| {
+        solved
+            .iter()
+            .find_map(|(at, x)| past_the_meeting(solver, *at, x, tol))
+            .map(Unfitted::Folds)
+    };
     while s < 1.5 - 0.5 * step {
-        near = solver.section(s, &near)?;
+        let Some(found) = solver.follow(from, &near, s, FOLLOW_DEPTH) else {
+            return Err(folded(&solved).unwrap_or(Unfitted::NoSection));
+        };
+        near = found;
         solved.push((s.rem_euclid(1.0), near));
+        from = s;
         s += step;
+    }
+    if let Some(fold) = folded(&solved) {
+        return Err(fold);
     }
     solved.sort_by(|a, b| a.0.total_cmp(&b.0));
     let limit = 0.25 * tolerance.linear;
@@ -2818,7 +3704,7 @@ fn ring(solver: &Solver<'_>, seed: Section, data: &Edge, tolerance: &Tolerance) 
     let path = match solver.shape {
         Shape::Ball { .. } => {
             let balls: Vec<Section> = solved.iter().map(|x| x.1).collect();
-            let (curve, at) = closed_path(&balls)?;
+            let (curve, at) = closed_path(&balls).ok_or(not)?;
             Some((curve, at, balls))
         }
         Shape::Cut { .. } => None,
@@ -2844,7 +3730,7 @@ fn ring(solver: &Solver<'_>, seed: Section, data: &Edge, tolerance: &Tolerance) 
             let mut params = Vec::with_capacity(at.len());
             let mut sections = Vec::with_capacity(at.len());
             for (s, near) in at.iter().zip(balls) {
-                sections.push(along_path.section(*s, near)?);
+                sections.push(along_path.section(*s, near).ok_or(Unfitted::NoSection)?);
                 params.push(*s);
             }
             (&along_path, params, sections)
@@ -2857,7 +3743,7 @@ fn ring(solver: &Solver<'_>, seed: Section, data: &Edge, tolerance: &Tolerance) 
     };
     let bend = bend(tolerance, size);
     let surface = refine(solver, &mut params, &mut sections, limit, bend, true)?;
-    Some((surface, params, sections))
+    Ok((surface, params, sections))
 }
 
 /// The closed path of the centres of `balls` (in order round the edge):
@@ -3474,9 +4360,11 @@ fn going_on(
 ) -> Option<(Curve3, (f64, f64))> {
     let [fa, fb] = faces;
     let surfaces = [&body.face(fa)?.surface, &body.face(fb)?.surface];
+    // (Each surface's closure read once, not at every foot.)
+    let sides = surfaces.map(|s| Side::on(s, false));
     let limit = 0.25 * tol;
     let near = |p: Vec3| {
-        surfaces
+        sides
             .iter()
             .all(|s| foot_past(s, p).is_some_and(|f| f.distance(p) <= limit))
     };
@@ -3494,7 +4382,7 @@ fn going_on(
         let mut points = vec![from];
         for j in 1..n {
             let guess = from + (to - from) * (f64::from(j) / f64::from(n));
-            points.push(onto_both(surfaces, guess, limit)?);
+            points.push(onto_both(&sides, guess, limit)?);
         }
         points.push(to);
         let mut params = vec![0.0];
@@ -3595,10 +4483,7 @@ fn widen_to(body: &mut Body, face: FaceId, edge: &Edge, tol: f64) -> Option<()> 
     };
     let ((u0, u1), (v0, v1)) = nurbs.domain();
     let (mut lo_u, mut hi_u, mut lo_v, mut hi_v) = (u0, u1, v0, v1);
-    let side = Side {
-        surface: &data.surface,
-        reversed: false,
-    };
+    let side = Side::on(&data.surface, false);
     for j in 0..=32 {
         let t = edge.range.0 + (edge.range.1 - edge.range.0) * f64::from(j) / 32.0;
         let p = edge.curve.eval(t);
@@ -3625,32 +4510,29 @@ fn widen_to(body: &mut Body, face: FaceId, edge: &Edge, tol: f64) -> Option<()> 
 
 /// The nearest point to `p` on both `surfaces` (where they cross), by
 /// alternating projections; `None` unless it lies within `limit` of both.
-fn onto_both(surfaces: [&Surface; 2], p: Vec3, limit: f64) -> Option<Vec3> {
+fn onto_both(sides: &[Side<'_>; 2], p: Vec3, limit: f64) -> Option<Vec3> {
     let mut q = p;
     for _ in 0..200 {
         let before = q;
-        for s in surfaces {
+        for s in sides {
             q = foot_past(s, q)?;
         }
         if q.distance(before) <= 1e-3 * limit {
             break;
         }
     }
-    surfaces
+    sides
         .iter()
         .all(|s| foot_past(s, q).is_some_and(|f| f.distance(q) <= limit))
         .then_some(q)
 }
 
-/// The nearest point to `p` of `surface`, a spline surface continued past
-/// its domain as the polynomials its end spans are (where a face's edge is
-/// lengthened beyond it).
-fn foot_past(surface: &Surface, p: Vec3) -> Option<Vec3> {
-    let start = surface.project(p).ok()?;
-    let side = Side {
-        surface,
-        reversed: false,
-    };
+/// The nearest point to `p` of `side`'s surface, a spline surface
+/// continued past its domain as the polynomials its end spans are (where a
+/// face's edge is lengthened beyond it), round its seam where it closes on
+/// itself ([`Side::wrapped`]).
+fn foot_past(side: &Side<'_>, p: Vec3) -> Option<Vec3> {
+    let start = side.surface.project(p).ok()?;
     side.foot(p, start).map(|(_, f)| f)
 }
 
@@ -4088,7 +4970,7 @@ pub(super) fn blend(
         (
             Ok(_)
             | Err(BlendError::Refused {
-                reason: Reason::Through,
+                reason: Reason::Through | Reason::ThroughBeyond,
                 ..
             }),
             Some(error),
@@ -4186,9 +5068,25 @@ fn unsound(
     let faces: Option<Vec<FaceId>> = defects.iter().map(cut).collect();
     if let Some(face) = faces.as_ref().and_then(|faces| faces.first().copied()) {
         // Beside a requested edge: its border. Else at an end of one: the
-        // edge that ends in a vertex of the face.
+        // edge that ends in a vertex of the face. Beside a ring, whose
+        // borders the blend's own proofs hold clear of the face's other
+        // edges, of themselves and inside the face (`borders_on_faces`,
+        // `stays_on`), the check's rule is not shown to hold, not the
+        // border to run over (a ball cut by a plane, a hole through it,
+        // the rim chamfered 2.25 along the plane, at scale 1e-3: the rule
+        // compared areas of 7.549e-5 and 7.654e-5 from polygons through
+        // the two loops, where they enclose 8.384e-5 and 7.854e-5; the
+        // review's second round).
         if let Some(item) = items.iter().find(|item| item.faces.contains(&face)) {
-            return refuse(item.request.edge, Some(face), Reason::FreeRunsOver);
+            let ring = body
+                .edge(item.request.edge)
+                .is_some_and(|data| data.start == data.end);
+            let reason = if ring {
+                Reason::FreeCheckNotShown
+            } else {
+                Reason::FreeRunsOver
+            };
+            return refuse(item.request.edge, Some(face), reason);
         }
         let ends_on = |item: &&Item| {
             body.edge(item.request.edge).is_some_and(|data| {
@@ -4396,6 +5294,33 @@ mod tests {
     use craft3d_geom::{Line, Plane};
     use craft3d_math::Frame;
 
+    /// A march whose step along the edge does not divide the way from the
+    /// middle to an end (a step of 0.037: from 0.5 the last section inside
+    /// is at 0.981, the next plane at 1.018) and that loses its blend on
+    /// that step may have lost it just inside the end: that is not said to
+    /// be past the end until the sections are followed to the end itself
+    /// (`LostWhere::Across`). Only a step from the end or past it is lost
+    /// past it, at either end.
+    #[test]
+    fn a_step_across_the_end_is_not_lost_past_it_by_itself() {
+        let step = 0.037;
+        let from = (0..100)
+            .map(|i| 0.5 + step * f64::from(i))
+            .take_while(|s| *s < 1.0)
+            .last()
+            .unwrap();
+        assert!(from < 1.0 - 1e-3 && from + step > 1.0 + 1e-3, "{from}");
+        assert_eq!(lost_where(from, from + step), LostWhere::Across(1.0));
+        assert_eq!(lost_where(1.0 - step, 1.0 - step - step), LostWhere::Within);
+        assert_eq!(lost_where(1.0, 1.0 + step), LostWhere::PastEnd);
+        assert_eq!(lost_where(1.0 + step, 1.0 + 2.0 * step), LostWhere::PastEnd);
+        assert_eq!(lost_where(1.0 - 1e-12, 1.0 + step), LostWhere::PastEnd);
+        let back = 1.0 - from;
+        assert_eq!(lost_where(back, back - step), LostWhere::Across(0.0));
+        assert_eq!(lost_where(0.0, -step), LostWhere::PastEnd);
+        assert_eq!(lost_where(0.5, 0.5 + step), LostWhere::Within);
+    }
+
     /// A blend past the end of its edge that never leaves the third face
     /// (here a plane it never reaches, as an edge running along the face
     /// would be): with no limit on how far it may go, the march stops at
@@ -4423,16 +5348,7 @@ mod tests {
                 joints: [None, None],
                 turn: 0.0,
             },
-            sides: [
-                Side {
-                    surface: &top,
-                    reversed: false,
-                },
-                Side {
-                    surface: &side,
-                    reversed: false,
-                },
-            ],
+            sides: [Side::on(&top, false), Side::on(&side, false)],
             shape: Shape::Ball {
                 radius: 0.1,
                 convex: true,
@@ -4458,10 +5374,7 @@ mod tests {
             most_out: f64::INFINITY,
             doubling: None,
         };
-        let third = Side {
-            surface: &away,
-            reversed: false,
-        };
+        let third = Side::on(&away, false);
         let stopped = march_out(&solver, (0.5, seed), 1.0, third, steps, 1e-6);
         assert!(matches!(stopped, Err(Stop::TooFar)));
     }
@@ -4529,10 +5442,7 @@ mod tests {
         for k in [1e-3, 1.0, 1e3] {
             let limit = 0.25e-6 * k;
             let (flat, wall) = waving_wall(1e-4, k);
-            let third = Side {
-                surface: &wall,
-                reversed: false,
-            };
+            let third = Side::on(&wall, false);
             let (curve, _) = cut_curve(&flat, third, 0.1, 0.9, limit, k).expect("a cut");
             let start = wall.project(curve.eval(0.0)).unwrap();
             let mut hint = start;
@@ -4738,16 +5648,7 @@ mod tests {
                 joints: [None, None],
                 turn: 0.0,
             },
-            sides: [
-                Side {
-                    surface: &top,
-                    reversed: false,
-                },
-                Side {
-                    surface: &wall,
-                    reversed: false,
-                },
-            ],
+            sides: [Side::on(&top, false), Side::on(&wall, false)],
             shape: Shape::Ball {
                 radius: 0.1,
                 convex: true,
@@ -4786,6 +5687,156 @@ mod tests {
             hint = uv;
             let d = foot.distance(p);
             assert!(d <= limit, "{d:e} off the wall at {s}");
+        }
+    }
+
+    /// A walk on a surface is kept on its own parameters (`Side::wrapped`):
+    /// a torus's parameter more than a turn out by whole turns (the same
+    /// point), one less far out as it is; a spline that closes on itself
+    /// along u taken round its seam, one that does not continued past its
+    /// end, and a parameter inside the domain as it is.
+    #[test]
+    fn a_walk_is_kept_on_its_surface_s_own_parameters() {
+        use craft3d_geom::Torus;
+        use std::f64::consts::TAU;
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 7.5, 5.0).unwrap());
+        let side = Side::on(&torus, false);
+        let (u, v) = side.wrapped((-44.0, 6.5));
+        assert!((0.0..TAU).contains(&u), "{u}");
+        assert_eq!(v, 6.5);
+        assert!(torus.eval(u, v).distance(torus.eval(-44.0, 6.5)) <= 1e-12);
+        assert_eq!(side.wrapped((7.0, -1.0)), (7.0, -1.0));
+        // A square tube, closed or open along u, one span across.
+        let tube = |closed: bool| {
+            let corners = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+            let mut ctrl = Vec::new();
+            for i in 0..5 {
+                let (x, y) = if i < 4 || closed {
+                    corners[i % 4]
+                } else {
+                    (0.5, -0.5)
+                };
+                ctrl.push(Vec3::new(x, y, 0.0));
+                ctrl.push(Vec3::new(x, y, 1.0));
+            }
+            let knots_u = vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+            let knots_v = vec![0.0, 0.0, 1.0, 1.0];
+            Surface::Nurbs(
+                NurbsSurface::new(1, 1, knots_u, knots_v, 5, 2, ctrl, vec![1.0; 10]).unwrap(),
+            )
+        };
+        let closed = tube(true);
+        let side = Side::on(&closed, false);
+        assert_eq!(side.closes, [true, false]);
+        let (u, v) = side.wrapped((1.1, 1.5));
+        assert!((u - 0.1).abs() <= 1e-15 && v == 1.5, "{u} {v}");
+        assert_eq!(side.wrapped((0.3, 0.5)), (0.3, 0.5));
+        let open = tube(false);
+        let side = Side::on(&open, false);
+        assert_eq!(side.closes, [false, false]);
+        assert_eq!(side.wrapped((1.1, 0.5)), (1.1, 0.5));
+    }
+
+    /// A creeping pass halves, with each step over its bound, the whole run
+    /// of steps beside it over half their bound, on both sides and round a
+    /// closed face, and no further than a step within half its bound.
+    #[test]
+    fn a_creeping_pass_halves_the_run_beside_a_step_over() {
+        let open = [0.3, 0.6, 0.9, 1.2, 0.8, 0.7, 0.4, 0.6];
+        assert_eq!(
+            creep_runs(&open, false),
+            [false, true, true, true, true, true, false, false]
+        );
+        assert_eq!(
+            creep_runs(&[0.6, 0.3, 1.2, 0.2, 0.9], true),
+            [false, false, true, false, false]
+        );
+        assert_eq!(
+            creep_runs(&[0.6, 0.7, 1.5, 0.2, 0.9], true),
+            [true, true, true, false, true]
+        );
+        // Not a number is over its bound, and so is a run of nothing else.
+        assert_eq!(creep_runs(&[f64::NAN, 0.9], true), [true, true]);
+    }
+
+    /// A closed border that crosses itself is seen to (a figure of eight,
+    /// its crossing in the middle, away from where its ends meet), and one
+    /// that does not is proven clear (an oval: its own neighbour all along,
+    /// never taken for crossing, the gap at each piece's ends), at three
+    /// scales and turned, and each as long as 30 to 5 000 tolerances.
+    #[test]
+    fn a_border_that_crosses_itself_is_seen_and_one_that_does_not_is_clear() {
+        let knots = |n: usize| {
+            let inner = n - 4;
+            let mut k = vec![0.0; 4];
+            k.extend((1..=inner).map(|i| i as f64 / (inner + 1) as f64));
+            k.extend([1.0; 4]);
+            k
+        };
+        let turn = Frame::new(
+            Vec3::new(0.3, -0.2, 0.7),
+            Vec3::new(1.0, 2.0, 2.0),
+            Vec3::new(2.0, -1.0, 0.0),
+        )
+        .unwrap();
+        // Crossing at about (-0.5, 0), at a quarter and three quarters of
+        // the way round (a polyline of 2000 points of it crosses there).
+        let eight = [
+            (3.0, 0.0),
+            (3.0, 3.0),
+            (-3.0, -3.0),
+            (-3.0, 3.0),
+            (3.0, -3.0),
+            (3.0, 0.0),
+        ];
+        let oval = [
+            (3.0, 0.0),
+            (3.0, 2.0),
+            (-3.0, 2.0),
+            (-3.0, -2.0),
+            (3.0, -2.0),
+            (3.0, 0.0),
+        ];
+        for k in [1e-3, 1.0, 1e3] {
+            for frame in [Frame::WORLD, turn] {
+                let tol = 1e-6 * k;
+                let curve = |points: &[(f64, f64)]| {
+                    let poles = points
+                        .iter()
+                        .map(|(x, y)| frame.point(x * k, y * k, 0.0))
+                        .collect::<Vec<_>>();
+                    NurbsCurve::polynomial(3, knots(poles.len()), poles).unwrap()
+                };
+                assert!(
+                    matches!(clear_of_itself(&curve(&eight), tol), Apart::No { .. }),
+                    "{k}"
+                );
+                assert_eq!(clear_of_itself(&curve(&oval), tol), Apart::Yes, "{k}");
+                // Short borders: as long as 30, 100, 1 000 and 5 000
+                // tolerances (the review's third round: every ring border
+                // under 1 280 tolerances had been taken for crossing).
+                for n in [30.0, 100.0, 1000.0, 5000.0] {
+                    let length = |c: &NurbsCurve| {
+                        let (a, b) = c.domain();
+                        (1..=4096)
+                            .map(|i| {
+                                let t = |j: i32| a + (b - a) * f64::from(j) / 4096.0;
+                                c.eval(t(i)).distance(c.eval(t(i - 1)))
+                            })
+                            .sum::<f64>()
+                    };
+                    let (e, o) = (curve(&eight), curve(&oval));
+                    assert!(
+                        matches!(clear_of_itself(&e, length(&e) / n), Apart::No { .. }),
+                        "{k}, {n} tolerances"
+                    );
+                    assert_eq!(
+                        clear_of_itself(&o, length(&o) / n),
+                        Apart::Yes,
+                        "{k}, {n} tolerances"
+                    );
+                }
+            }
         }
     }
 }

@@ -95,7 +95,29 @@ fn explain(
             craft3d_kernel::short_number(radius),
             craft3d_kernel::short_number(largest)
         ),
-        KernelError::FilletSpindle {
+        // The ball rolled out from the edge in one plane across it comes to
+        // no more (worked out from the faces there): not a bound on what
+        // fits.
+        KernelError::FilletTooLarge {
+            edge,
+            radius,
+            largest,
+            shown: Shown::Across,
+            ..
+        } => {
+            let most = craft3d_kernel::most_number(largest);
+            format!(
+                "radius: not built for {}: in a plane across the edge the ball rolled out from the edge between its two faces, or the surfaces they lie on, comes to {most} {unit} at most, short of the {} {unit} asked; that is what one plane shows, and a radius that builds may be well below {most} {unit}",
+                role(edge),
+                craft3d_kernel::short_number(radius),
+            )
+        }
+        KernelError::BlendUnsearched { error } => format!(
+            "{}; {}",
+            explain(*error, fillet, picked, names, unit),
+            craft3d_kernel::UNSEARCHED
+        ),
+        KernelError::FilletNearAxis {
             edge,
             radius,
             below,
@@ -103,7 +125,7 @@ fn explain(
         } => format!(
             "radius: not built for {}: {}",
             role(edge),
-            craft3d_kernel::spindle_text(radius, below, own, &format!(" {unit}"))
+            craft3d_kernel::near_axis_text(radius, below, own, &format!(" {unit}"))
         ),
         KernelError::Fillet { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);

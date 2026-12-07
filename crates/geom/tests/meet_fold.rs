@@ -641,13 +641,16 @@ fn the_pair_of_design_106507_is_the_crossing_where_its_first_march_ran_back() {
 /// asked again it gives the eight halves of the four closed curves, each
 /// from the top of the tubes to the bottom. At the other three scales and
 /// turned, the crossing, and the same as first made where that answers.
+/// The two rings are equal and one is the other moved square to their
+/// axes, which has a closed form since 2026-12-03
+/// (`exact::translated_tori`): the marcher is asked alone.
 #[test]
 fn the_pair_of_design_118868_is_the_crossing_where_its_first_march_ran_back() {
     let mut counted = Counted::new();
     for scale in SCALES_FOUR {
         for (how, placed) in placings(scale / 1e-3) {
             let pair = two_rings(placed, box_118868(), how);
-            let first = asked(&pair, By::Boolean);
+            let first = asked(&pair, By::Marcher);
             say(&format!(
                 "FOLD-TEST design 118868: {first:?}: {}",
                 pair.what
@@ -694,7 +697,9 @@ fn a_tube_through_a_ring_of_its_own_radius_is_marched_once_along_each_curve() {
 /// of the ovals in the plane between the tori is that near the top or the
 /// bottom of the tubes, and they are not found (the probe of Check
 /// 45264346266, upright: four curves of eight, the same as first made and
-/// taken up again; *Owed* in docs/design/booleans.md).
+/// taken up again; *Owed* in docs/design/booleans.md). The pair has a
+/// closed form since 2026-12-03 (`exact::translated_tori`), which a
+/// boolean takes: the marcher is asked alone.
 #[test]
 fn two_rings_side_by_side_are_marched_once_along_each_curve() {
     let centre = Vec3::new(0.0, 0.00125, 0.002_509_765_625);
@@ -702,8 +707,48 @@ fn two_rings_side_by_side_are_marched_once_along_each_curve() {
         "two rings",
         1e-3,
         &boxes(9.765_625e-6, 400.0, 14, centre),
+        By::Marcher,
+        two_rings,
+    );
+}
+
+/// The pair of random design 118868 as a boolean asks it, since
+/// 2026-12-03 in closed form (`exact::translated_tori`: two equal rings,
+/// about 255 times their tube, one the other moved square to their axes):
+/// in its fillet's box at the four scales, upright and turned, and in the
+/// boxes of `two_rings_side_by_side_are_marched_once_along_each_curve`,
+/// every answer is the crossing (eight halves from the top of the tubes
+/// to the bottom) and the same as first asked. What the two tests above
+/// held of this route before they asked the marcher alone (the review of
+/// 2026-12-03, its probe of the same boxes).
+#[test]
+fn the_rings_of_design_118868_are_their_crossing_as_a_boolean_asks_them() {
+    let mut counted = Counted::new();
+    for scale in SCALES_FOUR {
+        for (how, placed) in placings(scale / 1e-3) {
+            let pair = two_rings(placed, box_118868(), how);
+            let first = asked(&pair, By::Boolean);
+            *counted.entry((scale.to_bits(), how, first)).or_insert(0) += 1;
+        }
+    }
+    say(&format!(
+        "FOLD-TEST design 118868 by the boolean: {counted:?}"
+    ));
+    assert!(
+        counted.keys().all(|(_, _, first)| *first == First::Same),
+        "{counted:?}"
+    );
+    let centre = Vec3::new(0.0, 0.00125, 0.002_509_765_625);
+    let counted = family(
+        "two rings by the boolean",
+        1e-3,
+        &boxes(9.765_625e-6, 400.0, 14, centre),
         By::Boolean,
         two_rings,
+    );
+    assert!(
+        counted.keys().all(|(_, _, first)| *first == First::Same),
+        "{counted:?}"
     );
 }
 

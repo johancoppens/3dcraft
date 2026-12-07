@@ -1,0 +1,133 @@
+{
+ "groups": [
+  {
+   "commands": [
+    {
+     "command": "sketch.create",
+     "params": {
+      "name": "S0",
+      "offset": 0.0,
+      "plane": "zx"
+     }
+    },
+    {
+     "command": "sketch.polyline",
+     "params": {
+      "closed": true,
+      "points": [
+       [
+        0.0,
+        -5.0
+       ],
+       [
+        10.0,
+        -5.0
+       ],
+       [
+        10.0,
+        -2.5
+       ],
+       [
+        2.5,
+        -2.5
+       ],
+       [
+        2.5,
+        5.0
+       ],
+       [
+        0.0,
+        5.0
+       ]
+      ],
+      "sketch": "S0"
+     }
+    },
+    {
+     "command": "feature.revolve",
+     "params": {
+      "angle": "180 deg",
+      "axis": "y",
+      "name": "N0",
+      "sketch": "S0"
+     }
+    }
+   ],
+   "step": "revolve"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.torus",
+     "params": {
+      "angle": "30 deg",
+      "axis": [
+       -1.0,
+       0.0,
+       0.0
+      ],
+      "major": 15.0,
+      "minor": 12.5,
+      "name": "N1",
+      "position": [
+       3.75,
+       5.0,
+       15.0
+      ]
+     }
+    }
+   ],
+   "step": "edit"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.cylinder",
+     "params": {
+      "angle": "0 deg",
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "height": 7.5,
+      "name": "N2",
+      "position": [
+       16.20730616258337,
+       -22.480769381680958,
+       42.48076938168096
+      ],
+      "radius": 2.5
+     }
+    }
+   ],
+   "step": "blend"
+  },
+  {
+   "commands": [
+    {
+     "command": "feature.pattern",
+     "params": {
+      "angle": "360 deg / 3",
+      "axis": [
+       0.0,
+       -1.0,
+       0.0
+      ],
+      "count": 3,
+      "name": "N3",
+      "point": [
+       -2.5,
+       -3.061616997868383e-16,
+       -2.5
+      ],
+      "source": "N0"
+     }
+    }
+   ],
+   "step": "pattern"
+  }
+ ],
+ "scale": 1.0,
+ "seed": 20817664
+}
