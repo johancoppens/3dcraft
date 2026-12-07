@@ -1,9 +1,10 @@
 //! What a boolean of sectors of one horn torus gives, printed so that two
 //! builds can be compared bit for bit (2026-12-07): the sectors drawn as
 //! two arcs (as `main` builds them), about their own axis, overlapping,
-//! one inside the other, abutting and apart; each boolean held to a
-//! bound of work so that a build that marches such pairs ends. Run by
-//! hand on both builds and compare the `COMPARE` lines:
+//! one inside the other, abutting and apart. Run by hand on both builds
+//! and compare the `COMPARE` lines (the bound of work given does not stop
+//! a march, which asks for none: `main` marched the overlapping pair for
+//! 24 and 30 minutes, Check 47924864523):
 //!
 //! `cargo test -p craft3d-kernel --release --test one_revolution_compare -- --ignored --nocapture --test-threads=1`
 
@@ -101,15 +102,30 @@ fn compare(case: &str, a: &Body, b: &Body) {
     }
 }
 
+/// Where `main` may build through its own look for faces that lie on one
+/// another: one sector inside the other, and a sector against itself.
 #[test]
 #[ignore = "a comparison of two builds, run by hand"]
-fn sectors_of_one_horn_torus_compared() {
+fn sectors_of_one_horn_torus_compared_where_main_may_build() {
     let quarter = sector(0.0, FRAC_PI_2);
-    compare("overlapping", &quarter, &sector(PI / 4.0, 3.0 * PI / 4.0));
-    compare("overlapping, moved", &quarter, &turned(&quarter, PI / 4.0));
     compare("inside", &quarter, &sector(PI / 6.0, PI / 3.0));
     compare("around", &sector(PI / 6.0, PI / 3.0), &quarter);
     compare("the same", &quarter, &sector(0.0, FRAC_PI_2));
+    compare(
+        "the same, turned back",
+        &quarter,
+        &turned(&sector(-1.0, FRAC_PI_2 - 1.0), 1.0),
+    );
+}
+
+/// Where `main` marches for many minutes (the overlapping pair 24 and 30
+/// minutes, Check 47924864523): run on the branch.
+#[test]
+#[ignore = "a comparison of two builds, run by hand"]
+fn sectors_of_one_horn_torus_compared_where_main_marches() {
+    let quarter = sector(0.0, FRAC_PI_2);
+    compare("overlapping", &quarter, &sector(PI / 4.0, 3.0 * PI / 4.0));
+    compare("overlapping, moved", &quarter, &turned(&quarter, PI / 4.0));
     compare("abutting", &quarter, &turned(&quarter, FRAC_PI_2));
     let sixth = sector(0.0, PI / 3.0);
     compare("apart", &sixth, &turned(&sixth, 2.0 * PI / 3.0));
