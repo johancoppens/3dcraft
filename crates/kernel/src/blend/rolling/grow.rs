@@ -110,6 +110,12 @@ pub(super) enum Grown {
         side: usize,
         feet: [Option<Vec3>; 2],
     },
+    /// A chamfer by a distance and an angle whose cut on the first face
+    /// was followed out from the edge (its section carried from a small
+    /// share of the distance up) until the line at the angle from it no
+    /// longer met the second face ahead of the cut near where it met it,
+    /// short of the distance.
+    Misses,
     /// Neither, in the steps allowed.
     Lost,
 }
@@ -569,6 +575,12 @@ pub(super) fn grown(
         let section = match solver.shape {
             Shape::Ball { convex, .. } => solver.ball(across, &seed, share * size, convex)?,
             Shape::Cut { distances } => solver.cut(across, &seed, distances.map(|d| share * d))?,
+            Shape::Angle {
+                distance,
+                angle,
+                convex,
+                ..
+            } => solver.angled(across, &seed, share * distance, angle, convex)?,
         };
         Some((share, section))
     });
@@ -586,6 +598,18 @@ pub(super) fn grown(
             tolerance,
         ),
         Shape::Cut { distances } => cut(solver, across, distances, (share, &start), tolerance),
+        Shape::Angle {
+            distance,
+            angle,
+            convex,
+            ..
+        } => angled(
+            solver,
+            across,
+            (distance, angle, convex),
+            (share, &start),
+            tolerance,
+        ),
     }
 }
 
@@ -687,30 +711,17 @@ fn cut(
         .zip(params.iter_mut())
         .enumerate()
     {
-        let (_, su, sv) = side.surface.derivatives(uv.0, uv.1);
-        let scale = [su.length() / distance, sv.length() / distance];
-        if !scale.iter().all(|w| w.is_finite() && *w > 0.0) {
-            return Grown::Lost;
-        }
-        let equations = Cut {
-            side: *side,
-            across,
-            distance,
-            scale,
-        };
-        let x = [uv.0 * scale[0], uv.1 * scale[1], share];
-        match follow(&equations, x, (), tolerance / distance) {
-            Followed::Reached(at, (), turned) => {
-                *uv = equations.uv(arr(at));
+        match grow_point(side, across, distance, (share, *uv), tolerance) {
+            CutGrown::Reached(found, turned) => {
+                *uv = found;
                 past |= turned;
             }
-            Followed::Ends(at, ()) => {
-                let (u, v) = equations.uv(arr(at));
-                if short.is_none_or(|(least, _, _)| at.z < least) {
-                    short = Some((at.z, k, side.surface.eval(u, v)));
+            CutGrown::Ends(at, foot) => {
+                if short.is_none_or(|(least, _, _)| at < least) {
+                    short = Some((at, k, foot));
                 }
             }
-            Followed::Lost { .. } => return Grown::Lost,
+            CutGrown::Lost => return Grown::Lost,
         }
     }
     if let Some((share, side, foot)) = short {
@@ -725,6 +736,137 @@ fn cut(
         Some(section) => Grown::Reached { section, past },
         None => Grown::Lost,
     }
+}
+
+/// What growing one cut point of a chamfer came to ([`grow_point`]).
+enum CutGrown {
+    /// The cut point of the whole distance, its parameters; whether past a
+    /// turn of its curve.
+    Reached((f64, f64), bool),
+    /// The curve came back to the edge short of the distance: its largest
+    /// share, and the cut point there.
+    Ends(f64, Vec3),
+    Lost,
+}
+
+/// The cut point on the face of `side` in the plane `across` at
+/// `distance` from the edge's point, grown from the one at `share` of it
+/// (whose parameters are `uv`) along the curve of cut points of every
+/// share: as a chamfer by two distances grows each of its cut points.
+fn grow_point(
+    side: &Side<'_>,
+    across: Across,
+    distance: f64,
+    (share, uv): (f64, (f64, f64)),
+    tolerance: f64,
+) -> CutGrown {
+    let (_, su, sv) = side.surface.derivatives(uv.0, uv.1);
+    let scale = [su.length() / distance, sv.length() / distance];
+    if !scale.iter().all(|w| w.is_finite() && *w > 0.0) {
+        return CutGrown::Lost;
+    }
+    let equations = Cut {
+        side: *side,
+        across,
+        distance,
+        scale,
+    };
+    let x = [uv.0 * scale[0], uv.1 * scale[1], share];
+    match follow(&equations, x, (), tolerance / distance) {
+        Followed::Reached(at, (), turned) => CutGrown::Reached(equations.uv(arr(at)), turned),
+        Followed::Ends(at, ()) => {
+            let (u, v) = equations.uv(arr(at));
+            CutGrown::Ends(at.z, side.surface.eval(u, v))
+        }
+        Followed::Lost { .. } => CutGrown::Lost,
+    }
+}
+
+/// Steps of the share at most by which a chamfer's section by a distance
+/// and an angle is carried from where it started to the whole distance.
+const ANGLE_STEPS: usize = 2048;
+
+/// [`grown`] for a chamfer by `distance` along the first face and `angle`
+/// from it (into the corner of a `convex` edge or not) in the plane
+/// `across`, from the section `start` of `share` of the distance (the
+/// angle the same: every section of it is the one of the whole distance
+/// scaled about the edge's point, between the faces' tangent planes).
+///
+/// - The cut point on the first face is grown as a chamfer by two
+///   distances grows its own ([`grow_point`]): where its curve comes back
+///   to the edge short of the distance, that share is what the first face
+///   shows in this plane (`Grown::Short`, of the first side).
+/// - Then the whole section is carried from `start` up to the whole
+///   distance, each share's from the one before ([`Solver::angled`]), the
+///   step halved where it does not follow and lengthened where it does: the
+///   section of the distance asked; or, where a step falls below a
+///   billionth of the distance: `Grown::Misses` where at that step the
+///   cut on the first face is found and the line at the angle from it
+///   meets the second face nowhere near where it met it (a turn of that
+///   curve is not followed), `Grown::Lost` where the cut on the
+///   first face is not found.
+fn angled(
+    solver: &Solver<'_>,
+    across: Across,
+    (distance, angle, convex): (f64, f64, bool),
+    (share, start): (f64, &Section),
+    tolerance: f64,
+) -> Grown {
+    let [first, _] = solver.sides;
+    let [uv, _] = start.params;
+    let past = match grow_point(&first, across, distance, (share, uv), tolerance) {
+        CutGrown::Reached(_, turned) => turned,
+        CutGrown::Ends(at, foot) => {
+            return Grown::Short {
+                share: at,
+                side: 0,
+                feet: [Some(foot), None],
+            };
+        }
+        CutGrown::Lost => return Grown::Lost,
+    };
+    let (mut at, mut near) = (share, *start);
+    let mut step = share.min(LONGEST);
+    // Whether the last step not followed found the cut on the first face
+    // (and so lost the line's meeting with the second).
+    let mut line_lost = false;
+    for _ in 0..ANGLE_STEPS {
+        if !(at < 1.0) {
+            return Grown::Reached {
+                section: near,
+                past,
+            };
+        }
+        if !(step > SHORTEST) {
+            return if line_lost {
+                Grown::Misses
+            } else {
+                Grown::Lost
+            };
+        }
+        let next = (at + step).min(1.0);
+        match solver.angled(across, &near, next * distance, angle, convex) {
+            Some(found) => {
+                (at, near) = (next, found);
+                step = (1.5 * step).min(LONGEST);
+            }
+            None => {
+                let [start1, _] = near.params;
+                line_lost = super::angle_line(
+                    &first,
+                    across,
+                    start1,
+                    next * distance,
+                    angle,
+                    convex,
+                    solver.scale,
+                )
+                .is_some();
+                step *= 0.5;
+            }
+        }
+    }
+    Grown::Lost
 }
 
 #[cfg(test)]
