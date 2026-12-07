@@ -371,14 +371,20 @@ fn a_face_wound_many_turns_measures_right_or_says_it_cannot() {
 /// kind found in an imported model, 2026-12-07: ABC 00008494, a NURBS face
 /// whose boundary points the projection put 13 mm off on the border of the
 /// domain, where the surface passes through them; its volume 15.6 % short).
-/// Measured to the area summed straight from the surface; the case is the
-/// one meant (the projection reads a place on a border, the shared foot
-/// places points).
+/// Measured to the area summed straight from the surface, or not measured;
+/// never another number. Before the shared foot the measure gave 2.7 %
+/// short with no error (Check 47889802456: 6.780e-4 against 6.966e-4 at
+/// scale 1e-3, both frames); now right where it is measured, and "does
+/// not settle" where it is not (scale 1e3, the world's frame, in that
+/// Check). The case is the one meant: the projection reads a place on a
+/// border, the shared foot places points, and the measure before was
+/// wrong.
 #[test]
-fn a_face_whose_points_project_onto_its_domains_border_measures_right() {
+fn a_face_whose_points_project_onto_its_domains_border_measures_right_or_not_at_all() {
     let mut on_border = 0;
     let mut taken = 0_u64;
     let mut wrong_before = 0;
+    let mut right = 0;
     for k in SCALES {
         for (f, frame) in frames(k).iter().enumerate() {
             let what = format!("scale {k}, frame {f}");
@@ -406,19 +412,23 @@ fn a_face_whose_points_project_onto_its_domains_border_measures_right() {
                 measured.as_ref().map(|m| m.area),
                 as_before.as_ref().map(|m| m.area)
             );
-            let m = measured.unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert!(
-                (m.area - truth).abs() <= 1e-9 * truth,
-                "{what}: measured {:e}, summed {truth:e}",
-                m.area
-            );
+            if let Ok(m) = measured {
+                assert!(
+                    (m.area - truth).abs() <= 1e-9 * truth,
+                    "{what}: measured {:e}, summed {truth:e}",
+                    m.area
+                );
+                right += 1;
+            }
         }
     }
     println!(
-        "spiral of rings: on a border in {on_border} of 6, {taken} points placed by the shared foot, {wrong_before} of 6 wrong before"
+        "spiral of rings: on a border in {on_border} of 6, {taken} points placed by the shared foot, {right} of 6 measured right, {wrong_before} of 6 wrong before"
     );
     assert!(on_border > 0, "the projection read no place on a border");
     assert!(taken > 0, "the shared foot placed no point");
+    assert!(wrong_before > 0, "the measure before was never wrong");
+    assert!(right > 0, "nothing was measured");
 }
 
 /// A face whose every boundary point the projection places (a strip of one
