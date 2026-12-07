@@ -182,8 +182,10 @@ impl Chart {
                 let mut stack = vec![(t0, t1)];
                 while let Some((a, b)) = stack.pop() {
                     let start = if a <= t0 { seg.a } else { seg.curve.eval(a) };
-                    let radius = self.drawn_reach(start, speed * (b - a) + 2.0 * offset)?;
-                    if radius <= largest {
+                    // (A stretch too long to be bounded at all, a whole
+                    // circle round a cylinder, is halved as one too wide.)
+                    let reach = self.drawn_reach(start, speed * (b - a) + 2.0 * offset);
+                    if reach.is_some_and(|radius| radius <= largest) {
                         stretches.push((a, b));
                         if stretches.len() + discs.len() > MOST {
                             return None;
