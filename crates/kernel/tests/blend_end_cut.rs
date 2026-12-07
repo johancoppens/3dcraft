@@ -199,6 +199,10 @@ enum Blend {
     /// A chamfer by these distances, the first along the face of the edge
     /// that looks more along the frame's z.
     Cut(f64, f64),
+    /// A chamfer by a distance along that face and an angle from it, in
+    /// degrees (planned as two distances, exactly: the sine rule in the
+    /// section's triangle, which the construction in place is given).
+    Slant(f64, f64),
 }
 
 /// A blended body: per face, the request indices of a blend face (empty
@@ -248,7 +252,18 @@ fn blended(
                 kept,
             })
         }
-        Blend::Cut(first, second) => {
+        Blend::Cut(..) | Blend::Slant(..) => {
+            let size = match blend {
+                Blend::Slant(distance, degrees) => ChamferSize::DistanceAngle {
+                    distance: distance * k,
+                    angle: degrees.to_radians(),
+                },
+                Blend::Cut(first, second) => ChamferSize::Distances {
+                    first: first * k,
+                    second: second * k,
+                },
+                Blend::Round(_) => panic!("a fillet has no chamfer size"),
+            };
             let uses = edge_faces(body);
             let list: Vec<ChamferEdge> = edges
                 .iter()
@@ -266,10 +281,7 @@ fn blended(
                     ChamferEdge {
                         edge: *e,
                         first: face,
-                        size: ChamferSize::Distances {
-                            first: first * k,
-                            second: second * k,
-                        },
+                        size,
                     }
                 })
                 .collect();
@@ -543,6 +555,11 @@ fn a_chamfer_that_runs_into_a_wall_ends_in_its_surface() {
 }
 
 #[test]
+fn a_chamfer_by_an_angle_that_runs_into_a_wall_ends_in_its_surface() {
+    against_walls(&walls, Blend::Slant(0.8, 30.0), "plane");
+}
+
+#[test]
 fn a_fillet_that_ends_in_an_inside_corner_ends_in_the_wall_continued() {
     against_walls(&inside_corners, Blend::Round(1.0), "cylinder");
 }
@@ -550,6 +567,11 @@ fn a_fillet_that_ends_in_an_inside_corner_ends_in_the_wall_continued() {
 #[test]
 fn a_chamfer_that_ends_in_an_inside_corner_ends_in_the_wall_continued() {
     against_walls(&inside_corners, Blend::Cut(0.8, 0.5), "plane");
+}
+
+#[test]
+fn a_chamfer_by_an_angle_that_ends_in_an_inside_corner_ends_in_the_wall_continued() {
+    against_walls(&inside_corners, Blend::Slant(0.8, 30.0), "plane");
 }
 
 /// A shorter slab whose end lies inside the tube of a ring about the
@@ -584,10 +606,14 @@ fn inside(f: &Frame, k: f64) -> impl Fn(&Body) -> Vec<EdgeId> + '_ {
 /// blend adds material up to that face.
 #[test]
 fn a_concave_edge_that_runs_out_through_a_round_end_face() {
-    for blend in [Blend::Round(1.0), Blend::Cut(0.8, 0.5)] {
+    for blend in [
+        Blend::Round(1.0),
+        Blend::Cut(0.8, 0.5),
+        Blend::Slant(0.8, 30.0),
+    ] {
         let kind = match blend {
             Blend::Round(_) => "cylinder",
-            Blend::Cut(..) => "plane",
+            Blend::Cut(..) | Blend::Slant(..) => "plane",
         };
         for k in SCALES {
             for (turned, f) in frames(k).iter().enumerate() {
@@ -613,38 +639,60 @@ fn a_concave_edge_that_runs_out_through_a_round_end_face() {
     }
 }
 
-/// The rim of an upright rod of radius 4 and height 3, where a block
-/// stands in it that rises above its top and out of its side: the rim
-/// ends in the block's two flat walls, at a slant (both other edges at
-/// each end concave). One arc, or two through the seam's vertex, as the
-/// rod's seam falls. The blend face of an arc built in place is a spline
-/// within the tolerance of the torus or the cone, not one of them (the
-/// construction in place sweeps exact faces along straight edges only).
+/// The rim of an upright rod of radius 4 and height 3 with a block
+/// joined to it that rises above its top and takes more than half of it:
+/// what is left of the rim (an arc of 151 degrees, or two arcs through the
+/// vertex of the rod's seam where the seam lies in it) ends at both ends
+/// in the block's flat wall, at a slant (both other edges there concave).
+/// Two blocks, one across y and one across x, so that whichever way the
+/// rod's seam lies one of the two rims is a chain through its vertex. The
+/// blend face of an arc built in place is a spline within the tolerance
+/// of the torus or the cone, not one of them (the construction in place
+/// sweeps exact faces along straight edges only).
+///
+/// (A rim left longer than half a turn is refused still, as before: the
+/// cut at an end is looked for from the middle of the edge at most, and
+/// the middle of such an arc lies behind the wall's plane.)
 #[test]
-fn a_rim_that_runs_into_flat_walls_ends_in_them() {
-    for blend in [Blend::Round(1.0), Blend::Cut(0.8, 0.5)] {
+fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
+    for blend in [
+        Blend::Round(1.0),
+        Blend::Cut(0.8, 0.5),
+        Blend::Slant(0.8, 30.0),
+    ] {
         for k in SCALES {
             for (turned, f) in frames(k).iter().enumerate() {
                 let a = rod(f, k, [0.0, 0.0, 0.0], 4.0, 3.0);
-                let c = block(f, k, [2.5, -1.5, -1.0], [8.0, 1.5, 5.0]);
+                let walls = [
+                    (
+                        "a rim left of a wall across y",
+                        block(f, k, [-8.0, -8.0, -1.0], [8.0, 1.0, 5.0]),
+                        ([2.2, 0.2, 1.4], [2.4, 2.2, 2.2]),
+                    ),
+                    (
+                        "a rim left of a wall across x",
+                        block(f, k, [-8.0, -8.0, -1.0], [1.0, 8.0, 5.0]),
+                        ([0.2, 2.2, 1.4], [2.2, 2.4, 2.2]),
+                    ),
+                ];
                 let rim = |body: &Body| {
                     edges_where(body, f, k, &|p: [f64; 3]| {
                         (p[2] - 3.0).abs() <= 1e-6
                             && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() <= 1e-6
                     })
                 };
-                // The kind is read off the blended body: an exact face
-                // where the tools build the whole rim, a spline here.
-                holds(
-                    &format!("a rim, {blend:?}, scale {k}, frame {turned}"),
-                    f,
-                    k,
-                    (&a, &c, BooleanOp::Union),
-                    &rim,
-                    blend,
-                    "nurbs surface",
-                    ([1.6, -2.6, 1.4], [3.0, 5.2, 2.2]),
-                );
+                for (name, c, grid) in walls {
+                    holds(
+                        &format!("{name}, {blend:?}, scale {k}, frame {turned}"),
+                        f,
+                        k,
+                        (&a, &c, BooleanOp::Union),
+                        &rim,
+                        blend,
+                        "nurbs surface",
+                        grid,
+                    );
+                }
             }
         }
     }
