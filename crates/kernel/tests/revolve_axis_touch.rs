@@ -185,7 +185,7 @@ fn meshes_closed_and_manifold(result: &OpResult, k: f64, what: &str) {
         }
         assert_eq!(steps, next.len(), "{what}: vertex {v} is not one fan");
     }
-    let mass = mass_properties(&result.body).unwrap();
+    let mass = mass_properties(&result.body).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert!(
         (welded.volume() - mass.volume).abs() <= mass.area * chord,
         "{what}: mesh volume {} vs {}",
@@ -476,7 +476,8 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                     } else {
                         let made = result.unwrap_or_else(|e| panic!("{what}: {e}"));
                         assert_eq!(check(&made.body, &tol), vec![], "{what}");
-                        let mass = mass_properties(&made.body).unwrap();
+                        let mass =
+                            mass_properties(&made.body).unwrap_or_else(|e| panic!("{what}: {e}"));
                         let built_r = if f > 1.0 { r } else { r + off };
                         let exact = [circle(7, centre, built_r)];
                         let (volume, area) =
@@ -486,6 +487,7 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                         let (drawn, _) = pappus(&curves, &[(PI * r * r, centre)], axis, FRAC_PI_2);
                         assert!((mass.volume - drawn).abs() <= tol.linear * area, "{what}");
                         clean_to_the_deep_check(&made, &tol, &what);
+                        meshes_closed_and_manifold(&made, k, &what);
                         if f <= 1.0 {
                             assert_eq!(count(&made), (4, 5, 3), "{what}");
                             faces_in_the_wedge(&made, &plane, axis, side, sweep, k, &what);
@@ -503,7 +505,8 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                     } else {
                         let made = result.unwrap_or_else(|e| panic!("{what}: {e}"));
                         assert_eq!(check(&made.body, &tol), vec![], "{what}");
-                        let mass = mass_properties(&made.body).unwrap();
+                        let mass =
+                            mass_properties(&made.body).unwrap_or_else(|e| panic!("{what}: {e}"));
                         let (volume, area) = pappus(&curves, &[region], axis, FRAC_PI_2);
                         let allowed = if f > 1.0 {
                             1e-10 * volume
@@ -516,6 +519,7 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
                             mass.volume
                         );
                         clean_to_the_deep_check(&made, &tol, &what);
+                        meshes_closed_and_manifold(&made, k, &what);
                         faces_in_the_wedge(&made, &plane, axis, side, sweep, k, &what);
                         let halves = made
                             .origins

@@ -568,15 +568,30 @@ impl Builder {
         if !net.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
             return Err(degenerate_frame());
         }
-        // A half of an arc cut at the axis (`split_at_axis`) whose circle
-        // crosses the axis by less than the tolerance has control points
-        // as far across it: the one where the tangent at the cut, which
-        // runs along the axis, meets the next. Put on the axis, they keep
-        // the curve on its side (a rational curve with positive weights
-        // lies in the hull of its control points), so the face it sweeps
-        // does not pass through the axis; the curve moves by no more than
-        // they do.
+        // A half of a curve cut at the axis (`split_at_axis`) ends at the
+        // cut, on the axis, where the tangent of its circle runs along the
+        // axis: the control point next to that end lies on that tangent,
+        // as far from the axis as the circle's nearest point, within the
+        // tolerance of it on either side. Put on the axis, it makes the
+        // half meet the axis along it, as a circle that touches it exactly
+        // does (the face's pole a cusp, which is measured: one that leaves
+        // the axis at a hair's angle instead is a cone too thin for the
+        // measure to settle on), and moves the half by no more than it
+        // moves. Every other control point lies further out; none is left
+        // across the axis, so the half stays on its side (a rational curve
+        // with positive weights lies in the hull of its control points)
+        // and the face it sweeps does not pass through the axis.
         if half {
+            let next = if first.rho == 0.0 {
+                1
+            } else {
+                net.len().saturating_sub(2)
+            };
+            if let Some(point) = net.get_mut(next)
+                && point.0.abs() <= self.linear
+            {
+                point.0 = 0.0;
+            }
             for point in &mut net {
                 if point.0 < -self.linear {
                     return Err(KernelError::CrossesAxis {
@@ -673,10 +688,9 @@ impl Builder {
     ///
     /// A circle within the tolerance of touching is made to touch exactly,
     /// its radius the distance of its centre from the axis (it moves by no
-    /// more than the tolerance), so neither half crosses the axis; an arc,
-    /// whose ends are its neighbours' too, keeps its circle, and a half
-    /// whose circle crosses the axis by less than the tolerance is held to
-    /// the axis in [`Builder::arc_generatrix`].
+    /// more than the tolerance); an arc, whose ends are its neighbours'
+    /// too, keeps its circle, and each half meets the axis along it at the
+    /// cut, held there in [`Builder::arc_generatrix`].
     fn split_at_axis(
         &self,
         axis: &Axis,
