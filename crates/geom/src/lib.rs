@@ -22,6 +22,7 @@ pub mod refine;
 pub mod span_bounds;
 pub mod support;
 mod surface;
+pub mod swept;
 pub mod tip;
 mod transform;
 pub mod trim;

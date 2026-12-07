@@ -1,0 +1,573 @@
+//! Spline surfaces that are, exactly, a profile swept: a surface of
+//! revolution (a profile curve turned about an axis) is the one kind
+//! recognised so far (2026-12-07); an extrusion (a profile slid along a
+//! direction) would be a second variant of [`Swept`].
+//!
+//! **What it is for.** Two spline faces that lie on one surface cannot be
+//! told so by intersecting their surfaces: the distance between them is
+//! zero over an area, which a march cannot trace (a pattern of a horn
+//! sector about its own axis ran from 13 s to 21 minutes before it was
+//! refused, `docs/design/booleans.md` › *Faces on one surface of
+//! revolution*). Recognised as sweeps of one profile, they are one surface
+//! by construction, and an operation may treat them as it treats two faces
+//! on one plane or one torus.
+//!
+//! **The contract** a caller may lean on: [`swept`] answers `Some` only for
+//! a net that *is* the sweep it returns, to rounding: every control point
+//! lies within [`Revolution::bound`] of where the sweep puts it, and every
+//! weight is the sweep's to a relative [`EXACT`]. The bound is [`EXACT`]
+//! times the largest coordinate of the net, about four thousand units in
+//! the last place of the numbers the net is made of: a net that the
+//! kernel's revolution made (`craft3d_kernel::revolve`: each control point
+//! of the profile turned through rational quadratic arcs of at most a
+//! quarter turn each, the arcs' middle points at the corners of the
+//! tangents, weighted by the cosine of half the arc) and then moved
+//! rigidly any number of times is within a few units of it. A net that is
+//! merely close to a sweep (a fit within the modelling tolerance, which is
+//! millions of units in the last place) is not recognised, and `None` says
+//! only that: not "not a sweep", but "not proven one". [`same_surface`]
+//! answers `true` only for two sweeps of one profile, with one set of
+//! knots and weights in proportion, about one axis turned the same way,
+//! the profile's points within the larger of the two bounds: then the two
+//! surfaces are one point set to rounding (each is the profile turned
+//! about the axis; only how far each turns differs), and their normals
+//! agree where both are. A caller holds the bound to its own tolerance
+//! before it leans on the answer (it is far below any tolerance of a part
+//! near the origin, and grows with the distance from it).
+//!
+//! **What is recognised**: the form the kernel's revolution makes, and
+//! nothing looser: degree 2 across (`u`), one to four equal arcs (3, 5, 7
+//! or 9 rows of control points) on the knots `0, 0, 0, 1/n, 1/n, …, 1, 1,
+//! 1`, the arcs' middle rows weighted by one cosine times the end rows'
+//! weights, which are each column's own; any degree and knots along the
+//! profile (`v`). The axis is found from the column furthest from it (the
+//! centre of its first arc's circle and that circle's normal), so a
+//! surface whose every column is on the axis, or whose arcs are so short
+//! that their circle does not fix the axis to rounding (less than about a
+//! degree per arc), is not recognised. Hostile numbers (not finite, a
+//! weight of zero or below, no rows) give `None`. The work is one pass
+//! over the net.
+
+use crate::NurbsSurface;
+use craft3d_math::{Portable, Vec3};
+
+/// How close, relative to the largest coordinate of a net, its control
+/// points must be to the sweep (and weights to the sweep's, relatively)
+/// for it to be recognised: about four thousand units in the last place.
+pub const EXACT: f64 = 1e-12;
+
+/// A spline surface proven to be a sweep of a profile ([`swept`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Swept {
+    /// A profile turned about an axis.
+    Revolution(Revolution),
+}
+
+/// A surface of revolution: the profile, given in the half-plane through
+/// the axis and [`Revolution::reference`], turned counter-clockwise about
+/// [`Revolution::direction`] through [`Revolution::sweep`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revolution {
+    /// A point of the axis (the centre of the circle the column furthest
+    /// from the axis turns along): heights are measured from it.
+    pub point: Vec3,
+    /// The axis's unit direction; the surface's first parameter (`u`)
+    /// turns counter-clockwise about it.
+    pub direction: Vec3,
+    /// The unit direction, square to the axis, where the turn starts
+    /// (`u` at the start of its domain).
+    pub reference: Vec3,
+    /// The angle turned through, in radians: more than zero, at most a
+    /// whole turn.
+    pub sweep: f64,
+    /// The profile's control points in order along `v`: each one's
+    /// distance from the axis, its height along it from
+    /// [`Revolution::point`], and its own weight.
+    pub profile: Vec<(f64, f64, f64)>,
+    /// The profile's degree and knots (the surface's along `v`).
+    pub degree: usize,
+    pub knots: Vec<f64>,
+    /// The distance within which every control point lies of where the
+    /// turn puts it: [`EXACT`] times the net's largest coordinate.
+    pub bound: f64,
+}
+
+impl Swept {
+    /// The distance within which the net is this sweep.
+    pub fn bound(&self) -> f64 {
+        match self {
+            Swept::Revolution(r) => r.bound,
+        }
+    }
+}
+
+/// What `surface` is proven to be a sweep of, if anything (see the module
+/// documentation for what is recognised and how exactly).
+pub fn swept(surface: &NurbsSurface) -> Option<Swept> {
+    revolution(surface).map(Swept::Revolution)
+}
+
+/// Whether two sweeps are provably one surface (the module
+/// documentation): one profile with one set of knots and weights in
+/// proportion, about one axis turned the same way, within the larger
+/// bound of the two.
+pub fn same_surface(a: &Swept, b: &Swept) -> bool {
+    match (a, b) {
+        (Swept::Revolution(a), Swept::Revolution(b)) => same_revolution(a, b),
+    }
+}
+
+fn revolution(s: &NurbsSurface) -> Option<Revolution> {
+    let (degree_u, degree_v) = s.degrees();
+    let (rows, columns) = s.counts();
+    if degree_u != 2 || columns == 0 || !(3..=9).contains(&rows) || rows % 2 == 0 {
+        return None;
+    }
+    let arcs = (rows - 1) / 2;
+    // The knots across: 0, 0, 0, then each k/n twice, then 1, 1, 1.
+    let mut expected = vec![0.0; 3];
+    for k in 1..arcs {
+        let knot = k as f64 / arcs as f64;
+        expected.extend([knot, knot]);
+    }
+    expected.extend([1.0; 3]);
+    let knots_u = s.knots_u();
+    if knots_u.len() != expected.len()
+        || knots_u
+            .iter()
+            .zip(&expected)
+            .any(|(k, e)| !((k - e).abs() <= EXACT))
+    {
+        return None;
+    }
+    let ctrl = s.control_points();
+    let weights = s.weights();
+    let point = |i: usize, j: usize| ctrl.get(i.checked_mul(columns)?.checked_add(j)?).copied();
+    let weight = |i: usize, j: usize| {
+        weights
+            .get(i.checked_mul(columns)?.checked_add(j)?)
+            .copied()
+    };
+    let largest = ctrl
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0_f64, f64::max);
+    if !(largest.is_finite() && largest > 0.0) || !ctrl.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    let bound = EXACT * largest;
+    // The cosine of half an arc, from the weights: the middle rows' are
+    // the end rows' times it, column by column.
+    let cosine = weight(1, 0)? / weight(0, 0)?;
+    if !(cosine.is_finite() && cosine > 0.7 && cosine < 1.0) {
+        return None;
+    }
+    for j in 0..columns {
+        let own = weight(0, j)?;
+        if !(own.is_finite() && own > 0.0) {
+            return None;
+        }
+        for i in 0..rows {
+            let expected = if i % 2 == 0 { own } else { own * cosine };
+            if !((weight(i, j)? - expected).abs() <= EXACT * own) {
+                return None;
+            }
+        }
+    }
+    let half = cosine.pacos();
+    let sine = half.psin();
+    // The column whose first arc has the longest chord: its circle fixes
+    // the axis best.
+    let mut widest: Option<(usize, f64)> = None;
+    for j in 0..columns {
+        let chord = point(0, j)?.distance(point(2, j)?);
+        if widest.is_none_or(|(_, w)| chord > w) {
+            widest = Some((j, chord));
+        }
+    }
+    let (j, chord) = widest?;
+    if !(chord > 1e-6 * largest) {
+        return None;
+    }
+    let (p0, p1, p2) = (point(0, j)?, point(1, j)?, point(2, j)?);
+    let mid = (p0 + p2) * 0.5;
+    let towards = (p1 - mid).normalized()?;
+    let radius = 0.5 * chord / sine;
+    let centre = mid - towards * (radius * cosine);
+    let direction = (p0 - centre).cross(p2 - centre).normalized()?;
+    let reference = (p0 - centre).normalized()?;
+    let onward = direction.cross(reference);
+    // The profile, from the first row.
+    let mut profile = Vec::with_capacity(columns);
+    for j in 0..columns {
+        let q = point(0, j)? - centre;
+        let height = q.dot(direction);
+        let radial = q - direction * height;
+        let rho = radial.dot(reference);
+        if !((radial - reference * rho).length() <= bound && rho >= -bound) {
+            return None;
+        }
+        profile.push((rho.max(0.0), height, weight(0, j)?));
+    }
+    // Every control point where the turn puts it.
+    for i in 0..rows {
+        let (sin, cos) = (half * i as f64).psin_cos();
+        let out = if i % 2 == 0 { 1.0 } else { 1.0 / cosine };
+        let along = reference * cos + onward * sin;
+        for (j, &(rho, height, _)) in profile.iter().enumerate() {
+            let at = centre + direction * height + along * (rho * out);
+            if !(point(i, j)?.distance(at) <= bound) {
+                return None;
+            }
+        }
+    }
+    Some(Revolution {
+        point: centre,
+        direction,
+        reference,
+        sweep: 2.0 * half * arcs as f64,
+        profile,
+        degree: degree_v,
+        knots: s.knots_v().to_vec(),
+        bound,
+    })
+}
+
+fn same_revolution(a: &Revolution, b: &Revolution) -> bool {
+    let bound = a.bound.max(b.bound);
+    if !(bound.is_finite())
+        || a.degree != b.degree
+        || a.knots.len() != b.knots.len()
+        || a.profile.len() != b.profile.len()
+    {
+        return false;
+    }
+    let span = a
+        .knots
+        .iter()
+        .chain(&b.knots)
+        .fold(0.0_f64, |m, k| m.max(k.abs()))
+        .max(1.0);
+    if a.knots
+        .iter()
+        .zip(&b.knots)
+        .any(|(x, y)| !((x - y).abs() <= EXACT * span))
+    {
+        return false;
+    }
+    // One axis, turned the same way: each centre on the other's axis, the
+    // directions parting by less than the bound over the profile's reach.
+    if !(a.direction.dot(b.direction) > 0.0) {
+        return false;
+    }
+    let off = |p: Vec3, r: &Revolution| {
+        let q = p - r.point;
+        (q - r.direction * q.dot(r.direction)).length()
+    };
+    if !(off(b.point, a) <= bound && off(a.point, b) <= bound) {
+        return false;
+    }
+    let reach = a
+        .profile
+        .iter()
+        .chain(&b.profile)
+        .map(|&(rho, height, _)| rho.abs() + height.abs())
+        .fold(0.0_f64, f64::max)
+        + a.point.distance(b.point);
+    if !(a.direction.cross(b.direction).length() * reach <= bound) {
+        return false;
+    }
+    // One profile: b's points where its turn starts, measured about a's
+    // axis, are a's; the weights in one proportion.
+    let (Some(&(_, _, wa0)), Some(&(_, _, wb0))) = (a.profile.first(), b.profile.first()) else {
+        return false;
+    };
+    let ratio = wb0 / wa0;
+    if !(ratio.is_finite() && ratio > 0.0) {
+        return false;
+    }
+    a.profile
+        .iter()
+        .zip(&b.profile)
+        .all(|(&(rho_a, height_a, wa), &(rho_b, height_b, wb))| {
+            let q = b.point + b.direction * height_b + b.reference * rho_b - a.point;
+            let height = q.dot(a.direction);
+            let rho = (q - a.direction * height).length();
+            (height - height_a).abs() <= bound
+                && (rho - rho_a).abs() <= bound
+                && (wb - ratio * wa).abs() <= EXACT * wb.abs()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use craft3d_math::{Frame, Transform};
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    /// The net the kernel's revolution makes (`craft3d_kernel::revolve` ›
+    /// `spline_surface`, `arcs_about`): the profile `(rho, height,
+    /// weight)` with `knots` turned in `frame` (its z the axis) from
+    /// `from` through `turn`.
+    fn turned(
+        frame: &Frame,
+        profile: &[(f64, f64, f64)],
+        degree: usize,
+        knots: Vec<f64>,
+        from: f64,
+        turn: f64,
+    ) -> NurbsSurface {
+        let arcs = if turn > 1.5 * PI + 1e-9 {
+            4_u8
+        } else if turn > PI + 1e-9 {
+            3
+        } else if turn > FRAC_PI_2 + 1e-9 {
+            2
+        } else {
+            1
+        };
+        let half = turn / (2.0 * f64::from(arcs));
+        let cosine = half.pcos();
+        let mut ring = Vec::new();
+        for k in 0..=2 * arcs {
+            let (sin, cos) = (from + half * f64::from(k)).psin_cos();
+            ring.push(if k % 2 == 0 {
+                (cos, sin, 1.0)
+            } else {
+                (cos / cosine, sin / cosine, cosine)
+            });
+        }
+        let mut knots_u = vec![0.0; 3];
+        for k in 1..arcs {
+            let knot = f64::from(k) / f64::from(arcs);
+            knots_u.extend([knot, knot]);
+        }
+        knots_u.extend([1.0; 3]);
+        let (mut ctrl, mut weights) = (Vec::new(), Vec::new());
+        for &(x, y, w) in &ring {
+            for &(rho, height, own) in profile {
+                ctrl.push(frame.point(rho * x, rho * y, height));
+                weights.push(w * own);
+            }
+        }
+        NurbsSurface::new(
+            2,
+            degree,
+            knots_u,
+            knots,
+            ring.len(),
+            profile.len(),
+            ctrl,
+            weights,
+        )
+        .unwrap()
+    }
+
+    /// A half circle of radius 5 about (5, 0) touching the axis at its
+    /// start, as the rational quadratic the revolution makes of an arc.
+    fn horn_half() -> (Vec<(f64, f64, f64)>, usize, Vec<f64>) {
+        let w = (PI / 4.0).pcos();
+        (
+            vec![
+                (0.0, 0.0, 1.0),
+                (0.0, -5.0, w),
+                (5.0, -5.0, 1.0),
+                (10.0, -5.0, w),
+                (10.0, 0.0, 1.0),
+            ],
+            2,
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+        )
+    }
+
+    fn frames() -> Vec<Frame> {
+        vec![
+            Frame::WORLD,
+            Frame::new(
+                Vec3::new(30.0, -20.0, 50.0),
+                Vec3::new(1.0, 2.0, 3.0),
+                Vec3::new(1.0, 0.0, 0.2),
+            )
+            .unwrap(),
+        ]
+    }
+
+    /// Every sweep the revolution makes is recognised, with its axis, its
+    /// start, its angle and its profile, at three scales and in a turned
+    /// frame; and turned or moved copies are one surface, mirrored ones and
+    /// other profiles are not.
+    #[test]
+    fn a_turned_profile_is_recognised_and_its_copies_are_one_surface() {
+        for k in [1e-3, 1.0, 1e3] {
+            for frame in frames() {
+                let frame = Frame::new(frame.origin() * k, frame.z(), frame.x()).unwrap();
+                let (profile, degree, knots) = horn_half();
+                let profile: Vec<_> = profile.iter().map(|&(r, h, w)| (r * k, h * k, w)).collect();
+                for (from, turn) in [
+                    (0.0, 0.3),
+                    (0.0, FRAC_PI_2),
+                    (-0.7, PI),
+                    (2.0, 4.5),
+                    (0.0, TAU),
+                ] {
+                    let s = turned(&frame, &profile, degree, knots.clone(), from, turn);
+                    let Some(Swept::Revolution(r)) = swept(&s) else {
+                        panic!("scale {k}, {from}..{turn}: not recognised");
+                    };
+                    assert!(r.direction.dot(frame.z()) > 1.0 - 1e-12, "{r:?}");
+                    assert!(
+                        (r.sweep - turn).abs() <= 1e-12 * TAU,
+                        "{} vs {turn}",
+                        r.sweep
+                    );
+                    let start = frame.vector(from.pcos(), from.psin(), 0.0);
+                    assert!(r.reference.dot(start) > 1.0 - 1e-12);
+                    for ((rho, h, w), (rho0, h0, w0)) in r.profile.iter().zip(&profile) {
+                        let height0 = h0 - (r.point - frame.origin()).dot(frame.z());
+                        assert!(
+                            (rho - rho0).abs() <= 1e-11 * k && (h - height0).abs() <= 1e-11 * k
+                        );
+                        assert!((w - w0).abs() <= 1e-15);
+                    }
+                    let a = Swept::Revolution(r);
+                    // Turned about its own axis, or the whole moved: one
+                    // surface; so is the same profile turned from elsewhere.
+                    let about =
+                        Transform::rotation_about(frame.origin(), frame.z(), 1.234).unwrap();
+                    let moved = Transform::rotation_about(
+                        Vec3::new(3.0, 4.0, 5.0) * k,
+                        Vec3::new(0.3, -1.0, 0.2),
+                        0.77,
+                    )
+                    .unwrap()
+                    .then(&Transform::translation(Vec3::new(-7.0, 2.0, 9.0) * k));
+                    let copy = swept(&s.transformed(&about).unwrap()).unwrap();
+                    assert!(same_surface(&a, &copy), "scale {k}, {from}..{turn}");
+                    let other_turn =
+                        turned(&frame, &profile, degree, knots.clone(), from + 1.0, 0.9);
+                    assert!(same_surface(&a, &swept(&other_turn).unwrap()));
+                    let both_moved = (
+                        swept(&s.transformed(&moved).unwrap()).unwrap(),
+                        swept(&other_turn.transformed(&moved).unwrap()).unwrap(),
+                    );
+                    assert!(same_surface(&both_moved.0, &both_moved.1));
+                    // Not one surface: mirrored in a plane through the
+                    // axis (turned the other way), a profile moved by a
+                    // hundred bounds, the axis moved or tilted.
+                    let mirror = Transform::mirror(frame.origin(), frame.y()).unwrap();
+                    let mirrored = swept(&s.transformed(&mirror).unwrap()).unwrap();
+                    assert!(!same_surface(&a, &mirrored));
+                    let nudged: Vec<_> = profile
+                        .iter()
+                        .map(|&(r, h, w)| (r, h + 1e-10 * k * 100.0, w))
+                        .collect();
+                    let nudged =
+                        swept(&turned(&frame, &nudged, degree, knots.clone(), from, turn)).unwrap();
+                    assert!(!same_surface(&a, &nudged), "scale {k}");
+                    let shifted = Transform::translation(frame.x() * (1e-8 * k));
+                    assert!(!same_surface(
+                        &a,
+                        &swept(&s.transformed(&shifted).unwrap()).unwrap()
+                    ));
+                    let tilted =
+                        Transform::rotation_about(frame.origin(), frame.x(), 1e-7).unwrap();
+                    assert!(!same_surface(
+                        &a,
+                        &swept(&s.transformed(&tilted).unwrap()).unwrap()
+                    ));
+                }
+            }
+        }
+    }
+
+    /// What is not the revolution's net is not recognised: another degree
+    /// across, other knots, weights out of proportion, a point off its
+    /// circle, every column on the axis, and hostile numbers.
+    #[test]
+    fn what_is_not_exactly_a_revolution_is_not_recognised() {
+        let (profile, degree, knots) = horn_half();
+        let s = turned(
+            &Frame::WORLD,
+            &profile,
+            degree,
+            knots.clone(),
+            0.0,
+            FRAC_PI_2,
+        );
+        assert!(swept(&s).is_some());
+        let (rows, columns) = s.counts();
+        let rebuilt = |ctrl: Vec<Vec3>, weights: Vec<f64>, knots_u: Vec<f64>| {
+            NurbsSurface::new(
+                2,
+                degree,
+                knots_u,
+                knots.clone(),
+                rows,
+                columns,
+                ctrl,
+                weights,
+            )
+            .ok()
+        };
+        let (ctrl, weights, knots_u) = (
+            s.control_points().to_vec(),
+            s.weights().to_vec(),
+            s.knots_u().to_vec(),
+        );
+        // A point a hundred bounds off.
+        let mut off = ctrl.clone();
+        off[columns + 2].z += 1e-10 * 10.0;
+        assert!(
+            rebuilt(off, weights.clone(), knots_u.clone())
+                .and_then(|s| swept(&s))
+                .is_none()
+        );
+        // A middle weight out of proportion.
+        let mut heavy = weights.clone();
+        heavy[columns + 1] *= 1.0 + 1e-9;
+        assert!(
+            rebuilt(ctrl.clone(), heavy, knots_u.clone())
+                .and_then(|s| swept(&s))
+                .is_none()
+        );
+        // Other knots across.
+        let mut other = knots_u.clone();
+        other[0] = -0.1;
+        other[1] = -0.1;
+        other[2] = -0.1;
+        assert!(
+            rebuilt(ctrl.clone(), weights.clone(), other)
+                .and_then(|s| swept(&s))
+                .is_none()
+        );
+        // Every column on the axis.
+        let on_axis: Vec<_> = profile.iter().map(|&(_, h, w)| (0.0, h, w)).collect();
+        let flat = turned(
+            &Frame::WORLD,
+            &on_axis,
+            degree,
+            knots.clone(),
+            0.0,
+            FRAC_PI_2,
+        );
+        assert!(swept(&flat).is_none());
+        // A plain patch of degree 3 across.
+        let cubic = NurbsSurface::new(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            4,
+            2,
+            (0..8)
+                .map(|i| Vec3::new(f64::from(i), f64::from(i % 3), 0.0))
+                .collect(),
+            vec![1.0; 8],
+        )
+        .unwrap();
+        assert!(swept(&cubic).is_none());
+    }
+}

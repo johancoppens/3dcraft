@@ -19,6 +19,7 @@ use crate::{KernelError, MAX_REPORTED};
 use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
+use craft3d_geom::swept::{same_surface, swept};
 use craft3d_geom::{Curve3, GeomError, Surface};
 use craft3d_math::segment::segment_gap;
 use craft3d_math::{Band, Bbox3, Tolerance, Vec3};
@@ -2223,6 +2224,23 @@ fn nearest_to_vertex(
     }
 }
 
+/// Whether two faces' surfaces are provably one surface: spline surfaces
+/// that are each exactly a sweep of one profile, about one axis turned the
+/// same way (`craft3d_geom::swept`: to rounding, the bound a trillionth of
+/// the nets' largest coordinate), the bound held to a sixteenth of the
+/// tolerance (a part far from the origin, whose rounding comes near the
+/// tolerance, goes the ordinary way). Then the two are one point set
+/// wherever both are, with normals that agree.
+pub(super) fn one_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
+    let (Surface::Nurbs(a), Surface::Nurbs(b)) = (a, b) else {
+        return false;
+    };
+    let (Some(a), Some(b)) = (swept(a), swept(b)) else {
+        return false;
+    };
+    a.bound().max(b.bound()) <= tol / 16.0 && same_surface(&a, &b)
+}
+
 /// How far apart two faces on surfaces of one kind are where they are over
 /// each other: the greatest distance from a place on the boundary of
 /// either (or, without a boundary, on it) that is in or on the other face
@@ -2548,52 +2566,69 @@ fn section_with(
             // that a box or `coincide` answered is answered by it still.
             let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
             let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
-            let met = match meet_in((box_a, box_b), near, (&within, room), tol, once) {
-                Ok(met) => met,
-                // Surfaces that cannot be traced may be faces that lie on
-                // one another where one is over the other, though the
-                // surfaces part beyond them (`coincide`).
-                Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {
-                    match coincide(a, fa, b, fb, tol).map_err(|s| s.at(&named))? {
-                        Coincidence::Faces(same_normal) => {
-                            SurfaceMeeting::Coincident { same_normal }
+            // Two spline faces that are each exactly one profile turned
+            // about one axis lie on one surface (`one_surface`): they go
+            // to what takes two faces on one surface, as two faces on one
+            // plane or one torus do, and no march is asked (it cannot
+            // trace a distance that is zero over an area: a pattern of a
+            // horn sector about its own axis ran from 13 s to 21 minutes
+            // before it was refused; 2026-12-07). Their normals agree
+            // (one profile turned the same way), and no gap lies between
+            // them.
+            let one = one_surface(&oa.surface, &ob.surface, tol);
+            let met = if one {
+                SurfaceMeeting::Coincident { same_normal: true }
+            } else {
+                match meet_in((box_a, box_b), near, (&within, room), tol, once) {
+                    Ok(met) => met,
+                    // Surfaces that cannot be traced may be faces that lie on
+                    // one another where one is over the other, though the
+                    // surfaces part beyond them (`coincide`).
+                    Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {
+                        match coincide(a, fa, b, fb, tol).map_err(|s| s.at(&named))? {
+                            Coincidence::Faces(same_normal) => {
+                                SurfaceMeeting::Coincident { same_normal }
+                            }
+                            Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
+                            // (The boxes asked the old way come from the
+                            // shelf; its first refusal stands where the march
+                            // taken up refuses too.)
+                            Coincidence::Unknown => meet_once_then_again(
+                                (box_a, box_b),
+                                near,
+                                (&within, room),
+                                tol,
+                                once,
+                                again,
+                            )
+                            .map_err(|first| geometry(first, &named))?,
                         }
-                        Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
-                        // (The boxes asked the old way come from the
-                        // shelf; its first refusal stands where the march
-                        // taken up refuses too.)
-                        Coincidence::Unknown => meet_once_then_again(
-                            (box_a, box_b),
-                            near,
-                            (&within, room),
-                            tol,
-                            once,
-                            again,
-                        )
-                        .map_err(|first| geometry(first, &named))?,
                     }
+                    Err(error) => return Err(geometry(error, &named)),
                 }
-                Err(error) => return Err(geometry(error, &named)),
             };
             // Faces on one surface, or on two that never cross: the same
             // surface when they are within half the tolerance of each
             // other where one is over the other, apart when twice the
             // tolerance or more lies between them, and in between neither
             // (the result would be glued together or left apart by a
-            // margin nobody asked for).
+            // margin nobody asked for). Faces proven on one surface have
+            // no gap; read here, a patch's foot beyond the other patch
+            // (on its edge) would seem one.
             let alike = std::mem::discriminant(&oa.surface) == std::mem::discriminant(&ob.surface);
-            let unsure = match &met {
-                SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)
-                    .map_err(|s| s.at(&named))?
-                    .is_some_and(|g| g > band.same()),
-                // (Within half the tolerance at such a place they touch
-                // there, as a vertex of one body on a face of the other
-                // does: a contact, which the classification handles.)
-                SurfaceMeeting::None if alike => gap((oa, box_a), (ob, box_b), tol)
-                    .map_err(|s| s.at(&named))?
-                    .is_some_and(|g| g > band.same()),
-                _ => false,
-            };
+            let unsure = !one
+                && match &met {
+                    SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)
+                        .map_err(|s| s.at(&named))?
+                        .is_some_and(|g| g > band.same()),
+                    // (Within half the tolerance at such a place they touch
+                    // there, as a vertex of one body on a face of the other
+                    // does: a contact, which the classification handles.)
+                    SurfaceMeeting::None if alike => gap((oa, box_a), (ob, box_b), tol)
+                        .map_err(|s| s.at(&named))?
+                        .is_some_and(|g| g > band.same()),
+                    _ => false,
+                };
             if unsure {
                 return Err(Stop::of(NEARLY_COINCIDENT).at(&named));
             }
@@ -3263,6 +3298,8 @@ impl Ahead {
                     if let Ok(Some(pair)) =
                         to_meet((a, fa, box_a), (b, fb), covers, Outlines::Made, tol)
                         && (is_freeform(&pair.oa.surface) || is_freeform(&pair.ob.surface))
+                        // (Faces on one surface are not met: `one_surface`.)
+                        && !one_surface(&pair.oa.surface, &pair.ob.surface, tol)
                     {
                         // Kept on the shelf; the section takes it from
                         // there, and its question is the one counted
