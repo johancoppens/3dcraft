@@ -120,6 +120,34 @@ impl Chart {
             // (The chart's own bound: what `Chart::winding` cuts its
             // stretches by.)
             Chart::Plane(_) | Chart::Cone(_) => length,
+            // On a freeform surface drawn in its parameters (no pole),
+            // the chart's bound near the stretch where there is one, as
+            // `Chart::turn` takes it (`pace_over`): every point of the
+            // stretch is within `length` of its start, so its foot on the
+            // surface is within twice that and the start's own distance
+            // from the surface, `|f(q) − p| ≤ |f(q) − q| + |q − p|` and
+            // `|f(q) − q| ≤ |q − p| + d(p)`; over the pieces that reach
+            // there the parameters move at most `1 / σ` per unit of
+            // length (`PatchTree::sigma_near`, a lower bound on the
+            // Jacobian's least singular value there). A face whose
+            // parameter crawls somewhere is cut finely only there, not
+            // all along by the surface's least `σ` (the fifth review of
+            // the band's mend, R5-1: a wall whose parameter's pace
+            // varies 58 times was not drawn within [`MOST`] stretches).
+            Chart::Patch {
+                tree,
+                speed,
+                layout: Layout::Open,
+                ..
+            } if tree.parameter_speed().is_some() => {
+                let local = tree
+                    .nearest(start)
+                    .and_then(|near| tree.sigma_near(start, 2.0 * length + near.distance));
+                match local {
+                    Some(sigma) if sigma > 0.0 => (1.0 / sigma).min(*speed) * length,
+                    _ => speed * length,
+                }
+            }
             Chart::Patch { speed, .. } => speed * length,
             Chart::Cylinder { frame, radius } => {
                 // |dw| = |w| |dz / radius + i dθ| ≤ |w| |dp| / min(radius,
@@ -144,6 +172,12 @@ impl Chart {
     /// speed, more than [`MOST`] stretches).
     pub(in crate::boolean) fn draw(&self, loops: &[Vec<Seg>]) -> Option<Drawn> {
         // The extent of the drawing, from the images of the pieces' ends.
+        // (Not their whole images: a loop of one closed piece, a circle,
+        // gives no extent and is not drawn, which is safe, its points
+        // asked the long way; and the extent sets the discs' size, the
+        // grid and the margin a point is answered with, so ends crowded
+        // together against a drawing far larger would leave the margin
+        // small against its coordinates: none measured comes near.)
         let (mut lo, mut hi) = (
             (f64::INFINITY, f64::INFINITY),
             (f64::NEG_INFINITY, f64::NEG_INFINITY),
@@ -456,6 +490,24 @@ impl Drawn {
             }
         }
         Some(winding)
+    }
+}
+
+/// What the drawing is made of, for the oracle in `outline_drawn_review.rs`
+/// (the fifth review of the band's mend).
+#[cfg(test)]
+impl Drawn {
+    #[allow(clippy::type_complexity)]
+    pub(in crate::boolean) fn review_parts(
+        &self,
+    ) -> (&[(f64, f64, f64)], f64, (f64, f64), f64, Option<&Chart>) {
+        (
+            &self.discs,
+            self.margin,
+            self.origin,
+            self.side,
+            self.chart.as_ref(),
+        )
     }
 }
 

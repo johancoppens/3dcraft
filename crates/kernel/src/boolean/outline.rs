@@ -3114,3 +3114,9 @@ mod tests {
         }
     }
 }
+
+/// The loops drawn once held to the long way at dense points of real faces
+/// (the fifth review of the band's mend, its oracle).
+#[cfg(test)]
+#[path = "outline_drawn_review.rs"]
+mod drawn_review;
