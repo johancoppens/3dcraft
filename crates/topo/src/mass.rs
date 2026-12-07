@@ -989,8 +989,8 @@ impl<'a> Follow<'a> {
             .map_err(|_| GeomError::Unsupported(NOT_TOLD))?;
         let off = p.distance(found.1.0);
         match shared {
-            // Not `>=`: a NaN distance is replaced by any number.
-            Some(shared) if !(shared.distance >= off - self.reach) => {
+            // A distance that is not a number is replaced by any that is.
+            Some(shared) if off.is_nan() || shared.distance < off - self.reach => {
                 let there = self.surface.derivatives(shared.at.0, shared.at.1);
                 self.last = Some(shared.at);
                 self.on_border = None;

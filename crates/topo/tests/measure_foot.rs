@@ -252,12 +252,11 @@ fn add_tail(body: &mut Body, shared: EdgeId, frame: &Frame, sv: Vec3, len: f64) 
             (x, y)
         })
         .collect();
-    let mut twice = 0.0;
-    for i in 0..4 {
-        let (x0, y0) = pts[i];
-        let (x1, y1) = pts[(i + 1) % 4];
-        twice += x0 * y1 - x1 * y0;
-    }
+    let twice: f64 = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|((x0, y0), (x1, y1))| x0 * y1 - x1 * y0)
+        .sum();
     let face = body.add_face(
         Surface::Plane(Plane::new(plane_frame)),
         twice < 0.0,
