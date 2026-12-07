@@ -51,7 +51,12 @@
 //!   refused as too large.
 //! - In every other case the end of the tool would be left in the result
 //!   as a face nobody asked for, which the check at the end finds and
-//!   refuses.
+//!   refuses. The edge is then built in place ([`other_ends`], since
+//!   2026-12-07), where the blend is cut in the surface of the face at
+//!   the vertex whatever that surface is (a wall that is a cylinder, a
+//!   cone, a ball, a ring or a spline face; an arc's end; an inside
+//!   corner, where the face is continued); what that does not build
+//!   either keeps the tools' refusal.
 //!
 //! **Corners of chamfers.** Where three chamfered edges of one kind (all
 //! convex or all concave) meet in a vertex with nothing else, the corner
@@ -3227,12 +3232,51 @@ fn in_place(
         .collect()
 }
 
+/// Builds `plans` (one per request) with the routing `routed`
+/// ([`construct_routed`]); where that is refused because one construction
+/// cannot end an edge, with the edges there given to the other
+/// ([`other_ends`], since 2026-12-07), and where that does not build
+/// either, the first refusal. The search for what fits ([`fit`]) builds
+/// through it, so a size it says builds, or says none builds, is what the
+/// feature builds at that size.
+#[allow(clippy::too_many_arguments)]
+fn construct(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: Vec<Plan>,
+    routed: &[usize],
+    tolerance: &Tolerance,
+    snap: Option<Snap>,
+) -> Result<Blended, Failure> {
+    let first = match construct_routed(
+        body,
+        uses,
+        at,
+        requests,
+        plans.clone(),
+        routed,
+        tolerance,
+        snap,
+    ) {
+        Ok(made) => return Ok(made),
+        Err(failure) => failure,
+    };
+    match other_ends(
+        body, uses, at, requests, &plans, routed, &first, tolerance, snap,
+    ) {
+        Some(made) => Ok(made),
+        None => Err(first),
+    }
+}
+
 /// Builds `plans` (one per request): those `routed` in place
 /// ([`in_place`]) first, the others by the tools on the body that leaves;
 /// the sources carried back. With `snap`, the booleans that cut the tools
 /// in snap ([`blend`]).
 #[allow(clippy::too_many_arguments)]
-fn construct(
+fn construct_routed(
     body: &Body,
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
@@ -3476,13 +3520,6 @@ fn blend_inner(
         Ok(made) => return Ok(made),
         Err(failure) => failure,
     };
-    // An edge one construction cannot end is built by the other; what
-    // that refuses too is said as the first refusal, as before.
-    if let Some(made) = other_ends(
-        body, &uses, &at, edges, &plans, &routed, &first, tolerance, snap,
-    ) {
-        return Ok(made);
-    }
     // No search for what fits behind the second try of a blend
     // (`snap`), nor behind the try at the radius on the axis
     // (`on_axis`, the one caller without `retry`), which reads only
@@ -3507,8 +3544,8 @@ fn blend_inner(
 const OTHER_TRIES: usize = 3;
 
 /// The requests built with the edges at a refused end given to the other
-/// construction, where [`construct`] with the routing `routed` was refused
-/// (`failure`) because one construction cannot end an edge; `None` where
+/// construction, where [`construct_routed`] with the routing `routed` was
+/// refused (`failure`) because one construction cannot end an edge; `None` where
 /// the refusal is not of that kind, names no requested edge, or the other
 /// construction does not build it either (the first refusal then stands,
 /// word for word). It runs only behind a refusal: what the first routing
@@ -3601,7 +3638,7 @@ fn other_ends(
             moved.insert(i);
         }
         let routing: Vec<usize> = now.iter().copied().collect();
-        match construct(
+        match construct_routed(
             body,
             uses,
             at,
