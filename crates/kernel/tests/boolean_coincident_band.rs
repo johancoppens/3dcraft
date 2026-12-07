@@ -1623,11 +1623,13 @@ fn a_band_costs_a_bounded_work() {
 
 /// The most work, in `craft3d_geom::allowance` units, the union of the
 /// plain tube's wall of 72 spans and its cylinder may take (see
-/// [`a_wall_on_a_cylinder_is_confirmed_at_a_bounded_cost`]): 8.2 to 10.1
-/// million measured with the loops drawn once (probe Checks 47904006124
-/// and 47907569625; the count moves by what other tests in the same
-/// process leave in the shared memos), and a tenth to spare.
-const CONFIRMED_WALL_MOST: u64 = 11_000_000;
+/// [`a_wall_on_a_cylinder_is_confirmed_at_a_bounded_cost`]): 2.7 to 4.1
+/// million measured with the loops drawn once, the wall in its own
+/// parameters (probe Checks 47915303724 and 47917814698; the count moves
+/// by what other tests in the same process leave in the shared memos);
+/// 8.2 to 10.1 million while the cylinder's side was still told the long
+/// way (Checks 47904006124 and 47907569625).
+const CONFIRMED_WALL_MOST: u64 = 6_000_000;
 
 /// The plain tube (its wall a spline of 72 spans on the cylinder r = 5)
 /// united with its cylinder: the march takes the wall and the cylinder's
