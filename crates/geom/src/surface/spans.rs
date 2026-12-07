@@ -20,6 +20,7 @@
 use super::Surface;
 use crate::GeomError;
 use craft3d_math::Vec3;
+use std::sync::{Arc, OnceLock};
 
 /// Most samples of the search over a surface's spans
 /// ([`Surface::spans_nearest`]).
@@ -51,6 +52,50 @@ pub struct SurfaceFoot {
     pub distance: f64,
 }
 
+/// What one search over a surface's spans took
+/// ([`Surface::nearest_foot_counted`], [`Surface::spans_nearest_counted`]):
+/// a count, the same for the same surface and point on every machine and
+/// in every run, whatever the surface kept from searches before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpansWork {
+    /// The samples whose distance from the point it measured: made once
+    /// per NURBS surface and kept with it ([`Surface::spans_nearest`]),
+    /// so a search after the first measures their distances and does not
+    /// evaluate them again.
+    pub samples: u64,
+    /// The evaluations of the surface its descents made, with the
+    /// distances of the feet they found.
+    pub evaluations: u64,
+}
+
+/// The samples of the search over a surface's spans: the parameters of
+/// each direction, the surface there (row-major, `us.len()` rows of
+/// `vs.len()`), and which border rows are a pole. The same for every
+/// point, so made once per NURBS surface and kept with it.
+pub(crate) struct SpansSamples {
+    us: Vec<f64>,
+    vs: Vec<f64>,
+    points: Vec<Vec3>,
+    collapsed: [bool; 4],
+}
+
+/// What a NURBS surface keeps for the readers of its faces' feet once
+/// made, shared by its clones (a clone has the same numbers): the
+/// search's samples, with the work making them was charged
+/// ([`crate::allowance`]: a hit charges it again, so the count does not
+/// depend on what ran before), and the tree of its spans that the proof
+/// that a point keeps clear of it walks ([`Surface::clear_of`]). Derived
+/// from the surface's numbers alone: not part of its value.
+#[derive(Clone, Default)]
+pub(crate) struct FootCache(pub(crate) Arc<FootKept>);
+
+/// [`FootCache`]'s contents.
+#[derive(Default)]
+pub(crate) struct FootKept {
+    pub(crate) samples: OnceLock<(Arc<SpansSamples>, u64)>,
+    pub(crate) clear: OnceLock<Option<Arc<super::clear::ClearTree>>>,
+}
+
 /// What a search under a bound that ran out says
 /// ([`crate::allowance`]).
 const SPENT: &str = "the search over a surface's spans for a point's foot: \
@@ -80,6 +125,17 @@ impl Surface {
     /// per surface: asked again, it charges what finding it took) and at
     /// most [`SPANS_MOST_EVALUATIONS`] more.
     pub fn nearest_foot(&self, p: Vec3) -> Result<Option<SurfaceFoot>, GeomError> {
+        self.nearest_foot_counted(p).map(|(foot, _)| foot)
+    }
+
+    /// [`Surface::nearest_foot`], the same foot to the bit, and what its
+    /// search over the spans took ([`SpansWork`]; the projection's work
+    /// is the projection's own, [`Surface::project`]): for a reader that
+    /// keeps its own count of work, such as a face's measure.
+    pub fn nearest_foot_counted(
+        &self,
+        p: Vec3,
+    ) -> Result<(Option<SurfaceFoot>, SpansWork), GeomError> {
         if !p.is_finite() {
             return Err(GeomError::InvalidParameter(
                 "cannot look for the foot of a non-finite point",
@@ -89,8 +145,8 @@ impl Surface {
             let distance = self.eval(at.0, at.1).distance(p);
             distance.is_finite().then_some(SurfaceFoot { at, distance })
         });
-        let searched = self.spans_nearest(p)?;
-        Ok(match (projected, searched) {
+        let (searched, work) = self.spans_nearest_counted(p)?;
+        let foot = match (projected, searched) {
             (Some(own), Some(other)) => {
                 let rounding = 16.0 * f64::EPSILON * (p.length() + own.distance);
                 Some(if other.distance < own.distance - rounding {
@@ -100,7 +156,8 @@ impl Surface {
                 })
             }
             (own, other) => own.or(other),
-        })
+        };
+        Ok((foot, work))
     }
 
     /// The nearest foot of `p` that a search over the surface's spans
@@ -163,14 +220,30 @@ impl Surface {
     /// ([`crate::allowance`]); the bound in force is asked for before the
     /// samples and before each descent, so a search under a bound that runs
     /// out ends within one pass of the samples or one descent past it.
-    /// Memory: the sample places of each direction (twice the surface's
-    /// distinct knots in the domain at most, before thinning) and at most
-    /// [`SPANS_SAMPLES`] points.
+    /// **The samples are made once per NURBS surface** (the first search
+    /// over it) **and kept with it and its clones**, with what making
+    /// them was charged, which every later search charges again (so the
+    /// count is the same whatever was searched before; 2026-12-07, the
+    /// review of the measure's foot: a measure asking thousands of points
+    /// of one face evaluated the same samples for each). Memory: the
+    /// sample places of each direction (twice the surface's distinct
+    /// knots in the domain at most, before thinning) and at most
+    /// [`SPANS_SAMPLES`] points, about 100 kB, kept with the surface.
     ///
-    /// **Determinism.** A function of the surface and the point alone: no
-    /// state and no cache, the samples and the starts in a fixed order
-    /// (ties by index), no trigonometry.
+    /// **Determinism.** A function of the surface and the point alone: the
+    /// samples kept are the ones made afresh, bit for bit, the samples and
+    /// the starts in a fixed order (ties by index), no trigonometry.
     pub fn spans_nearest(&self, p: Vec3) -> Result<Option<SurfaceFoot>, GeomError> {
+        self.spans_nearest_counted(p).map(|(foot, _)| foot)
+    }
+
+    /// [`Surface::spans_nearest`], the same foot to the bit, and what it
+    /// took ([`SpansWork`]).
+    pub fn spans_nearest_counted(
+        &self,
+        p: Vec3,
+    ) -> Result<(Option<SurfaceFoot>, SpansWork), GeomError> {
+        let mut work = SpansWork::default();
         if !p.is_finite() {
             return Err(GeomError::InvalidParameter(
                 "cannot search for the foot of a non-finite point",
@@ -179,44 +252,31 @@ impl Surface {
         if !self.is_freeform() {
             let at = self.project(p)?;
             let distance = self.eval(at.0, at.1).distance(p);
-            return Ok(distance.is_finite().then_some(SurfaceFoot { at, distance }));
+            return Ok((
+                distance.is_finite().then_some(SurfaceFoot { at, distance }),
+                work,
+            ));
         }
         let ((u0, u1), (v0, v1)) = self.domain();
         let finite = [u0, u1, v0, v1].iter().all(|x| x.is_finite());
         let ordered = u1 > u0 && v1 > v0;
         if !finite || !ordered {
-            return Ok(None);
+            return Ok((None, work));
         }
-        let (knots_u, knots_v): (&[f64], &[f64]) = match self {
-            Surface::Nurbs(s) => (s.knots_u(), s.knots_v()),
-            _ => (&[], &[]),
-        };
-        let (mut us, mut vs) = (places(knots_u, u0, u1), places(knots_v, v0, v1));
-        // Thinned evenly where there are more than the samples allow, the
-        // longer direction first.
-        while us.len().saturating_mul(vs.len()) > SPANS_SAMPLES {
-            let longer = if us.len() >= vs.len() {
-                &mut us
-            } else {
-                &mut vs
-            };
-            let kept: Vec<f64> = longer.iter().copied().step_by(2).collect();
-            if kept.len() == longer.len() {
-                break;
-            }
-            *longer = kept;
-        }
-        let (nu, nv) = (us.len(), vs.len());
         if crate::allowance::exhausted() {
             return Err(GeomError::NoConvergence(SPENT));
         }
-        let points: Vec<Vec3> = us
-            .iter()
-            .flat_map(|u| vs.iter().map(move |v| (*u, *v)))
-            .map(|(u, v)| self.eval(u, v))
-            .collect();
+        let samples = self.spans_samples();
+        let SpansSamples {
+            us,
+            vs,
+            points,
+            collapsed,
+        } = samples.as_ref();
+        let collapsed = *collapsed;
+        let (nu, nv) = (us.len(), vs.len());
+        work.samples = points.len() as u64;
         let index = |i: usize, j: usize| i.saturating_mul(nv).saturating_add(j);
-        let point = |i: usize, j: usize| points.get(index(i, j)).copied();
         // `|p − S|`, infinite where it is not a number.
         let grid: Vec<f64> = points
             .iter()
@@ -226,7 +286,6 @@ impl Surface {
             })
             .collect();
         let at = |i: usize, j: usize| grid.get(index(i, j)).copied().unwrap_or(f64::INFINITY);
-        let collapsed = collapsed_rows(&points, nu, nv, point);
         let last = (nu.saturating_sub(1), nv.saturating_sub(1));
         let skipped = |i: usize, j: usize| {
             (i == 0 && collapsed[0])
@@ -265,6 +324,12 @@ impl Surface {
                 }
             }
         }
+        // The nearest few alone in order (the keys are distinct: the same
+        // starts as a sort of them all, bit for bit).
+        if all.len() > SPANS_NEAREST {
+            all.select_nth_unstable_by(SPANS_NEAREST.saturating_sub(1), order);
+            all.truncate(SPANS_NEAREST);
+        }
         all.sort_by(order);
         lows.sort_by(order);
         let mut starts: Vec<(f64, usize, usize)> =
@@ -295,8 +360,11 @@ impl Surface {
             // The walk of `project_from`, told which border rows are a
             // pole (none: its own walk, bit for bit).
             let start = (u.clamp(u0, u1), v.clamp(v0, v1));
-            let (_, fu, fv, settled, _) = self.descend(p, start, (false, false), collapsed);
+            let (_, fu, fv, settled, _, evaluations) =
+                self.descend(p, start, (false, false), collapsed);
+            work.evaluations = work.evaluations.saturating_add(evaluations);
             if settled && fu.is_finite() && fv.is_finite() {
+                work.evaluations = work.evaluations.saturating_add(1);
                 keep((fu, fv), distance(self, (fu, fv), p));
             }
         }
@@ -307,7 +375,71 @@ impl Surface {
         {
             keep(uv, d);
         }
-        Ok(nearest)
+        Ok((nearest, work))
+    }
+
+    /// The search's samples ([`SpansSamples`]): on a NURBS surface kept
+    /// with it once made while the work is counted, with the work making
+    /// them was charged, which a later search charges again
+    /// ([`crate::allowance`]); made afresh on a Bézier patch (nine by
+    /// nine). The domain is finite and ordered.
+    fn spans_samples(&self) -> Arc<SpansSamples> {
+        let Surface::Nurbs(s) = self else {
+            return Arc::new(self.make_spans_samples());
+        };
+        let kept = &s.foot.0.samples;
+        if let Some((samples, units)) = kept.get() {
+            crate::allowance::charge(*units);
+            return Arc::clone(samples);
+        }
+        let (made, units) = crate::allowance::measured(|| self.make_spans_samples());
+        let made = Arc::new(made);
+        if crate::allowance::counting() {
+            let _ = kept.set((Arc::clone(&made), units));
+        }
+        made
+    }
+
+    /// [`Surface::spans_samples`], made: the surface at each of its
+    /// distinct knots within the domain and the middle of each knot span,
+    /// thinned evenly to at most [`SPANS_SAMPLES`], and its border rows
+    /// that are one point.
+    fn make_spans_samples(&self) -> SpansSamples {
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let (knots_u, knots_v): (&[f64], &[f64]) = match self {
+            Surface::Nurbs(s) => (s.knots_u(), s.knots_v()),
+            _ => (&[], &[]),
+        };
+        let (mut us, mut vs) = (places(knots_u, u0, u1), places(knots_v, v0, v1));
+        // Thinned evenly where there are more than the samples allow, the
+        // longer direction first.
+        while us.len().saturating_mul(vs.len()) > SPANS_SAMPLES {
+            let longer = if us.len() >= vs.len() {
+                &mut us
+            } else {
+                &mut vs
+            };
+            let kept: Vec<f64> = longer.iter().copied().step_by(2).collect();
+            if kept.len() == longer.len() {
+                break;
+            }
+            *longer = kept;
+        }
+        let (nu, nv) = (us.len(), vs.len());
+        let points: Vec<Vec3> = us
+            .iter()
+            .flat_map(|u| vs.iter().map(move |v| (*u, *v)))
+            .map(|(u, v)| self.eval(u, v))
+            .collect();
+        let index = |i: usize, j: usize| i.saturating_mul(nv).saturating_add(j);
+        let point = |i: usize, j: usize| points.get(index(i, j)).copied();
+        let collapsed = collapsed_rows(&points, nu, nv, point);
+        SpansSamples {
+            us,
+            vs,
+            points,
+            collapsed,
+        }
     }
 }
 

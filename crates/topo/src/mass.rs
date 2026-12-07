@@ -525,7 +525,9 @@ const MANY_STRETCHES: usize = 8;
 /// point further off than this only takes the long way.
 const ON_SURFACE: f64 = 1e-5;
 /// Why a face is not measured where the search for a point's foot could
-/// not finish within the work in force ([`Follow::placed_or_shared`]).
+/// not finish within the work in force ([`Follow::placed_or_shared`]):
+/// said for `GeomError::NoConvergence` alone; any other error of the
+/// search is passed on as it is.
 const NOT_TOLD: &str = "a point of its boundary could not be placed on its surface within the work allowed: the projection's point does not place it, and the search over the surface's spans ran out";
 
 thread_local! {
@@ -539,6 +541,45 @@ thread_local! {
 /// How many boundary points the shared foot has placed, on every thread
 /// ([`shared_feet_taken`]).
 static SHARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The rule's asks ([`Follow::placed_or_shared`]), on every thread: points
+/// asked about beyond the reach, those of them proven clear
+/// (`Surface::clear_of`), and those searched for (`Surface::nearest_foot`).
+static ASKS: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// Counts one of the rule's asks ([`ASKS`]: 0 asked, 1 proven, 2 searched).
+fn asked(which: usize) {
+    if let Some(count) = ASKS.get(which) {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// What the measure's rule has done so far, on every thread: boundary
+/// points asked about beyond the reach, of them those proven clear of
+/// any nearer point (`Surface::clear_of`), those searched for
+/// (`Surface::nearest_foot`), and those the shared foot placed
+/// ([`shared_feet_taken`]). For the tests and the reports that show what
+/// the rule costs; it only grows, and tests that run beside each other
+/// add to it.
+#[doc(hidden)]
+pub fn shared_foot_counts() -> [u64; 4] {
+    let load =
+        |count: &std::sync::atomic::AtomicU64| count.load(std::sync::atomic::Ordering::Relaxed);
+    let [a, p, s] = &ASKS;
+    [load(a), load(p), load(s), load(&SHARED)]
+}
+
+/// What a sample's distance counts for in a face's work when the search
+/// over the surface's spans measures it ([`Follow::placed_or_shared`]):
+/// the samples are made once per surface and kept, so a search measures
+/// their distances (some sixteenth of an evaluation each) and walks from
+/// a few of them, and is charged its walks' evaluations and this share of
+/// its samples.
+const SAMPLES_PER_EVALUATION: u64 = 16;
 
 fn as_main() -> bool {
     AS_MAIN.with(std::cell::Cell::get)
@@ -703,10 +744,10 @@ struct Follow<'a> {
     /// nothing is to be taken from the last point (an analytic surface,
     /// whose projection is closed-form anyway).
     touch: f64,
-    /// Within this distance of the point the projection found for a node
-    /// (and square to the surface's tangents there) the node is placed
-    /// ([`Follow::placed`]): [`ON_SURFACE`] of how far the face's boundary
-    /// reaches across, its own extent, not the body's. Zero on an
+    /// Within this distance of its node the point the projection found
+    /// for it stands, square to the surface or not
+    /// ([`Follow::placed_or_shared`]): [`ON_SURFACE`] of how far the face's
+    /// boundary reaches across, its own extent, not the body's. Zero on an
     /// analytic surface, whose projection is the nearest point in closed
     /// form.
     reach: f64,
@@ -755,7 +796,9 @@ struct Follow<'a> {
     /// ([`Follow::charge`]).
     looked: u64,
     /// The work the face is still to be charged ([`Follow::charge`]):
-    /// [`iso_line`]'s projections, and the looks of borders let go.
+    /// [`iso_line`]'s projections, the looks of borders let go, and the
+    /// proofs and searches of the shared foot
+    /// ([`Follow::placed_or_shared`]).
     owed: u64,
 }
 
@@ -948,46 +991,85 @@ impl<'a> Follow<'a> {
     /// shared foot where that is nearer (`Surface::nearest_foot`,
     /// 2026-12-07; docs/design/topology.md › *The measure's foot*).
     ///
-    /// **The rule.** A point places its node where it lies within
-    /// [`Follow::reach`] of it (a hundred-thousandth of how far the face's
-    /// boundary reaches across: the face's own extent, not the body's)
-    /// and `p − S` is square to both tangents there, to rounding
-    /// ([`Follow::placed`]). The projection's point that places its node
-    /// stands, bit for bit, and nothing more is asked. One that does not
-    /// (farther, or not square: held at a border of the domain, at a pole)
-    /// is put to the shared foot, which is never worse than the projection
-    /// (the projection's own point unless the search over the surface's
-    /// spans finds a point nearer by more than rounding); **the shared
-    /// foot replaces it only where it is nearer than it by more than
-    /// [`Follow::reach`]**. So a node whose nearest point the projection
-    /// found keeps it, also where that point is held at a border (an edge
-    /// that runs on past its face's border, a loose edge off its face
-    /// within its own tolerance) or beside a pole, bit for bit; a node the
-    /// projection put on another turn of a surface wound many turns, or on
-    /// the border of the domain of a surface that passes through it (an
-    /// imported model measured 15.6 % short so: ABC 00008494), is placed
-    /// at its nearest point. Where the search's work runs out (the bound
-    /// in force), the face is not measured ([`NOT_TOLD`]).
+    /// **The rule.** A point within [`Follow::reach`] of its node (a
+    /// hundred-thousandth of how far the face's boundary reaches across:
+    /// the diagonal of the box of its edges' ends and middles, as the
+    /// body's size is measured) stands, square to the surface or not, bit
+    /// for bit, and nothing more is asked. One farther is put to the shared
+    /// foot, which is never worse than the projection (the projection's
+    /// own point unless the search over the surface's spans finds a point
+    /// nearer by more than rounding), and **the shared foot replaces it
+    /// only where it is nearer than it by more than [`Follow::reach`]**. So
+    /// a node whose nearest point the projection found keeps it, also where
+    /// that point is held at a border (an edge that runs on past its
+    /// face's border, a loose edge off its face) or beside a pole, bit for
+    /// bit; a node the projection put on another turn of a surface wound
+    /// many turns, or on the border of the domain of a surface that passes
+    /// nearer (an imported model measured 15.6 % short so: ABC 00008494),
+    /// is placed at the nearer point the search finds. Where the search's
+    /// work runs out (the bound in force), the face is not measured
+    /// ([`NOT_TOLD`]); any other error of the search is passed on.
     ///
-    /// **What it cannot catch.** A projection's point within
-    /// [`Follow::reach`] of its node and square to the surface there,
-    /// though not the nearest: another turn of a surface wound so finely
-    /// that its turns lie within a hundred-thousandth of the face's
-    /// extent. It stands, as before.
+    /// **Asked only where it can change something.** The search is not
+    /// asked where it could not replace the point: within the reach (no
+    /// distance is less than nothing, and a replacement must be nearer by
+    /// more than the reach), nor where the surface is proven to keep clear
+    /// of the ball about the node that a replacement would have to lie in
+    /// (`Surface::clear_of`, its radius the point's distance less the
+    /// reach: every point of the surface the search could find lies
+    /// outside it). Both give the point the search would have left
+    /// standing, so neither changes a bit of any measure; they spare the
+    /// search where it could not have helped, which made loose faces
+    /// measure 4 to 27 times slower (the review of 2026-12-07). The proof's
+    /// work and the search's (its walks' evaluations and a
+    /// [`SAMPLES_PER_EVALUATION`] share of its samples) are the face's
+    /// work ([`Follow::owed`]), so a face whose points it asks about
+    /// without end is given up as any face whose sums do not settle.
+    ///
+    /// **What it cannot catch.** A projection's point within the reach of
+    /// its node stands, square to the surface or not, though not the
+    /// nearest (another turn of a surface wound so finely that its turns
+    /// lie within a hundred-thousandth of the face's extent; a point held
+    /// at a border within the reach); and one beyond it stands where the
+    /// search finds nothing nearer by more than the reach (near a pole the
+    /// search can miss the nearest point). Each such point is its distance
+    /// off, and that distance, up to the body's `touch`, is counted in the
+    /// face's bound ([`Outline::noise`]).
     #[allow(clippy::type_complexity)]
     fn placed_or_shared(
         &mut self,
         p: Vec3,
         found: ((f64, f64), (Vec3, Vec3, Vec3)),
     ) -> Result<((f64, f64), (Vec3, Vec3, Vec3)), GeomError> {
-        if self.reach <= 0.0 || as_main() || self.placed(p, found.1, self.reach) {
+        if self.reach <= 0.0 || as_main() {
             return Ok(found);
         }
-        let shared = self
-            .surface
-            .nearest_foot(p)
-            .map_err(|_| GeomError::Unsupported(NOT_TOLD))?;
         let off = p.distance(found.1.0);
+        // Not `>`: a distance that is not a number is asked about.
+        if off <= self.reach {
+            return Ok(found);
+        }
+        asked(0);
+        if !off.is_nan() {
+            let clear = self.surface.clear_of(p, off - self.reach, found.1.0);
+            self.owed = self.owed.saturating_add(clear.work);
+            if clear.proven {
+                asked(1);
+                return Ok(found);
+            }
+        }
+        asked(2);
+        let (shared, work) = self
+            .surface
+            .nearest_foot_counted(p)
+            .map_err(|error| match error {
+                GeomError::NoConvergence(_) => GeomError::Unsupported(NOT_TOLD),
+                other => other,
+            })?;
+        self.owed = self
+            .owed
+            .saturating_add(work.evaluations)
+            .saturating_add(work.samples / SAMPLES_PER_EVALUATION);
         match shared {
             // A distance that is not a number is replaced by any that is.
             Some(shared) if off.is_nan() || shared.distance < off - self.reach => {

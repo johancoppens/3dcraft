@@ -818,7 +818,7 @@ impl Surface {
             ));
         }
         let start = (start.0.clamp(u0, u1), start.1.clamp(v0, v1));
-        let (_, u, v, settled, at) = self.descend(p, start, (false, false), [false; 4]);
+        let (_, u, v, settled, at, _) = self.descend(p, start, (false, false), [false; 4]);
         if !(settled && u.is_finite() && v.is_finite()) {
             return Err(GeomError::NoConvergence(
                 "the walk from the start of a projection did not settle",
@@ -1007,7 +1007,7 @@ impl Surface {
         // The surface and its tangents at the best foot (the walk's last).
         let mut best_at = None;
         if let Some(&(_, _, i, j)) = starts.first() {
-            let (found, u, v, _, there) =
+            let (found, u, v, _, there, _) =
                 self.descend(p, at(i, j), (closed_u, closed_v), collapsed);
             if found <= 16.0 * f64::EPSILON * (p.length() + extent) {
                 return Ok((u, v));
@@ -1090,7 +1090,7 @@ impl Surface {
             if best.is_some_and(|(found, _, _)| d - reach > found) {
                 continue;
             }
-            let (found, u, v, _, there) = self.descend(
+            let (found, u, v, _, there, _) = self.descend(
                 p,
                 (
                     if closed_u {
@@ -1230,7 +1230,8 @@ impl Surface {
     /// (on `p` itself, at a step too short to move the parameters, with
     /// no step that helped however short, or held at a corner of the
     /// domain) and not because it ran out of steps or met a number that
-    /// is not one.
+    /// is not one; then the surface and its tangents at the point it
+    /// ended on, and how many evaluations of the surface the walk made.
     ///
     /// Levenberg–Marquardt (K. Levenberg 1944, D. Marquardt 1963) on the
     /// residual `S(u, v) − p`: each step solves
@@ -1261,14 +1262,19 @@ impl Surface {
         start: (f64, f64),
         closed: (bool, bool),
         collapsed: [bool; 4],
-    ) -> (f64, f64, f64, bool, (Vec3, Vec3, Vec3)) {
+    ) -> (f64, f64, f64, bool, (Vec3, Vec3, Vec3), u64) {
         let ((u0, u1), (v0, v1)) = self.domain();
         // The walk evaluates the surface at three values of each parameter
-        // around a step: the blend factors of a spline kept for them.
+        // around a step: the blend factors of a spline kept for them. How
+        // many evaluations it made is the last of what it gives.
         let cache = std::cell::RefCell::new(crate::DerivativeCache::default());
-        let eval = |u: f64, v: f64| match self {
-            Surface::Nurbs(s) => s.derivatives_cached(u, v, &mut cache.borrow_mut()),
-            _ => self.derivatives(u, v),
+        let evaluations = std::cell::Cell::new(0_u64);
+        let eval = |u: f64, v: f64| {
+            evaluations.set(evaluations.get().saturating_add(1));
+            match self {
+                Surface::Nurbs(s) => s.derivatives_cached(u, v, &mut cache.borrow_mut()),
+                _ => self.derivatives(u, v),
+            }
         };
         // A parameter after a step: around a closed direction, or stopped
         // at the border of an open one.
@@ -1457,7 +1463,7 @@ impl Surface {
                 break;
             }
         }
-        (here.0.length(), u, v, settled, here.5)
+        (here.0.length(), u, v, settled, here.5, evaluations.get())
     }
 
     /// How far the foot at `(u, v)` of `p` (where the surface and its
@@ -2262,7 +2268,13 @@ impl Bits for Surface {
 }
 
 mod spans;
-pub use spans::{SPANS_LOWS, SPANS_MOST_EVALUATIONS, SPANS_NEAREST, SPANS_SAMPLES, SurfaceFoot};
+pub(crate) use spans::FootCache;
+pub use spans::{
+    SPANS_LOWS, SPANS_MOST_EVALUATIONS, SPANS_NEAREST, SPANS_SAMPLES, SpansWork, SurfaceFoot,
+};
+
+mod clear;
+pub use clear::{CLEAR_DEPTH, CLEAR_MOST_SPANS, CLEAR_MOST_WORK, CLEAR_ROUNDING, Clear};
 
 #[cfg(test)]
 mod project_sweep;
@@ -2272,6 +2284,9 @@ mod project_short;
 
 #[cfg(test)]
 mod spans_tests;
+
+#[cfg(test)]
+mod clear_tests;
 
 #[cfg(test)]
 mod tests {

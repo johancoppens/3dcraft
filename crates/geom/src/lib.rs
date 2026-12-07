@@ -35,8 +35,9 @@ pub use nurbs::{
     piece_points_over,
 };
 pub use surface::{
-    Cone, Cylinder, Plane, SPANS_LOWS, SPANS_MOST_EVALUATIONS, SPANS_NEAREST, SPANS_SAMPLES,
-    Sphere, Surface, SurfaceFoot, SurfaceKey, Torus, forget_projections, kept_projections,
+    CLEAR_DEPTH, CLEAR_MOST_SPANS, CLEAR_MOST_WORK, CLEAR_ROUNDING, Clear, Cone, Cylinder, Plane,
+    SPANS_LOWS, SPANS_MOST_EVALUATIONS, SPANS_NEAREST, SPANS_SAMPLES, SpansWork, Sphere, Surface,
+    SurfaceFoot, SurfaceKey, Torus, forget_projections, kept_projections,
 };
 pub use transform::{ISOMETRY_EPSILON, MirrorRule};
 

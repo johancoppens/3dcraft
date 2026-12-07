@@ -1260,6 +1260,10 @@ pub struct NurbsSurface {
     /// The surface written out, once made ([`crate::Surface::key`]): not
     /// part of the value either.
     pub(crate) key: KeyCache,
+    /// What the readers of its faces' feet keep once made (the search's
+    /// samples, `Surface::spans_nearest`; the tree of its spans,
+    /// `Surface::clear_of`): not part of the value either.
+    pub(crate) foot: crate::surface::FootCache,
 }
 
 /// Where a NURBS surface keeps its key once written out
@@ -1339,6 +1343,7 @@ impl NurbsSurface {
             spans: SpansCache::default(),
             bounds: crate::span_bounds::BoundsCache::default(),
             key: KeyCache::default(),
+            foot: crate::surface::FootCache::default(),
         })
     }
 
@@ -2977,6 +2982,7 @@ impl Bits for NurbsSurface {
             spans: _,
             bounds: _,
             key: _,
+            foot: _,
         } = self;
         degree_u.push_bits(out);
         degree_v.push_bits(out);

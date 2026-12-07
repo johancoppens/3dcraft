@@ -21,8 +21,10 @@
 use craft3d_geom::{Curve3, Line, NurbsCurve, NurbsSurface, Plane, Surface};
 use craft3d_math::{Frame, Portable, Vec3};
 use craft3d_topo::{
-    Body, BodyKind, Coedge, EdgeId, LoopId, mass_properties, measured_as_before, shared_feet_taken,
+    Body, BodyKind, Coedge, EdgeId, LoopId, MassBound, MassError, MassProperties, mass_bound,
+    mass_properties, measured_as_before, shared_feet_taken, shared_foot_counts,
 };
+use std::time::Instant;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
 const PER_TURN: usize = 16;
@@ -450,5 +452,350 @@ fn a_face_the_projection_places_measures_to_the_same_bits() {
             assert_eq!(now.area.to_bits(), then.area.to_bits(), "{what}");
             assert_eq!(now.volume.to_bits(), then.volume.to_bits(), "{what}");
         }
+    }
+}
+
+/// Clamped uniform cubic knots for `n` control points.
+fn cubic_knots(n: usize) -> Vec<f64> {
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..n - 3).map(|i| i as f64));
+    knots.extend([(n - 3) as f64; 4]);
+    knots
+}
+
+/// A wavy bicubic sheet of `n` × `n` control points and its four border
+/// curves lifted `lift` along the frame's z: loose edges, off the face, as
+/// an imported model's are (the review's r4, 2026-12-07).
+fn wavy(frame: &Frame, k: f64, n: usize, lift: f64) -> (Surface, Vec<Side>) {
+    let at = |i: usize, j: usize| {
+        let (x, y) = (i as f64, j as f64);
+        let z = 0.8 * (0.7 * x).psin() * (0.5 * y).pcos();
+        frame.point(x * k, y * k, z * k)
+    };
+    let mut ctrl = Vec::with_capacity(n * n);
+    for i in 0..n {
+        for j in 0..n {
+            ctrl.push(at(i, j));
+        }
+    }
+    let surface = Surface::Nurbs(
+        NurbsSurface::new(
+            3,
+            3,
+            cubic_knots(n),
+            cubic_knots(n),
+            n,
+            n,
+            ctrl,
+            vec![1.0; n * n],
+        )
+        .unwrap(),
+    );
+    let up = frame.z() * (lift * k);
+    let curve = |points: Vec<Vec3>| {
+        Curve3::Nurbs(
+            NurbsCurve::polynomial(
+                3,
+                cubic_knots(n),
+                points.into_iter().map(|p| p + up).collect(),
+            )
+            .unwrap(),
+        )
+    };
+    let d = (n - 3) as f64;
+    let v0: Vec<Vec3> = (0..n).map(|i| at(i, 0)).collect();
+    let u1: Vec<Vec3> = (0..n).map(|j| at(n - 1, j)).collect();
+    let v1: Vec<Vec3> = (0..n).map(|i| at(i, n - 1)).collect();
+    let u0: Vec<Vec3> = (0..n).map(|j| at(0, j)).collect();
+    let sides = vec![
+        (curve(v0), (0.0, d), false),
+        (curve(u1), (0.0, d), false),
+        (curve(v1), (0.0, d), true),
+        (curve(u0), (0.0, d), true),
+    ];
+    (surface, sides)
+}
+
+/// A sheet of one face on `surface` within `sides`, and its edges.
+fn face_of(surface: Surface, sides: &[Side]) -> (Body, Vec<EdgeId>) {
+    let mut body = Body::new(BodyKind::Sheet);
+    let (lp, edges) = add_loop(&mut body, sides);
+    let face = body.add_face(surface, false, vec![lp]);
+    body.add_shell(vec![face]);
+    (body, edges)
+}
+
+/// The reach of face 0 as the measure takes it: a hundred-thousandth of
+/// the diagonal of the box of each of its edges' start, middle and end.
+fn face_reach(body: &Body) -> f64 {
+    let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for lp in &body.faces[0].loops {
+        for c in &body.loop_(*lp).unwrap().coedges {
+            let e = body.edge(c.edge).unwrap();
+            let (t0, t1) = e.range;
+            for t in [t0, 0.5 * (t0 + t1), t1] {
+                let p = e.curve.eval(t);
+                lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+                hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+            }
+        }
+    }
+    1e-5 * hi.distance(lo)
+}
+
+type Measured = Result<(MassProperties, MassBound), MassError>;
+
+/// Whether two readings are the same: area, volume and both bounds to the
+/// bit, or the same error.
+fn same_bits(a: &Measured, b: &Measured) -> bool {
+    match (a, b) {
+        (Ok((a, ab)), Ok((b, bb))) => {
+            a.area.to_bits() == b.area.to_bits()
+                && a.volume.to_bits() == b.volume.to_bits()
+                && ab.area.to_bits() == bb.area.to_bits()
+                && ab.volume.to_bits() == bb.volume.to_bits()
+        }
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// A loose face (the review's r4, 2026-12-07): a wavy sheet of 9 × 9 and
+/// 37 × 37 spans whose border edges lie 0.5, 10 and 300 reaches off it,
+/// alone and with a flat tail 2e4 long (the body's size the tail's).
+/// Measured to the same bits as before the shared foot, area, volume and
+/// both bounds: no point is replaced (nothing nearer lies on the sheet).
+/// What the rule asked and the time of each reading are printed: before
+/// the proof that spares the search (`Surface::clear_of`) the rule asked
+/// the search for every point beyond the reach, and the face took 11 to
+/// 22 times as long as before the shared foot at 37 × 37 spans (5.1 to
+/// 8.6 s against 0.4 s), 4 at 9 × 9.
+#[test]
+fn a_loose_face_measures_to_the_same_bits_and_spares_the_search() {
+    let frame = Frame::WORLD;
+    let k = 1.0;
+    let (mut now_all, mut then_all) = (0.0, 0.0);
+    let mut counts_all = [0_u64; 4];
+    for n in [12, 40] {
+        for lift_reaches in [0.5, 10.0, 300.0] {
+            for tailed in [false, true] {
+                let (s0, sides0) = wavy(&frame, k, n, 0.0);
+                let reach = face_reach(&face_of(s0, &sides0).0);
+                let (surface, sides) = wavy(&frame, k, n, lift_reaches * reach);
+                let d = (n - 3) as f64;
+                let (_, su, _) = surface.derivatives(0.0, 0.5 * d);
+                let (mut body, edges) = face_of(surface, &sides);
+                if tailed {
+                    add_tail(&mut body, edges[3], &frame, su, 2e4 * k);
+                }
+                let what =
+                    format!("{n} x {n} points, edges {lift_reaches} reaches off, tail {tailed}");
+                craft3d_geom::forget_projections();
+                let before = shared_foot_counts();
+                let t = Instant::now();
+                let now = mass_bound(&body);
+                let now_ms = t.elapsed().as_secs_f64() * 1e3;
+                let after = shared_foot_counts();
+                craft3d_geom::forget_projections();
+                let t = Instant::now();
+                let then = measured_as_before(|| mass_bound(&body));
+                let then_ms = t.elapsed().as_secs_f64() * 1e3;
+                let mut counts = [0_u64; 4];
+                for ((count, a), b) in counts.iter_mut().zip(after).zip(before) {
+                    *count = a.saturating_sub(b);
+                }
+                for (all, count) in counts_all.iter_mut().zip(counts) {
+                    *all += count;
+                }
+                now_all += now_ms;
+                then_all += then_ms;
+                println!(
+                    "{what}: asked {} proven {} searched {} placed {}; {now_ms:.0} ms, before the shared foot {then_ms:.0} ms",
+                    counts[0], counts[1], counts[2], counts[3]
+                );
+                assert!(
+                    same_bits(&now, &then),
+                    "{what}: {:?} against {:?}",
+                    now.as_ref().map(|m| m.0.area),
+                    then.as_ref().map(|m| m.0.area)
+                );
+            }
+        }
+    }
+    println!(
+        "loose faces: asked {} proven {} searched {} placed {}; {now_all:.0} ms, before the shared foot {then_all:.0} ms",
+        counts_all[0], counts_all[1], counts_all[2], counts_all[3]
+    );
+}
+
+/// A flat spiral strip (pitch 0) whose turns lie 0.3, 3 and 30 reaches
+/// apart (the review's r2, 2026-12-07): a node of a turn's border has the
+/// next turn's border that near, where the projection can hold it (the
+/// kind of ABC 00008494, near). Measured to the area summed straight from
+/// the surface, or not measured; never another number. Before the shared
+/// foot the measure was 2.6 to 3.1 % short with no error in every such
+/// case the review built (30 of 30); points held at a border within the
+/// reach stand, and are counted in the face's bound.
+#[test]
+fn a_flat_spiral_whose_turns_lie_near_measures_right_or_not_at_all() {
+    let (mut right, mut refused, mut wrong_before) = (0, 0, 0);
+    for factor in [0.3, 3.0, 30.0] {
+        for k in SCALES {
+            for (f, frame) in frames(k).iter().enumerate() {
+                let flat = |gap: f64| Strip {
+                    pitch: 0.0,
+                    growth: 0.2 + gap,
+                    ..Strip::wound(0.0)
+                };
+                let range = flat(0.0).range();
+                let gap = factor * face_reach(&sheet(flat(0.0), frame, k, range).0) / k;
+                let strip = flat(gap);
+                let (body, _) = sheet(strip, frame, k, range);
+                let truth = strip.area(frame, k, range);
+                let what = format!("turns {factor} reaches apart, scale {k}, frame {f}");
+                let now = mass_properties(&body);
+                let then = measured_as_before(|| mass_properties(&body));
+                let said = |m: &Result<MassProperties, MassError>| match m {
+                    Ok(m) => format!("{:+.3e} of it", (m.area - truth) / truth),
+                    Err(e) => format!("not measured ({e})"),
+                };
+                println!("{what}: now {}; before {}", said(&now), said(&then));
+                if then
+                    .as_ref()
+                    .is_ok_and(|m| (m.area - truth).abs() > 1e-9 * truth)
+                {
+                    wrong_before += 1;
+                }
+                match now {
+                    Ok(m) => {
+                        assert!(
+                            (m.area - truth).abs() <= 1e-9 * truth,
+                            "{what}: measured {:e}, summed {truth:e}",
+                            m.area
+                        );
+                        right += 1;
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    println!(
+        "flat spirals: {right} measured right, {refused} not measured; before, {wrong_before} measured wrong"
+    );
+    assert!(
+        wrong_before > 0,
+        "the measure before was never wrong: not the case meant"
+    );
+    assert!(right > 0, "nothing was measured");
+}
+
+/// The area of `surface` over `[ua, ub] × [va, vb]`, Gauss–Legendre 12 × 12
+/// a unit knot span each way.
+fn area_over(surface: &Surface, (ua, ub): (f64, f64), (va, vb): (f64, f64)) -> f64 {
+    let nodes = craft3d_math::quadrature::gauss_legendre(12);
+    let pieces = |a: f64, b: f64| {
+        let mut out = Vec::new();
+        let mut x0 = a;
+        while x0 < b {
+            let x1 = (x0.floor() + 1.0).min(b);
+            out.push((x0, x1));
+            x0 = x1;
+        }
+        out
+    };
+    let mut total = 0.0;
+    for (v0, v1) in pieces(va, vb) {
+        for (u0, u1) in pieces(ua, ub) {
+            for &(xv, wv) in &nodes {
+                let v = 0.5 * (v0 + v1) + 0.5 * (v1 - v0) * xv;
+                for &(xu, wu) in &nodes {
+                    let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * xu;
+                    let (_, su, sv) = surface.derivatives(u, v);
+                    total += wv * wu * 0.25 * (v1 - v0) * (u1 - u0) * su.cross(sv).length();
+                }
+            }
+        }
+    }
+    total
+}
+
+/// A fan wound 60 turns from a pole (the cone over the strip's helix from
+/// a point of its axis: the review's r3, 2026-12-07), its face from 0.003
+/// of the way out to the helix: near the pole, where the search itself
+/// settles on other turns and the projection's points beyond the reach
+/// stand. Never another number: refused, or the same as before the shared
+/// foot. With the times printed: before the proof that spares the search
+/// and the search's work counted in the face's, the shared foot asked the
+/// search for 70 804 to 101 658 of its points and took 79 to 267 s against
+/// 32 to 60 s before the shared foot (both refused it).
+#[test]
+fn a_fan_face_beside_its_pole_is_never_another_number() {
+    let (k, frame) = (1.0, Frame::WORLD);
+    let a = 0.003;
+    let strip = Strip::wound(0.7);
+    let (c0, c1) = strip.range();
+    let helix = strip.row(&frame, k, 0.0);
+    let apex = frame.point(0.0, 0.0, 0.7 * 30.0 * k);
+    let n = helix.len();
+    let mut ctrl = vec![apex; n];
+    ctrl.extend(helix.iter().copied());
+    let surface = Surface::Nurbs(
+        NurbsSurface::new(
+            1,
+            3,
+            vec![0.0, 0.0, 1.0, 1.0],
+            strip.knots(),
+            2,
+            n,
+            ctrl,
+            vec![1.0; 2 * n],
+        )
+        .unwrap(),
+    );
+    let iso = |at: f64| {
+        let points: Vec<Vec3> = helix.iter().map(|h| apex * (1.0 - at) + *h * at).collect();
+        NurbsCurve::polynomial(3, strip.knots(), points).unwrap()
+    };
+    let (left, right) = (iso(a), iso(1.0));
+    let (l0, l1, r0, r1) = (left.eval(c0), left.eval(c1), right.eval(c0), right.eval(c1));
+    let sides = vec![
+        line(l0, r0),
+        (Curve3::Nurbs(right), (c0, c1), false),
+        line(r1, l1),
+        (Curve3::Nurbs(left), (c0, c1), true),
+    ];
+    let truth = area_over(&surface, (a, 1.0), (c0, c1));
+    let (body, _) = face_of(surface, &sides);
+    craft3d_geom::forget_projections();
+    let before = shared_foot_counts();
+    let t = Instant::now();
+    let now = mass_bound(&body);
+    let now_ms = t.elapsed().as_secs_f64() * 1e3;
+    let after = shared_foot_counts();
+    craft3d_geom::forget_projections();
+    let t = Instant::now();
+    let then = measured_as_before(|| mass_bound(&body));
+    let then_ms = t.elapsed().as_secs_f64() * 1e3;
+    let said = |m: &Measured| match m {
+        Ok((m, _)) => format!("{:+.3e} of it", (m.area - truth) / truth),
+        Err(e) => format!("not measured ({e})"),
+    };
+    println!(
+        "fan from {a}: asked {} proven {} searched {} placed {}; now {} in {now_ms:.0} ms; before the shared foot {} in {then_ms:.0} ms",
+        after[0] - before[0],
+        after[1] - before[1],
+        after[2] - before[2],
+        after[3] - before[3],
+        said(&now),
+        said(&then)
+    );
+    if let Ok((m, _)) = &now {
+        assert!(
+            same_bits(&now, &then) || (m.area - truth).abs() <= 1e-9 * truth,
+            "the fan measured {:e}, summed {truth:e}",
+            m.area
+        );
     }
 }
