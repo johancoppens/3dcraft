@@ -30,7 +30,7 @@ use craft3d_kernel::profile::SketchCurve;
 use craft3d_math::{Frame, Tolerance, Vec3};
 use craft3d_tess::{SelfCheckParams, TessParams, body_self_intersections, tessellate_body};
 use craft3d_topo::{check, mass_properties};
-use revolve_support::{Axis, assert_pappus, build, close, lathe, pappus, tolerance};
+use revolve_support::{Axis, assert_pappus, build, close, lathe, lathe_polygon, pappus, tolerance};
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -449,7 +449,7 @@ fn a_touching_circle_beside_other_profiles() {
 /// the axis; nothing reaches across the axis, nothing meets itself; meshed
 /// closed and manifold. At 1.1 and 2 tolerances clear of the axis it is a
 /// curve clear of it, not cut, as before this change: a ring torus (Pappus
-/// to rounding), an arc's rational surface (built and valid; its measure
+/// to rounding), an arc's torus face (built and valid; its measure
 /// is owed, `an_arc_a_hair_clear_of_the_axis_is_measured`); across it by
 /// as much, the profile crosses the axis.
 #[test]
@@ -559,7 +559,7 @@ fn a_curve_within_the_tolerance_of_the_axis_touches_it() {
 /// 1000 tolerances. Pappus to 1e-10 when it is. Run by hand (`--ignored
 /// --nocapture`): it lists every case that fails.
 #[test]
-#[ignore = "owed: the measure of a rational face that passes a hair clear of the axis"]
+#[ignore = "owed: the measure of a torus face that passes a hair clear of the axis"]
 fn an_arc_a_hair_clear_of_the_axis_is_measured() {
     let sweep = (0.0, FRAC_PI_2);
     let mut failures: Vec<String> = Vec::new();
@@ -591,6 +591,101 @@ fn an_arc_a_hair_clear_of_the_axis_is_measured() {
     }
     println!("{} failed: {failures:#?}", failures.len());
     assert!(failures.is_empty());
+}
+
+/// What the tolerance would put together on the axis (the review of
+/// 2026-12-08): an outline 0.6 tolerances across the axis with a hole
+/// circle 0.6 tolerances clear of it, two circles one inside the other so
+/// placed, and the same with the hole, or both, drawn as two arcs that
+/// meet there (`main`'s path). The curves are 1.2 tolerances apart, a
+/// valid profile; turned, the outline's edge and the hole's touch are put
+/// on the axis at one place, and the region between them is pinched to
+/// nothing there (zero thickness). Refused, naming the hole's curve, at
+/// three scales, about a slanted axis on a turned plane, from either side,
+/// through a quarter and a half turn. A hole whose circle is 2 tolerances
+/// clear of the outline's edge on the axis is a ring torus, built as
+/// before (Pappus).
+#[test]
+fn two_loops_of_a_region_within_the_tolerance_on_the_axis_are_refused() {
+    for k in [1e-3, 1.0, 1e3] {
+        let tol = tolerance(k);
+        let t = tol.linear;
+        let plane = frames(k)[1];
+        let axis = axes(k)[0];
+        for side in [1.0, -1.0] {
+            let at = |rho: f64, h: f64| lathe(axis, side, rho, h);
+            let outline = |rho: f64| {
+                lathe_polygon(
+                    axis,
+                    side,
+                    &[
+                        (rho, -3.0 * k),
+                        (4.0 * k, -3.0 * k),
+                        (4.0 * k, 3.0 * k),
+                        (rho, 3.0 * k),
+                    ],
+                )
+            };
+            // A circle about (c, 0) of radius r, as one circle or as two
+            // arcs (ids `id` and `id + 1`) that meet at its point nearest
+            // the axis.
+            let round = |id: u64, c: f64, r: f64, arcs: bool| -> Vec<SketchCurve> {
+                if arcs {
+                    vec![
+                        lathe_arc(id, axis, side, (c, 0.0), (c - r, 0.0), (c + r, 0.0)),
+                        lathe_arc(id + 1, axis, side, (c, 0.0), (c + r, 0.0), (c - r, 0.0)),
+                    ]
+                } else {
+                    vec![circle(id, at(c, 0.0), r)]
+                }
+            };
+            let mut cases: Vec<(String, Vec<SketchCurve>)> = Vec::new();
+            for arcs in [false, true] {
+                let mut boxed = outline(-0.6 * t);
+                boxed.extend(round(9, 1.5 * k + 0.6 * t, 1.5 * k, arcs));
+                cases.push((format!("a box across, a hole clear (arcs {arcs})"), boxed));
+                let mut nested = round(7, 3.0 * k - 0.6 * t, 3.0 * k, false);
+                nested.extend(round(9, k + 0.6 * t, k, arcs));
+                cases.push((format!("nested circles (inner as arcs {arcs})"), nested));
+            }
+            let mut both = round(7, 3.0 * k - 0.6 * t, 3.0 * k, true);
+            both.extend(round(9, k + 0.6 * t, k, true));
+            cases.push(("nested circles, both as arcs".to_string(), both));
+            for (name, curves) in &cases {
+                for sweep in [(0.0, FRAC_PI_2), (0.0, PI)] {
+                    let what = format!("scale {k}, side {side}, {name}, {sweep:?}");
+                    let error = build(curves, &plane, axis, sweep, &tol).map_or_else(
+                        |e| e,
+                        |made| panic!("{what}: built, {} faces", made.body.faces.len()),
+                    );
+                    assert!(
+                        matches!(
+                            &error,
+                            KernelError::UnsupportedCurve { id: 9 | 10, reason }
+                                if reason.contains("another outline of its region on the axis")
+                        ),
+                        "{what}: {error}"
+                    );
+                }
+            }
+            // The hole 2 tolerances clear of the outline's edge on the
+            // axis: a ring torus, as before.
+            let mut clear = outline(0.0);
+            let (c, r) = (1.5 * k + 2.0 * t, 1.5 * k);
+            clear.extend(round(9, c, r, false));
+            let regions = [
+                (4.0 * k * 6.0 * k, at(2.0 * k, 0.0)),
+                (-PI * r * r, at(c, 0.0)),
+            ];
+            for sweep in [(0.0, FRAC_PI_2), (0.0, PI)] {
+                let what =
+                    format!("scale {k}, side {side}, the hole 2 tolerances clear, {sweep:?}");
+                let made = build(&clear, &plane, axis, sweep, &tol)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_pappus(&made, &clear, &regions, axis, sweep.1 - sweep.0, k, &what);
+            }
+        }
+    }
 }
 
 /// Runs `case`; what it panicked with, if it did, named by `kind`.

@@ -98,6 +98,10 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 type P2 = [f64; 2];
 
+/// Why a curve that comes within the tolerance of another loop on the axis
+/// is not revolved.
+const TWO_ON_THE_AXIS: &str = "it comes within the tolerance of another outline of its region on the axis, where the turn would join the two there and pinch the region between them to nothing; keep them apart on the axis by more than the tolerance";
+
 /// Why a spline that reaches the axis between its ends is not revolved.
 const PINCHED: &str = "the spline reaches the axis between its ends, where the surface it sweeps would pinch into a point; keep it clear of the axis, or end it there";
 
@@ -1200,10 +1204,21 @@ impl Builder {
                 .map(|&(edge, against)| coedge(edge, against))
                 .collect()
         };
+        let mut on_axis = Vec::new();
+        for part in &parts {
+            if part.start.rho == 0.0 {
+                on_axis.push(((part.start.z, part.start.z), part.segment.source));
+            }
+            if part.face.is_none() {
+                let (a, b) = (part.start.z, part.end.z);
+                on_axis.push(((a.min(b), a.max(b)), part.segment.source));
+            }
+        }
         Ok(Swept {
             groups,
             start: in_loop_order(&bottom),
             end: in_loop_order(&top),
+            axis: on_axis,
         })
     }
 }
@@ -1260,6 +1275,9 @@ struct Swept {
     /// The loop's coedges at the start and at the end, in its direction.
     start: Vec<Coedge>,
     end: Vec<Coedge>,
+    /// Where the loop is on the axis: its corners there (a height twice)
+    /// and its lines along it (their two heights), each with the curve.
+    axis: Vec<((f64, f64), u64)>,
 }
 
 /// A loop run the other way.
@@ -1428,11 +1446,30 @@ pub fn revolve(
         ))
     };
     for profile in profiles {
+        // Where the profile's loops swept so far are on the axis.
+        let mut on_axis: Vec<((f64, f64), u64)> = Vec::new();
         let mut faces = Vec::new();
         let mut start_loops = Vec::new();
         let mut end_loops = Vec::new();
         for path in std::iter::once(&profile.outer).chain(&profile.holes) {
             let swept = b.sweep_loop(&axis, path)?;
+            // Two loops of one profile on the axis within the tolerance
+            // of each other: what the tolerance puts on the axis (a corner,
+            // a circle made to touch, a line along it) joins them there,
+            // and the region between them is pinched (zero thickness,
+            // decisions.md 2026-10-15), though the sketch had them apart.
+            for &((low, high), source) in &swept.axis {
+                if on_axis
+                    .iter()
+                    .any(|&((l, h), _)| low.max(l) - high.min(h) <= linear)
+                {
+                    return Err(KernelError::UnsupportedCurve {
+                        id: source,
+                        reason: TWO_ON_THE_AXIS,
+                    });
+                }
+            }
+            on_axis.extend(swept.axis.iter().copied());
             if full {
                 for group in swept.groups {
                     b.body.add_shell(group);
