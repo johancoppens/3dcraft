@@ -30,6 +30,14 @@
 //! at no angle) of a face that lies on the other body's face, is imprinted
 //! there from itself (`section::fold_edges`).
 //!
+//! Until 2026-12-08 this body was the design's shell. The shell now keeps
+//! its open faces in their planes, which the old body did not (it was a
+//! wrong shell: its hollow took the floor's wall where the open cut face
+//! meets the floor), and refuses 1.25 as too far; the body the booleans
+//! are tested on is built here as the shell built it, the solid less
+//! itself with its faces moved by the thickness, the open ones outward
+//! (`carried_out`).
+//!
 //! Held to, at scales 1e-3, 1, 1e3 and 1e6, as built and turned out of the
 //! axes: the deep check of every body built and the boolean's full check
 //! (its volume rules and seeded points); the identities of sets; and the
@@ -56,6 +64,7 @@ mod review;
 use craft3d_geom::Surface;
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, VerifyOptions, boolean, verify};
+use craft3d_kernel::offset_face::{FaceOffset, offset_faces};
 use craft3d_kernel::primitives;
 use craft3d_math::{Frame, Tolerance, Transform, Vec3};
 use craft3d_topo::{Body, FaceId, check, mass_properties};
@@ -130,17 +139,46 @@ fn open_faces(body: &Body, s: f64) -> Vec<FaceId> {
     open
 }
 
-/// The solid shelled by `t` (at scale 1; `k` tolerances less than 1.25),
-/// turned by `turn`.
+/// `body` less itself with its faces moved by `t`: the faces of `open`
+/// outward, every other one inward. This is the body `shell` made of the
+/// design until 2026-12-08, its open faces carried the thickness past
+/// their planes; as a shell it was wrong (the hollow took the floor's
+/// wall where the open cut face meets the floor at a concave edge), and
+/// the shell now keeps the open faces in their planes and refuses 1.25 as
+/// too far (docs/design/face-operations.md › *A shell's opening carried
+/// past its plane*). The booleans tested here are of this body, whose
+/// floor comes tangent to its rod at 1.25, built so explicitly.
+pub(crate) fn carried_out(
+    body: &Body,
+    open: &[FaceId],
+    t: f64,
+    tol: &Tolerance,
+) -> Result<Body, String> {
+    let offsets: Vec<FaceOffset> = (0..body.faces.len())
+        .map(|i| {
+            let face = FaceId(u32::try_from(i).unwrap());
+            let distance = if open.contains(&face) { t } else { -t };
+            FaceOffset { face, distance }
+        })
+        .collect();
+    let hollow = offset_faces(body, &offsets, tol)
+        .map_err(|e| e.to_string())?
+        .body;
+    boolean(body, &hollow, BooleanOp::Subtract, tol)
+        .map(|made| made.body)
+        .map_err(|e| e.to_string())
+}
+
+/// The solid less its faces moved by `t` (at scale 1; `k` tolerances less
+/// than 1.25; [`carried_out`]), turned by `turn`.
 fn shelled(s: f64, k: f64, mirrored: bool, turn: &Transform) -> Body {
     let tol = tolerance(s);
     let local = solid(s, &tol, mirrored);
     let open = open_faces(&local, s);
     let body = local.transformed(turn).unwrap();
     let t = 1.25 - k * 1e-6;
-    craft3d_kernel::shell::shell(&body, t * s, &open, &tol)
+    carried_out(&body, &open, t * s, &tol)
         .unwrap_or_else(|e| panic!("scale {s:e}, k {k}, mirrored {mirrored}: {e}"))
-        .body
 }
 
 /// `body`'s mirror image in the plane y = 7.5 (turned with it).

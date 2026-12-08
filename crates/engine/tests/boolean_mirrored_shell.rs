@@ -8,13 +8,24 @@
 //! On `main` until 2026-11-25 the union, the difference and the common
 //! part were refused as *"boolean produced an invalid body"* at every
 //! scale: each floor's edge lies on the other's rod face, a little off the
-//! tangency, and nothing divided that face there. Held to here, at scales
-//! 1e-3, 1, 1e3 and 1e6 (the document's tolerance a millionth of the
-//! scale): each of the three built and through the deep check, and the
-//! identities of sets between them and the shell (the mirror image has
-//! the shell's volume): `V(A ∪ B) + V(A ∩ B) = 2 V(A)` and
-//! `V(A \ B) = V(A) − V(A ∩ B)`, within the tolerance times the shell's
-//! area.
+//! tangency, and nothing divided that face there; the kernel's test holds
+//! those three, built and checked.
+//!
+//! The design's shell itself was a wrong body (2026-12-08): its open cut
+//! face x = 2.5 meets the notch's floor, which keeps a wall, at a concave
+//! edge, and the shell carried the cut face the thickness past its plane,
+//! so the hollow took the floor's wall there
+//! (docs/design/face-operations.md › *A shell's opening carried past its
+//! plane*). The shell keeps its open faces in their planes now, and at
+//! 1.25 the faces of the hollow no longer close up round the floor: the
+//! shell is refused as too far, with what fits, and the booleans of the
+//! design, which take its body, fail with it. Held to here, at scales
+//! 1e-3, 1, 1e3 and 1e6: that refusal, a size that fits short of 1.25
+//! (the size is the kernel's, without a closed form here: a regression
+//! pin). The booleans of the body the shell made before, built as it was
+//! built (the solid less itself with its faces moved by the thickness, the
+//! open ones outward), are the kernel's test,
+//! `crates/kernel/tests/boolean_mirrored_tangency.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -109,33 +120,25 @@ fn built(steps: &[(&str, Value)], feature: &str) -> Result<(f64, f64), String> {
 }
 
 #[test]
-fn the_designs_shell_and_its_mirror_image_through_the_commands() {
-    let mut wrong = Vec::new();
+fn the_designs_shell_is_refused_as_too_far_through_the_commands() {
     for s in [1e-3, 1.0, 1e3, 1e6] {
-        let shell = built(&steps(s, None), "N8");
-        let mut volumes = Vec::new();
-        for op in ["union", "subtract", "intersect"] {
-            let got = built(&steps(s, Some(op)), "N10");
-            println!("114519 s={s:e} {op}: {got:?}");
-            match got {
-                Ok((volume, _)) => volumes.push(volume),
-                Err(why) => wrong.push(format!("s={s:e} {op}: {why}")),
-            }
-        }
-        println!("114519 s={s:e} shell: {shell:?}");
-        let (Ok((a, area)), [union, difference, common]) = (shell, volumes.as_slice()) else {
-            wrong.push(format!("s={s:e}: the shell or a boolean not built"));
-            continue;
+        let why = match built(&steps(s, None), "N8") {
+            Ok(made) => panic!("s={s:e}: the shell was built: {made:?}"),
+            Err(why) => why,
         };
-        let allowed = 1e-6 * s * area;
-        for (name, off) in [
-            ("union + common - 2 shell", union + common - 2.0 * a),
-            ("difference - (shell - common)", difference - (a - common)),
-        ] {
-            if off.is_nan() || off.abs() > allowed {
-                wrong.push(format!("s={s:e}: {name} = {off:e}, allowed {allowed:e}"));
-            }
-        }
+        println!("114519 s={s:e} shell: {why}");
+        assert!(why.starts_with("feature.shell: "), "s={s:e}: {why}");
+        assert!(why.contains("is too far"), "s={s:e}: {why}");
+        let fits: f64 = why
+            .split_once("what fits is below ")
+            .and_then(|(_, rest)| rest.split_once(" mm"))
+            .and_then(|(number, _)| number.parse().ok())
+            .unwrap_or_else(|| panic!("s={s:e}: no size that fits in: {why}"));
+        assert!(
+            fits > 0.5 * s && fits < 1.25 * s,
+            "s={s:e}: {fits} fits: {why}"
+        );
+        let union = built(&steps(s, Some("union")), "N10");
+        assert!(union.is_err(), "s={s:e}: {union:?}");
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
