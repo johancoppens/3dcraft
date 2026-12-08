@@ -759,19 +759,27 @@ fn searched(
         fits *= QUARTER;
     }
     // A smaller size built. An end that is not built at the size asked
-    // says so from here on, whatever else the search finds or does not
-    // find (it is no evidence of room, so no largest size is said of it
-    // below unless an event of the faces gives one).
+    // says so from here on, with that size, whatever else the search finds
+    // or does not find: not as a largest size (an end's refusal is no
+    // evidence of room, so none is said of it below unless an event of the
+    // faces gives one), but as a size that was tried and builds
+    // ([`crate::Shown::Smaller`], 2026-12-08, the review's F1 of
+    // `check/blend-end`).
     let error = match error {
         BlendError::Refused {
-            edge,
-            face,
             reason: Reason::EndsBadly,
-        } => BlendError::Refused {
-            edge,
-            face,
-            reason: Reason::EndsBadlySmaller,
-        },
+            ..
+        } => {
+            let asked = own.distances.first().copied().unwrap_or(0.0) * per(own, 0);
+            let [face, _] = own.faces;
+            BlendError::TooLarge {
+                edge: own.edge,
+                face,
+                size: asked,
+                largest: fits * asked,
+                shown: crate::Shown::Smaller,
+            }
+        }
         other => other,
     };
     let events: Vec<Event> = events(body, plans, requests, &group, tol)
@@ -817,7 +825,22 @@ fn searched(
             match search.attempt(at) {
                 Outcome::Built => {
                     let plan = plans.get(event.plan).unwrap_or(own);
-                    let found = too_large(plan, event.side, event.size);
+                    let mut found = too_large(plan, event.side, event.size);
+                    // Where the room ends within the six digits shown of
+                    // the size asked, "just below" that same number says
+                    // nothing: the size that was built is said instead
+                    // ([`crate::Shown::Hair`], the review's F4).
+                    if let BlendError::TooLarge {
+                        size,
+                        largest,
+                        shown,
+                        ..
+                    } = &mut found
+                        && crate::fits_shown(*largest) >= *size
+                    {
+                        *largest = at * *size;
+                        *shown = crate::Shown::Hair;
+                    }
                     let proof = Proof {
                         bound: event.scale,
                         slack: event.unit,

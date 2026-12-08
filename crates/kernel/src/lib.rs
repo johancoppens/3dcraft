@@ -113,6 +113,16 @@ pub enum Shown {
     /// bound on what fits: a ball apart from those sections is not looked
     /// for, and a size that builds may be well below it.
     Across,
+    /// Not a largest size: an end of the edge is not built at the size
+    /// asked (the blend would stop in a face of its own there), and
+    /// `largest` is a smaller size that was tried and builds (the first
+    /// the search for what fits built: a quarter, a sixteenth, … of the
+    /// size asked). Sizes between may build too.
+    Smaller,
+    /// As [`Shown::Builds`] where the room ends within the six digits
+    /// shown of the size asked: `largest` is the size that was built, a
+    /// few tolerances below where the room ends.
+    Hair,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -761,6 +771,33 @@ impl fmt::Display for KernelError {
             }
             KernelError::ChamferTooLarge {
                 edge,
+                largest,
+                shown: Shown::Smaller,
+                ..
+            } => write!(
+                f,
+                "the chamfer of edge {} does not end cleanly at this distance ({} was tried and \
+                 builds)",
+                edge.0,
+                short(*largest)
+            ),
+            KernelError::ChamferTooLarge {
+                edge,
+                face,
+                distance,
+                largest,
+                shown: Shown::Hair,
+            } => write!(
+                f,
+                "the chamfer of edge {} is a hair too large for face {}: the {} asked does not \
+                 fit, {} was built",
+                edge.0,
+                face.0,
+                short(*distance),
+                differing(*largest, *distance)
+            ),
+            KernelError::ChamferTooLarge {
+                edge,
                 face,
                 largest,
                 shown: Shown::Itself,
@@ -825,6 +862,33 @@ impl fmt::Display for KernelError {
                 edge.0,
                 face.0,
                 fits_number(*largest)
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                largest,
+                shown: Shown::Smaller,
+                ..
+            } => write!(
+                f,
+                "the fillet of edge {} does not end cleanly at this radius ({} was tried and \
+                 builds)",
+                edge.0,
+                short(*largest)
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                face,
+                radius,
+                largest,
+                shown: Shown::Hair,
+            } => write!(
+                f,
+                "the fillet of edge {} is a hair too large for face {}: the {} asked does not \
+                 fit, {} was built",
+                edge.0,
+                face.0,
+                short(*radius),
+                differing(*largest, *radius)
             ),
             KernelError::FilletTooLarge {
                 edge,
@@ -1023,6 +1087,19 @@ pub fn short_number(value: f64) -> String {
 /// ten to the ±300: the value itself.
 pub fn fits_shown(largest: f64) -> f64 {
     six_digits(largest, false)
+}
+
+/// `built`, a size that was built just below `asked`, with as many
+/// digits as it takes to differ from `asked` (six at least, sixteen at
+/// most), for a message that says both.
+pub fn differing(built: f64, asked: f64) -> String {
+    for digits in 5..16_usize {
+        let (a, b) = (format!("{built:.digits$e}"), format!("{asked:.digits$e}"));
+        if a != b {
+            return a.parse::<f64>().unwrap_or(built).to_string();
+        }
+    }
+    built.to_string()
 }
 
 /// The most a value comes to, for reading: six significant digits, taken
