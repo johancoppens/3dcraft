@@ -75,13 +75,27 @@
 //! past the rectangle that does not keep the sign, or to the rectangle
 //! where the point is no extremum.
 //!
+//! **Convex about an extremum.** The rectangle about an extremum is the
+//! larger of the model's and the one over which `side · f` is convex (on
+//! every piece the Bernstein coefficients of its second derivatives make
+//! its Hessian positive semidefinite, [`convex`]): there `f` keeps above
+//! its tangent plane at the point, which, the slope there next to nothing,
+//! keeps it on its side (a minimum over the other surface, a maximum under
+//! it) or within the slack of the point's own value (a touch). The model
+//! asks the second derivatives to stay within a quarter of the weaker
+//! eigenvalue, which a dome whose curvature changes across its one span
+//! leaves at a small rectangle about a flat top; the corpus's tangent
+//! pairs (a flat face, a cylinder or a dome on a domed roof's top) needed
+//! more than that rectangle to stay within the march's cells.
+//!
 //! **A touch along a curve** (`one_sided`, where the Hessian is flat):
 //! that disc claims only that `f` keeps to one side within the slack (a
-//! quarter of the tolerance) inside it. It is held to the nearest piece on
-//! which a coefficient passes the slack to the other side
-//! ([`Marcher::one_sided_limit`]; against a cylinder or a ball `g` within
-//! the slack times the radius, since `f = g / (ρ + r)`), or capped as
-//! above (the ninth review's trough, R9-5). **A tacnode** (`tacnode.rs`)
+//! quarter of the tolerance) inside it. It is held, beyond the rectangle
+//! where `side · f` is convex, to the nearest piece on which a coefficient
+//! passes the slack to the other side ([`Marcher::one_sided_limit`];
+//! against a cylinder or a ball `g` within the slack times the radius,
+//! since `f = g / (ρ + r)`), or capped as above (the ninth review's trough,
+//! R9-5). **A tacnode** (`tacnode.rs`)
 //! makes the smallest disc that parts its arms; its model (the arms, across
 //! which `f` changes sign) no polynomial bound here reaches, so it is
 //! capped ([`Marcher::cap_limit`]).
@@ -198,7 +212,7 @@ impl Marcher {
     /// span the point lies in, of the chart and of a spline field, where no
     /// bound is had; unlimited between analytic surfaces (no feature of
     /// them is smaller than they are). Zero where no span can be had.
-    pub(super) fn disc_limit(&self, s: &Stationary) -> f64 {
+    pub(super) fn disc_limit(&self, s: &Stationary, touching: bool) -> f64 {
         let c = &self.chart;
         let field_cap = self.field_cap(s);
         let spans = match spans_of(&c.surface) {
@@ -309,6 +323,9 @@ impl Marcher {
             .filter(|side: &f64| !(s.e.f.abs() > self.tol.linear && s.e.f * side < 0.0));
         let mut limit = hessian;
         if let Some(side) = side {
+            // The model's rectangle, or the larger one over which `f`
+            // keeps above its tangent plane at the point (`convex_reach`).
+            let hessian = hessian.max(self.convex_reach(s, &spans, &pieces, &form, side, touching));
             limit = f64::INFINITY;
             for poly in pieces.iter().flatten() {
                 let mut todo = vec![(poly.clone(), 0_u32)];
@@ -467,23 +484,32 @@ impl Marcher {
             Form::Linear { .. } => slack,
             Form::Squares { r2, .. } => slack * r2.max(0.0).sqrt(),
         };
+        let spans = nearest_first(&spans, s);
+        let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
+        // Over the rectangle where `side · f` is convex it keeps above its
+        // tangent plane at the point, within the slack (`convex_reach`);
+        // beyond it every piece keeps the side within the slack.
+        let model = self.convex_reach(s, &spans, &pieces, &form, side, true);
         let mut limit = f64::INFINITY;
-        for sp in nearest_first(&spans, s) {
+        for (sp, poly) in spans.iter().zip(&pieces) {
             if reach(s, sp.u, sp.v) >= limit {
                 break;
             }
-            let Some(poly) = poly_of(sp, &form) else {
-                limit = limit.min(reach(s, sp.u, sp.v));
+            let Some(poly) = poly else {
+                limit = limit.min(reach(s, sp.u, sp.v).max(model));
                 continue;
             };
-            let mut todo = vec![(poly, 0_u32)];
+            let mut todo = vec![(poly.clone(), 0_u32)];
             while let Some((piece, depth)) = todo.pop() {
                 let near = reach(s, piece.u, piece.v);
-                if near >= limit || keeps_side(&piece, side, threshold) {
+                if near >= limit
+                    || far(s, piece.u, piece.v) < model
+                    || keeps_side(&piece, side, threshold)
+                {
                     continue;
                 }
                 if depth >= SIGN_DEPTH {
-                    limit = near;
+                    limit = near.max(model);
                     continue;
                 }
                 match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
@@ -497,11 +523,96 @@ impl Marcher {
                         todo.push((later, depth + 1));
                         todo.push((first, depth + 1));
                     }
-                    None => limit = near,
+                    None => limit = near.max(model),
                 }
             }
         }
         limit.min(form_cap).min(self.field_cap(s))
+    }
+
+    /// About an extremum or a touch (`f` on the side `side` of zero around
+    /// the point), how far the rectangle reaches over which `side · f`
+    /// keeps above its tangent plane at the point closely enough for the
+    /// disc's claim: out to the nearest piece (halved up to [`DEPTH`]
+    /// times) on which `side` times the polynomial may not be convex
+    /// ([`convex`]), to the nearest line of knots across which its slope
+    /// may jump, and to where the tangent plane's tilt (`|∇f|`, next to
+    /// nothing where the search for the point converged) could take it
+    /// past what is claimed: nothing on the other side (`touching` false:
+    /// a minimum over the other surface, a maximum under it), or no more
+    /// than the slack beyond the point's own value (a touch: a crossing by
+    /// less than the slack is a touch to a boolean anyway). Against a
+    /// cylinder or a ball the polynomial is `g = ρ² − r²`, whose tilt is
+    /// `2 ρ` times `f`'s, and where `g < 0`, `f = g / (ρ + r) ≥ g / r`. The
+    /// samples of a disc (`march.rs` › `disc`) still decide within this.
+    fn convex_reach(
+        &self,
+        s: &Stationary,
+        spans: &[&BezierSpan],
+        pieces: &[Option<Poly>],
+        form: &Form,
+        side: f64,
+        touching: bool,
+    ) -> f64 {
+        let tilt = s.g.0.phypot(s.g.1) * std::f64::consts::SQRT_2;
+        let fp = s.e.f * side;
+        let room = match form {
+            Form::Linear { .. } => {
+                let room = if touching { fp.max(0.0) + self.cut } else { fp };
+                room / tilt
+            }
+            Form::Squares { r2, factor, .. } => {
+                let (r, rho) = (r2.max(0.0).sqrt(), 0.5 * factor);
+                if !(r > 0.0 && rho > 0.0) {
+                    return 0.0;
+                }
+                let gp = fp * (rho + r);
+                let room = if touching {
+                    gp - (fp.min(0.0) - self.cut) * r
+                } else {
+                    gp
+                };
+                room / (2.0 * rho * tilt)
+            }
+        };
+        if room.is_nan() || room <= 0.0 {
+            return 0.0;
+        }
+        let mut reach_c = self.c0_reach(s).min(room);
+        for (sp, poly) in spans.iter().zip(pieces) {
+            if reach(s, sp.u, sp.v) >= reach_c {
+                break;
+            }
+            let Some(poly) = poly else {
+                reach_c = reach(s, sp.u, sp.v);
+                continue;
+            };
+            let mut todo = vec![(poly.clone(), 0_u32)];
+            while let Some((piece, depth)) = todo.pop() {
+                let near = reach(s, piece.u, piece.v);
+                if near >= reach_c || convex(&piece, side) {
+                    continue;
+                }
+                if depth >= DEPTH {
+                    reach_c = near;
+                    continue;
+                }
+                match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
+                {
+                    Some((a, b)) => {
+                        let (later, first) = if reach(s, a.u, a.v) <= reach(s, b.u, b.v) {
+                            (b, a)
+                        } else {
+                            (a, b)
+                        };
+                        todo.push((later, depth + 1));
+                        todo.push((first, depth + 1));
+                    }
+                    None => reach_c = near,
+                }
+            }
+        }
+        reach_c
     }
 
     /// The cap a spline field sets (the distance from the foot of the point
@@ -585,6 +696,13 @@ fn spans_of(surface: &Surface) -> Spans {
 fn reach(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
     let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
     (gap(s.u, u) * s.lu).max(gap(s.v, v) * s.lv)
+}
+
+/// How far the farthest corner of the rectangle `(u, v)` lies from the
+/// point `s`, by the speeds at the point (the larger of the two).
+fn far(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
+    let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
+    (most(s.u, u) * s.lu).max(most(s.v, v) * s.lv)
 }
 
 /// The distance from the point `s` to the edge of the span it lies in, by
@@ -712,6 +830,59 @@ fn keeps_sign(poly: &Poly, side: f64) -> bool {
 fn keeps_side(poly: &Poly, side: f64, threshold: f64) -> bool {
     let margin = rounding(poly);
     !poly.c.is_empty() && poly.c.iter().all(|x| x * side + threshold > margin)
+}
+
+/// Whether `side` times `poly` is convex over its piece: the Bernstein
+/// coefficients of its second derivatives bound the entries of its
+/// Hessian, `a ≥ a_lo`, `c ≥ c_lo`, `|b| ≤ b_hi`, and with `a_lo` and
+/// `c_lo` not negative and `a_lo c_lo ≥ b_hi²` every such matrix is
+/// positive semidefinite (each within the rounding of a difference of the
+/// coefficients). `false` where the piece has no width or a coefficient is
+/// not finite.
+fn convex(poly: &Poly, side: f64) -> bool {
+    let (p, q) = (poly.du, poly.dv);
+    let (du, dv) = (poly.u.1 - poly.u.0, poly.v.1 - poly.v.0);
+    if du.is_nan() || dv.is_nan() || du <= 0.0 || dv <= 0.0 {
+        return false;
+    }
+    let (pf, qf) = (p as f64, q as f64);
+    let ulp = rounding(poly);
+    let at = |i: usize, j: usize| poly.at(i, j).unwrap_or(f64::NAN);
+    let mut a_lo = f64::INFINITY;
+    if p >= 2 {
+        for i in 0..=p - 2 {
+            for j in 0..=q {
+                let d = at(i + 2, j) - 2.0 * at(i + 1, j) + at(i, j);
+                a_lo = a_lo.min(side * pf * (pf - 1.0) * d / (du * du));
+            }
+        }
+    } else {
+        a_lo = 0.0;
+    }
+    let mut c_lo = f64::INFINITY;
+    if q >= 2 {
+        for i in 0..=p {
+            for j in 0..=q - 2 {
+                let d = at(i, j + 2) - 2.0 * at(i, j + 1) + at(i, j);
+                c_lo = c_lo.min(side * qf * (qf - 1.0) * d / (dv * dv));
+            }
+        }
+    } else {
+        c_lo = 0.0;
+    }
+    let mut b_hi = 0.0_f64;
+    if p >= 1 && q >= 1 {
+        for i in 0..p {
+            for j in 0..q {
+                let d = at(i + 1, j + 1) - at(i + 1, j) - at(i, j + 1) + at(i, j);
+                b_hi = b_hi.max((pf * qf * d / (du * dv)).abs());
+            }
+        }
+    }
+    let a = a_lo + 4.0 * pf * pf * ulp / (du * du);
+    let c = c_lo + 4.0 * qf * qf * ulp / (dv * dv);
+    let b = (b_hi - 4.0 * pf * qf * ulp / (du * dv)).max(0.0);
+    a.is_finite() && c.is_finite() && b.is_finite() && a >= 0.0 && c >= 0.0 && a * c >= b * b
 }
 
 /// A bound on how far the second derivatives of `poly` over its piece

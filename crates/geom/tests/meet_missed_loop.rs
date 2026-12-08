@@ -630,6 +630,33 @@ fn a_closed_curve_beside_a_touch_along_a_line_is_traced() {
     none_missed("beside a touch along a line, against a plane", &verdicts);
 }
 
+/// The trough against round faces: along the top line of a cylinder (the
+/// roof `1e-3 y²` over the cylinder of radius 5 along x, touching it along
+/// that line), and the trough `1e-3 x²` over a ball of radius 5 (touching
+/// at a point, the ball falling away under it), the dip 19 tolerances
+/// through 0.05 to 0.35 beside the touch; three scales, given and turned.
+#[test]
+fn a_closed_curve_beside_a_trough_on_round_faces_is_traced() {
+    let mut verdicts = Vec::new();
+    for r in [0.05, 0.1, 0.2, 0.35] {
+        for k in [1e-3, 1.0, 1e3] {
+            let along = Roof::new(
+                0.0,
+                1e-3,
+                0.0,
+                (0.0125, r),
+                0.025,
+                19.0,
+                Other::Cylinder(5.0),
+            );
+            verdicts.extend(ask(&format!("trough along a cylinder at={r}"), &along, k));
+            let ball = Roof::new(1e-3, 0.0, 0.0, (r, 0.0125), 0.025, 19.0, Other::Ball(5.0));
+            verdicts.extend(ask(&format!("trough over a ball at={r}"), &ball, k));
+        }
+    }
+    none_missed("beside a trough on a cylinder and a ball", &verdicts);
+}
+
 /// The bowl over a ball, a cone and a torus as over the cylinder: against
 /// the ball the disc is bound (the squared distance to its centre), against
 /// the cone and the torus only capped.

@@ -557,6 +557,38 @@ fn a_dip_beside_a_trough_touching_the_plate() {
     tally.holds("dips beside a trough touching the plate");
 }
 
+/// The trough `1e-3 x²` on the top line of the rod (a cylinder of radius 5
+/// along x) and on the top of the ball, each touching it at the middle,
+/// the dip 2e-5 under the plate's level beside it (through the rod where
+/// it falls away less than that): judged by the witnesses and the checks.
+#[test]
+fn a_dip_beside_a_trough_on_a_rod_and_a_ball() {
+    for (other, what) in [
+        (Other::Rod, "dips beside a trough on a rod"),
+        (Other::Ball, "dips beside a trough on a ball"),
+    ] {
+        let mut tally = Tally::default();
+        for k in [1e-3, 1.0, 1e3] {
+            for turned in [false, true] {
+                for x0 in [0.05, 0.1, 0.2, 0.35] {
+                    let roof = Roof::dipped_on(1e-3, 0.0, 0.0, x0, 0.0125);
+                    let Some((i, j, _)) = roof.dip else { continue };
+                    tally.ask_against(
+                        &format!("trough a=1e-3 on the {what}, dip at=({x0},0.0125)"),
+                        roof,
+                        0.0,
+                        (greville(i), greville(j)),
+                        k,
+                        turned,
+                        other,
+                    );
+                }
+            }
+        }
+        tally.holds(what);
+    }
+}
+
 /// A bowl `1e-3` whose bottom is `d` tolerances over the plate, no touch
 /// and no crossing anywhere but a dip 2e-5 through the plate beside it:
 /// on `main` every boolean of these was wrong, the dip's pocket inside
