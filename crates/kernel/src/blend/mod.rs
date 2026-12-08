@@ -516,10 +516,10 @@ impl Reason {
                 "the chamfer reaches past an edge at the end of the edge: the distance is too large for that face"
             }
             Reason::FreeCornerTaken => {
-                "another edge of this chamfer, built before this one, has taken the corner this edge ends in (the faces that met there no longer do): at this distance the two chamfers do not fit side by side there; give a smaller distance"
+                "another edge of this feature, built before this one, has taken the corner this edge ends in (the faces that met there no longer do): at this distance the two do not fit side by side there; give a smaller distance"
             }
             Reason::FreeEndWide => {
-                "the chamfer does not come clear of the face at one end of this edge: followed past the end as far as eight times its distance (further where the edge meets that face at a slant), its whole width never leaves that face (as where the face is narrower there than the chamfer is wide, or the edge runs nearly along it); a smaller distance may end in it"
+                "the chamfer is too wide for the face at one end of this edge: it would have to run out across that face and never comes clear of it (the face is narrower there than the chamfer, or the edge runs nearly along it); a smaller distance may fit"
             }
             Reason::FreeMeet => {
                 "chamfers of freeform edges that meet in a vertex are not built yet: chamfer them one by one, or leave one out"
@@ -708,10 +708,10 @@ impl Reason {
                 "the fillet reaches past an edge at the end of the edge: the radius is too large for that face"
             }
             Reason::FreeCornerTaken => {
-                "another edge of this fillet, built before this one, has taken the corner this edge ends in (the faces that met there no longer do): at this radius the two fillets do not fit side by side there; give a smaller radius"
+                "another edge of this feature, built before this one, has taken the corner this edge ends in (the faces that met there no longer do): at this radius the two do not fit side by side there; give a smaller radius"
             }
             Reason::FreeEndWide => {
-                "the fillet does not come clear of the face at one end of this edge: followed past the end as far as eight times its radius (further where the edge meets that face at a slant), its whole width never leaves that face (as where the face is narrower there than the fillet is wide, or the edge runs nearly along it); a smaller radius may end in it"
+                "the fillet is too wide for the face at one end of this edge: it would have to run out across that face and never comes clear of it (the face is narrower there than the fillet, or the edge runs nearly along it); a smaller radius may fit"
             }
             Reason::FreeMeet => {
                 "fillets of freeform edges that meet in a vertex are not built yet: fillet them one by one, or leave one out"
