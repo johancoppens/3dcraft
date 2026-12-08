@@ -738,7 +738,7 @@ fn a_cut_that_reaches_back_past_the_middle_of_the_edge_is_found() {
                 let rod_reach = |y: f64, _z: f64| entered(36.0 - (y - 5.5) * (y - 5.5));
                 let ball_reach =
                     |y: f64, z: f64| entered(36.0 - (y - 5.5) * (y - 5.5) - (z - 3.0) * (z - 3.0));
-                let cases: [(&str, Body, &Reach); 2] = [
+                let cases: [(&str, Body, &Reach<'_>); 2] = [
                     (
                         "a rod that comes back",
                         rod(f, k, [5.0, 5.5, -1.0], 6.0, 7.0),
