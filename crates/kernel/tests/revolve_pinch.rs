@@ -331,11 +331,13 @@ fn wholes_are_there(made: &Revolved, what: &str) {
 /// The (role, sources, own piece, piece it answers to) of every entity
 /// that answers to another's name.
 fn answering(origins: &[Origin], wholes: &[Option<u32>]) -> Vec<(Role, Vec<u64>, u32, u32)> {
-    origins
+    let mut out: Vec<_> = origins
         .iter()
         .zip(wholes)
         .filter_map(|(o, w)| w.map(|w| (o.role, o.sources.clone(), o.piece, w)))
-        .collect()
+        .collect();
+    out.sort();
+    out
 }
 
 #[test]
