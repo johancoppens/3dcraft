@@ -17,11 +17,11 @@ use craft3d_math::Portable;
 use serde_json::{Value, json};
 
 /// The edges a refusal names as those its edge goes on in smoothly, in
-/// the order it names them: each with its own name, where it has one, and
-/// the two faces it lies between ("… goes on smoothly into the edge E
-/// (between P and Q), which is not selected", or "the edges E (between P
-/// and Q) and G (between R and S), which are not selected"; without a
-/// name of its own, "the edge between P and Q").
+/// the order it names them: each by the two faces it lies between ("…
+/// goes on smoothly into the edge between P and Q, which is not selected",
+/// or "the edges between P and Q and between R and S, which are not
+/// selected"), with its own name where those faces have more than one
+/// edge between them ("the edge E (one of 2 between P and Q)").
 pub fn named_edges(reason: &str) -> Vec<(Option<String>, [String; 2])> {
     let Some(rest) = reason.split("goes on smoothly into the edge").nth(1) else {
         return Vec::new();
@@ -30,13 +30,16 @@ pub fn named_edges(reason: &str) -> Vec<(Option<String>, [String; 2])> {
     let words: Vec<&str> = list.split_whitespace().collect();
     let mut found = Vec::new();
     for (i, word) in words.iter().enumerate() {
-        let own = match *word {
-            "(between" => i
-                .checked_sub(1)
-                .and_then(|before| words.get(before))
-                .map(|name| name.to_string()),
-            "between" => None,
-            _ => continue,
+        if *word != "between" {
+            continue;
+        }
+        // "E (one of N between": the name four words back.
+        let own = match (
+            i.checked_sub(3).and_then(|j| words.get(j)),
+            i.checked_sub(4),
+        ) {
+            (Some(&"(one"), Some(name)) => words.get(name).map(|name| name.to_string()),
+            _ => None,
         };
         let (Some(a), Some(b)) = (words.get(i + 1), words.get(i + 3)) else {
             continue;

@@ -1276,8 +1276,8 @@ pub const FACE_AT_END: &str = "the face at one end of this edge";
 /// on in smoothly where that edge is not selected ([`KernelError::Fillet`],
 /// [`KernelError::Chamfer`]: "the fillet cannot stop where this edge goes
 /// on smoothly into an edge that is not selected: …"). A message that can
-/// name the edge (`fillet::goes_on_into` finds it) puts "the edge E
-/// (between F and G), which is not selected" in their place.
+/// name the edge (`fillet::goes_on_into` finds it) puts "the edge between
+/// F and G, which is not selected" in their place.
 pub const GOES_ON_INTO: &str = "an edge that is not selected";
 
 /// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.

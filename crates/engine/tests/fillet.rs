@@ -1213,7 +1213,17 @@ fn a_boss_on_the_face_next_to_a_fillet_and_blends_on_neighbouring_edges() {
             "feature.chamfer",
             json!({"edges": neighbour, "distance": d * k, "name": "Bevel"}),
         );
-        assert!(reason.contains("does not end cleanly"), "{reason}");
+        // Said as that, with the arc it goes on in named by its faces,
+        // the fillet's first as the top is of this edge (since 2026-12-08;
+        // until then "does not end cleanly: at one end of the edge it
+        // would stop in a face of its own, because …": an expectation
+        // changed, the words).
+        assert!(
+            reason.contains(
+                "the chamfer cannot stop where this edge goes on smoothly into the edge between F2:fillet(0) and F2:copy(0)/F1:face(4), which is not selected"
+            ),
+            "{reason}"
+        );
         assert!(
             reason.contains("chamfer the edges it continues in as well"),
             "{reason}"

@@ -939,23 +939,23 @@ fn a_concave_edge_that_runs_out_through_a_round_end_face() {
 
 /// The rim of an upright rod of radius 4 and height 3, and the base rim
 /// of a cone of that radius 6 high, with a block joined that takes more
-/// than half of it: what is left of the rim (an arc of 151 degrees) ends
-/// at both ends in the block's flat wall, at a slant. **Built since
-/// 2026-12-08**, in place behind the tools' refusal, where what is left of
-/// the rim is one arc: its face is the torus (a fillet) or the cone (a
-/// chamfer) its section sweeps about the axis (`rolling::exact`, the
-/// rotation), not the spline within the tolerance of it that cost every
-/// later step on the body. Held against the rim blended first (a whole
-/// rim, the tools' since the first blend) and the block joined after
-/// ([`holds`]: the two are the same solid here, each circle of the blend
-/// crossing the wall's plane once at either end), and the rod's rim to a
-/// closed form that owes nothing to any blend: the joined body less the
-/// integral over the blend's section of the arc of the circle through
-/// each of its points that lies clear of the wall, `rho (pi - 2 asin(1 /
-/// rho))` ([`taken`], the section's `y` the distance in from the rod's
-/// side). Where the rod's seam lies in what is left, the rim is two arcs
-/// through the seam's vertex, a chain, which is refused still, in the
-/// tools' words (owed: the two are one rotation).
+/// than half of it: what is left of the rim (151 degrees of it) ends at
+/// both ends in the block's flat wall, at a slant. Across y = 1 it is one
+/// arc; across x = 1 the rod's (the cone's) seam lies in it, and it is two
+/// arcs through the seam's vertex. **Built since 2026-12-08**, in place
+/// behind the tools' refusal: each arc's face is the torus (a fillet) or
+/// the cone (a chamfer) its section sweeps about the axis
+/// (`rolling::exact`, the rotation), the two arcs' faces two pieces of
+/// the one torus or cone; not the spline within the tolerance of it that
+/// cost every later step on the body. Held against the rim blended first
+/// (a whole rim, the tools' since the first blend) and the block joined
+/// after ([`holds`]: the two are the same solid here, each circle of the
+/// blend crossing the wall's plane once at either end; a blend face per
+/// arc, a torus or a cone), and the rod's rim to a closed form that owes
+/// nothing to any blend: the joined body less the integral over the
+/// blend's section of the arc of the circle through each of its points
+/// that lies clear of the wall, `rho (pi - 2 asin(1 / rho))` ([`taken`],
+/// the section's `y` the distance in from the rod's side).
 #[test]
 fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
     for blend in [
@@ -975,7 +975,8 @@ fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
                     ("a rod's rim", rod(f, k, [0.0, 0.0, 0.0], 4.0, 3.0), 3.0),
                     ("a cone's rim", spike(f, k, [0.0, 0.0, 0.0], 4.0, 6.0), 0.0),
                 ];
-                let mut built = 0;
+                // How many rims are one arc, two arcs, more.
+                let mut arcs = [0, 0, 0];
                 for (name, a, level) in rims {
                     // A wall across y = 1 and one across x = 1, with the
                     // corner of the grid of points about one end of the rim.
@@ -1002,22 +1003,10 @@ fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
                         let joined = boolean(&a, &c, BooleanOp::Union, &tol).unwrap().body;
                         let rim = pick(&joined);
                         assert!(!rim.is_empty(), "{what}: no rim");
-                        if rim.len() > 1 {
-                            // Two arcs through the seam's vertex: a chain.
-                            match blended(&joined, &rim, blend, f, k) {
-                                Ok(_) => eprintln!("{what}: two arcs, built"),
-                                Err(error) => {
-                                    let said = error.to_string();
-                                    eprintln!("{what}: two arcs, refused: {said}");
-                                    assert!(
-                                        said.contains("does not end cleanly"),
-                                        "{what}: {said}"
-                                    );
-                                    continue;
-                                }
-                            }
-                        }
-                        built += 1;
+                        // One arc, or two through the vertex of the seam: a
+                        // chain, each piece its own face on the one torus
+                        // or cone.
+                        arcs[rim.len().min(3) - 1] += 1;
                         holds(
                             &what,
                             f,
@@ -1055,9 +1044,10 @@ fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
                         );
                     }
                 }
-                assert!(
-                    built >= 2,
-                    "{blend:?}, scale {k}, frame {turned}: {built} rims of one arc"
+                assert_eq!(
+                    arcs,
+                    [2, 2, 0],
+                    "{blend:?}, scale {k}, frame {turned}: rims of one arc, of two, of more"
                 );
             }
         }

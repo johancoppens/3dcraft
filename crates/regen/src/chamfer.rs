@@ -170,10 +170,15 @@ fn explain(
         KernelError::Chamfer { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
             // An edge that goes on smoothly into edges that are not
-            // selected: those edges, each by its own name (two faces may
-            // have more edges between them than this one) and by the
-            // faces it lies between, first the one that goes on as this
-            // edge's first face.
+            // selected: those edges, each by the two faces it lies
+            // between, as a feature takes an edge (first the face that
+            // goes on as this edge's first face); and where those two
+            // faces have more edges between them than this one, by its
+            // own name as well, which picks the one. (Not by its own name
+            // always: the feature takes such a name only where it is
+            // proven to stay with its edge, which one made of a blend's
+            // face is not; of 413 named so in a night's refusals 139 were
+            // not taken.)
             if let Some(edge) = edge
                 && reason.contains(craft3d_kernel::GOES_ON_INTO)
                 && let Some(pick) = reference(edge)
@@ -183,9 +188,15 @@ fn explain(
                     .filter(|(next, _)| reference(*next).is_none())
                     .map(|(next, [a, b])| {
                         let between = format!("between {} and {}", face_name(a), face_name(b));
+                        let several = craft3d_topo::edge_faces(body)
+                            .iter()
+                            .filter(|faces| faces.contains(&a) && faces.contains(&b))
+                            .count();
                         match names.edge_name(next.0 as usize) {
-                            Some(own) => format!("{own} ({between})"),
-                            None => between,
+                            Some(own) if several > 1 => {
+                                format!("{own} (one of {several} {between})")
+                            }
+                            _ => between,
                         }
                     })
                     .collect();
