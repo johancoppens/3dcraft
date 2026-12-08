@@ -930,7 +930,15 @@ fn the_top_rim_of_a_slot_is_a_chain_of_lines_and_arcs() {
             match chamfer(&part, &alone, &tolerance(k)) {
                 Err(KernelError::Chamfer { edge, reason, .. }) => {
                     assert_eq!(edge, Some(alone[0].edge));
-                    assert!(reason.contains("does not end cleanly"), "{reason}");
+                    // (Until 2026-12-08 in the tools' words, "does not end
+                    // cleanly: at one end …", which name this among other
+                    // causes: an expectation changed, the words.)
+                    assert!(
+                        reason.contains(
+                            "cannot stop where this edge goes on smoothly into an edge that is not selected"
+                        ),
+                        "{reason}"
+                    );
                 }
                 other => panic!("expected a refusal, got {other:?}"),
             }

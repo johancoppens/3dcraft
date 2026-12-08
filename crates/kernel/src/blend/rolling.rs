@@ -1799,6 +1799,34 @@ thread_local! {
     static WANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Whether an arc is built with the exact face of a rotation about
+    /// its axis ([`exact::Motion::Rotation`]), and only so: within
+    /// [`turning`].
+    static TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `build`, with every arc built as the exact face its section sweeps
+/// about the arc's axis (a torus, a cone), or refused where it is not
+/// that (its faces not a plane square to the axis, a cylinder or a cone
+/// about it; a radius that varies; faces that change along it): never as
+/// a fitted face, which costs every later step on the body. For the
+/// closed-form edges the tools refuse at an end (`super::construct_routed`,
+/// which builds no arc in place otherwise); an arc built in place beside
+/// a freeform edge, outside this, keeps its fitted face. Not to be
+/// nested.
+pub(super) fn turning<T>(build: impl FnOnce() -> T) -> T {
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            TURN.with(|turn| turn.set(false));
+        }
+    }
+    TURN.with(|turn| turn.set(true));
+    let _off = Off;
+    build()
+}
+
 /// Whether, since it was last asked, a blend built without the walk
 /// found no cut at an end where the walk is the first crossing by
 /// counting ([`blend_open`]): building again within [`walking`] may find
@@ -1822,6 +1850,24 @@ pub(super) fn walking<T>(build: impl FnOnce() -> T) -> T {
     WALK.with(|walk| walk.set(true));
     let _off = Off;
     build()
+}
+
+/// Whether an arc is built as the exact face of its rotation: within
+/// [`turning`].
+fn turns() -> bool {
+    TURN.with(std::cell::Cell::get)
+}
+
+/// Within [`turning`], an arc that would be built with a fitted face (as
+/// a piece of a chain, where blends meet, as a whole ring): refused.
+fn turned_alone(body: &Body, edge: EdgeId) -> Result<(), BlendError> {
+    let arc = body
+        .edge(edge)
+        .is_some_and(|e| matches!(e.curve, Curve3::Circle(_)));
+    if arc && turns() {
+        return Err(refuse(edge, None, Reason::FreeSurface));
+    }
+    Ok(())
 }
 
 /// The crossing of the line `v` of the blend surface with the third
@@ -2064,6 +2110,9 @@ fn blend_one(
     if closed && !edges_at(body, data.start, edge).is_empty() {
         // A ring whose vertex other edges share (a seam through it).
         return Err(refuse(edge, None, Reason::FreeClosed));
+    }
+    if closed {
+        turned_alone(body, edge)?;
     }
     // A radius that varies along the edge: the law by the edge's length,
     // and the shape by its largest radius (what the steps, the scale and
@@ -2432,11 +2481,20 @@ fn blend_open(
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
+    let turns = turns();
     if let [only] = solvers.as_mut_slice()
         && law.is_none()
     {
-        let motion = exact::motion(&only.spine, only.sides);
+        let motion = exact::motion(&only.spine, only.sides, turns);
         only.moved = motion.and_then(|m| exact::Moved::new(m, &only.spine, seed, centre));
+    }
+    // Within `turning` an arc is the exact face of its rotation or it is
+    // not built.
+    if turns
+        && matches!(data.curve, Curve3::Circle(_))
+        && !matches!(solvers.as_slice(), [only] if only.moved.is_some())
+    {
+        return Err(unsolvable());
     }
     let length = edge_length(data);
     if !(length > 0.0) {
@@ -2636,7 +2694,11 @@ fn blend_open(
         let mut params: Vec<f64> = mine.iter().map(|x| x.0).collect();
         let mut sections: Vec<Section> = mine.iter().map(|x| x.1).collect();
         let surface = match solver.moved {
-            Some(_) => {
+            // Straight along the edge: through the first and the last
+            // section. Turned about an axis, the sections are exact and
+            // the surface through them is fitted as any other is (the
+            // exact one takes its place once the face is in the body).
+            Some(moved) if moved.straight() => {
                 let (Some(p0), Some(p1), Some(c0), Some(c1)) = (
                     params.first(),
                     params.last(),
@@ -2647,7 +2709,7 @@ fn blend_open(
                 };
                 surface_through(&[*p0, *p1], &[*c0, *c1]).ok_or(Unfitted::NotWithin)
             }
-            None => refine(solver, &mut params, &mut sections, limit, bend, false),
+            Some(_) | None => refine(solver, &mut params, &mut sections, limit, bend, false),
         };
         let surface = match surface {
             Ok(surface) => surface,
@@ -2689,7 +2751,10 @@ fn blend_open(
         // plane, a cylinder, a cone or a sphere, a cut further back than
         // the edge's middle is found too: the first crossing, by counting
         // (`walked_in`).
-        let straight = matches!(solvers.as_slice(), [only] if only.moved.is_some());
+        let straight = matches!(
+            solvers.as_slice(),
+            [only] if only.moved.is_some_and(|moved| moved.straight())
+        );
         let counted = matches!(
             third.surface,
             Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
@@ -2822,7 +2887,8 @@ fn blend_open(
     no_loop_behind(body, blend_face, convex, &data.curve, edge, tolerance)?;
     if let Some(motion) = motion {
         let surface = exact::swept(motion, &seed, shape).ok_or_else(unsolvable)?;
-        exact::make_exact(body, blend_face, surface, tolerance)?;
+        let turned = matches!(motion, exact::Motion::Rotation { .. });
+        exact::make_exact(body, blend_face, surface, turned, tolerance)?;
     }
     tangent_along(body, edge, &borders, blend_face, shape, law, tolerance)?;
     Ok(blend_face)
@@ -5763,6 +5829,64 @@ fn corner_taken(
     }
 }
 
+/// Per piece of `chain` (by the index of its request), the exact surface
+/// of its blend face: the section at the piece's middle, against its own
+/// two faces, swept by the motion that carries its edge and those faces
+/// into themselves ([`exact::motion`]: along a straight piece, about the
+/// axis of an arc). Refused where a piece has no such motion, or a radius
+/// that varies: within [`turning`] a chain with an arc in it is built
+/// with exact faces or not at all.
+fn swept_pieces(
+    body: &Body,
+    chain: &chain::Chain,
+    items: &[Item],
+    tolerance: &Tolerance,
+) -> Result<Vec<(usize, Surface)>, BlendError> {
+    let tol = tolerance.linear;
+    let mut found = Vec::with_capacity(chain.pieces.len());
+    for piece in &chain.pieces {
+        let edge = piece.edge;
+        let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+        let Item {
+            request,
+            faces: [first, second],
+            into,
+            convex,
+        } = *items.get(piece.item).ok_or_else(lost)?;
+        let shape = match request.size {
+            Size::Radius(radius) => Shape::Ball { radius, convex },
+            Size::Law(_) => return Err(refuse(edge, None, Reason::LawAlone)),
+            Size::Chamfer(ChamferSize::Distances { first, second }) => Shape::Cut {
+                distances: [first, second],
+            },
+            Size::Chamfer(ChamferSize::DistanceAngle { distance, angle }) => {
+                Shape::angled(edge, distance, angle, into, convex)?
+            }
+        };
+        let data = body.edge(edge).ok_or_else(lost)?;
+        let solver = Solver {
+            spine: Spine {
+                curve: &data.curve,
+                range: data.range,
+                closed: false,
+                joints: [None, None],
+                turn: 0.0,
+            },
+            sides: [Side::of(body, first)?, Side::of(body, second)?],
+            shape,
+            scale: scale_of(data, shape.size(), tol),
+            moved: None,
+            settle: 0.0,
+            law: None,
+        };
+        let seed = first_section(&solver, 0.5, into, edge, ([first, second], body), tolerance)?;
+        let motion = exact::motion(&solver.spine, solver.sides, true).ok_or_else(unsolvable)?;
+        let surface = exact::swept(motion, &seed, shape).ok_or_else(unsolvable)?;
+        found.push((piece.item, surface));
+    }
+    Ok(found)
+}
+
 /// Refused where a piece of `chain` is a fillet whose radius varies along
 /// its edge: such a fillet is built along an edge on its own.
 fn alone(chain: &chain::Chain, items: &[Item]) -> Result<(), BlendError> {
@@ -5826,8 +5950,31 @@ fn blend_items(
                 .map_err(|error| corner_taken(body, piece, &built, error))?;
             blends.push((face, piece.item));
         } else {
+            // Within `turning`, a chain with an arc in it (the pieces of
+            // one rim through the vertex of a seam; a rim that goes on in
+            // a straight edge) is built where every piece is the section
+            // moved, and each piece's face is then that exact face.
+            let arcs = turns()
+                && found.pieces.iter().any(|piece| {
+                    body.edge(piece.edge)
+                        .is_some_and(|e| matches!(e.curve, Curve3::Circle(_)))
+                });
+            let swept = if arcs {
+                swept_pieces(body, found, items, tolerance)?
+            } else {
+                Vec::new()
+            };
             let made = chain::build(&mut out, found, items, tolerance)?;
             behind_all(body, &out, &made, items, first, tolerance)?;
+            for (face, item) in &made {
+                let surface = swept
+                    .iter()
+                    .find(|(of, _)| of == item)
+                    .map(|(_, surface)| surface.clone());
+                if let Some(surface) = surface {
+                    exact::make_exact(&mut out, *face, surface, true, tolerance)?;
+                }
+            }
             blends.extend(made);
         }
         // A stretch of a face this chain used up exactly goes out of the
@@ -5844,7 +5991,11 @@ fn blend_items(
     }
     if !with_meets.is_empty() {
         for index in &with_meets {
-            alone(chains.get(*index).ok_or_else(lost)?, items)?;
+            let chain = chains.get(*index).ok_or_else(lost)?;
+            for piece in &chain.pieces {
+                turned_alone(body, piece.edge)?;
+            }
+            alone(chain, items)?;
         }
         let made = chain::build_meets(&mut out, &chains, &with_meets, &meets, items, tolerance)?;
         let first = with_meets
