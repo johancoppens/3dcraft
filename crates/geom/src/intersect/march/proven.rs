@@ -108,21 +108,26 @@ use crate::{BezierSpan, RationalBezierPatch, Surface};
 use craft3d_math::{Portable, Vec3};
 use std::sync::Arc;
 
-/// How often a span that fails the Hessian's model is halved before its
-/// piece is taken as failing.
-const DEPTH: u32 = 6;
+/// How often a span that fails the Hessian's model (or convexity) is
+/// halved before its piece is taken as failing: ten times each way. The
+/// second derivatives' coefficients over a piece of width `w` stray from
+/// their value at the point by about the third derivative times `w`, and
+/// the budget is a quarter of the weaker eigenvalue: on the corpus's domed
+/// blocks (one bicubic span several units across, touched by a face at a
+/// saddle of the gap) six halvings left pieces half a unit wide, the piece
+/// holding the point itself failed, and every such disc was refused
+/// (`MAX_CELLS` followed). The nearer half is asked first, so that the
+/// nearest failure cuts off the rest.
+const DEPTH: u32 = 20;
 
 /// How often a span that fails the sign (or the side within the slack) is
-/// halved before its piece is taken as failing: deeper than [`DEPTH`],
-/// since the hull of a piece at a distance `r` from the point keeps the
-/// sign of `f ≈ λ r² / 2` only once the piece is narrower than about `2 r`
-/// (its coefficients stray from `f` by its second derivative times the
-/// width squared over eight). A flat face against a domed roof tangent at
-/// its top keeps clear of it all around (the corpus's tangent pairs), and
-/// six halvings of the dome's one span left the disc too small for the
-/// march's cells (`MAX_CELLS`). The nearer half is asked first, so that
-/// the nearest failure cuts off the rest.
-const SIGN_DEPTH: u32 = 16;
+/// halved before its piece is taken as failing, as deep as [`DEPTH`]: the
+/// hull of a piece at a distance `r` from the point keeps the sign of
+/// `f ≈ λ r² / 2` only once the piece is narrower than about `2 r` (its
+/// coefficients stray from `f` by its second derivative times the width
+/// squared over eight). The nearer half is asked first, so that the
+/// nearest failure cuts off the rest.
+const SIGN_DEPTH: u32 = DEPTH;
 
 /// What the bound is taken of: `n · S − offset` against a plane, or the
 /// sum of the squares of `S − c` along the `axes` less `r²` against a
@@ -296,6 +301,11 @@ impl Marcher {
                 match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
                 {
                     Some((a, b)) => {
+                        let (a, b) = if reach(&a) <= reach(&b) {
+                            (b, a)
+                        } else {
+                            (a, b)
+                        };
                         todo.push((a, depth + 1));
                         todo.push((b, depth + 1));
                     }
