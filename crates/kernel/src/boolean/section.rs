@@ -2610,19 +2610,22 @@ pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
 }
 
 /// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
-/// two faces which both have a pole ([`both_poles`]) may ask for: fifty
-/// million units, some five seconds of a march in release. Measured on
-/// 2026-12-08 (release, docs/design/booleans.md › *Two faces that both
-/// have a pole*): the dearest such pair in 4 000 random designs asked
-/// 0.70 million (apart from one that asked 3.9 billion over 87 s and was
-/// refused), in the kernel's tests of revolutions, poles and rings 0.72
-/// million, in the boolean corpus, the engine's tests that revolve, the
-/// benchmark's models and the guide's and examples' documents less than
-/// one million; two copies of a horn sector turned about another axis
-/// asked 437 million over 43 s before they were refused (random design
-/// 20809961). The bound is seventy times the dearest pair measured, and a
-/// ninth of that.
-pub(super) const POLE_PAIR_WORK: u64 = 50_000_000;
+/// two faces which both have a pole ([`both_poles`]) may ask for: ten
+/// million units. What it stands on (release, docs/design/booleans.md ›
+/// *Two faces that both have a pole*): the dearest such pair that was
+/// built asked 0.70 million in 4 000 random designs, 0.72 million in the
+/// kernel's tests of revolutions, poles and rings, less than one million in
+/// the boolean corpus, the engine's tests that revolve, the benchmark's
+/// models and the guide's and examples' documents, and 1.29 million among
+/// spline domes of 8 to 128 spans at a tolerance and at one a hundred times
+/// finer, at three scales (`boolean_pole_pairs.rs` ›
+/// `fine_profiles_with_poles_probe`): it does not grow with the spans (8
+/// spans 1.29 million, 128 spans 0.92) nor with a finer tolerance (1 %).
+/// The bound is about eight times that. Pairs that reach it are refused:
+/// copies of a horn sector turned about another axis asked 437 million over
+/// 43 s before 2026-12-08 (random design 20809961), 63 to 68 million and up
+/// to 32 s cold under the bound of 50 million it had until 2026-12-08.
+pub const POLE_PAIR_WORK: u64 = 10_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
 /// not met.
@@ -3140,7 +3143,9 @@ fn section_with(
                 // other sample by sample below, `held_to_faces`.)
                 let start = craft3d_geom::allowance::asked();
                 let met = craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, meet);
-                if craft3d_geom::allowance::asked().saturating_sub(start) >= POLE_PAIR_WORK {
+                let asked = craft3d_geom::allowance::asked().saturating_sub(start);
+                crate::work::pole_pair_asked(asked);
+                if asked >= POLE_PAIR_WORK {
                     return Err(Stop::of(POLES_DEAR).at(&named));
                 }
                 met?

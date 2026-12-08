@@ -69,6 +69,27 @@ pub(crate) fn near_worked(units: u64) {
     NEAR_WORK.fetch_add(units, Ordering::Relaxed);
 }
 
+std::thread_local! {
+    /// The most work a pair of faces that both pinch to a point asked on
+    /// this thread since it was last read ([`take_dearest_pole_pair`]).
+    static DEAREST_POLE_PAIR: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The most work on the ledger (`craft3d_geom::allowance::asked`) that a
+/// pair of faces which both pinch to a point asked of a boolean section on
+/// this thread since the last call, which starts it again
+/// (`boolean::POLE_PAIR_WORK` holds such a pair; such pairs are met on the
+/// section's own thread, not ahead). Not part of [`KernelWork`] (the
+/// benchmark's counts): for the tests that hold honest pairs well under
+/// the bound.
+pub fn take_dearest_pole_pair() -> u64 {
+    DEAREST_POLE_PAIR.try_with(|d| d.replace(0)).unwrap_or(0)
+}
+
+pub(crate) fn pole_pair_asked(units: u64) {
+    let _ = DEAREST_POLE_PAIR.try_with(|d| d.set(d.get().max(units)));
+}
+
 /// Helper threads of the kernel that panicked (a boolean section's
 /// helpers, `boolean/section.rs` › `Ahead`): the work goes on without
 /// them, so a bug in one would go unseen but for this count, which the
