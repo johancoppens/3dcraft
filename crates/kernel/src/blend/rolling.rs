@@ -1852,13 +1852,19 @@ pub(super) fn walking<T>(build: impl FnOnce() -> T) -> T {
     build()
 }
 
+/// Whether an arc is built as the exact face of its rotation: within
+/// [`turning`].
+fn turns() -> bool {
+    TURN.with(std::cell::Cell::get)
+}
+
 /// Within [`turning`], an arc that would be built with a fitted face (as
 /// a piece of a chain, where blends meet, as a whole ring): refused.
 fn turned_alone(body: &Body, edge: EdgeId) -> Result<(), BlendError> {
     let arc = body
         .edge(edge)
         .is_some_and(|e| matches!(e.curve, Curve3::Circle(_)));
-    if arc && TURN.with(std::cell::Cell::get) {
+    if arc && turns() {
         return Err(refuse(edge, None, Reason::FreeSurface));
     }
     Ok(())
@@ -2475,7 +2481,7 @@ fn blend_open(
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
-    let turns = TURN.with(std::cell::Cell::get);
+    let turns = turns();
     if let [only] = solvers.as_mut_slice()
         && law.is_none()
     {

@@ -56,6 +56,9 @@ fn explain(
                 _ => "size.distance",
             };
             let below = craft3d_kernel::fits_number(largest);
+            // A chamfer given by two distances has two fields to change,
+            // also where both hold the same length.
+            let two_fields = matches!(chamfer.size, ChamferSize::TwoDistances { .. });
             match shown {
                 Shown::Faces => format!(
                     "{parameter}: too large for {}: the cut line, {} {unit} from the edge along the face {}, leaves that face; the largest distance that fits there is below {below} {unit}",
@@ -95,15 +98,23 @@ fn explain(
                     } else {
                         String::new()
                     };
+                    // Two distances given, the same: the one number is
+                    // both of them (changed in one field alone it is
+                    // another chamfer).
+                    let fits = if two_fields {
+                        format!("with both distances {largest} {unit} it fits")
+                    } else {
+                        format!("{largest} {unit} fits")
+                    };
                     format!(
-                        "{parameter}: too large for {}: {asked} {unit} is just too large along the face {}{why}; {largest} {unit} fits",
+                        "{parameter}: too large for {}: {asked} {unit} is just too large along the face {}{why}; {fits}",
                         role(edge),
                         face_name(face),
                     )
                 }
                 // An end of the edge is not built at the distance asked,
                 // and a smaller one builds.
-                Shown::Smaller => format!(
+                Shown::Smaller if !two_fields => format!(
                     "{}: the chamfer does not end cleanly at this distance ({largest} {unit} builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another chamfered edge; give a smaller distance, or chamfer the edges it continues in as well, or leave this one out",
                     role(edge),
                 ),
@@ -111,8 +122,10 @@ fn explain(
                 // made: two different distances, made smaller together
                 // (the first alone made smaller is another chamfer, which
                 // may be refused: the third review's fix 5). Both are
-                // said, as they were built.
-                Shown::SmallerTogether => {
+                // said, as they were built; also where the two are the
+                // same but given as two (the kernel sees one number, a
+                // person two fields).
+                Shown::Smaller | Shown::SmallerTogether => {
                     let factor = largest / distance;
                     let built = match size {
                         kernel::ChamferSize::Distances { first, second } if factor.is_finite() => {

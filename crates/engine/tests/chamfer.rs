@@ -617,6 +617,46 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
     }
 }
 
+/// The ramp pocket's rim chamfered by 3 and 3, the second distance given
+/// as well and the same: the kernel sees one number, a person two fields,
+/// and the distance that fits just below is said as both (the third
+/// review of `check/blend-end`: said as one number, a person who changes
+/// `distance` alone changes one of two fields). Asked for in both, it
+/// builds and is the closed form.
+#[test]
+fn a_second_distance_given_equal_to_the_first_is_named_with_it() {
+    for k in SCALES {
+        let mut s = session();
+        new_document(&mut s, k);
+        let rim = ramp_pocket(&mut s, k);
+        let asked = 3.0 * k;
+        let reason = failed(
+            &mut s,
+            "feature.chamfer",
+            json!({"edges": [rim], "distance": asked, "second": asked, "name": "Bevel"}),
+        );
+        assert!(
+            reason.contains(&format!(": {asked} mm is just too large along the face ")),
+            "{k}: {reason}"
+        );
+        let said = reason.rsplit("; ").next().unwrap();
+        let fits: f64 = said
+            .strip_prefix("with both distances ")
+            .and_then(|rest| rest.strip_suffix(" mm it fits"))
+            .unwrap_or_else(|| panic!("{k}: {reason}"))
+            .parse()
+            .unwrap();
+        assert!(fits < 3.0 * k && fits > 2.997 * k, "{k}: {reason}");
+        built(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Bevel", "distance": fits, "second": fits}),
+        );
+        let gone = |d: f64| 5.0 * d * d - d * d * d / 3.0;
+        assert_solid(&mut s, "Bevel", 5595.0 - gone(fits / k), None, k);
+    }
+}
+
 #[test]
 fn bad_parameters_are_errors_and_what_is_not_built_says_its_kind() {
     let mut s = session();
