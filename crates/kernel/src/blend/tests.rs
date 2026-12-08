@@ -282,13 +282,29 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
                     edge,
                     face,
                     largest,
+                    shown,
                     ..
                 }) => {
                     assert_eq!((edge, face), (rim, wall), "{what}");
-                    assert!(
-                        (largest - 3.0 * k).abs() <= tol.linear,
-                        "{what}: the largest that fits is {largest}"
-                    );
+                    if shown == crate::Shown::Hair {
+                        // At the limit itself, which six digits do not
+                        // tell from the size asked, the size that was
+                        // built is given, a few tolerances below the
+                        // limit (since 2026-12-08; until then the limit,
+                        // "just below" which it fits: an expectation
+                        // changed with the meaning of the number).
+                        assert!(
+                            s == 3.0
+                                && largest < 3.0 * k
+                                && largest > 3.0 * k - 2048.0 * tol.linear,
+                            "{what}: built at {largest}"
+                        );
+                    } else {
+                        assert!(
+                            (largest - 3.0 * k).abs() <= tol.linear,
+                            "{what}: the largest that fits is {largest}"
+                        );
+                    }
                 }
                 Err(other) => panic!("{what}: {other:?}"),
                 Ok(_) => panic!("{what}: built"),
