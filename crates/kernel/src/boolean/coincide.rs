@@ -1292,8 +1292,14 @@ mod far_review;
 /// finding R3-1: withdrawn from the curved partners, the confirmation let
 /// a ridge between the grid's lines through on a tube against a
 /// cylinder), either way round; not against a plane its net lies within
-/// `near` of, not two freeform surfaces, not two analytic ones (the cost
-/// of the band's mend, 2026-12-04).
+/// `near` of, not two analytic ones (the cost of the band's mend,
+/// 2026-12-04). Two freeform surfaces are held unless proven one surface
+/// from their nets: a patch against itself (or its exact copy) is not, two
+/// different nets are, and so is a Bézier patch against its own NURBS
+/// form, which is not compared (since 2026-12-08, R4-1: until then no two
+/// freeform surfaces were held, and a ridge between the grid's lines on a
+/// spline face lying on a spline face was built wrong, 24 of 48 with every
+/// check clean; `crates/kernel/tests/boolean_spline_on_spline.rs`).
 #[cfg(test)]
 mod held_review {
     #![allow(clippy::unwrap_used)]
@@ -1357,9 +1363,26 @@ mod held_review {
             assert!(!held_to_faces(free, &plane, near));
             assert!(!held_to_faces(&plane, free, near));
         }
-        for a in strays.iter().chain(&flat) {
-            for b in strays.iter().chain(&flat) {
-                assert!(!held_to_faces(a, b, near), "{a:?} against {b:?}");
+        // Two freeform surfaces: held but for the same net (the same kind
+        // and the same rise); the Bézier patch and its NURBS form are not
+        // compared, and are held. Until 2026-12-08 none was held, and the
+        // grid's 81 samples alone took two spline faces as one where a
+        // ridge 0.003 high between its lines parts them: `main` built 24
+        // wrong bodies of 48 there with every check clean (R4-1, a fact of
+        // the faces, not of this code). What they are held for is pinned
+        // apart from it: the bodies against closed forms of the tube and
+        // its ridge, by Simpson's rule on the profile, in
+        // `crates/kernel/tests/boolean_spline_on_spline.rs`.
+        let freeform = [
+            (&strays[0], 0, 1),
+            (&strays[1], 1, 1),
+            (&flat[0], 0, 0),
+            (&flat[1], 1, 0),
+        ];
+        for &(a, kind_a, rise_a) in &freeform {
+            for &(b, kind_b, rise_b) in &freeform {
+                let same_net = kind_a == kind_b && rise_a == rise_b;
+                assert_eq!(held_to_faces(a, b, near), !same_net, "{a:?} against {b:?}");
             }
         }
         let analytic: Vec<&Surface> = std::iter::once(&plane).chain(&curved).collect();

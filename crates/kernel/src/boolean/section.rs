@@ -3076,8 +3076,9 @@ fn section_with(
             // an area: a pattern of a horn sector about its own axis ran
             // from 13 s to 21 minutes before it was refused; 2026-12-07).
             // No gap lies between them, and nothing was taken as one from a
-            // grid of samples (two freeform faces are not held to each other
-            // sample by sample either, `held_to_faces`).
+            // grid of samples (nor are two freeform faces proven one surface
+            // from their nets held to each other sample by sample,
+            // `held_to_faces`).
             let one = one_surface(&oa.surface, &ob.surface, tol);
             // How the pair meets, and whether the intersection took the
             // surfaces as one from its grid of samples (`by_samples`, then
@@ -3136,8 +3137,10 @@ fn section_with(
                 // Two faces that each pinch to a point: held to
                 // [`POLE_PAIR_WORK`], and refused in their own words where
                 // they reach it, whatever was found (a search cut short is
-                // not believed). (Two freeform faces: never held to each
-                // other sample by sample below, `held_to_faces`.)
+                // not believed). (Two freeform faces: held to each other
+                // sample by sample below where the grid took them as one,
+                // unless proven one surface from their nets,
+                // `held_to_faces`.)
                 let start = craft3d_geom::allowance::asked();
                 let met = craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, meet);
                 if craft3d_geom::allowance::asked().saturating_sub(start) >= POLE_PAIR_WORK {
