@@ -134,6 +134,7 @@ pub(crate) fn build(
             }
             KernelError::PinchedOnAxis {
                 curves: [a, b],
+                hole,
                 at,
                 apart,
                 tolerance,
@@ -141,6 +142,7 @@ pub(crate) fn build(
                 "sketch `{name}`: {}",
                 craft3d_kernel::pinched_on_axis(
                     &format!("{} and {}", solved.curve_name(a), solved.curve_name(b)),
+                    hole.map(|h| solved.curve_name(h)).as_deref(),
                     at,
                     apart,
                     tolerance

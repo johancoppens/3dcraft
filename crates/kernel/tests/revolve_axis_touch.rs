@@ -659,13 +659,13 @@ fn two_loops_of_a_region_within_the_tolerance_on_the_axis_are_refused() {
                         |e| e,
                         |made| panic!("{what}: built, {} faces", made.body.faces.len()),
                     );
-                    // The outline's curve on the axis and the hole's, where
+                    // The outline's curve on the axis and the hole's (the one to move), where
                     // they meet on it (0 along the axis from its point, no
                     // gap between them), and what to do.
                     assert!(
                         matches!(
                             &error,
-                            KernelError::PinchedOnAxis { curves: [1..=8, 9 | 10], at, apart, tolerance }
+                            KernelError::PinchedOnAxis { curves: [1..=8, 9 | 10], hole: Some(9 | 10), at, apart, tolerance }
                                 if at.abs() <= 2.0 * t && *apart <= t && *tolerance == t
                         ),
                         "{what}: {error}"
@@ -673,7 +673,8 @@ fn two_loops_of_a_region_within_the_tolerance_on_the_axis_are_refused() {
                     let said = error.to_string();
                     assert!(
                         said.contains("each within the tolerance")
-                            && said.contains("move one of them clear of the axis by more than"),
+                            && said.contains("move the hole (curve ")
+                            && said.contains("clear of the axis by more than"),
                         "{what}: {said}"
                     );
                 }

@@ -97,7 +97,7 @@ fn copies_of_a_horn_turned_about_another_axis_are_joined_or_refused_at_their_bou
             Err(KernelError::Unsupported { reason, faces, .. }) => {
                 assert!(
                     reason.contains("each pinch to a point")
-                        && reason.contains("lie on two different surfaces"),
+                        && reason.contains("are not known to lie on one surface"),
                     "scale {k}: {reason}"
                 );
                 assert_eq!(faces.len(), 2, "scale {k}");

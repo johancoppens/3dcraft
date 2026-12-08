@@ -1443,11 +1443,15 @@ pub fn revolve(
     };
     for profile in profiles {
         // Where the profile's loops swept so far are on the axis.
-        let mut on_axis: Vec<((f64, f64), u64)> = Vec::new();
+        // (With whether the loop is the outline.)
+        let mut on_axis: Vec<((f64, f64), u64, bool)> = Vec::new();
         let mut faces = Vec::new();
         let mut start_loops = Vec::new();
         let mut end_loops = Vec::new();
-        for path in std::iter::once(&profile.outer).chain(&profile.holes) {
+        for (index, path) in std::iter::once(&profile.outer)
+            .chain(&profile.holes)
+            .enumerate()
+        {
             let swept = b.sweep_loop(&axis, path)?;
             // Two loops of one profile on the axis within the tolerance
             // of each other: what the tolerance puts on the axis (a corner,
@@ -1455,19 +1459,27 @@ pub fn revolve(
             // and the region between them is pinched (zero thickness,
             // decisions.md 2026-10-15), though the sketch had them apart.
             for &((low, high), source) in &swept.axis {
-                if let Some(&((l, h), other)) = on_axis
+                if let Some(&((l, h), other, outline)) = on_axis
                     .iter()
-                    .find(|&&((l, h), _)| low.max(l) - high.min(h) <= linear)
+                    .find(|&&((l, h), _, _)| low.max(l) - high.min(h) <= linear)
                 {
+                    // This loop is a hole (the outline is swept first);
+                    // against the outline it is the one to move.
                     return Err(KernelError::PinchedOnAxis {
                         curves: [other, source],
+                        hole: outline.then_some(source),
                         at: 0.5 * (low.max(l) + high.min(h)),
                         apart: (low.max(l) - high.min(h)).max(0.0),
                         tolerance: linear,
                     });
                 }
             }
-            on_axis.extend(swept.axis.iter().copied());
+            on_axis.extend(
+                swept
+                    .axis
+                    .iter()
+                    .map(|&(on, source)| (on, source, index == 0)),
+            );
             if full {
                 for group in swept.groups {
                     b.body.add_shell(group);
