@@ -2178,6 +2178,7 @@ fn blend_one(
             }
         }
     }
+    let walked = std::cell::Cell::new(false);
     let built = blend_open(
         body,
         one,
@@ -2191,7 +2192,34 @@ fn blend_one(
         &crossings,
         (middle, seed),
         tolerance,
+        &walked,
     );
+    // A cut found behind the edge's middle (`walked_in`): what the blend
+    // is refused with after it is said as it was while such a cut was not
+    // found (no cut that ends it, so that the routing gives the edge to
+    // the tools as before: `super::other_ends`), but a size too large for
+    // the faces at the end, in its own words. The walk adds what it
+    // builds, and changes no other answer.
+    let built = match built {
+        Err(BlendError::Refused { edge, face, reason }) if walked.get() => {
+            // (With a face, as the cut not found named one: a refusal of
+            // an end without a face is `end_at`'s, of a corner that is not
+            // one of three faces.)
+            let beside = one.pieces.first().map(|piece| {
+                let [first, _] = piece.faces;
+                first
+            });
+            Err(BlendError::Refused {
+                edge,
+                face: face.or(beside),
+                reason: match reason {
+                    Reason::FreeTooLarge | Reason::FreeTooLargeBack => Reason::FreeTooLargeBack,
+                    _ => Reason::FreeEnd,
+                },
+            })
+        }
+        other => other,
+    };
     // A fillet of one radius whose sections across the edge run back
     // along it (refused by `folds` as `Fold::Along` before anything was
     // spliced, so `body` is as it was): built along the balls' own path,
@@ -2285,6 +2313,7 @@ fn blend_open(
     crossings: &[cross::Crossing],
     (centre, seed): (f64, Section),
     tolerance: &Tolerance,
+    walked: &std::cell::Cell<bool>,
 ) -> Result<FaceId, BlendError> {
     let tol = tolerance.linear;
     let piece = one.pieces.first().ok_or_else(lost)?;
@@ -2653,6 +2682,7 @@ fn blend_open(
         }
         _ => false,
     });
+    walked.set(back);
     let params: Vec<f64> = all.iter().map(|x| x.0).collect();
     let sections: Vec<Section> = all.iter().map(|x| x.1).collect();
     // A radius that varies: the face may not turn back on itself.
