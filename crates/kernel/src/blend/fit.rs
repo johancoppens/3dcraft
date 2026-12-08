@@ -152,6 +152,8 @@ fn sized(error: &BlendError) -> bool {
                 | Reason::JointNoNormal
                 | Reason::MeetsWithinAngle
                 | Reason::FreeTooLarge
+                | Reason::FreeCornerTaken
+                | Reason::FreeEndWide
                 | Reason::FreeRunsOver
                 | Reason::FreeCarry
                 | Reason::FreeFolds
@@ -181,6 +183,7 @@ fn no_room(error: &BlendError) -> bool {
                 | Reason::LostNeighbour
                 | Reason::InPieces
                 | Reason::FreeTooLarge
+                | Reason::FreeCornerTaken
                 | Reason::FreeRunsOver
                 | Reason::FreeFolds
                 | Reason::FreeOffFace

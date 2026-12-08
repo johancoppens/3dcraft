@@ -290,6 +290,21 @@ pub(crate) enum Reason {
     FreePastEnd,
     FreeApproximation,
     FreeTooLarge,
+    /// An edge built in place whose end is no longer a corner of three
+    /// faces once an earlier edge of the same blend is built, though it
+    /// was one in the body given (`rolling::blend_items`, 2026-12-08;
+    /// until then said as [`Reason::FreeEnd`], whose words, a corner of
+    /// exactly three faces, were not true of the body the user sees): the
+    /// earlier blend has taken the corner. The search for what fits reads
+    /// it as no room (every edge of the size is made smaller together).
+    FreeCornerTaken,
+    /// The blend's sections, followed past an end of the edge as far as
+    /// they may be (eight sizes, over the sine at which the edge meets
+    /// the face there), never lie wholly beyond the face at that end
+    /// (`rolling::march_out`, 2026-12-08; until then said as
+    /// [`Reason::FreeEnd`]). A smaller size may mend it; not evidence of
+    /// how much room the faces leave.
+    FreeEndWide,
     FreeMeet,
     FreeMixed,
     FreeJoint,
@@ -510,6 +525,12 @@ impl Reason {
             Reason::FreeTooLarge => {
                 "the chamfer reaches past an edge at the end of the edge: the distance is too large for that face"
             }
+            Reason::FreeCornerTaken => {
+                "another edge of this chamfer, built before this one, has taken the corner this edge ends in (the faces that met there no longer do): at this distance the two chamfers do not fit side by side there; give a smaller distance"
+            }
+            Reason::FreeEndWide => {
+                "the chamfer does not come clear of the face at one end of this edge: followed past the end as far as eight times its distance (further where the edge meets that face at a slant), its whole width never leaves that face (as where the face is narrower there than the chamfer is wide, or the edge runs nearly along it); a smaller distance may end in it"
+            }
             Reason::FreeMeet => {
                 "chamfers of freeform edges that meet in a vertex are not built yet: chamfer them one by one, or leave one out"
             }
@@ -698,6 +719,12 @@ impl Reason {
             }
             Reason::FreeTooLarge => {
                 "the fillet reaches past an edge at the end of the edge: the radius is too large for that face"
+            }
+            Reason::FreeCornerTaken => {
+                "another edge of this fillet, built before this one, has taken the corner this edge ends in (the faces that met there no longer do): at this radius the two fillets do not fit side by side there; give a smaller radius"
+            }
+            Reason::FreeEndWide => {
+                "the fillet does not come clear of the face at one end of this edge: followed past the end as far as eight times its radius (further where the edge meets that face at a slant), its whole width never leaves that face (as where the face is narrower there than the fillet is wide, or the edge runs nearly along it); a smaller radius may end in it"
             }
             Reason::FreeMeet => {
                 "fillets of freeform edges that meet in a vertex are not built yet: fillet them one by one, or leave one out"
@@ -3623,7 +3650,8 @@ const OTHER_TRIES: usize = 3;
 ///   2026-12-07): an arc stays refused until the construction in place
 ///   sweeps exact faces about an axis too.
 /// - **The construction in place refuses a routed edge at an end**
-///   ([`Reason::FreeEnd`], [`Reason::FreePastEnd`]: it finds no cut in the
+///   ([`Reason::FreeEnd`], [`Reason::FreePastEnd`], [`Reason::FreeCornerTaken`],
+///   [`Reason::FreeEndWide`]: it finds no cut in the
 ///   third face, or the corner is no longer one of three faces once an
 ///   earlier edge of the blend is built): that edge is built by the tools,
 ///   as every such edge was before it was routed ([`in_place`]).
@@ -3669,7 +3697,14 @@ fn other_ends(
                 }
                 group
             }
-            Reason::FreeEnd | Reason::FreePastEnd if now.contains(&index) => vec![index],
+            Reason::FreeEnd
+            | Reason::FreePastEnd
+            | Reason::FreeCornerTaken
+            | Reason::FreeEndWide
+                if now.contains(&index) =>
+            {
+                vec![index]
+            }
             _ => return None,
         };
         if group.iter().any(|i| moved.contains(i)) {

@@ -2520,7 +2520,7 @@ fn blend_open(
                     tolerance,
                 ),
                 Stop::Lost { .. } => unsolvable(),
-                Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
+                Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEndWide),
             })?;
         tagged.extend(more.into_iter().map(|(s, x)| (s, piece, x)));
         if let Some(slot) = reach.get_mut(index) {
@@ -5632,6 +5632,39 @@ fn unsound(
     })
 }
 
+/// `error`, the refusal of the edge of `piece` built on its own, said as
+/// what it is where it is the refusal of an end that is not a corner of
+/// three faces ([`Reason::FreeEnd`] without a face, [`end_at`]'s) though
+/// both ends of the edge are such corners in `body`, the body given, and
+/// an earlier chain of this blend has been built (`built`): the earlier
+/// blend has taken the corner ([`Reason::FreeCornerTaken`]).
+fn corner_taken(
+    body: &Body,
+    piece: &chain::Piece,
+    built: &[bool],
+    error: BlendError,
+) -> BlendError {
+    let BlendError::Refused {
+        edge: Some(edge),
+        face: None,
+        reason: Reason::FreeEnd,
+    } = error
+    else {
+        return error;
+    };
+    let given = || -> Option<()> {
+        let data = body.edge(piece.edge)?;
+        end_at(body, piece.edge, piece.faces, data.start, BEND).ok()?;
+        end_at(body, piece.edge, piece.faces, data.end, BEND).ok()?;
+        Some(())
+    };
+    if built.iter().any(|done| *done) && edge == piece.edge && given().is_some() {
+        refuse(edge, None, Reason::FreeCornerTaken)
+    } else {
+        refuse(edge, None, Reason::FreeEnd)
+    }
+}
+
 /// Refused where a piece of `chain` is a fillet whose radius varies along
 /// its edge: such a fillet is built along an edge on its own.
 fn alone(chain: &chain::Chain, items: &[Item]) -> Result<(), BlendError> {
@@ -5691,7 +5724,8 @@ fn blend_items(
         }
         if let ([piece], []) = (found.pieces.as_slice(), found.joints.as_slice()) {
             // Held to `no_loop_behind` inside, on its fitted surface.
-            let face = blend_one(&mut out, found, items, tolerance)?;
+            let face = blend_one(&mut out, found, items, tolerance)
+                .map_err(|error| corner_taken(body, piece, &built, error))?;
             blends.push((face, piece.item));
         } else {
             let made = chain::build(&mut out, found, items, tolerance)?;
