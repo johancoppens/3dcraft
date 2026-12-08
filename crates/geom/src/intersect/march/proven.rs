@@ -94,8 +94,10 @@
 //! where `side · f` is convex, to the nearest piece on which a coefficient
 //! passes the slack to the other side ([`Marcher::one_sided_limit`];
 //! against a cylinder or a ball `g` within the slack times the radius,
-//! since `f = g / (ρ + r)`), or capped as above (the ninth review's trough,
-//! R9-5). **A tacnode** (`tacnode.rs`)
+//! since `f = g / (ρ + r)`; the ninth review's trough, R9-5); where no
+//! bound is had, its rings alone decide, as before (owed: the cap of a
+//! span is no use along a curve whose points lie on knot lines as readily
+//! as between them). **A tacnode** (`tacnode.rs`)
 //! makes the smallest disc that parts its arms; its model (the arms, across
 //! which `f` changes sign) no polynomial bound here reaches, so it is
 //! capped ([`Marcher::cap_limit`]).
@@ -465,20 +467,26 @@ impl Marcher {
     /// the field a plane, a flat spline, a cylinder or a ball (its
     /// coefficients bound it: `f = n · S − n · o` is the polynomial;
     /// against a cylinder or a ball `g = ρ² − r²` beyond `slack r` keeps
-    /// `f = g / (ρ + r)` beyond `slack`); [`Marcher::cap_limit`] elsewhere.
-    /// The disc claims no more than that `f` keeps to that side within
-    /// `slack` in it, which is what the bound proves.
+    /// `f = g / (ρ + r)` beyond `slack`). The disc claims no more than that
+    /// `f` keeps to that side within `slack` in it, which is what the bound
+    /// proves. Elsewhere unlimited: the rings decide, as before (owed). The
+    /// cap of the span the point lies in is no use along a touch, whose
+    /// points are found anywhere along its curve, on a line of knots as
+    /// readily as between: a ring or a wall of revolution (rational, its
+    /// quarter arcs joined at double knots) touching along a circle was
+    /// refused with it (`meet_plateau.rs` ›
+    /// `a_band_within_the_tolerance_hides_no_crossing_beside_it`).
     pub(super) fn one_sided_limit(&self, s: &Stationary, side: f64, slack: f64) -> f64 {
         let c = &self.chart;
         let spans = match spans_of(&c.surface) {
             Spans::Of(spans) => spans,
-            Spans::Analytic | Spans::Unknown => return self.cap_limit(s),
+            Spans::Analytic | Spans::Unknown => return f64::INFINITY,
         };
         let Some((form, form_cap)) = self.form(s) else {
-            return self.cap_limit(s);
+            return f64::INFINITY;
         };
         if c.periodic_u || c.periodic_v || !spans.iter().all(|sp| sp.patch.is_polynomial()) {
-            return self.cap_limit(s);
+            return f64::INFINITY;
         }
         let threshold = match &form {
             Form::Linear { .. } => slack,
