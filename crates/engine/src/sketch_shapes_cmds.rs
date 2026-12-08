@@ -1,0 +1,1544 @@
+//! Shapes of several entities drawn by one command in one undo step: a
+//! straight slot (`sketch.slot`), a regular polygon (`sketch.polygon`) and
+//! the forms of `sketch.rect` beyond two corners (by its centre and size,
+//! turned, with rounded corners).
+//!
+//! A shape is made of ordinary points, lines, arcs and construction
+//! geometry, held by ordinary constraints: what keeps it that shape (a
+//! slot's sides tangent to its ends and the ends equal; a rectangle's
+//! sides at right angles; a polygon's corners on one circle and its sides
+//! equal), and, once any of its values is written as an expression, what
+//! holds its place, its sizes and its angle at their values. Each set was
+//! counted so that no constraint repeats another (no redundant row for the
+//! solver): the shape alone leaves the freedom of its own measures (a slot
+//! five: its two centres and its width), and the holds take exactly those.
+//!
+//! An angle is measured from a horizontal construction line that ends at
+//! the shape's centre, coming from its left, as long as a line of the
+//! shape: a sketch has no axis entity of its own for an angle constraint
+//! to take.
+
+use crate::commands::{Run, fail, failing, spec};
+use crate::params::Params;
+use crate::sketch_cmds::{
+    Held, MAX_COORDINATE_EXPR, PointArg, change, ids, number_expr, sketch_ref, sketch_result,
+};
+use crate::typed::{Typed, TypedKind};
+use crate::{CommandError, CommandSpec, Session};
+use craft3d_doc::{
+    ConstraintId, ConstraintKind, DistanceDirection, EntityId, Expr, Sketch, SketchError,
+};
+use craft3d_expr::Dimension;
+use craft3d_math::Portable;
+use serde_json::{Map, Value, json};
+
+pub(crate) static SPECS: &[CommandSpec] = &[
+    spec!("sketch.slot", "Sketch Slot", r#"{"sketch": id or name, "centers": [point id or [x, y], point id or [x, y]], "center": point id or [x, y], "length": number or expr, "angle": number or expr = 0, "width": number or expr, "construction": boolean = false}"#,
+        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's, an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (sides tangent to the ends, the ends equal) and the solver may move, turn and size it; once any value is an expression every value is held (a plain number at that number), so the slot is fully defined and follows the variables. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from) and constraints (the tangents and the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
+    spec!("sketch.polygon", "Sketch Polygon", r#"{"sketch": id or name, "center": point id or [x, y], "sides": integer, "radius": number or expr, "acrossFlats": number or expr, "angle": number or expr = 0, "construction": boolean = false}"#,
+        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius (of the circle through its corners) or acrossFlats (the diameter of the circle its sides touch, the distance across the flats of a hexagon), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (level when no angle is given) and the solver may move, turn and size it; once any value is an expression every value is held, so it is fully defined and follows the variables. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
+];
+
+/// Most sides one `sketch.polygon` takes, as many as segments of one
+/// `sketch.path`.
+const MAX_SIDES: u64 = 1_000;
+
+/// The parameters of `sketch.rect`, of every form.
+pub(crate) const RECT_KEYS: &[&str] = &[
+    "sketch",
+    "from",
+    "to",
+    "center",
+    "size",
+    "angle",
+    "radius",
+    "construction",
+];
+
+/// The parameters that make a `sketch.rect` one of the forms of this
+/// module; without them it is the rectangle of two corners, as it always
+/// was.
+const RECT_SHAPED: [&str; 4] = ["center", "size", "angle", "radius"];
+
+type Xy = (f64, f64);
+
+/// A length or an angle as given.
+#[derive(Clone)]
+struct Given {
+    /// Its value now: a length in the document's unit, an angle in
+    /// radians.
+    value: f64,
+    /// The number as written (a length in the document's unit, an angle
+    /// in its angle unit), held at itself when the shape is held.
+    written: f64,
+    /// The expression it was written as; none for a plain number.
+    expr: Option<Expr>,
+}
+
+impl Given {
+    /// The expression a constraint holds it at.
+    fn held(&self) -> Expr {
+        match &self.expr {
+            Some(expr) => expr.clone(),
+            None => Expr::new(number_expr(self.written)),
+        }
+    }
+}
+
+fn shown(text: &str) -> String {
+    let mut out: String = text.chars().take(40).collect();
+    if text.chars().count() > 40 {
+        out.push('…');
+    }
+    out
+}
+
+fn too_long(command: &str, key: &str, text: &str) -> Result<(), CommandError> {
+    if text.chars().count() > MAX_COORDINATE_EXPR {
+        return fail(format!(
+            "{command}: `{key}` is longer than {MAX_COORDINATE_EXPR} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// A length: a number in the document's unit, or an expression.
+fn length_value(
+    typed: &Typed<'_>,
+    command: &str,
+    key: &str,
+    value: &Value,
+) -> Result<Given, CommandError> {
+    match value {
+        Value::String(text) => {
+            too_long(command, key, text)?;
+            let at = typed
+                .evaluate(text, TypedKind::Length)
+                .map_err(|e| CommandError::new(format!("{command}: `{key}`: {}", e.message())))?;
+            Ok(Given {
+                value: at,
+                written: at,
+                expr: Some(Expr::new(text.clone())),
+            })
+        }
+        Value::Number(n) => match n.as_f64().filter(|v| v.is_finite()) {
+            Some(at) => Ok(Given {
+                value: at,
+                written: at,
+                expr: None,
+            }),
+            None => fail(format!(
+                "{command}: `{key}` must be a finite number or an expression such as \"width / 2\""
+            )),
+        },
+        _ => fail(format!(
+            "{command}: `{key}` must be a number or an expression such as \"width / 2\""
+        )),
+    }
+}
+
+/// An angle: a number in the document's angle unit, or an expression (an
+/// angle such as `"30 deg"`, or a bare number in that unit), read as
+/// regeneration reads an angle constraint.
+fn angle_value(
+    session: &Session,
+    command: &str,
+    key: &str,
+    value: &Value,
+) -> Result<Given, CommandError> {
+    let doc = session.document()?.history.current();
+    let degrees = doc.units.angle == craft3d_doc::AngleUnit::Degree;
+    let radians = |v: f64| if degrees { v.to_radians() } else { v };
+    match value {
+        Value::Number(n) => match n.as_f64().filter(|v| v.is_finite()) {
+            Some(written) => Ok(Given {
+                value: radians(written),
+                written,
+                expr: None,
+            }),
+            None => fail(format!(
+                "{command}: `{key}` must be a finite number or an expression such as \"30 deg\""
+            )),
+        },
+        Value::String(text) => {
+            too_long(command, key, text)?;
+            let table = doc
+                .variable_table()
+                .map_err(|e| CommandError::new(format!("{command}: `{key}`: {e}")))?;
+            let quantity = table.evaluate().evaluate(text).map_err(|e| {
+                CommandError::new(format!("{command}: `{key}`: `{}`: {e}", shown(text)))
+            })?;
+            let at = if quantity.dimension == Dimension::ANGLE {
+                quantity.value
+            } else if quantity.dimension.is_dimensionless() {
+                radians(quantity.value)
+            } else {
+                return fail(format!(
+                    "{command}: `{key}`: `{}` is {}, but an angle is needed{}",
+                    shown(text),
+                    quantity.dimension.described(),
+                    quantity.dimension.unit_hint(text)
+                ));
+            };
+            if !at.is_finite() {
+                return fail(format!(
+                    "{command}: `{key}`: `{}` is not a finite angle",
+                    shown(text)
+                ));
+            }
+            Ok(Given {
+                value: at,
+                written: at,
+                expr: Some(Expr::new(text.clone())),
+            })
+        }
+        _ => fail(format!(
+            "{command}: `{key}` must be a number or an expression such as \"30 deg\""
+        )),
+    }
+}
+
+fn optional_angle(
+    session: &Session,
+    p: &Params,
+    command: &str,
+) -> Result<Option<Given>, CommandError> {
+    match p.get("angle") {
+        None => Ok(None),
+        Some(value) => angle_value(session, command, "angle", value).map(Some),
+    }
+}
+
+/// A point a shape is drawn about: coordinates, or a point that exists.
+fn point_value(
+    typed: &Typed<'_>,
+    command: &str,
+    key: &str,
+    value: &Value,
+) -> Result<PointArg, CommandError> {
+    let point = PointArg::parse(typed, command, key, value)?;
+    if let PointArg::Image(..) = point {
+        return fail(format!(
+            "{command}: `{key}` cannot be an image point of a pattern yet: give coordinates [x, y] or a point id"
+        ));
+    }
+    Ok(point)
+}
+
+/// Whether a new point was written with an expression among its
+/// coordinates.
+fn written_with_expression(point: &PointArg) -> bool {
+    matches!(point, PointArg::New(_, _, held) if *held != Held::default())
+}
+
+/// A new point given in plain numbers, held at them: the shape it belongs
+/// to is held.
+fn hold_at_numbers(point: &mut PointArg) {
+    if let PointArg::New(x, y, held) = point
+        && *held == Held::default()
+    {
+        *held = Held {
+            x: Some(Expr::new(number_expr(*x))),
+            y: Some(Expr::new(number_expr(*y))),
+        };
+    }
+}
+
+fn the_tolerance(session: &Session) -> Result<f64, CommandError> {
+    let tolerance = session.document()?.history.current().tolerance.linear;
+    // A document's tolerance is a positive number; were it not, only a
+    // shape of no size at all would be refused.
+    Ok(if tolerance.is_finite() && tolerance > 0.0 {
+        tolerance
+    } else {
+        0.0
+    })
+}
+
+// ---------------------------------------------------------------- drawing
+
+fn invalid<T>(what: impl Into<String>) -> Result<T, SketchError> {
+    Err(SketchError::Invalid(what.into()))
+}
+
+/// Where a point is: a new one where it is drawn, one that exists where
+/// it is stored.
+fn drawn_at(s: &Sketch, point: &PointArg) -> Result<Xy, SketchError> {
+    match point {
+        PointArg::New(x, y, _) => Ok((*x, *y)),
+        PointArg::Existing(id) => s.point(*id),
+        PointArg::Image(..) => invalid("an image point of a pattern cannot be used here yet"),
+    }
+}
+
+/// The point's id, adding it when it is new; the constraints that hold
+/// its expressions come later ([`pin`]), after those of the shape.
+fn place(s: &mut Sketch, point: &PointArg) -> Result<EntityId, SketchError> {
+    match point {
+        PointArg::New(x, y, _) => s.add_point(*x, *y),
+        PointArg::Existing(id) => s.point(*id).map(|_| *id),
+        PointArg::Image(..) => invalid("an image point of a pattern cannot be used here yet"),
+    }
+}
+
+/// Holds a new point at the expressions it was written with.
+fn pin(
+    s: &mut Sketch,
+    point: &PointArg,
+    id: EntityId,
+    out: &mut Vec<ConstraintId>,
+) -> Result<(), SketchError> {
+    if let PointArg::New(_, _, held) = point {
+        out.extend(held.pin(s, id)?);
+    }
+    Ok(())
+}
+
+fn new_point(s: &mut Sketch, at: Xy) -> Result<EntityId, SketchError> {
+    if !(at.0.is_finite() && at.1.is_finite()) {
+        return invalid("the shape is too large to draw: a point of it is beyond the numbers");
+    }
+    s.add_point(at.0, at.1)
+}
+
+fn add(
+    s: &mut Sketch,
+    out: &mut Vec<ConstraintId>,
+    kind: ConstraintKind,
+) -> Result<(), SketchError> {
+    out.push(s.add_constraint(kind)?);
+    Ok(())
+}
+
+fn length_of(line: EntityId, value: Expr) -> ConstraintKind {
+    ConstraintKind::Distance {
+        a: line,
+        b: None,
+        direction: DistanceDirection::Direct,
+        value,
+    }
+}
+
+fn strings<T: ToString>(list: &[T]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
+// --------------------------------------------------------------- polyline
+
+/// The corners of a `sketch.polyline` to draw, and the index of the one
+/// left out: with `closed`, a last corner that repeats the first (the
+/// same point, or new coordinates within `tolerance` of its place) is
+/// left out, and the polyline closes on the first, as generators that
+/// repeat the first point and set closed mean it. Two corners in a row
+/// at one place (the closing pair too) are refused: their line would have
+/// no length, and the sketch would fail only when a feature uses it.
+pub(crate) fn polyline_corners<'a>(
+    s: &Sketch,
+    corners: &'a [PointArg],
+    closed: bool,
+    tolerance: f64,
+) -> Result<(&'a [PointArg], Option<usize>), SketchError> {
+    let same = |a: &PointArg, b: &PointArg| match (a, b) {
+        (PointArg::Existing(p), PointArg::Existing(q)) => p == q,
+        (PointArg::Image(of, at), PointArg::Image(of2, at2)) => of == of2 && at == at2,
+        _ => false,
+    };
+    let near = |a: &PointArg, b: &PointArg| match (a.drawn(s), b.drawn(s)) {
+        (Some(p), Some(q)) => {
+            let gap = (p.0 - q.0).phypot(p.1 - q.1);
+            gap.is_finite() && gap <= tolerance
+        }
+        _ => false,
+    };
+    let mut kept = corners;
+    let mut left_out = None;
+    if let (true, Some(first), Some((last, rest))) = (closed, corners.first(), corners.split_last())
+        && !rest.is_empty()
+        && (same(first, last) || (matches!(last, PointArg::New(..)) && near(first, last)))
+    {
+        kept = rest;
+        left_out = Some(rest.len());
+    }
+    if closed && kept.len() < 3 {
+        return invalid(format!(
+            "a closed polyline needs at least 3 points at different places, got {}{}",
+            kept.len(),
+            if left_out.is_some() {
+                " once the last, which repeats the first, is left out"
+            } else {
+                ""
+            }
+        ));
+    }
+    // Each corner with the next, and with `closed` the last with the
+    // first.
+    let count = kept.len();
+    let lines = if closed {
+        count
+    } else {
+        count.saturating_sub(1)
+    };
+    for (i, (a, b)) in kept
+        .iter()
+        .zip(kept.iter().cycle().skip(1))
+        .enumerate()
+        .take(lines)
+    {
+        let j = if i + 1 == count { 0 } else { i + 1 };
+        if !same(a, b) && near(a, b) {
+            return invalid(format!(
+                "points[{i}] and points[{j}] are at one place, so the line between them would have no length; leave one of them out"
+            ));
+        }
+    }
+    Ok((kept, left_out))
+}
+
+// ------------------------------------------------------------------- slot
+
+enum SlotAt {
+    /// The centres of its two ends.
+    Ends(PointArg, PointArg),
+    /// Its middle, the length between the centres of its ends and its
+    /// angle.
+    Middle {
+        center: PointArg,
+        length: Given,
+        angle: Option<Given>,
+    },
+}
+
+struct Slot {
+    at: SlotAt,
+    width: Given,
+    held: bool,
+    construction: bool,
+    tolerance: f64,
+}
+
+struct SlotMade {
+    points: Vec<EntityId>,
+    centers: Vec<EntityId>,
+    lines: Vec<EntityId>,
+    arcs: Vec<EntityId>,
+    center: Option<EntityId>,
+    construction: Vec<EntityId>,
+    constraints: Vec<ConstraintId>,
+}
+
+fn build_slot(s: &mut Sketch, slot: &Slot) -> Result<SlotMade, SketchError> {
+    let tolerance = slot.tolerance;
+    // The centres of the two ends, where they are, and the middle with
+    // the form that gives one.
+    let (middle, (c1, c2), (a, b)) = match &slot.at {
+        SlotAt::Ends(first, second) => {
+            let at = (drawn_at(s, first)?, drawn_at(s, second)?);
+            let c1 = place(s, first)?;
+            let c2 = place(s, second)?;
+            if c1 == c2 {
+                return invalid(format!(
+                    "both centres are {c1}: a slot runs between two points"
+                ));
+            }
+            (None, (c1, c2), at)
+        }
+        SlotAt::Middle {
+            center,
+            length,
+            angle,
+        } => {
+            let m = drawn_at(s, center)?;
+            let (sin, cos) = angle.as_ref().map_or((0.0, 1.0), |g| g.value.psin_cos());
+            let half = length.value / 2.0;
+            let a = (m.0 - half * cos, m.1 - half * sin);
+            let b = (m.0 + half * cos, m.1 + half * sin);
+            let middle = place(s, center)?;
+            let c1 = new_point(s, a)?;
+            let c2 = new_point(s, b)?;
+            (Some((middle, m)), (c1, c2), (a, b))
+        }
+    };
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx.phypot(dy);
+    if !(length.is_finite() && length > tolerance) {
+        return invalid(if length.is_finite() {
+            format!(
+                "the centres are {length} apart, not more than the document's tolerance ({tolerance}): a slot needs its two centres apart (for a round hole, draw a circle)"
+            )
+        } else {
+            "the centres are too far apart to draw".to_string()
+        });
+    }
+    // Half the width across the slot, to the left of the way from the
+    // first centre to the second.
+    let r = slot.width.value / 2.0;
+    let (nx, ny) = (-dy / length * r, dx / length * r);
+    let p1 = new_point(s, (a.0 - nx, a.1 - ny))?;
+    let p2 = new_point(s, (b.0 - nx, b.1 - ny))?;
+    let p3 = new_point(s, (b.0 + nx, b.1 + ny))?;
+    let p4 = new_point(s, (a.0 + nx, a.1 + ny))?;
+    let line1 = s.add_line(p1, p2, slot.construction)?;
+    let line2 = s.add_line(p3, p4, slot.construction)?;
+    // Counter-clockwise from start to end, each round the outside of its
+    // end.
+    let arc1 = s.add_arc(c1, p4, p1, slot.construction)?;
+    let arc2 = s.add_arc(c2, p2, p3, slot.construction)?;
+    let axis = s.add_line(c1, c2, true)?;
+    let mut construction = vec![axis];
+    let reference = match (&slot.at, middle) {
+        (SlotAt::Middle { angle: Some(_), .. }, Some((m, at))) => {
+            let h = new_point(s, (at.0 - length, at.1))?;
+            let line = s.add_line(h, m, true)?;
+            construction.push(line);
+            Some(line)
+        }
+        _ => None,
+    };
+
+    let mut constraints = Vec::new();
+    // Its shape: the sides tangent to the ends where they meet, the ends
+    // equal.
+    for (side, end) in [(line1, arc2), (line2, arc2), (line2, arc1), (line1, arc1)] {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Tangent { a: side, b: end },
+        )?;
+    }
+    add(
+        s,
+        &mut constraints,
+        ConstraintKind::Equal { a: arc1, b: arc2 },
+    )?;
+    if let Some((m, _)) = middle {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Midpoint {
+                point: m,
+                line: axis,
+            },
+        )?;
+        match reference {
+            None => add(
+                s,
+                &mut constraints,
+                ConstraintKind::Horizontal { a: axis, b: None },
+            )?,
+            Some(line) => {
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Horizontal { a: line, b: None },
+                )?;
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Equal { a: line, b: axis },
+                )?;
+            }
+        }
+    }
+    // What holds it, once it is held.
+    if slot.held {
+        match &slot.at {
+            SlotAt::Ends(first, second) => {
+                pin(s, first, c1, &mut constraints)?;
+                pin(s, second, c2, &mut constraints)?;
+            }
+            SlotAt::Middle { center, length, .. } => {
+                if let Some((m, _)) = middle {
+                    pin(s, center, m, &mut constraints)?;
+                }
+                add(s, &mut constraints, length_of(axis, length.held()))?;
+            }
+        }
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Diameter {
+                curve: arc1,
+                value: slot.width.held(),
+            },
+        )?;
+        if let (
+            SlotAt::Middle {
+                angle: Some(angle), ..
+            },
+            Some(line),
+        ) = (&slot.at, reference)
+        {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Angle {
+                    a: line,
+                    b: axis,
+                    value: angle.held(),
+                },
+            )?;
+        }
+    }
+    Ok(SlotMade {
+        points: vec![p1, p2, p3, p4],
+        centers: vec![c1, c2],
+        lines: vec![line1, line2],
+        arcs: vec![arc1, arc2],
+        center: middle.map(|(m, _)| m),
+        construction,
+        constraints,
+    })
+}
+
+fn sketch_slot(session: &mut Session, params: &Value) -> Run {
+    const COMMAND: &str = "sketch.slot";
+    let p = Params::new(
+        COMMAND,
+        params,
+        &[
+            "sketch",
+            "centers",
+            "center",
+            "length",
+            "angle",
+            "width",
+            "construction",
+        ],
+    )?;
+    let id = sketch_ref(session, &p, COMMAND)?;
+    let tolerance = the_tolerance(session)?;
+    let typed = session.typed();
+    let width = match p.get("width") {
+        Some(value) => length_value(&typed, COMMAND, "width", value)?,
+        None => {
+            return fail(format!(
+                "{COMMAND}: missing parameter `width`: the width of the slot, across its sides"
+            ));
+        }
+    };
+    if width.value <= tolerance {
+        return fail(format!(
+            "{COMMAND}: `width` must be more than the document's tolerance ({tolerance}), got {}",
+            width.value
+        ));
+    }
+    let mut at = match (p.get("centers"), p.get("center")) {
+        (Some(_), Some(_)) => {
+            return fail(format!(
+                "{COMMAND}: give `centers` (the centres of both ends) or `center` with `length` (the middle), not both"
+            ));
+        }
+        (Some(value), None) => {
+            for key in ["length", "angle"] {
+                if p.get(key).is_some() {
+                    return fail(format!(
+                        "{COMMAND}: `{key}` goes with `center`; a slot given by `centers` runs from one centre to the other"
+                    ));
+                }
+            }
+            let Some([first, second]) = value.as_array().map(Vec::as_slice) else {
+                return fail(format!(
+                    "{COMMAND}: `centers` must be two points, the centres of the slot's ends: [[x, y], [x, y]] or point ids"
+                ));
+            };
+            SlotAt::Ends(
+                point_value(&typed, COMMAND, "centers", first)?,
+                point_value(&typed, COMMAND, "centers", second)?,
+            )
+        }
+        (None, Some(value)) => {
+            let center = point_value(&typed, COMMAND, "center", value)?;
+            let Some(length) = p.get("length") else {
+                return fail(format!(
+                    "{COMMAND}: `center` needs `length`: the distance from the centre of one end to the centre of the other"
+                ));
+            };
+            let length = length_value(&typed, COMMAND, "length", length)?;
+            if length.value <= tolerance {
+                return fail(format!(
+                    "{COMMAND}: `length` must be more than the document's tolerance ({tolerance}), got {} (for a round hole, draw a circle)",
+                    length.value
+                ));
+            }
+            SlotAt::Middle {
+                center,
+                length,
+                angle: optional_angle(session, &p, COMMAND)?,
+            }
+        }
+        (None, None) => {
+            return fail(format!(
+                "{COMMAND}: give `centers` (the centres of the slot's two ends) or `center` with `length` (its middle and the distance between the centres)"
+            ));
+        }
+    };
+    let construction = p.bool("construction")?.unwrap_or(false);
+    let held = width.expr.is_some()
+        || match &at {
+            SlotAt::Ends(first, second) => {
+                written_with_expression(first) || written_with_expression(second)
+            }
+            SlotAt::Middle {
+                center,
+                length,
+                angle,
+            } => {
+                written_with_expression(center)
+                    || length.expr.is_some()
+                    || angle.as_ref().is_some_and(|g| g.expr.is_some())
+            }
+        };
+    if held {
+        match &mut at {
+            SlotAt::Ends(first, second) => {
+                hold_at_numbers(first);
+                hold_at_numbers(second);
+            }
+            SlotAt::Middle { center, .. } => hold_at_numbers(center),
+        }
+    }
+    let slot = Slot {
+        at,
+        width,
+        held,
+        construction,
+        tolerance,
+    };
+    let before = failing(session)?;
+    let made = change(session, COMMAND, "Add slot", id, |s| build_slot(s, &slot))?;
+    let mut own = Map::new();
+    own.insert("points".into(), ids(&made.points).into());
+    own.insert("centers".into(), ids(&made.centers).into());
+    own.insert("lines".into(), ids(&made.lines).into());
+    own.insert("arcs".into(), ids(&made.arcs).into());
+    if let Some(center) = made.center {
+        own.insert("center".into(), center.to_string().into());
+    }
+    own.insert("construction".into(), ids(&made.construction).into());
+    own.insert("constraints".into(), strings(&made.constraints).into());
+    sketch_result(session, id, Some(&before), Value::Object(own))
+}
+
+// ---------------------------------------------------------------- polygon
+
+struct Polygon {
+    center: PointArg,
+    sides: u32,
+    size: Given,
+    /// The size is across the flats, not the radius through the corners.
+    across: bool,
+    angle: Option<Given>,
+    held: bool,
+    construction: bool,
+    tolerance: f64,
+}
+
+struct PolygonMade {
+    center: EntityId,
+    points: Vec<EntityId>,
+    lines: Vec<EntityId>,
+    construction: Vec<EntityId>,
+    constraints: Vec<ConstraintId>,
+}
+
+fn build_polygon(s: &mut Sketch, poly: &Polygon) -> Result<PolygonMade, SketchError> {
+    let c = drawn_at(s, &poly.center)?;
+    let n = f64::from(poly.sides);
+    let half_turn = std::f64::consts::PI / n;
+    let radius = if poly.across {
+        poly.size.value / (2.0 * half_turn.pcos())
+    } else {
+        poly.size.value
+    };
+    let side = 2.0 * radius * half_turn.psin();
+    if !(radius.is_finite() && side.is_finite()) {
+        return invalid("the polygon is too large to draw");
+    }
+    if side <= poly.tolerance {
+        return invalid(format!(
+            "its sides would be {side} long, not more than the document's tolerance ({}): give a larger size or fewer sides",
+            poly.tolerance
+        ));
+    }
+    let center = place(s, &poly.center)?;
+    let circle = s.add_circle(center, radius, true)?;
+    let start = poly.angle.as_ref().map_or(0.0, |g| g.value);
+    let mut points = Vec::new();
+    for k in 0..poly.sides {
+        let (sin, cos) = (start + 2.0 * half_turn * f64::from(k)).psin_cos();
+        points.push(new_point(s, (c.0 + radius * cos, c.1 + radius * sin))?);
+    }
+    let mut lines = Vec::with_capacity(points.len());
+    for (from, to) in points.iter().zip(points.iter().cycle().skip(1)) {
+        lines.push(s.add_line(*from, *to, poly.construction)?);
+    }
+    let (Some(&first), Some(&first_side)) = (points.first(), lines.first()) else {
+        return invalid("a polygon needs at least three sides");
+    };
+    let spoke = s.add_line(center, first, true)?;
+    let mut construction = vec![circle, spoke];
+    let inscribed = if poly.across {
+        let inner = s.add_circle(center, radius * half_turn.pcos(), true)?;
+        construction.push(inner);
+        Some(inner)
+    } else {
+        None
+    };
+    let reference = if poly.angle.is_some() {
+        let h = new_point(s, (c.0 - radius, c.1))?;
+        let line = s.add_line(h, center, true)?;
+        construction.push(line);
+        Some((h, line))
+    } else {
+        None
+    };
+
+    let mut constraints = Vec::new();
+    // Regular: the corners on one circle, the sides equal.
+    for &point in &points {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::PointOn {
+                point,
+                curve: circle,
+            },
+        )?;
+    }
+    for &line in lines.iter().skip(1) {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Equal {
+                a: first_side,
+                b: line,
+            },
+        )?;
+    }
+    if let Some(inner) = inscribed {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Tangent {
+                a: first_side,
+                b: inner,
+            },
+        )?;
+    }
+    match reference {
+        None => add(
+            s,
+            &mut constraints,
+            ConstraintKind::Horizontal { a: spoke, b: None },
+        )?,
+        Some((h, line)) => {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Horizontal { a: line, b: None },
+            )?;
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::PointOn {
+                    point: h,
+                    curve: circle,
+                },
+            )?;
+        }
+    }
+    if poly.held {
+        pin(s, &poly.center, center, &mut constraints)?;
+        let size = poly.size.held();
+        let kind = match inscribed {
+            Some(inner) => ConstraintKind::Diameter {
+                curve: inner,
+                value: size,
+            },
+            None => ConstraintKind::Radius {
+                curve: circle,
+                value: size,
+            },
+        };
+        add(s, &mut constraints, kind)?;
+        if let (Some(angle), Some((_, line))) = (&poly.angle, reference) {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Angle {
+                    a: line,
+                    b: spoke,
+                    value: angle.held(),
+                },
+            )?;
+        }
+    }
+    Ok(PolygonMade {
+        center,
+        points,
+        lines,
+        construction,
+        constraints,
+    })
+}
+
+fn sketch_polygon(session: &mut Session, params: &Value) -> Run {
+    const COMMAND: &str = "sketch.polygon";
+    let p = Params::new(
+        COMMAND,
+        params,
+        &[
+            "sketch",
+            "center",
+            "sides",
+            "radius",
+            "acrossFlats",
+            "angle",
+            "construction",
+        ],
+    )?;
+    let id = sketch_ref(session, &p, COMMAND)?;
+    let tolerance = the_tolerance(session)?;
+    let typed = session.typed();
+    let Some(value) = p.get("center") else {
+        return fail(format!(
+            "{COMMAND}: missing parameter `center`: the middle of the polygon, [x, y] or a point id"
+        ));
+    };
+    let mut center = point_value(&typed, COMMAND, "center", value)?;
+    let Some(sides) = p.integer("sides", 3, MAX_SIDES)? else {
+        return fail(format!(
+            "{COMMAND}: missing parameter `sides`: how many sides, from 3 to {MAX_SIDES}"
+        ));
+    };
+    let Ok(sides) = u32::try_from(sides) else {
+        return fail(format!(
+            "{COMMAND}: `sides` must be a whole number from 3 to {MAX_SIDES}"
+        ));
+    };
+    let (size, across) = match (p.get("radius"), p.get("acrossFlats")) {
+        (Some(value), None) => (length_value(&typed, COMMAND, "radius", value)?, false),
+        (None, Some(value)) => (length_value(&typed, COMMAND, "acrossFlats", value)?, true),
+        (Some(_), Some(_)) => {
+            return fail(format!(
+                "{COMMAND}: give `radius` (through the corners) or `acrossFlats` (the diameter of the circle the sides touch), not both"
+            ));
+        }
+        (None, None) => {
+            return fail(format!(
+                "{COMMAND}: give its size: `radius` (of the circle through the corners) or `acrossFlats` (the diameter of the circle the sides touch)"
+            ));
+        }
+    };
+    let key = if across { "acrossFlats" } else { "radius" };
+    if size.value <= tolerance {
+        return fail(format!(
+            "{COMMAND}: `{key}` must be more than the document's tolerance ({tolerance}), got {}",
+            size.value
+        ));
+    }
+    let angle = optional_angle(session, &p, COMMAND)?;
+    let construction = p.bool("construction")?.unwrap_or(false);
+    let held = written_with_expression(&center)
+        || size.expr.is_some()
+        || angle.as_ref().is_some_and(|g| g.expr.is_some());
+    if held {
+        hold_at_numbers(&mut center);
+    }
+    let polygon = Polygon {
+        center,
+        sides,
+        size,
+        across,
+        angle,
+        held,
+        construction,
+        tolerance,
+    };
+    let before = failing(session)?;
+    let made = change(session, COMMAND, "Add polygon", id, |s| {
+        build_polygon(s, &polygon)
+    })?;
+    let own = json!({
+        "center": made.center.to_string(),
+        "points": ids(&made.points),
+        "lines": ids(&made.lines),
+        "construction": ids(&made.construction),
+        "constraints": strings(&made.constraints),
+    });
+    sketch_result(session, id, Some(&before), own)
+}
+
+// ------------------------------------------------------------- rectangle
+
+/// Whether a `sketch.rect` is one of the forms drawn here: given by its
+/// centre, turned or rounded. A rectangle of two corners alone keeps the
+/// way `sketch.rect` always drew it, and its answer.
+pub(crate) fn rect_is_shaped(params: &Value) -> bool {
+    params.as_object().is_some_and(|map| {
+        RECT_SHAPED
+            .iter()
+            .any(|key| map.get(*key).is_some_and(|v| !v.is_null()))
+    })
+}
+
+enum RectAt {
+    /// Two opposite corners, the sides along the sketch's axes.
+    Corners(PointArg, PointArg),
+    Center {
+        center: PointArg,
+        width: Given,
+        height: Given,
+        angle: Option<Given>,
+    },
+}
+
+struct Rect {
+    at: RectAt,
+    radius: Option<Given>,
+    held: bool,
+    construction: bool,
+    tolerance: f64,
+}
+
+#[derive(Default)]
+struct RectMade {
+    points: Vec<EntityId>,
+    lines: Vec<EntityId>,
+    arcs: Vec<EntityId>,
+    centers: Vec<EntityId>,
+    center: Option<EntityId>,
+    corners: Vec<EntityId>,
+    construction: Vec<EntityId>,
+    constraints: Vec<ConstraintId>,
+}
+
+/// The lines from each point to the next, the last back to the first.
+fn ring(
+    s: &mut Sketch,
+    points: &[EntityId],
+    construction: bool,
+) -> Result<Vec<EntityId>, SketchError> {
+    let mut lines = Vec::with_capacity(points.len());
+    for (from, to) in points.iter().zip(points.iter().cycle().skip(1)) {
+        lines.push(s.add_line(*from, *to, construction)?);
+    }
+    Ok(lines)
+}
+
+/// Four sides kept a rectangle: along the sketch's axes when level, else
+/// at right angles to each other.
+fn rectangular(
+    s: &mut Sketch,
+    out: &mut Vec<ConstraintId>,
+    sides: [EntityId; 4],
+    level: bool,
+) -> Result<(), SketchError> {
+    let [l1, l2, l3, l4] = sides;
+    if level {
+        add(s, out, ConstraintKind::Horizontal { a: l1, b: None })?;
+        add(s, out, ConstraintKind::Vertical { a: l2, b: None })?;
+        add(s, out, ConstraintKind::Horizontal { a: l3, b: None })?;
+        add(s, out, ConstraintKind::Vertical { a: l4, b: None })?;
+    } else {
+        add(s, out, ConstraintKind::Perpendicular { a: l1, b: l2 })?;
+        add(s, out, ConstraintKind::Parallel { a: l1, b: l3 })?;
+        add(s, out, ConstraintKind::Parallel { a: l2, b: l4 })?;
+    }
+    Ok(())
+}
+
+fn four(list: &[EntityId]) -> Result<[EntityId; 4], SketchError> {
+    match list {
+        &[a, b, c, d] => Ok([a, b, c, d]),
+        _ => invalid("a rectangle has four sides"),
+    }
+}
+
+fn build_rect(s: &mut Sketch, rect: &Rect) -> Result<RectMade, SketchError> {
+    let tolerance = rect.tolerance;
+    // In its own axes: its middle, half its width and height, its turn.
+    let (m, a, b, angle) = match &rect.at {
+        RectAt::Corners(from, to) => {
+            let (f, t) = (drawn_at(s, from)?, drawn_at(s, to)?);
+            let (w, h) = ((t.0 - f.0).abs(), (t.1 - f.1).abs());
+            if !(w > tolerance && h > tolerance && w.is_finite() && h.is_finite()) {
+                return invalid(format!(
+                    "the corners are drawn {w} apart along x and {h} along y; a rectangle needs both"
+                ));
+            }
+            (
+                ((f.0 + t.0) / 2.0, (f.1 + t.1) / 2.0),
+                w / 2.0,
+                h / 2.0,
+                None,
+            )
+        }
+        RectAt::Center {
+            center,
+            width,
+            height,
+            angle,
+        } => (
+            drawn_at(s, center)?,
+            width.value / 2.0,
+            height.value / 2.0,
+            angle.as_ref(),
+        ),
+    };
+    if let Some(radius) = &rect.radius {
+        let r = radius.value;
+        if !(2.0 * (a - r) > tolerance && 2.0 * (b - r) > tolerance) {
+            return invalid(format!(
+                "a corner radius of {r} does not fit a rectangle of {} by {}: it must be less than half its shorter side, {}",
+                2.0 * a,
+                2.0 * b,
+                a.min(b)
+            ));
+        }
+    }
+    let level = angle.is_none();
+    let (sin, cos) = angle.map_or((0.0, 1.0), |g| g.value.psin_cos());
+    // A place given in the rectangle's own axes.
+    let at = |x: f64, y: f64| (m.0 + x * cos - y * sin, m.1 + x * sin + y * cos);
+    let mut made = RectMade::default();
+    let mut constraints = Vec::new();
+    match &rect.at {
+        RectAt::Corners(from, to) => {
+            let f = place(s, from)?;
+            let t = place(s, to)?;
+            if f == t {
+                return invalid("`from` and `to` are the same point");
+            }
+            made.corners = vec![f, t];
+        }
+        RectAt::Center { center, .. } => made.center = Some(place(s, center)?),
+    }
+
+    let Some(radius) = &rect.radius else {
+        // Sharp corners, by the centre: the four corners, the sides, the
+        // diagonal whose middle the centre holds.
+        let Some(middle) = made.center else {
+            return invalid(
+                "a rectangle of two corners without a radius is drawn by sketch.rect itself",
+            );
+        };
+        let mut points = Vec::with_capacity(4);
+        for corner in [at(-a, -b), at(a, -b), at(a, b), at(-a, b)] {
+            points.push(new_point(s, corner)?);
+        }
+        let lines = ring(s, &points, rect.construction)?;
+        let [k1, _, k3, _] = four(&points)?;
+        let sides = four(&lines)?;
+        let [l1, l2, _, _] = sides;
+        let diagonal = s.add_line(k1, k3, true)?;
+        made.construction.push(diagonal);
+        let reference = if level {
+            None
+        } else {
+            let h = new_point(s, (m.0 - 2.0 * a, m.1))?;
+            let line = s.add_line(h, middle, true)?;
+            made.construction.push(line);
+            Some(line)
+        };
+        rectangular(s, &mut constraints, sides, level)?;
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Midpoint {
+                point: middle,
+                line: diagonal,
+            },
+        )?;
+        if let Some(line) = reference {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Horizontal { a: line, b: None },
+            )?;
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Equal { a: line, b: l1 },
+            )?;
+        }
+        if let (
+            true,
+            RectAt::Center {
+                center,
+                width,
+                height,
+                angle,
+            },
+        ) = (rect.held, &rect.at)
+        {
+            pin(s, center, middle, &mut constraints)?;
+            add(s, &mut constraints, length_of(l1, width.held()))?;
+            add(s, &mut constraints, length_of(l2, height.held()))?;
+            if let (Some(angle), Some(line)) = (angle, reference) {
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Angle {
+                        a: line,
+                        b: l1,
+                        value: angle.held(),
+                    },
+                )?;
+            }
+        }
+        made.points = points;
+        made.lines = lines;
+        made.constraints = constraints;
+        return Ok(made);
+    };
+
+    // Rounded corners: the eight ends of the sides, counter-clockwise from
+    // the start of the bottom one, and the centres of the four arcs, each
+    // at the corner after the side of the same number.
+    let r = radius.value;
+    let mut points = Vec::with_capacity(8);
+    for place_at in [
+        at(-a + r, -b),
+        at(a - r, -b),
+        at(a, -b + r),
+        at(a, b - r),
+        at(a - r, b),
+        at(-a + r, b),
+        at(-a, b - r),
+        at(-a, -b + r),
+    ] {
+        points.push(new_point(s, place_at)?);
+    }
+    let mut centers = Vec::with_capacity(4);
+    for place_at in [
+        at(a - r, -b + r),
+        at(a - r, b - r),
+        at(-a + r, b - r),
+        at(-a + r, -b + r),
+    ] {
+        centers.push(new_point(s, place_at)?);
+    }
+    let ends = |i: usize| -> Result<(EntityId, EntityId, EntityId), SketchError> {
+        match (
+            points.get(2 * i),
+            points.get(2 * i + 1),
+            points.get((2 * i + 2) % 8),
+        ) {
+            (Some(&start), Some(&end), Some(&next)) => Ok((start, end, next)),
+            _ => invalid("a rounded rectangle has eight points"),
+        }
+    };
+    let mut lines = Vec::with_capacity(4);
+    for i in 0..4 {
+        let (start, end, _) = ends(i)?;
+        lines.push(s.add_line(start, end, rect.construction)?);
+    }
+    let mut arcs = Vec::with_capacity(4);
+    for (i, &centre) in centers.iter().enumerate() {
+        let (_, end, next) = ends(i)?;
+        arcs.push(s.add_arc(centre, end, next, rect.construction)?);
+    }
+    let sides = four(&lines)?;
+    let [l1, l2, l3, l4] = sides;
+    let [arc1, arc2, arc3, arc4] = four(&arcs)?;
+    let [_, q2, _, q4] = four(&centers)?;
+    let diagonal = match made.center {
+        Some(_) => {
+            let line = s.add_line(q4, q2, true)?;
+            made.construction.push(line);
+            Some(line)
+        }
+        None => None,
+    };
+    let reference = match (made.center, level) {
+        (Some(middle), false) => {
+            let h = new_point(s, (m.0 - 2.0 * (a - r), m.1))?;
+            let line = s.add_line(h, middle, true)?;
+            made.construction.push(line);
+            Some(line)
+        }
+        _ => None,
+    };
+
+    // Its shape: each side tangent to the arcs at its ends, the arcs
+    // equal, the sides a rectangle.
+    for (line, arc, next) in [
+        (l1, arc1, l2),
+        (l2, arc2, l3),
+        (l3, arc3, l4),
+        (l4, arc4, l1),
+    ] {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Tangent { a: line, b: arc },
+        )?;
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Tangent { a: next, b: arc },
+        )?;
+    }
+    for other in [arc2, arc3, arc4] {
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Equal { a: arc1, b: other },
+        )?;
+    }
+    rectangular(s, &mut constraints, sides, level)?;
+    match (&rect.at, made.center, diagonal) {
+        (RectAt::Corners(from, to), _, _) => {
+            // Each given corner on the two sides that meet there.
+            let (f, t) = (drawn_at(s, from)?, drawn_at(s, to)?);
+            let corner = |p: Xy| match (p.0 > m.0, p.1 > m.1) {
+                (false, false) => (l4, l1),
+                (true, false) => (l1, l2),
+                (true, true) => (l2, l3),
+                (false, true) => (l3, l4),
+            };
+            for (point, at_corner) in made.corners.clone().into_iter().zip([f, t]) {
+                let (before, after) = corner(at_corner);
+                for line in [before, after] {
+                    add(
+                        s,
+                        &mut constraints,
+                        ConstraintKind::PointOn { point, curve: line },
+                    )?;
+                }
+            }
+        }
+        (RectAt::Center { .. }, Some(middle), Some(line)) => {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Midpoint {
+                    point: middle,
+                    line,
+                },
+            )?;
+            if let Some(line) = reference {
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Horizontal { a: line, b: None },
+                )?;
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Equal { a: line, b: l1 },
+                )?;
+            }
+        }
+        _ => return invalid("a rectangle by its centre has a centre point"),
+    }
+    if rect.held {
+        match (&rect.at, made.center) {
+            (RectAt::Corners(from, to), _) => {
+                if let [f, t] = made.corners.as_slice() {
+                    let (f, t) = (*f, *t);
+                    pin(s, from, f, &mut constraints)?;
+                    pin(s, to, t, &mut constraints)?;
+                }
+            }
+            (
+                RectAt::Center {
+                    center,
+                    width,
+                    height,
+                    angle,
+                },
+                Some(middle),
+            ) => {
+                pin(s, center, middle, &mut constraints)?;
+                // The width from the left side to the right one, the
+                // height from the bottom to the top: the sides' own
+                // lengths are shorter by the corners.
+                let (Some(&left), Some(&bottom)) = (points.get(6), points.first()) else {
+                    return invalid("a rounded rectangle has eight points");
+                };
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Distance {
+                        a: left,
+                        b: Some(l2),
+                        direction: DistanceDirection::Direct,
+                        value: width.held(),
+                    },
+                )?;
+                add(
+                    s,
+                    &mut constraints,
+                    ConstraintKind::Distance {
+                        a: bottom,
+                        b: Some(l3),
+                        direction: DistanceDirection::Direct,
+                        value: height.held(),
+                    },
+                )?;
+                if let (Some(angle), Some(line)) = (angle, reference) {
+                    add(
+                        s,
+                        &mut constraints,
+                        ConstraintKind::Angle {
+                            a: line,
+                            b: l1,
+                            value: angle.held(),
+                        },
+                    )?;
+                }
+            }
+            _ => return invalid("a rectangle by its centre has a centre point"),
+        }
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Radius {
+                curve: arc1,
+                value: radius.held(),
+            },
+        )?;
+    }
+    made.points = points;
+    made.lines = lines;
+    made.arcs = arcs;
+    made.centers = centers;
+    made.constraints = constraints;
+    Ok(made)
+}
+
+/// `sketch.rect` by its centre and size, turned, or with rounded corners
+/// ([`rect_is_shaped`]).
+pub(crate) fn sketch_rect_shaped(session: &mut Session, params: &Value) -> Run {
+    const COMMAND: &str = "sketch.rect";
+    let p = Params::new(COMMAND, params, RECT_KEYS)?;
+    let id = sketch_ref(session, &p, COMMAND)?;
+    let tolerance = the_tolerance(session)?;
+    let typed = session.typed();
+    let radius = match p.get("radius") {
+        None => None,
+        Some(value) => {
+            let radius = length_value(&typed, COMMAND, "radius", value)?;
+            if radius.value <= 0.0 {
+                return fail(format!(
+                    "{COMMAND}: `radius` rounds the corners and must be positive, got {}; leave it out for sharp corners",
+                    radius.value
+                ));
+            }
+            Some(radius)
+        }
+    };
+    let angle = optional_angle(session, &p, COMMAND)?;
+    let by_corners = p.get("from").is_some() || p.get("to").is_some();
+    let by_center = p.get("center").is_some() || p.get("size").is_some();
+    let mut at = match (by_corners, by_center) {
+        (true, true) => {
+            return fail(format!(
+                "{COMMAND}: give `from` and `to` (two opposite corners) or `center` and `size`, not both"
+            ));
+        }
+        (true, false) => {
+            if angle.is_some() {
+                return fail(format!(
+                    "{COMMAND}: `angle` turns a rectangle given by its `center` and `size`; give those instead of `from` and `to`"
+                ));
+            }
+            let from = p.get("from").ok_or_else(|| p.missing("from"))?;
+            let to = p.get("to").ok_or_else(|| p.missing("to"))?;
+            RectAt::Corners(
+                point_value(&typed, COMMAND, "from", from)?,
+                point_value(&typed, COMMAND, "to", to)?,
+            )
+        }
+        (false, true) => {
+            let Some(center) = p.get("center") else {
+                return fail(format!(
+                    "{COMMAND}: `size` needs `center`: the middle of the rectangle, [x, y] or a point id"
+                ));
+            };
+            let Some(size) = p.get("size") else {
+                return fail(format!("{COMMAND}: `center` needs `size`: [width, height]"));
+            };
+            let Some([width, height]) = size.as_array().map(Vec::as_slice) else {
+                return fail(format!(
+                    "{COMMAND}: `size` must be [width, height]: two numbers or expressions"
+                ));
+            };
+            let width = length_value(&typed, COMMAND, "size", width)?;
+            let height = length_value(&typed, COMMAND, "size", height)?;
+            if !(width.value > tolerance && height.value > tolerance) {
+                return fail(format!(
+                    "{COMMAND}: `size` must be a width and a height more than the document's tolerance ({tolerance}), got {} by {}",
+                    width.value, height.value
+                ));
+            }
+            RectAt::Center {
+                center: point_value(&typed, COMMAND, "center", center)?,
+                width,
+                height,
+                angle,
+            }
+        }
+        (false, false) => {
+            return fail(format!(
+                "{COMMAND}: give `from` and `to` (two opposite corners), or `center` and `size`"
+            ));
+        }
+    };
+    let construction = p.bool("construction")?.unwrap_or(false);
+    let held = radius.as_ref().is_some_and(|g| g.expr.is_some())
+        || match &at {
+            RectAt::Corners(from, to) => {
+                written_with_expression(from) || written_with_expression(to)
+            }
+            RectAt::Center {
+                center,
+                width,
+                height,
+                angle,
+            } => {
+                written_with_expression(center)
+                    || width.expr.is_some()
+                    || height.expr.is_some()
+                    || angle.as_ref().is_some_and(|g| g.expr.is_some())
+            }
+        };
+    if held {
+        match &mut at {
+            RectAt::Corners(from, to) => {
+                hold_at_numbers(from);
+                hold_at_numbers(to);
+            }
+            RectAt::Center { center, .. } => hold_at_numbers(center),
+        }
+    }
+    let rect = Rect {
+        at,
+        radius,
+        held,
+        construction,
+        tolerance,
+    };
+    let before = failing(session)?;
+    let made = change(session, COMMAND, "Add rectangle", id, |s| {
+        build_rect(s, &rect)
+    })?;
+    let mut own = Map::new();
+    own.insert("points".into(), ids(&made.points).into());
+    own.insert("lines".into(), ids(&made.lines).into());
+    if !made.arcs.is_empty() {
+        own.insert("arcs".into(), ids(&made.arcs).into());
+        own.insert("centers".into(), ids(&made.centers).into());
+    }
+    if let Some(center) = made.center {
+        own.insert("center".into(), center.to_string().into());
+    }
+    if !made.corners.is_empty() {
+        own.insert("corners".into(), ids(&made.corners).into());
+    }
+    own.insert("construction".into(), ids(&made.construction).into());
+    own.insert("constraints".into(), strings(&made.constraints).into());
+    sketch_result(session, id, Some(&before), Value::Object(own))
+}

@@ -113,6 +113,7 @@ mod sketch_curve_cmds;
 mod sketch_path_cmds;
 mod sketch_pattern_cmds;
 mod sketch_picture;
+mod sketch_shapes_cmds;
 mod sketch_spline_cmds;
 mod sketch_warnings;
 mod solid_texture;
@@ -978,6 +979,7 @@ impl Session {
                 import_cmds::SPECS,
                 sketch_cmds::SPECS,
                 sketch_path_cmds::SPECS,
+                sketch_shapes_cmds::SPECS,
                 sketch_pattern_cmds::SPECS,
                 sketch_spline_cmds::SPECS,
                 text_cmds::SPECS,

@@ -584,10 +584,24 @@ fn session(dir: &std::path::Path, state: usize) -> Session {
                 "sketch.create",
                 json!({"name": "Profile", "offset": "zero"}),
             );
-            run(
-                "sketch.polyline",
-                json!({"sketch": "Profile", "points": [[0, 0], [1, 0], [1, 0], [1e-300, 1e300]]}),
-            );
+            // The degenerate line joins two points at one place with
+            // sketch.line: sketch.polyline refuses such a line since
+            // 2026-12-08. The same entities as the polyline made before:
+            // points e1 to e4, lines e5 to e7, e6 of no length.
+            for at in [
+                json!([0, 0]),
+                json!([1, 0]),
+                json!([1, 0]),
+                json!([1e-300, 1e300]),
+            ] {
+                run("sketch.point", json!({"sketch": "Profile", "at": at}));
+            }
+            for (from, to) in [("e1", "e2"), ("e2", "e3"), ("e3", "e4")] {
+                run(
+                    "sketch.line",
+                    json!({"sketch": "Profile", "from": from, "to": to}),
+                );
+            }
             for value in ["broken", "1 in", "2 in"] {
                 run(
                     "sketch.constrain",

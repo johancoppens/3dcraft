@@ -34,9 +34,9 @@ pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.line", "Sketch Line", r#"{"sketch": id or name, "from": point id or [x, y], "to": point id or [x, y], "construction": boolean = false}"#,
         "Adds a line between two points. Give an existing point (\"e1\") to share a corner, or coordinates to make a new point.", doc: true, sketch_line),
     spec!("sketch.polyline", "Sketch Polyline", r#"{"sketch": id or name, "points": [point id or [x, y], ...], "closed": boolean = false, "construction": boolean = false}"#,
-        "Adds lines through the points in order, sharing the corners; closed joins the last point to the first. Returns the points and the lines.", doc: true, sketch_polyline),
-    spec!("sketch.rect", "Sketch Rectangle", r#"{"sketch": id or name, "from": point id or [x, y], "to": point id or [x, y], "construction": boolean = false}"#,
-        "Adds a rectangle along the sketch axes with opposite corners from and to (coordinates may be expressions, held as for sketch.point: [\"-width / 2\", 0] to [\"width / 2\", \"height\"] is fully defined and follows the variables). Four lines, kept horizontal and vertical by constraints. Returns points (from, then the corner at to's x and from's y, to, the corner at from's x and to's y), lines (from points[i] to points[i+1], the last back to from) and constraints.", doc: true, sketch_rect),
+        "Adds lines through the points in order, sharing the corners; closed joins the last point to the first. With closed, a last point that repeats the first (the same point, or coordinates at its place within the document's tolerance) is left out and the polyline closes on the first, with a warning that says so. Two points in a row at one place, which would make a line of no length, are refused. Returns the points and the lines (and warnings, when the last point was left out).", doc: true, sketch_polyline),
+    spec!("sketch.rect", "Sketch Rectangle", r#"{"sketch": id or name, "from": point id or [x, y], "to": point id or [x, y], "center": point id or [x, y], "size": [number or expr, number or expr], "angle": number or expr = 0, "radius": number or expr, "construction": boolean = false}"#,
+        "Adds a rectangle in one undo step: by two opposite corners (from and to) or by its center and size [width, height]; angle turns one given by its center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit), radius rounds its four corners with equal arcs tangent to the sides. From and to alone: four lines kept horizontal and vertical by constraints, the corners held as for sketch.point ([\"-width / 2\", 0] to [\"width / 2\", \"height\"] is fully defined and follows the variables); returns points (from, then the corner at to's x and from's y, to, the corner at from's x and to's y), lines (from points[i] to points[i+1], the last back to from) and constraints. With center, angle or radius, coordinates and sizes are numbers or expressions: plain numbers alone are a free drawing that stays a rectangle (level unless turned) and the solver may move and size it; once any value is an expression every value is held, so it is fully defined and follows the variables. These return points (counter-clockwise from the start of the bottom side, in the rectangle's own axes: without radius its corners, lines[i] from points[i] to points[i+1]; with radius eight, lines[i] from points[2i] to points[2i+1] and arcs[i] from points[2i+1] to the next point, about centers[i]), lines, arcs and centers (with radius), center (the middle, given by center), corners (from and to, with radius: each held on the lines of the two sides that meet there), construction (with center: the diagonal whose middle the center is; with angle then the horizontal line ending at the center that the angle is measured from) and constraints. A radius of half the shorter side or more is refused. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"size\": [40, 20], \"radius\": 3}", doc: true, sketch_rect),
     spec!("sketch.circle", "Sketch Circle", r#"{"sketch": id or name, "center": point id or [x, y], "radius": number or expr, "construction": boolean = false}"#,
         "Adds a circle about a point. A radius given as a number is how it is drawn; one given as an expression (a string such as \"bore / 2\") is held by a radius constraint, so it follows the variables. Returns the circle, its center and constraints: the radius constraint, when the radius is an expression (those that hold a center given by expressions are listed by sketch.inspect).", doc: true, sketch_circle),
     spec!("sketch.arc", "Sketch Arc", r#"{"sketch": id or name, "center": point id or [x, y], "start": point id or [x, y], "end": point id or [x, y], "construction": boolean = false}"#,
@@ -753,10 +753,15 @@ fn sketch_polyline(session: &mut Session, params: &Value) -> Run {
     for item in items {
         corners.push(PointArg::parse(&typed, COMMAND, "points", item)?);
     }
+    let tolerance = session.document()?.history.current().tolerance.linear;
     let before = failing(session)?;
-    let (points, lines) = change(session, COMMAND, "Add polyline", id, |s| {
+    let (points, lines, left_out) = change(session, COMMAND, "Add polyline", id, |s| {
+        // A closed polyline whose last point repeats the first closes on
+        // the first; no two points in a row may be at one place.
+        let (corners, left_out) =
+            crate::sketch_shapes_cmds::polyline_corners(s, &corners, closed, tolerance)?;
         let mut points = Vec::with_capacity(corners.len());
-        for corner in &corners {
+        for corner in corners {
             points.push(corner.place(s)?);
         }
         let mut lines = Vec::with_capacity(points.len());
@@ -768,14 +773,20 @@ fn sketch_polyline(session: &mut Session, params: &Value) -> Run {
         if let (true, Some(first), Some(last)) = (closed, points.first(), points.last()) {
             lines.push(s.add_line(*last, *first, construction)?);
         }
-        Ok((points, lines))
+        Ok((points, lines, left_out))
     })?;
-    sketch_result(
-        session,
-        id,
-        Some(&before),
-        json!({ "points": ids(&points), "lines": ids(&lines) }),
-    )
+    let mut own = json!({ "points": ids(&points), "lines": ids(&lines) });
+    // Only when there is something to say, so a polyline without it
+    // answers as it always did.
+    if let (Some(last), Some(map)) = (left_out, own.as_object_mut()) {
+        map.insert(
+            "warnings".into(),
+            json!([format!(
+                "points[{last}] repeats points[0] and `closed` is set, so it is left out and the polyline closes on points[0], with no line of no length between them"
+            )]),
+        );
+    }
+    sketch_result(session, id, Some(&before), own)
 }
 
 fn sketch_circle(session: &mut Session, params: &Value) -> Run {
@@ -831,7 +842,12 @@ fn sketch_circle(session: &mut Session, params: &Value) -> Run {
 
 fn sketch_rect(session: &mut Session, params: &Value) -> Run {
     const COMMAND: &str = "sketch.rect";
-    let p = Params::new(COMMAND, params, &["sketch", "from", "to", "construction"])?;
+    // By its centre, turned or rounded: drawn in `sketch_shapes_cmds`. Two
+    // corners alone are drawn here, as they always were.
+    if crate::sketch_shapes_cmds::rect_is_shaped(params) {
+        return crate::sketch_shapes_cmds::sketch_rect_shaped(session, params);
+    }
+    let p = Params::new(COMMAND, params, crate::sketch_shapes_cmds::RECT_KEYS)?;
     let id = sketch_ref(session, &p, COMMAND)?;
     let typed = session.typed();
     let from = PointArg::required(&typed, &p, COMMAND, "from")?;
