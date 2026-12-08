@@ -1011,14 +1011,24 @@ fn polygon_places(
     };
     let terms = Terms::new(session, "sketch.polygon")?;
     let (cx, cy) = terms.point(held)?;
-    let size = match &size.expr {
+    let size_term = match &size.expr {
         Some(expr) => terms.length(expr.source())?,
         None => format!("{} {}", number_expr(size.written), terms.unit),
     };
     let radius = if across {
-        format!("{size} / (2 * cos(180 deg / {sides}))")
+        format!("{size_term} / (2 * cos(180 deg / {sides}))")
     } else {
-        size
+        size_term
+    };
+    // The circle's radius held at the size as it was written (`pr`, not
+    // the term `(pr)` the places are built of), so that a failure on it
+    // names the variable as the person wrote it; across the flats, the
+    // diameter of the inner circle holds the size as written
+    // (`build_polygon`), and the circle's radius is worked out from it.
+    let hold = if across {
+        Expr::new(radius.clone())
+    } else {
+        size.held()
     };
     let start = match angle {
         None => None,
@@ -1040,7 +1050,7 @@ fn polygon_places(
     }
     let placed = PolygonPlaced {
         reference: [Expr::new(format!("{cx} - {radius}")), Expr::new(cy)],
-        radius: Expr::new(radius),
+        radius: hold,
         corners,
     };
     // Expressions too long to keep (a centre written near its limit): the
@@ -1117,14 +1127,7 @@ fn build_polygon(s: &mut Sketch, poly: &Polygon) -> Result<PolygonMade, SketchEr
         // Held about a written centre: every point placed outright
         // (`polygon_places`); a tie of the shape would repeat the places.
         pin(s, &poly.center, center, &mut constraints)?;
-        add(
-            s,
-            &mut constraints,
-            ConstraintKind::Radius {
-                curve: circle,
-                value: placed.radius.clone(),
-            },
-        )?;
+        // The size as written first: the hold a size below 0 fails on.
         if let Some(inner) = inscribed {
             add(
                 s,
@@ -1135,6 +1138,14 @@ fn build_polygon(s: &mut Sketch, poly: &Polygon) -> Result<PolygonMade, SketchEr
                 },
             )?;
         }
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Radius {
+                curve: circle,
+                value: placed.radius.clone(),
+            },
+        )?;
         let mut held: Vec<(EntityId, &[Expr; 2])> =
             points.iter().copied().zip(&placed.corners).collect();
         if let Some((h, _)) = reference {

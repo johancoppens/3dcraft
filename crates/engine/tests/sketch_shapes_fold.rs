@@ -597,6 +597,7 @@ fn values_that_cannot_be_drawn_fail_naming_their_variable() {
     set(&mut s, "rr", 3.0);
     set(&mut s, "pr", 10.0);
     set(&mut s, "L", 20.0);
+    set(&mut s, "af", 12.0);
     for (id, params) in [
         (
             "sketch.slot",
@@ -614,6 +615,10 @@ fn values_that_cannot_be_drawn_fail_naming_their_variable() {
             "sketch.slot",
             json!({"sketch": "S", "center": ["0 mm", "120 mm"], "length": "L", "angle": "30 deg", "width": "w"}),
         ),
+        (
+            "sketch.polygon",
+            json!({"sketch": "S", "center": ["0 mm", "160 mm"], "sides": 6, "acrossFlats": "af"}),
+        ),
     ] {
         let made = run(&mut s, id, params);
         assert_eq!(made["status"], "ok", "{made}");
@@ -623,6 +628,7 @@ fn values_that_cannot_be_drawn_fail_naming_their_variable() {
         ("rr", -3.0, 3.0, ["`rr`", "cannot be negative"]),
         ("rr", 12.0, 3.0, ["`rr`", "the radius of"]),
         ("pr", -10.0, 10.0, ["`pr`", "cannot be negative"]),
+        ("af", -12.0, 12.0, ["`af`", "cannot be negative"]),
         ("L", -20.0, 20.0, ["`L`", "cannot be negative"]),
     ] {
         let error = words(&mut s, name, bad, "four held shapes");
@@ -637,7 +643,13 @@ fn values_that_cannot_be_drawn_fail_naming_their_variable() {
     }
     // Values of 0: a shape of no size, which the sketch draws and no
     // extrusion takes; printed.
-    for (name, good) in [("w", 6.0), ("rr", 3.0), ("pr", 10.0), ("L", 20.0)] {
+    for (name, good) in [
+        ("w", 6.0),
+        ("rr", 3.0),
+        ("pr", 10.0),
+        ("L", 20.0),
+        ("af", 12.0),
+    ] {
         words(&mut s, name, 0.0, "four held shapes");
         words(&mut s, name, good, "four held shapes, back");
     }
