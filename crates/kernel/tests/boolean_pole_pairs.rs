@@ -371,8 +371,10 @@ fn horns_tilted_probe() {
 /// run by hand (`--ignored --nocapture`): spline domes and horns of 8, 32
 /// and 128 spans, at the tolerance of the scale and a hundred times finer,
 /// at scales 1e-3, 1 and 1e3, joined two and two. Measured 2026-12-08
-/// (Check 48126030062, release; the dearest pair of faces that both pinch
-/// to a point in each union, over both unions and the three scales):
+/// (Check 48126030062, release, when every pair of faces that both pinch
+/// to a point was held to a bound; the dearest such pair in each union,
+/// over both unions and the three scales, counted from the pair's start,
+/// its setup with its meet):
 ///
 /// | domes | tolerance x1 | tolerance x0.01 |
 /// |---|---|---|
@@ -380,13 +382,15 @@ fn horns_tilted_probe() {
 /// | 32 spans | 0.92 million | 0.93 million |
 /// | 128 spans | 0.91 million | 0.92 million |
 ///
-/// every union built (the whole union 1.75 to 2.45 million units); the
-/// cost does not grow with the spans nor with a finer tolerance, nor with
-/// the scale. The horns (a loop of two cubics touching the axis at its
-/// ends) are refused at once at every size, 0.3 to 0.7 million units, in
-/// words that are not the bound's (*"a freeform face that closes into a
-/// point too sharply or too unevenly …"*): not sound designs the bound
-/// could refuse.
+/// The meet alone, which is what a bound holds
+/// (`work::take_dearest_pole_pair`), asked 20 to 40 thousand units of
+/// those (the review of 2026-12-08, round seven: at most 39 989 over the 72
+/// unions). Every union built (the whole union 1.75 to 2.45 million
+/// units); the cost does not grow with the spans nor with a finer
+/// tolerance, nor with the scale. The horns (a loop of two cubics touching
+/// the axis at its ends) are refused at once at every size, 0.3 to 0.7
+/// million units, in words that are not a bound's (*"a freeform face that
+/// closes into a point too sharply or too unevenly …"*).
 #[test]
 #[ignore = "the breadth of the fine profiles, by hand: --ignored --nocapture"]
 fn fine_profiles_with_poles_probe() {
