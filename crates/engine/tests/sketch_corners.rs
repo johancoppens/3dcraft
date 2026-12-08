@@ -186,6 +186,8 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             5,
             &what("plain"),
         );
+        // sketch.rect's points: e1 at from, e2 at to, e3 and e4 the other
+        // corners (e3 at (w, 0)); its lines e5 to e8 from e1 round by e3.
         // Per corner its ends, its centre and the arc, in the order given;
         // the first line ends at the corner, the second starts there.
         assert_eq!(rounded["arcs"], ids(&["e12", "e16", "e20", "e24"]));
@@ -201,7 +203,7 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         assert_eq!(
             rounded["sides"],
-            json!([["e8", "e5"], ["e5", "e6"], ["e6", "e7"], ["e7", "e8"]])
+            json!([["e8", "e5"], ["e6", "e7"], ["e5", "e6"], ["e7", "e8"]])
         );
         assert_eq!(rounded["corners"], ids(&["e1", "e2", "e3", "e4"]));
         // Per corner two tangents and the corner point on both lines, then
@@ -215,11 +217,11 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         let bottom = entity(&inspected, "e5");
         assert_eq!(
             (&bottom["start"], &bottom["end"]),
-            (&json!("e10"), &json!("e13"))
+            (&json!("e10"), &json!("e17"))
         );
-        at(xy(&inspected, "e2"), (w, 0.0), k, "the corner e2");
-        at(xy(&inspected, "e13"), (w - r, 0.0), k, "the arc's start");
-        at(xy(&inspected, "e15"), (w - r, r), k, "the arc's centre");
+        at(xy(&inspected, "e3"), (w, 0.0), k, "the corner e3");
+        at(xy(&inspected, "e17"), (w - r, 0.0), k, "the arc's start");
+        at(xy(&inspected, "e19"), (w - r, r), k, "the arc's centre");
         extrude(&mut s, depth);
         assert_prism(
             &mut s,
@@ -360,7 +362,7 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
     let rounded = made(
         &mut s,
         "sketch.fillet",
-        json!({"sketch": "S", "corners": ["e2"], "radius": "5 mm"}),
+        json!({"sketch": "S", "corners": ["e3"], "radius": "5 mm"}),
         0,
         "the corner rounded",
     );
@@ -370,9 +372,9 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
     assert_eq!(
         rounded["rewired"],
         json!([
-            {"constraint": "c5", "type": "distance", "was": ["e5"], "now": ["e1", "e2"]},
+            {"constraint": "c5", "type": "distance", "was": ["e5"], "now": ["e1", "e3"]},
             {"constraint": "c7", "type": "midpoint", "was": ["e9", "e5"], "now": ["e9", "e14"]},
-            {"constraint": "c6", "type": "distance", "was": ["e6"], "now": ["e2", "e3"]},
+            {"constraint": "c6", "type": "distance", "was": ["e6"], "now": ["e3", "e2"]},
         ]),
         "{rounded}"
     );
@@ -390,7 +392,7 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
         .collect();
     assert_eq!(on.len(), 2, "{inspected}");
     for c in &on {
-        assert_eq!(c["entities"][0], "e2", "{c}");
+        assert_eq!(c["entities"][0], "e3", "{c}");
     }
     // A dimension of the bottom still means the bottom from corner to
     // corner: changed, the corner moves, the middle with it.
@@ -400,7 +402,7 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
         json!({"sketch": "S", "constraint": "c5", "value": "50 mm"}),
     );
     let inspected = clean(&mut s, 0, "the bottom lengthened");
-    at(xy(&inspected, "e2"), (50.0, 0.0), 1.0, "the corner");
+    at(xy(&inspected, "e3"), (50.0, 0.0), 1.0, "the corner");
     at(xy(&inspected, "e9"), (25.0, 0.0), 1.0, "the middle");
     extrude(&mut s, 2.0);
     assert_prism(
@@ -782,8 +784,9 @@ fn a_mirrored_half_follows_its_original() {
         new_document(&mut s, k);
         set(&mut s, "wide", mm(15.0 * k));
         // The half above the x axis, held at expressions but for the end of
-        // the arc that the last line meets, held there by that line kept
-        // vertical: none left.
+        // the arc that the last line meets, held there by its y (a vertical
+        // last line would touch the arc there, a double root the solver
+        // cannot count): none left.
         let p = |u: &str, v: f64| json!([u, mm(v * k)]);
         run(
             &mut s,
@@ -803,7 +806,7 @@ fn a_mirrored_half_follows_its_original() {
         run(
             &mut s,
             "sketch.constrain",
-            json!({"sketch": "S", "type": "vertical", "entities": ["e10"]}),
+            json!({"sketch": "S", "type": "y", "entities": ["e7"], "value": mm(15.0 * k)}),
         );
         clean(&mut s, 0, &what);
         // The ends on the axis are held there by their coordinates already:
@@ -1017,7 +1020,7 @@ fn a_feature_on_the_rounded_corners_edge_fails_by_name() {
     let rounded = run(
         &mut s,
         "sketch.fillet",
-        json!({"sketch": "S", "corners": ["e2"], "radius": 3}),
+        json!({"sketch": "S", "corners": ["e3"], "radius": 3}),
     );
     assert_eq!(rounded["status"], "ok", "{rounded}");
     // The side faces keep their names; the edge between them is gone, and
@@ -1049,7 +1052,7 @@ fn a_feature_on_the_rounded_corners_edge_fails_by_name() {
     run(
         &mut s,
         "sketch.fillet",
-        json!({"sketch": "S", "corners": ["e2"], "radius": 3}),
+        json!({"sketch": "S", "corners": ["e3"], "radius": 3}),
     );
     let after = names_of(&body(&mut s, "Body"));
     // (the caps are named by the curves of their loop, which gained one)
@@ -1097,7 +1100,7 @@ fn bad_corners_and_sizes_are_refused() {
         (fillet(json!(["e99"]), json!(1)), "no entity e99"),
         (fillet(json!(["e5"]), json!(1)), "e5 is a line, not a point"),
         (fillet(json!(["e2", "e2"]), json!(1)), "given twice"),
-        (fillet(json!([["e5", "e6"], "e2"]), json!(1)), "given twice"),
+        (fillet(json!([["e5", "e6"], "e3"]), json!(1)), "given twice"),
         (fillet(json!(["e9"]), json!(1)), "only e12 ends at e9"),
         (fillet(json!(["e10"]), json!(1)), "one straight line"),
         (fillet(json!(["e4"]), json!(1)), "3 curves end at e4"),
@@ -1158,7 +1161,7 @@ fn bad_corners_and_sizes_are_refused() {
             "the largest distance that fits is less than 20",
         ),
         (
-            chamfer(json!({"distance": 3, "second": 30})),
+            chamfer(json!({"distance": 3, "second": 45})),
             "does not fit",
         ),
     ] {
