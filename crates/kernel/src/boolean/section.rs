@@ -2577,7 +2577,20 @@ fn nearest_to_vertex(
 /// sixteenth of the tolerance (a part far from the origin, whose rounding
 /// comes near the tolerance, goes the ordinary way). `None` where that is
 /// not proven.
+///
+/// Asked only of two faces that both pinch to a point ([`both_poles`]),
+/// where the march cannot be asked (its steps crowd into the cusp: 13 s to
+/// 21 minutes). Two faces without a pole are met as before, by the march
+/// and `coincide`'s samples: answered as one surface there, two pieces of
+/// one spindle surface let a fillet's boolean go on to two coaxial
+/// spindle rounds 0.128 apart, whose march asked 85 million units twice
+/// in one build where the march's own refusal of the first pair cost 2
+/// million (random design 20795747, candidate z's Gate, 2026-12-08;
+/// docs/design/booleans.md › *Faces on one surface of revolution*).
 pub(super) fn one_surface(a: &Surface, b: &Surface, tol: f64) -> Option<bool> {
+    if !both_poles(a, b) {
+        return None;
+    }
     let (Surface::Nurbs(a), Surface::Nurbs(b)) = (a, b) else {
         return None;
     };
@@ -3054,8 +3067,9 @@ fn section_with(
             // that a box or `coincide` answered is answered by it still.
             let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
             let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
-            // Two spline faces that are each exactly a profile turned about
-            // one axis, the profiles one curve, lie on one surface
+            // Two spline faces that both pinch to a point and are each
+            // exactly a profile turned about one axis, the profiles one
+            // curve, lie on one surface
             // (`one_surface`): they go to what takes two faces on one
             // surface, as two faces on one plane or one torus do, and no
             // march is asked (it cannot trace a distance that is zero over
