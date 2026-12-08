@@ -102,20 +102,30 @@ fn compare(case: &str, a: &Body, b: &Body) {
     }
 }
 
-/// Where `main` may build through its own look for faces that lie on one
-/// another: one sector inside the other, and a sector against itself.
+/// A sector against itself, made again or made elsewhere and turned back:
+/// where `main` may build through its own look for faces that lie on one
+/// another.
 #[test]
 #[ignore = "a comparison of two builds, run by hand"]
-fn sectors_of_one_horn_torus_compared_where_main_may_build() {
+fn sectors_of_one_horn_torus_compared_the_same() {
     let quarter = sector(0.0, FRAC_PI_2);
-    compare("inside", &quarter, &sector(PI / 6.0, PI / 3.0));
-    compare("around", &sector(PI / 6.0, PI / 3.0), &quarter);
     compare("the same", &quarter, &sector(0.0, FRAC_PI_2));
     compare(
         "the same, turned back",
         &quarter,
         &turned(&sector(-1.0, FRAC_PI_2 - 1.0), 1.0),
     );
+}
+
+/// One sector inside the other: `main` refused each after 9 to 15 minutes
+/// (Check 47945414384, *"the surfaces are tangent or nearly coincident
+/// over too large an area to intersect"*).
+#[test]
+#[ignore = "a comparison of two builds, run by hand"]
+fn sectors_of_one_horn_torus_compared_one_inside_the_other() {
+    let quarter = sector(0.0, FRAC_PI_2);
+    compare("inside", &quarter, &sector(PI / 6.0, PI / 3.0));
+    compare("around", &sector(PI / 6.0, PI / 3.0), &quarter);
 }
 
 /// Where `main` marches for many minutes (the overlapping pair 24 and 30
