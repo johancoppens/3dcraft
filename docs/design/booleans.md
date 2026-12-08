@@ -2097,13 +2097,13 @@ The random designs alone on the Strix, cold, at ten million and at fifty million
 
 | | ten million on every pair with poles (ade5caca) | fifty million on pairs with a cusp |
 |---|---|---|
-| random design 20805000 | 2 to 3 s (its pair 10.7 million) | 24 s |
-| 20808606 (four pairs) | 13.7 to 18 s (15.8 million each) | 36 s |
-| 20809961 | 4 s (13.5 million) | 12 s |
-| 20802279 | 2 s (10.9 million) | 6 s |
-| `boolean_pole_pairs`' capped union | 2.3 s | 12.3 s (at scale 1e3, 9.9 s) |
+| random design 20805000 | 2 s (its pair 10.7 million) | 24 s |
+| 20808606 (four pairs) | 14 s (15.8 million each) | 34 to 35 s |
+| 20809961 | 4 s (13.5 million) | 11 to 12 s |
+| 20802279 | 2 s (10.9 million) | 7 s |
+| `boolean_pole_pairs`' capped union | 2.3 s | 10.1 s (at scale 1e3, 9.3 s) |
 
-(Ten million: Checks 48138031801 and 48166702071; fifty million: Check 48158462507, while a Heavy fuzz ran on the Strix. Run again while a Gate ran its tests, Check 48166708831, the four designs took 249, 335, 51 and 29 s at fifty million, where ten million had taken 2, 15, 4 and 2 s just before: these seconds hold for a Strix no busier than a Heavy fuzz makes it. A pair refused at the bound asks its fifty million units; on the horn sector that took 6.4 to 7.5 s a pair.) At fifty million 20808606 is within the nightly's 60 s alone, not with margin: its four pairs are refused, as at ten million, after five times the work.
+(Checks 48180199530 and 48180204369, started together on a Strix otherwise idle, each design run twice, the same seconds both times. Under a Heavy fuzz fifty million took the same, Check 48158462507; while a Gate ran its tests, 249, 335, 51 and 29 s, Check 48166708831. A pair refused at the bound asks its fifty million units; on the horn sector that took 6.4 to 7.5 s a pair.) At fifty million 20808606 takes 34 s alone, within the nightly's 60 s but without the margin a loaded night may need: its four pairs are refused, as at ten million, after five times the work.
 
 The review's probe (`review7_pole_pairs.rs`, never merged: 83 booleans the builder's domes do not represent and round two's 162 bounded runs; here Check 48158536570, on `main` 48166567247): the bounded runs give the same 172 lines as with ten and with fifty million on every pair. Of the 73 booleans `main` can make as drawn there, 66 give the same words, units and bits as on `main`, among them the three domes ten million refused and seven tipped rods turned about their own axis, refused as touching along a curve. Three are refused at the operation's bound on both, here within it (500 million units: the march's polls) where `main` runs on to 0.6 to 2.1 billion. A round tipped rod turned 30° or 45° about its own axis, one surface, is joined (the rod itself), where `main` refuses it as touching along a curve, and turned 10° is refused as a piece of a face within tolerance of another (*Faces on one surface of revolution*). The other ten (a horn sector or a lemon with a dome or with a sixth of each other) are bodies `main` does not make as drawn there; they give what they gave with fifty million on every pair.
 
