@@ -21,7 +21,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
-use craft3d_geom::{Cylinder, NurbsSurface, Plane, Sphere, Surface, Torus};
+use craft3d_geom::{Cone, Cylinder, NurbsSurface, Plane, Sphere, Surface, Torus};
 use craft3d_math::{Bbox3, Frame, Portable, Tolerance, Transform, Vec3};
 
 /// Knots on [-1, 1]: spans of `coarse`, and seven knots `w` apart about
@@ -57,20 +57,36 @@ fn basis(t: &[f64], i: usize, x: f64) -> f64 {
         + ratio(t[i + 3] - x, t[i + 3] - t[i + 1]) * one(i + 1)
 }
 
-/// The other face, at scale 1: the plane `z = 0`, or a cylinder of
-/// radius `r` along x whose top line is `z = 0`.
+/// The other face, at scale 1, its top at the origin: the plane `z = 0`;
+/// a cylinder of radius `r` along x; a ball of radius `r`; a cone of
+/// radius `r` at x = 0 along x, opening by the half-angle `a` (so slowly
+/// it is nearly the cylinder: no bound is had against a cone); a torus
+/// about z whose tube of radius `r` has its top circle, of radius `R`,
+/// through the origin.
 #[derive(Clone, Copy, Debug)]
 enum Other {
     Plane,
     Cylinder(f64),
+    Ball(f64),
+    Cone(f64, f64),
+    Torus(f64, f64),
 }
 
 impl Other {
-    /// Its height over `(x, y)` (the cylinder's upper half).
-    fn z(self, _x: f64, y: f64) -> f64 {
+    /// Its height over `(x, y)` (its upper side).
+    fn z(self, x: f64, y: f64) -> f64 {
         match self {
             Other::Plane => 0.0,
             Other::Cylinder(r) => (r * r - y * y).max(0.0).sqrt() - r,
+            Other::Ball(r) => (r * r - x * x - y * y).max(0.0).sqrt() - r,
+            Other::Cone(r, a) => {
+                let wide = r + x * a.ptan();
+                (wide * wide - y * y).max(0.0).sqrt() - r
+            }
+            Other::Torus(big, r) => {
+                let rho = x.phypot(y - big);
+                (r * r - (rho - big) * (rho - big)).max(0.0).sqrt() - r
+            }
         }
     }
 
@@ -80,6 +96,25 @@ impl Other {
             Other::Cylinder(r) => Surface::Cylinder(
                 Cylinder::new(
                     Frame::new(Vec3::new(0.0, 0.0, -r * k), Vec3::X, Vec3::Z).unwrap(),
+                    r * k,
+                )
+                .unwrap(),
+            ),
+            Other::Ball(r) => Surface::Sphere(
+                Sphere::new(Frame::WORLD.at(Vec3::new(0.0, 0.0, -r * k)).unwrap(), r * k).unwrap(),
+            ),
+            Other::Cone(r, a) => Surface::Cone(
+                Cone::new(
+                    Frame::new(Vec3::new(0.0, 0.0, -r * k), Vec3::X, Vec3::Z).unwrap(),
+                    r * k,
+                    a,
+                )
+                .unwrap(),
+            ),
+            Other::Torus(big, r) => Surface::Torus(
+                Torus::new(
+                    Frame::WORLD.at(Vec3::new(0.0, big * k, -r * k)).unwrap(),
+                    big * k,
                     r * k,
                 )
                 .unwrap(),
@@ -318,11 +353,12 @@ fn ask(what: &str, roof: &Roof, k: f64) -> Vec<Verdict> {
             (*w, base.max(shallow))
         })
         .collect();
+    exempt(&what, base, &wanted);
     let what = format!("{what} loop={:.4} places={}", size(&truth), truth.len());
     // The box holds the roof over the patch and the other face under it.
     let lo = match roof.other {
         Other::Plane => -0.05,
-        Other::Cylinder(_) => -1.0,
+        _ => -1.0,
     };
     let hi = roof.c.max(0.0) + 0.05;
     [false, true]
@@ -538,4 +574,186 @@ fn a_closed_curve_on_analytic_faces_is_traced() {
         }
     }
     none_missed("analytic faces", &verdicts);
+}
+
+/// How many places of the truth the shallow allowance judges (each within
+/// twice the tolerance over the slope of the gap, more than a fifth of the
+/// curve's size), and the largest distance it allows: printed for the
+/// review (what the oracle exempts beside the dip's new crossing points).
+fn exempt(what: &str, base: f64, wanted: &[(Vec3, f64)]) {
+    let wide: Vec<f64> = wanted.iter().map(|w| w.1).filter(|n| *n > base).collect();
+    if !wide.is_empty() {
+        println!(
+            "EXEMPT {what}: {} of {} places allowed past {base:.4}, up to {:.4}",
+            wide.len(),
+            wanted.len(),
+            wide.iter().fold(0.0_f64, |m, n| m.max(*n))
+        );
+    }
+}
+
+/// The bowl over a ball, a cone and a torus as over the cylinder: against
+/// the ball the disc is bound (the squared distance to its centre), against
+/// the cone and the torus only capped.
+#[test]
+fn a_closed_curve_beside_a_bowl_over_round_faces() {
+    for (name, other) in [
+        ("ball", Other::Ball(5.0)),
+        ("cone", Other::Cone(5.0, 1e-7)),
+        ("torus", Other::Torus(5.0, 2.0)),
+    ] {
+        let mut verdicts = Vec::new();
+        for clear in [5.0, 1e4] {
+            for k in [1e-3, 1.0, 1e3] {
+                for r in [0.0875, 0.3] {
+                    let roof = Roof::new(1e-3, 1e-3, clear * 1e-6, (r, 0.0125), 0.025, 19.0, other);
+                    verdicts.extend(ask(
+                        &format!("bowl over a {name} clear={clear} t at={r}"),
+                        &roof,
+                        k,
+                    ));
+                }
+            }
+        }
+        let missed = verdicts
+            .iter()
+            .filter(|v| matches!(v, Verdict::Missed(..)))
+            .count();
+        println!(
+            "a bowl over a {name}: {} asked, {missed} missed",
+            verdicts.len()
+        );
+        if name == "ball" {
+            none_missed("a bowl over a ball", &verdicts);
+        }
+    }
+}
+
+/// The cap's blind spot: one Bézier span of degree `N` (no knot to hold a
+/// disc to), a bowl `1e-3` 5 tolerances over the other face with a bump
+/// of the control point nearest (0.3, 0.0125) 19 tolerances through it.
+/// Against the plane, the cylinder and the ball the bound sees it; against
+/// the cone and the torus only the cap stands, and the span is the whole
+/// patch: what is missed there is counted.
+#[test]
+fn a_closed_curve_inside_one_span_of_high_degree() {
+    const N: usize = 12;
+    let bern = |i: usize, t: f64| {
+        let mut b = 1.0_f64;
+        for m in 0..i {
+            b = b * (N - m) as f64 / (m + 1) as f64;
+        }
+        for _ in 0..i {
+            b *= t;
+        }
+        for _ in 0..N - i {
+            b *= 1.0 - t;
+        }
+        b
+    };
+    let place = |i: usize| -1.0 + 2.0 * i as f64 / N as f64;
+    // The Bernstein coefficients of x² on [-1, 1].
+    let square = |i: usize| {
+        let (i, n) = (i as f64, N as f64);
+        4.0 * i * (i - 1.0) / (n * (n - 1.0)) - 4.0 * i / n + 1.0
+    };
+    let (a, clear) = (1e-3, 5e-6);
+    let (i0, j0) = (
+        (0..=N)
+            .min_by(|&p, &q| (place(p) - 0.3).abs().total_cmp(&(place(q) - 0.3).abs()))
+            .unwrap(),
+        (0..=N)
+            .min_by(|&p, &q| {
+                (place(p) - 0.0125)
+                    .abs()
+                    .total_cmp(&(place(q) - 0.0125).abs())
+            })
+            .unwrap(),
+    );
+    let t = |x: f64| 0.5 * (x + 1.0);
+    for (name, other) in [
+        ("plane", Other::Plane),
+        ("cylinder", Other::Cylinder(5.0)),
+        ("ball", Other::Ball(5.0)),
+        ("cone", Other::Cone(5.0, 1e-7)),
+        ("torus", Other::Torus(5.0, 2.0)),
+    ] {
+        let (gx, gy) = (place(i0), place(j0));
+        let peak = bern(i0, t(gx)) * bern(j0, t(gy));
+        let here = a * (gx * gx + gy * gy) + clear - other.z(gx, gy);
+        let delta = -(here + 19e-6) / peak;
+        let h =
+            |x: f64, y: f64| a * (x * x + y * y) + clear + delta * bern(i0, t(x)) * bern(j0, t(y));
+        // The truth: sign changes of the gap where the bowl alone keeps its sign.
+        let mut truth = Vec::new();
+        let m = 600_u32;
+        for p in 0..m {
+            for q in 0..=m {
+                let x = -1.0 + 2.0 * f64::from(p) / f64::from(m);
+                let xn = -1.0 + 2.0 * f64::from(p + 1) / f64::from(m);
+                let y = -1.0 + 2.0 * f64::from(q) / f64::from(m);
+                let (g0, g1) = (h(x, y) - other.z(x, y), h(xn, y) - other.z(xn, y));
+                if (g0 > 0.0) != (g1 > 0.0) {
+                    let xm = 0.5 * (x + xn);
+                    truth.push(Vec3::new(xm, y, h(xm, y)));
+                }
+            }
+        }
+        let near = (0.2 * size(&truth)).max(2e-4);
+        let wanted: Vec<(Vec3, f64)> = truth.iter().map(|w| (*w, near)).collect();
+        let mut verdicts = Vec::new();
+        for k in [1e-3, 1.0, 1e3] {
+            let mut ctrl = Vec::new();
+            for i in 0..=N {
+                for j in 0..=N {
+                    let mut z = a * (square(i) + square(j)) + clear;
+                    if (i, j) == (i0, j0) {
+                        z += delta;
+                    }
+                    ctrl.push(Vec3::new(place(i), place(j), z) * k);
+                }
+            }
+            let knots: Vec<f64> = [vec![-k; N + 1], vec![k; N + 1]].concat();
+            let roof = Surface::Nurbs(
+                NurbsSurface::new(
+                    N,
+                    N,
+                    knots.clone(),
+                    knots,
+                    N + 1,
+                    N + 1,
+                    ctrl,
+                    vec![1.0; (N + 1) * (N + 1)],
+                )
+                .unwrap(),
+            );
+            for turned in [false, true] {
+                verdicts.push(meet(
+                    &format!(
+                        "one span of degree {N} over a {name} loop={:.4} places={}",
+                        size(&truth),
+                        truth.len()
+                    ),
+                    &roof,
+                    &other.surface(k),
+                    [-1.1, -1.1, -1.0],
+                    [1.1, 1.1, 0.05],
+                    k,
+                    turned,
+                    &wanted,
+                ));
+            }
+        }
+        let missed = verdicts
+            .iter()
+            .filter(|v| matches!(v, Verdict::Missed(..)))
+            .count();
+        println!(
+            "one span of degree {N} over a {name}: {} asked, {missed} missed",
+            verdicts.len()
+        );
+        if matches!(other, Other::Plane | Other::Cylinder(_) | Other::Ball(_)) {
+            none_missed(&format!("one span of degree {N} over a {name}"), &verdicts);
+        }
+    }
 }

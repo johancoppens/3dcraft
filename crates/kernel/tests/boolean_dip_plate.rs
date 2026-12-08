@@ -246,6 +246,8 @@ fn witnesses(roof: &Roof, face: &dyn Fn(f64, f64) -> f64, at: (f64, f64)) -> Vec
 enum Other {
     Plate,
     Rod,
+    /// A ball of radius 5 whose top is where the plate's bottom would be.
+    Ball,
 }
 
 #[derive(Default)]
@@ -304,6 +306,12 @@ impl Tally {
                 .unwrap();
                 primitives::cylinder(&frame, RADIUS * k, 4.0 * k).unwrap()
             }
+            Other::Ball => {
+                let frame = Frame::WORLD
+                    .at(Vec3::new(0.0, 0.0, ROOF + delta - RADIUS) * k)
+                    .unwrap();
+                primitives::sphere(&frame, RADIUS * k).unwrap()
+            }
         }
         .transformed(&place)
         .unwrap();
@@ -324,9 +332,10 @@ impl Tally {
         } else {
             f64::INFINITY
         };
-        let face = |_x: f64, y: f64| match other {
+        let face = |x: f64, y: f64| match other {
             Other::Plate => delta,
             Other::Rod => delta - (RADIUS - (RADIUS * RADIUS - y * y).max(0.0).sqrt()),
+            Other::Ball => delta - (RADIUS - (RADIUS * RADIUS - x * x - y * y).max(0.0).sqrt()),
         };
         let points = witnesses(&roof, &face, at);
         let placed: Vec<Vec3> = points.iter().map(|p| place.point(*p * k)).collect();
@@ -338,6 +347,10 @@ impl Tally {
             Other::Rod => {
                 let up = p.z - (ROOF + delta - RADIUS);
                 p.x.abs() < 2.0 && p.y * p.y + up * up < RADIUS * RADIUS
+            }
+            Other::Ball => {
+                let up = p.z - (ROOF + delta - RADIUS);
+                p.x * p.x + p.y * p.y + up * up < RADIUS * RADIUS
             }
         };
         for (name, (x, y), op, expected) in [
@@ -576,5 +589,17 @@ fn a_dip_beside_a_bowl_over_a_rod() {
         &[1e-3, 1.0, 1e3],
         Other::Rod,
         "bowls over a rod",
+    );
+}
+
+/// The same over a ball of radius 5 (the disc bound by the squared
+/// distance to its centre).
+#[test]
+fn a_dip_beside_a_bowl_over_a_ball() {
+    bowls(
+        &[5.0, 100.0, 1e4, 1e6],
+        &[1e-3, 1.0, 1e3],
+        Other::Ball,
+        "bowls over a ball",
     );
 }
