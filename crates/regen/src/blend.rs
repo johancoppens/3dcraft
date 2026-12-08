@@ -321,7 +321,9 @@ pub(crate) fn pick(
 ///   such a name).
 /// - **A pair is named once**: an edge that goes on at both its ends into
 ///   edges between the same two faces named the pair twice, which a
-///   feature refuses as given twice (3 of 413).
+///   feature refuses as given twice (3 of 413). The same two faces by
+///   their names: a face a boolean left in pieces has one name for all
+///   of them, and the pair of names means the edges of every piece.
 pub(crate) fn goes_on_in(
     doc: &Document,
     body: &Body,
@@ -335,11 +337,17 @@ pub(crate) fn goes_on_in(
             .get(face.0 as usize)
             .map_or_else(|| format!("face {}", face.0), ToString::to_string)
     };
-    let users = craft3d_topo::edge_faces(body);
-    let between = |a: FaceId, b: FaceId| {
+    // A pair of names means every edge between faces of those names (a
+    // face a boolean left in pieces has one name for all of them): so the
+    // edges are counted, and a pair is told from another, by the names.
+    let users: Vec<Vec<String>> = craft3d_topo::edge_faces(body)
+        .iter()
+        .map(|faces| faces.iter().map(|face| called(*face)).collect())
+        .collect();
+    let between = |a: &str, b: &str| {
         users
             .iter()
-            .filter(|faces| faces.contains(&a) && faces.contains(&b))
+            .filter(|faces| faces.iter().any(|f| f == a) && faces.iter().any(|f| f == b))
             .count()
     };
     let open: Vec<(EdgeId, [FaceId; 2])> = into
@@ -349,9 +357,10 @@ pub(crate) fn goes_on_in(
     let mut items: Vec<String> = Vec::new();
     // The pairs named as pairs, each with how many of the edges meant lie
     // between its faces.
-    let mut pairs: Vec<([FaceId; 2], usize)> = Vec::new();
+    let mut pairs: Vec<([String; 2], usize)> = Vec::new();
     for (next, [a, b]) in &open {
-        let several = between(*a, *b);
+        let (first, second) = (called(*a), called(*b));
+        let several = between(&first, &second);
         let own = if several > 1 {
             names.edge_name(next.0 as usize)
         } else {
@@ -362,27 +371,25 @@ pub(crate) fn goes_on_in(
                 && names
                     .faces
                     .get(a.0 as usize)
-                    .is_some_and(|first| identity::unproven(doc, first).is_none())
+                    .is_some_and(|face| identity::unproven(doc, face).is_none())
         });
         match taken {
             Some(own) => items.push(format!(
-                "{own} (one of {several} between {} and {})",
-                called(*a),
-                called(*b)
+                "{own} (one of {several} between {first} and {second})"
             )),
             None => {
-                let same = pairs
-                    .iter_mut()
-                    .find(|([x, y], _)| (x == a && y == b) || (x == b && y == a));
+                let same = pairs.iter_mut().find(|([x, y], _)| {
+                    (*x == first && *y == second) || (*x == second && *y == first)
+                });
                 match same {
                     Some((_, count)) => *count += 1,
-                    None => pairs.push(([*a, *b], 1)),
+                    None => pairs.push(([first, second], 1)),
                 }
             }
         }
     }
-    for ([a, b], count) in pairs {
-        let several = between(a, b);
+    for ([first, second], count) in pairs {
+        let several = between(&first, &second);
         let of = if count >= several {
             String::new()
         } else if count == 1 {
@@ -390,7 +397,7 @@ pub(crate) fn goes_on_in(
         } else {
             format!(" ({count} of {several})")
         };
-        items.push(format!("between {} and {}{of}", called(a), called(b)));
+        items.push(format!("between {first} and {second}{of}"));
     }
     match (open.len(), items.as_slice()) {
         (1, [one]) => Some(format!("the edge {one}, which is not selected")),

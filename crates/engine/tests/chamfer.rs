@@ -1547,3 +1547,125 @@ fn two_distances_that_build_made_smaller_together_are_both_said() {
         "at {first} and {second}: {check}"
     );
 }
+
+/// What a refusal names as the edge its edge goes on in is something the
+/// feature takes as a selection (the review of `check/blend-end-3`, fix
+/// 1): three random designs whose refusal named a form it rejects
+/// outright.
+///
+/// - 20856243: a rod patterned five times round an axis; a rim goes on into edges
+///   whose own names tell them apart only by a number at their end (where
+///   they lie in space), `F2:between[…](0)`: such a name is refused.
+/// - 20836864: an edge that goes on into one whose own name holds a
+///   blend's face, `F4:between[…|…,F4:copy(1)/F3:fillet(0),…]`: refused.
+/// - 20822284: a disc joined to a block; the edge goes on at both its
+///   ends into edges between the same two faces by name (the block's face
+///   is in two pieces of one name): the pair was named twice, which is
+///   refused as given twice.
+///
+/// Now such an edge is named by its two faces alone, each pair once, with
+/// how many edges lie between them where that is more than the ones
+/// meant. Held: no own name in these three; no pair twice; and what each
+/// refusal names, added to `edges`, is accepted by the command, refusal
+/// by refusal (accepted: the feature may still fail for another end).
+#[test]
+fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
+    let cases = [
+        (
+            "20856243",
+            1e-3,
+            json!([
+                {"command": "feature.cylinder", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "height": 2500.0, "name": "N0", "position": [7500.0, -2500.0, 10000.0], "radius": 5000.0}},
+                {"command": "feature.pattern", "params": {"angle": "360 deg / 5", "axis": [0.0, 0.0, 1.0], "count": 5, "name": "N1", "point": [12500.0, -7496.33090525405, 10000.0], "source": "N0", "step": 2500.0}},
+                {"command": "feature.chamfer", "params": {"chain": false, "distance": 2500.0, "edges": [["{N1}:copy(0)/{N0}:face(0)", "{N1}:copy(0)/{N0}:face(1)"], ["{N1}:copy(2)/{N0}:face(0)", "{N1}:copy(2)/{N0}:face(1)"]], "name": "N2"}}
+            ]),
+        ),
+        (
+            "20836864",
+            1e-3,
+            json!([
+                {"command": "sketch.create", "params": {"name": "S0", "offset": 0.0, "plane": "yz"}},
+                {"command": "sketch.polyline", "params": {"closed": true, "points": [[7500.0, -10000.0], [17500.0, -10000.0], [17500.0, 5000.0], [7500.0, 5000.0]], "sketch": "S0"}},
+                {"command": "feature.revolve", "params": {"angle": "360 deg", "axis": "y", "name": "N0", "sketch": "S0"}},
+                {"command": "feature.fillet", "params": {"chain": false, "edges": [["{N0}:side(e6)", "{N0}:side(e7)"]], "name": "N1", "radius": 5000.0}},
+                {"command": "feature.pattern", "params": {"angle": "45 deg", "axis": [0.0, 0.0, 1.0], "count": 3, "name": "N3", "point": [17474.612853621406, -17500.0, 5000.0], "source": "N1", "step": 15000.0}},
+                {"command": "feature.fillet", "params": {"chain": false, "edges": [["{N3}:copy(2)/{N0}:side(e5)", "{N3}:copy(2)/{N0}:side(e6)"], ["{N3}:copy(1)/{N0}:side(e8)", "{N3}:copy(2)/{N0}:side(e5)"]], "name": "N4", "radius": 625.0}}
+            ]),
+        ),
+        (
+            "20822284",
+            1e-9,
+            json!([
+                {"command": "feature.block", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "name": "N0", "position": [0.0075, 0.0, -0.0025], "size": [0.0175, 0.02, 0.0125]}},
+                {"command": "sketch.create", "params": {"name": "S1", "offset": 0.0, "plane": "yz"}},
+                {"command": "sketch.circle", "params": {"center": [0.0075, 0.0075], "radius": 0.0075, "sketch": "S1"}},
+                {"command": "feature.extrude", "params": {"distance": 0.0075, "join": "N0", "name": "N1", "sketch": "S1"}},
+                {"command": "feature.chamfer", "params": {"chain": false, "distance": 0.005, "edges": [["{N1}:copy(0)/{N0}:face(1)", "{N1}:copy(1)/{Extrude1}:endCap(e2)"]], "name": "N2"}}
+            ]),
+        ),
+    ];
+    for (seed, tolerance, steps) in cases {
+        let mut s = Session::new(Workspace::unrestricted());
+        s.execute("file.new", &json!({"units": "mm", "tolerance": tolerance}))
+            .unwrap();
+        let steps = steps.as_array().unwrap();
+        let (last, before) = steps.split_last().unwrap();
+        for step in before {
+            // The steps name their features, `{N0}`, filled in as the
+            // fuzzer's runner fills them in.
+            let features = inspect(&mut s)["features"].clone();
+            let mut text = step["params"].to_string();
+            for f in features.as_array().unwrap() {
+                let (name, id) = (f["name"].as_str().unwrap(), f["id"].as_str().unwrap());
+                text = text.replace(&format!("{{{name}}}"), id);
+            }
+            let params: Value = serde_json::from_str(&text).unwrap();
+            let id = step["command"].as_str().unwrap();
+            let result = s.execute(id, &params).unwrap();
+            if result.get("status").is_some() {
+                assert_eq!(result["status"], "ok", "{seed}: {step}: {result}");
+            }
+        }
+        let features = inspect(&mut s)["features"].clone();
+        let mut text = last["params"].to_string();
+        for f in features.as_array().unwrap() {
+            let (name, id) = (f["name"].as_str().unwrap(), f["id"].as_str().unwrap());
+            text = text.replace(&format!("{{{name}}}"), id);
+        }
+        let params: Value = serde_json::from_str(&text).unwrap();
+        let command = last["command"].as_str().unwrap();
+        let name = params["name"].as_str().unwrap().to_string();
+        let mut edges: Vec<Value> = params["edges"].as_array().unwrap().clone();
+        let mut result = s.execute(command, &params).unwrap();
+        let mut named_at_all = false;
+        for round in 0..6 {
+            if result["status"] != "failed" {
+                break;
+            }
+            let reason = result["error"].as_str().unwrap().to_string();
+            assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
+            let named = named_edges(&reason);
+            if named.is_empty() {
+                break;
+            }
+            named_at_all = true;
+            // No own name where the feature would not take it, and no
+            // pair twice.
+            for (i, (own, faces)) in named.iter().enumerate() {
+                assert!(own.is_none(), "{seed}, round {round}: {reason}");
+                for (_, others) in named.iter().skip(i + 1) {
+                    let same = (faces[0] == others[0] && faces[1] == others[1])
+                        || (faces[0] == others[1] && faces[1] == others[0]);
+                    assert!(!same, "{seed}, round {round}: {reason}");
+                }
+                edges.push(json!(faces));
+            }
+            // Taken by the command: built, or failed as a feature, never
+            // refused as a selection.
+            result = s
+                .execute("feature.edit", &json!({"feature": name, "edges": edges}))
+                .unwrap_or_else(|e| panic!("{seed}, round {round}: {reason}: {e}"));
+        }
+        assert!(named_at_all, "{seed}: {result}");
+    }
+}
