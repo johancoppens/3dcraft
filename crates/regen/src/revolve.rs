@@ -98,20 +98,21 @@ pub(crate) fn point(at: Vec3) -> String {
 /// boolean takes as its tool, is refused: where, and what to do (the
 /// first point's remedies; every point is listed, three at most).
 pub(crate) fn standalone_refusal(built: &Built, tolerance: f64) -> Option<String> {
-    let first = built.pinched.first()?;
-    let mut said: Vec<String> = built
-        .pinched
-        .iter()
-        .take(3)
-        .map(RevolvePinch::said)
-        .collect();
-    if built.pinched.len() > 3 {
-        said.push(format!("{} more such points", built.pinched.len() - 3));
+    refusal(&built.sketch, &built.pinched, tolerance)
+}
+
+/// [`standalone_refusal`] of the points `pinched` of a revolve of the
+/// sketch named `sketch`.
+fn refusal(sketch: &str, pinched: &[RevolvePinch], tolerance: f64) -> Option<String> {
+    let first = pinched.first()?;
+    let mut said: Vec<String> = pinched.iter().take(3).map(RevolvePinch::said).collect();
+    if pinched.len() > 3 {
+        said.push(format!("{} more such points", pinched.len() - 3));
     }
-    let one = built.pinched.len() == 1;
+    let one = pinched.len() == 1;
     Some(format!(
         "sketch `{}`: a full turn brings the profile round to meet itself on the axis ({}), so the body would touch itself there (zero thickness); {}; or make the revolve the tool of a cut or an intersection whose target leaves {} out, or of a join whose target holds {}",
-        built.sketch,
+        sketch,
         said.join("; "),
         first.remedies(tolerance),
         if one { "that point" } else { "those points" },
@@ -144,11 +145,14 @@ pub(crate) fn tool_refusal(
     )
 }
 
-/// The features after the revolve `feature` that take its body (their
-/// [`FeatureKind::sources`] hold it), in history order, each with whether
-/// it is built (on, and not rolled back), up to the first that is built:
-/// what [`taken_as_tool`] decides by. Empty for a feature that is no
-/// revolve. The cache compares it for a revolve that touches itself.
+/// The first feature after the revolve `feature` that takes its body
+/// (its [`FeatureKind::sources`] hold it), whether it is built (on, and
+/// not rolled back) or not: one that is switched off passes the body on or
+/// leaves it standing, and a boolean's tool stands only in the result of
+/// a boolean that is built. With whether it is built: what
+/// [`taken_as_tool`] decides by. Empty for a feature that is no revolve,
+/// and for one whose body nothing takes. The cache compares it for a
+/// revolve that touches itself.
 pub(crate) fn takers_state(
     doc: &Document,
     variables: &Evaluation,
@@ -166,9 +170,7 @@ pub(crate) fn takers_state(
         } else if after && later.kind.sources().iter().any(|(id, _)| *id == feature.id) {
             let built = !rolled_back && matches!(crate::pass::switch(variables, later), Ok(None));
             out.push((later.clone(), built));
-            if built {
-                break;
-            }
+            break;
         }
         if doc.rollback == Some(later.id) {
             rolled_back = true;
@@ -178,10 +180,15 @@ pub(crate) fn takers_state(
 }
 
 /// The boolean that takes the body of the revolve `id` as its tool, when
-/// the first feature after it that takes its body and is built is one:
+/// the first feature after it that takes its body is one, and is built:
 /// a union, a subtraction or an intersection that does not keep its tool.
+/// The revolve then stands as long as that boolean builds a result
+/// ([`fail_with_its_boolean`]).
 pub(crate) fn taken_as_tool(takers: &[(Feature, bool)], id: FeatureId) -> Option<&Feature> {
-    let (first, _) = takers.iter().find(|(_, built)| *built)?;
+    let (first, built) = takers.first()?;
+    if !built {
+        return None;
+    }
     match &first.kind {
         FeatureKind::Boolean(b)
             if b.tool == id && b.target != id && !b.keep_tool && b.op != BooleanOp::Sew =>
@@ -189,6 +196,73 @@ pub(crate) fn taken_as_tool(takers: &[(Feature, bool)], id: FeatureId) -> Option
             Some(first)
         }
         _ => None,
+    }
+}
+
+/// After the boolean `feature` was built (`result`): where it takes as its
+/// tool a revolve whose full turn meets itself on the axis, which stands
+/// only as that tool ([`taken_as_tool`]), and builds no result (it is
+/// refused, the kernel fails, the result is empty, or its target is
+/// absent), the revolve fails too, in its own words naming the boolean,
+/// its body withdrawn, so no body that touches itself is left standing.
+/// The same on every regeneration, whether the boolean was built again or
+/// reused: what the revolve's result is follows from the boolean's.
+pub(crate) fn fail_with_its_boolean(
+    doc: &Document,
+    variables: &Evaluation,
+    feature: &Feature,
+    result: &FeatureResult,
+    results: &mut [FeatureResult],
+    at: &std::collections::BTreeMap<FeatureId, usize>,
+) {
+    let FeatureKind::Boolean(b) = &feature.kind else {
+        return;
+    };
+    if result.status == crate::Status::Ok && result.body.is_some() {
+        return;
+    }
+    let Some(index) = at.get(&b.tool).copied() else {
+        return;
+    };
+    let Some(tool) = results.get(index) else {
+        return;
+    };
+    let Some(pinched) = tool.pinched.clone() else {
+        return;
+    };
+    if tool.status != crate::Status::Ok || tool.consumed_by.is_some() || pinched.is_empty() {
+        return;
+    }
+    // Only the boolean it stands for: the first that takes its body.
+    let Some(revolve) = doc.feature(b.tool) else {
+        return;
+    };
+    let takers = takers_state(doc, variables, revolve);
+    if taken_as_tool(&takers, revolve.id).map(|f| f.id) != Some(feature.id) {
+        return;
+    }
+    let sketch = match &revolve.kind {
+        FeatureKind::Revolve(r) => doc
+            .feature(r.sketch)
+            .map_or_else(|| r.sketch.to_string(), |f| f.name.clone()),
+        _ => return,
+    };
+    let why = match (&result.status, &result.passed) {
+        (crate::Status::Failed(why), _) => why.clone(),
+        (_, Some(crate::Passed::Nothing(why))) => format!("its target is absent: {why}"),
+        _ => "it made no body".to_string(),
+    };
+    let Some(own) = refusal(&sketch, &pinched, doc.tolerance.linear) else {
+        return;
+    };
+    if let Some(tool) = results.get_mut(index) {
+        tool.status = crate::Status::Failed(format!(
+            "{own}; `{}`, which takes it as a tool, failed: {why}",
+            feature.name
+        ));
+        tool.body = None;
+        tool.names = None;
+        tool.instances = None;
     }
 }
 

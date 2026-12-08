@@ -1023,6 +1023,11 @@ pub(crate) fn features(
                 }
             }
         };
+        // A revolve whose full turn meets itself on the axis stands only as
+        // the tool of the boolean that takes it, while that boolean builds:
+        // where it does not, the revolve fails too, its body withdrawn, on
+        // a reused result as on a rebuilt one (`crate::revolve`).
+        crate::revolve::fail_with_its_boolean(doc, variables, feature, &result, &mut results, &at);
         // A feature made from another one's body takes that body, on a
         // reused result as on a rebuilt one.
         // One that passes a body on (`crate::pass`) takes that body only.

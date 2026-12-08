@@ -74,6 +74,18 @@ fn profile(s: &mut Session, form: &str, k: f64) {
                 json!({"center": [5.0 * k, 0], "start": [10.0 * k, 0], "end": [0, 0]}),
             );
         }
+        "chord" => {
+            p(
+                s,
+                "sketch.arc",
+                json!({"center": [5.0 * k, 0], "start": [0, 0], "end": [10.0 * k, 0]}),
+            );
+            p(
+                s,
+                "sketch.line",
+                json!({"from": [10.0 * k, 0], "to": [0, 0]}),
+            );
+        }
         "triangle" => p(
             s,
             "sketch.polyline",
@@ -267,11 +279,279 @@ fn as_a_tool_it_is_refused_where_the_result_would_keep_the_point() {
                 ] {
                     assert!(why.contains(&words), "{what}: `{words}` is not in: {why}");
                 }
-                // The revolve itself is built: the boolean said no.
-                assert_eq!(result["sweep"]["status"], "ok", "{what}: {result}");
+                // The revolve fails with it, naming it: no body that meets
+                // itself is left standing.
+                assert_eq!(result["sweep"]["status"], "failed", "{what}: {result}");
+                let own = result["sweep"]["error"].as_str().unwrap();
+                assert!(own.contains(MEETS), "{what}: {own}");
+                assert!(
+                    own.contains("; `Combined`, which takes it as a tool, failed: tool: `"),
+                    "{what}: {own}"
+                );
+                assert_eq!(body_names(&mut s), ["Block"], "{what}");
             }
         }
     }
+}
+
+/// The names of the document's bodies.
+fn body_names(s: &mut Session) -> Vec<String> {
+    inspect(s)["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The invariant of the developer's decision: a revolve whose full turn
+/// meets itself (`revolve`, named so in the document) is ok only while the
+/// boolean that takes it as its tool (`boolean`) is ok, and no body of the
+/// document, listed or in the scene, is the revolve's own.
+fn no_pinched_body_stands(s: &mut Session, revolve: &str, boolean: &str, what: &str) {
+    let doc = inspect(s);
+    let features = doc["features"].as_array().unwrap();
+    let find = |name: &str| {
+        features
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{what}: no feature {name}"))
+            .clone()
+    };
+    let turned = find(revolve);
+    if turned["status"] == "ok" {
+        assert_eq!(find(boolean)["status"], "ok", "{what}: {doc}");
+    }
+    let listed: Vec<&str> = doc["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert!(!listed.contains(&revolve), "{what}: {listed:?}");
+    let id = turned["id"].as_str().unwrap().to_string();
+    let scene = s.scene(None).unwrap().unwrap();
+    assert!(
+        scene.bodies.iter().all(|b| b.feature != id),
+        "{what}: the scene shows {revolve}"
+    );
+}
+
+/// The review's 75 (2026-12-08, round five): five forms at three scales,
+/// each the tool of a boolean that builds nothing (a cut and an
+/// intersection whose target holds the point, a join beside it, a cut
+/// whose result is empty, and a cut added after the revolve): the revolve
+/// fails with it, in its own words naming it, and shows no body.
+#[test]
+fn no_body_that_meets_itself_stands_where_its_boolean_builds_nothing() {
+    for k in SCALES {
+        for form in ["circle", "two arcs", "chord", "triangle", "spline"] {
+            for (case, op, position, size) in [
+                (
+                    "a cut holding the point",
+                    "cut",
+                    [-2.0, -2.0, -2.0],
+                    [4.0, 4.0, 4.0],
+                ),
+                (
+                    "a join beside it",
+                    "join",
+                    [8.0, -1.0, -1.0],
+                    [4.0, 2.0, 2.0],
+                ),
+                (
+                    "an intersection holding it",
+                    "intersect",
+                    [-2.0, -2.0, -2.0],
+                    [4.0, 4.0, 4.0],
+                ),
+                (
+                    "a cut that leaves nothing",
+                    "cut",
+                    [3.5, -1.5, -0.5],
+                    [1.0, 1.0, 1.0],
+                ),
+                (
+                    "a cut added after",
+                    "later",
+                    [-2.0, -2.0, -2.0],
+                    [4.0, 4.0, 4.0],
+                ),
+            ] {
+                let what = format!("{form}, {case}, at {k}");
+                let mut s = session(k);
+                block(&mut s, position, size, k);
+                profile(&mut s, form, k);
+                let (revolve, boolean) = if op == "later" {
+                    turn(&mut s, "360 deg", None);
+                    let made = run(
+                        &mut s,
+                        "feature.boolean",
+                        json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "Cut"}),
+                    );
+                    assert_eq!(made["status"], "failed", "{what}: {made}");
+                    ("Turned".to_string(), "Cut")
+                } else {
+                    let made = turn(&mut s, "360 deg", Some((op, "Block")));
+                    assert_eq!(made["status"], "failed", "{what}: {made}");
+                    (
+                        made["sweep"]["name"].as_str().unwrap().to_string(),
+                        "Combined",
+                    )
+                };
+                let why = failure(&mut s, &revolve);
+                assert!(why.contains(MEETS), "{what}: {why}");
+                assert!(
+                    why.contains(&format!(
+                        "; `{boolean}`, which takes it as a tool, failed: "
+                    )),
+                    "{what}: {why}"
+                );
+                assert_eq!(body_names(&mut s), ["Block"], "{what}");
+                no_pinched_body_stands(&mut s, &revolve, boolean, &what);
+            }
+        }
+    }
+}
+
+/// What the revolve's result is follows from the boolean's outcome on every
+/// regeneration: the target moved onto the point and back (the cache's
+/// path), a pattern switched off by its condition between the revolve and
+/// the cut (it takes the body first), then switched on, then deleted; and a
+/// walk of edits (suppress, condition, keepTool, the target moved, delete
+/// and undo, roll back and forward, save and reopen), the invariant held
+/// after each.
+#[test]
+fn the_booleans_outcome_decides_on_every_regeneration() {
+    let k = 1.0;
+    let below = ([-20.0, -20.0, -20.0], [40.0, 18.0, 40.0]);
+    let mut s = session(k);
+    block(&mut s, below.0, below.1, k);
+    profile(&mut s, "circle", k);
+    let made = turn(&mut s, "360 deg", Some(("cut", "Block")));
+    assert_eq!(made["status"], "ok", "{made}");
+    let revolve = made["sweep"]["name"].as_str().unwrap().to_string();
+    assert_eq!(body_names(&mut s), ["Combined"]);
+    no_pinched_body_stands(&mut s, &revolve, "Combined", "built");
+    // The target moved onto the point: the cut is refused, the revolve
+    // with it; moved back, both build.
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Block", "position": [-2, -2, -2], "size": [4, 4, 4]}),
+    );
+    assert!(failure(&mut s, &revolve).contains("`Combined`, which takes it as a tool, failed"));
+    assert_eq!(body_names(&mut s), ["Block"]);
+    no_pinched_body_stands(&mut s, &revolve, "Combined", "moved onto the point");
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Block", "position": below.0, "size": below.1}),
+    );
+    assert_eq!(feature_status(&mut s, &revolve), "ok");
+    assert_eq!(body_names(&mut s), ["Combined"]);
+
+    // A pattern switched off by its condition takes the body first.
+    let mut s = session(k);
+    run(&mut s, "variable.set", json!({"name": "on", "expr": "0"}));
+    block(&mut s, below.0, below.1, k);
+    profile(&mut s, "circle", k);
+    turn(&mut s, "360 deg", None);
+    run(
+        &mut s,
+        "feature.pattern",
+        json!({"source": "Turned", "count": 2, "step": [0, 0, 30], "when": "on", "name": "P"}),
+    );
+    run(
+        &mut s,
+        "feature.boolean",
+        json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "Cut"}),
+    );
+    assert!(failure(&mut s, "Turned").contains(MEETS));
+    assert_eq!(feature_status(&mut s, "P"), "inactive");
+    assert_eq!(feature_status(&mut s, "Cut"), "failed");
+    assert_eq!(body_names(&mut s), ["Block"]);
+    run(&mut s, "variable.set", json!({"name": "on", "expr": "1"}));
+    assert!(failure(&mut s, "Turned").contains(MEETS));
+    assert_eq!(body_names(&mut s), ["Block"]);
+    run(&mut s, "feature.delete", json!({"feature": "P"}));
+    assert_eq!(feature_status(&mut s, "Turned"), "ok");
+    assert_eq!(body_names(&mut s), ["Cut"]);
+
+    // The walk.
+    let dir = common::workdir("revolve-decisions", "walk");
+    let mut s = common::session_in(&dir);
+    new_document(&mut s, k);
+    run(&mut s, "variable.set", json!({"name": "on", "expr": "1"}));
+    block(&mut s, below.0, below.1, k);
+    profile(&mut s, "triangle", k);
+    turn(&mut s, "360 deg", None);
+    run(
+        &mut s,
+        "feature.boolean",
+        json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "Cut", "when": "on"}),
+    );
+    let steps: Vec<(&str, Value)> = vec![
+        ("feature.suppress", json!({"feature": "Cut"})),
+        (
+            "feature.suppress",
+            json!({"feature": "Cut", "suppressed": false}),
+        ),
+        ("variable.set", json!({"name": "on", "expr": "0"})),
+        ("variable.set", json!({"name": "on", "expr": "1"})),
+        ("feature.edit", json!({"feature": "Cut", "keepTool": true})),
+        ("feature.edit", json!({"feature": "Cut", "keepTool": false})),
+        (
+            "feature.edit",
+            json!({"feature": "Block", "position": [-2, -2, -2], "size": [4, 4, 4]}),
+        ),
+        (
+            "feature.edit",
+            json!({"feature": "Block", "position": below.0, "size": below.1}),
+        ),
+        ("feature.edit", json!({"feature": "Cut", "op": "intersect"})),
+        ("feature.edit", json!({"feature": "Cut", "op": "subtract"})),
+        ("feature.delete", json!({"feature": "Cut"})),
+        ("edit.undo", json!({})),
+        ("history.rollback", json!({"feature": "Turned"})),
+        ("history.rollback", json!({"feature": null})),
+        ("feature.move", json!({"feature": "Cut", "position": 0})),
+        ("edit.undo", json!({})),
+        ("file.save", json!({"path": "walk.3dcraft"})),
+        ("file.open", json!({"path": "walk.3dcraft"})),
+    ];
+    for (id, params) in steps {
+        let what = format!("after {id} {params}");
+        let _ = s.execute(id, &params);
+        assert_ne!(s.regeneration_matches_a_full_one(), Some(false), "{what}");
+        if inspect(&mut s)["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "Cut")
+        {
+            no_pinched_body_stands(&mut s, "Turned", "Cut", &what);
+        } else {
+            assert_ne!(feature_status(&mut s, "Turned"), "ok", "{what}");
+            assert!(
+                !body_names(&mut s).contains(&"Turned".to_string()),
+                "{what}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn feature_status(s: &mut Session, name: &str) -> String {
+    inspect(s)["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == name)
+        .unwrap_or_else(|| panic!("no feature {name}"))["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 /// Whether a revolve that meets itself is a tool is a matter of the
