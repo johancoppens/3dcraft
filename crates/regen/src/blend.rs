@@ -306,6 +306,51 @@ pub(crate) fn pick(
     Ok(picked)
 }
 
+/// A blend's refusal `why`, with where a picked edge runs through a point
+/// at which a face beside it closes into a point (its pole: a face a
+/// revolve sweeps where its curve touches the axis, `craft3d_geom::pole`):
+/// the face turns ever more tightly round that point, and no rolling ball
+/// follows it there. `why` as it is when no picked edge does.
+pub(crate) fn at_a_pole(
+    why: String,
+    edges: &[EdgeRef],
+    body: &Body,
+    picked: &[Picked],
+    names: &Names,
+    linear: f64,
+) -> String {
+    let users = faces_of_edges(body);
+    for pick in picked {
+        let Some(edge) = body.edge(pick.edge) else {
+            continue;
+        };
+        let ends: Vec<Vec3> = [edge.start, edge.end]
+            .iter()
+            .filter_map(|v| body.vertex(*v).map(|v| v.point))
+            .collect();
+        for face in users.get(pick.edge.0 as usize).into_iter().flatten() {
+            let Some(surface) = body.face(*face).map(|f| &f.surface) else {
+                continue;
+            };
+            for pole in craft3d_geom::pole::poles(surface) {
+                let Some(at) = ends.iter().find(|p| p.distance(pole.point) <= linear) else {
+                    continue;
+                };
+                let name = names
+                    .faces
+                    .get(face.0 as usize)
+                    .map_or_else(|| format!("face {}", face.0), ToString::to_string);
+                return format!(
+                    "{why}; {} runs through {}, where the face {name} closes into a point (its pole), as a face a revolve sweeps does where its curve touches the axis: the face turns ever more tightly round that point, and no rolling ball follows it there; keep the curve clear of the axis to round this edge",
+                    role_of(edges, pick.reference),
+                    crate::revolve::point(*at)
+                );
+            }
+        }
+    }
+    why
+}
+
 /// The reference at `index` of `edges` as reasons name it:
 /// `edges.0 (between a and b)`, `edges.1 (the edge e)`.
 pub(crate) fn role_of(edges: &[EdgeRef], index: usize) -> String {

@@ -598,6 +598,9 @@ pub(crate) fn build(
                 "radius: a radius of {value} {unit} is too small to tell from the edge at this document's tolerance"
             ),
             other => explain(other, fillet, &picked, names, unit),
+        })
+        .map_err(|why| {
+            blend::at_a_pole(why, &fillet.edges, body, &picked, names, tolerance.linear)
         })?;
         (made, Vec::new())
     } else {
@@ -637,6 +640,9 @@ pub(crate) fn build(
                 fade_fault(fault, edge, fillet, &picked, &faded, unit)
             }
             other => explain(other, fillet, &picked, names, unit),
+        })
+        .map_err(|why| {
+            blend::at_a_pole(why, &fillet.edges, body, &picked, names, tolerance.linear)
         })?;
         (made, faded)
     };
