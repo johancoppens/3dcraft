@@ -302,10 +302,13 @@ fn cases(
     }
     // A pattern of three quarters, three quarters of a turn; of four, the
     // whole turn, which touches itself at the pole; two halves the same.
-    let half = run(&quarter, &second, union, k).0.ok();
-    if half.is_none() {
-        failures.push(at("quarters joined, for the patterns: refused"));
-    }
+    let half = case(
+        "quarters joined, for the patterns",
+        &quarter,
+        &second,
+        union,
+        Expect::Sector(PI),
+    );
     if let Some(half) = &half {
         let third = turned(&quarter, s, PI);
         let three = case(
