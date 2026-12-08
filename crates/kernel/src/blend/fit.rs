@@ -855,14 +855,34 @@ fn searched(
             reason: Reason::EndsBadly,
             ..
         } => {
-            let asked = own.distances.first().copied().unwrap_or(0.0) * per(own, 0);
+            // The size that built is said as a number only where that
+            // number, asked for alone, gives the build ([`asked_alone`]):
+            // the search made every size of the feature smaller together,
+            // and a chamfer by two different distances, built at a
+            // quarter of both, is refused with the first alone made a
+            // quarter (three of four random designs asked so: 20802120
+            // step 7, 20802561 step 7, 20798935 step 4; the third review
+            // of `check/blend-end`, fix 5). There the first size and what
+            // it was made are given, for the factor
+            // ([`crate::Shown::SmallerTogether`]).
+            let size = requests.get(index).map(|request| request.size);
+            let (asked, shown) = match size.and_then(|size| asked_alone(size, 0)) {
+                Some(alone) => (alone, crate::Shown::Smaller),
+                None => (
+                    match size {
+                        Some(Size::Chamfer(ChamferSize::Distances { first, .. })) => first,
+                        _ => own.distances.first().copied().unwrap_or(0.0) * per(own, 0),
+                    },
+                    crate::Shown::SmallerTogether,
+                ),
+            };
             let [face, _] = own.faces;
             BlendError::TooLarge {
                 edge: own.edge,
                 face,
                 size: asked,
                 largest: fits * asked,
-                shown: crate::Shown::Smaller,
+                shown,
             }
         }
         other => other,
