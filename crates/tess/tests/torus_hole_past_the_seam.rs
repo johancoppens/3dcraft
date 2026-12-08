@@ -342,6 +342,13 @@ fn the_volume_converges_to_the_torus() {
             );
             previous = error;
         }
-        assert!(previous < 1e-4, "{}: {previous:e}", solid.name);
+        // At a chord of 1e-3 the mesh is within 1e-3 of the surface: off
+        // by at most its area times that, about 4e-4 of the volume.
+        let bound = solid.area * 1e-3 / solid.volume;
+        assert!(
+            previous <= bound,
+            "{}: {previous:e} > {bound:e}",
+            solid.name
+        );
     }
 }
