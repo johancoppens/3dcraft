@@ -521,6 +521,11 @@ fn feet_within(
     // nearest point about there; elsewhere the search from scratch, as
     // before.
     let walk = is_freeform(&other.surface);
+    // Every point of a face that is the whole of its surface's patch is in
+    // it or on its boundary, so its cover holds every foot on the surface
+    // ([`whole_patch`]): the cover is not asked (it counted some 180 units
+    // a foot on a spline face of a thousand spans).
+    let other_whole = whole_patch(other);
     let mut row_first: Option<(f64, f64)> = None;
     for &u in &us {
         // A bound in force on the work reached (a pair of faces with a
@@ -568,7 +573,7 @@ fn feet_within(
             }
             // (The other face's cover proves most feet outside it at no
             // cost: a foot further than four tolerances from the face.)
-            if !twin.may_hold(of_twin, q, tol) {
+            if !other_whole && !twin.may_hold(of_twin, q, tol) {
                 feet.push(None);
                 continue;
             }
@@ -677,11 +682,13 @@ fn side_in(
 
 /// Whether the face `outline` is the whole of its spline surface's patch,
 /// shown from the nets: every piece of its loops is a border row of the
-/// surface's net run over the whole of its own domain (a spline of the
-/// same degree, its knots those of the row's direction up to a change of
-/// scale and origin, either way along it, its control points within
-/// [`craft3d_geom::swept::EXACT`] times the net's largest coordinate of
-/// the row's and its weights in proportion to them), one piece a border,
+/// surface's net as a set of points (a spline run over the whole of its
+/// own domain, of the same degree, its knots those of the row's direction
+/// up to a change of scale and origin, either way along it, its control
+/// points within [`craft3d_geom::swept::EXACT`] times the net's largest
+/// coordinate of the row's and its weights in proportion to them, [`is_row`];
+/// a line whose segment the row runs along, [`is_straight_row`]; a piece
+/// of a circle the row's arcs are exactly, [`is_circle_row`]), one piece a border,
 /// and every border has its piece but where the surface closes (the rows
 /// at the two ends of a direction one: a seam) or pinches (a row that is
 /// one point: a pole). A face so bounded is the patch: every point of
@@ -762,27 +769,48 @@ fn whole_patch_of(net: &NurbsSurface, loops: &[Vec<super::outline::Seg>]) -> boo
     ];
     let mut matched = [false; 4];
     for seg in loops.iter().flatten() {
-        let Curve3::Nurbs(curve) = &seg.curve else {
-            return false;
+        let is_border = |row: &[usize], b: usize| match &seg.curve {
+            Curve3::Nurbs(curve) => {
+                // The piece runs over the whole of its curve's domain.
+                let (d0, d1) = curve.domain();
+                let (r0, r1) = (seg.range.0.min(seg.range.1), seg.range.0.max(seg.range.1));
+                let slack = 1e-12 * (d1 - d0).abs().max(d0.abs()).max(d1.abs());
+                let (knots, degree) = if b < 2 {
+                    (net.knots_v(), degree_v)
+                } else {
+                    (net.knots_u(), degree_u)
+                };
+                (r0 - d0).abs() <= slack
+                    && (r1 - d1).abs() <= slack
+                    && is_row(curve, row, (knots, degree), &point, &weight, bound)
+            }
+            Curve3::Line(_) => {
+                let ends = (seg.curve.eval(seg.range.0), seg.curve.eval(seg.range.1));
+                is_straight_row(ends, row, &point, &weight, bound)
+            }
+            Curve3::Circle(circle) => {
+                let (knots, degree) = if b < 2 {
+                    (net.knots_v(), degree_v)
+                } else {
+                    (net.knots_u(), degree_u)
+                };
+                let ends = (seg.curve.eval(seg.range.0), seg.curve.eval(seg.range.1));
+                is_circle_row(
+                    circle,
+                    (seg.range, ends),
+                    row,
+                    (knots, degree),
+                    &point,
+                    &weight,
+                    bound,
+                )
+            }
+            Curve3::Ellipse(_) => false,
         };
-        // The piece runs over the whole of its curve's domain.
-        let (d0, d1) = curve.domain();
-        let (r0, r1) = (seg.range.0.min(seg.range.1), seg.range.0.max(seg.range.1));
-        let slack = 1e-12 * (d1 - d0).abs().max(d0.abs()).max(d1.abs());
-        if !((r0 - d0).abs() <= slack && (r1 - d1).abs() <= slack) {
-            return false;
-        }
         let Some(border) = (0..4).find(|&b| {
             needed.get(b) == Some(&true)
                 && matched.get(b) == Some(&false)
-                && rows.get(b).is_some_and(|row| {
-                    let (knots, degree) = if b < 2 {
-                        (net.knots_v(), degree_v)
-                    } else {
-                        (net.knots_u(), degree_u)
-                    };
-                    is_row(curve, row, (knots, degree), &point, &weight, bound)
-                })
+                && rows.get(b).is_some_and(|row| is_border(row, b))
         }) else {
             return false;
         };
@@ -791,6 +819,142 @@ fn whole_patch_of(net: &NurbsSurface, loops: &[Vec<super::outline::Seg>]) -> boo
         }
     }
     needed == matched
+}
+
+/// Whether a straight piece from `ends.0` to `ends.1` is the border row
+/// `row` of a net as a set of points: every control point of the row
+/// within `bound` of the line through the ends, running along it one way
+/// from one end to the other (each no further along than the next), the
+/// row's first and last points the piece's ends (either way round), and
+/// the weights positive. A curve with positive weights lies in the hull of
+/// its control points, which is then the segment between its ends, and it
+/// begins and ends there: it is the segment, as the piece is. (The sides
+/// of an extruded spline face are such pieces, lines, where its net's rows
+/// across are splines of degree one or more.)
+fn is_straight_row(
+    ends: (Vec3, Vec3),
+    row: &[usize],
+    point: &dyn Fn(usize) -> Option<Vec3>,
+    weight: &dyn Fn(usize) -> Option<f64>,
+    bound: f64,
+) -> bool {
+    let points: Vec<Vec3> = row.iter().filter_map(|&i| point(i)).collect();
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    if points.len() != row.len()
+        || !row
+            .iter()
+            .all(|&i| weight(i).is_some_and(|w| w.is_finite() && w > 0.0))
+    {
+        return false;
+    }
+    let same_way = first.distance(ends.0) <= bound && last.distance(ends.1) <= bound;
+    let other_way = first.distance(ends.1) <= bound && last.distance(ends.0) <= bound;
+    let length = first.distance(last);
+    if !((same_way || other_way) && length.is_finite() && length > bound) {
+        return false;
+    }
+    let along = (last - first) * (1.0 / length);
+    let mut before = f64::NEG_INFINITY;
+    for &p in &points {
+        let t = (p - first).dot(along);
+        let off = (p - first - along * t).length();
+        if !(off <= bound && t >= before - bound && t >= -bound && t <= length + bound) {
+            return false;
+        }
+        before = before.max(t);
+    }
+    true
+}
+
+/// Whether a piece of `circle` over `range` (its angles), from `ends.0` to
+/// `ends.1`, is the border row `row` of a net (knots and degree along it
+/// `along`) as a set of points: the row a rational quadratic spline each
+/// of whose Bezier pieces is an arc of the circle, exactly as an arc is
+/// written (its ends on the circle, in its plane, its middle point where
+/// the tangents at the ends meet, the middle weight the cosine of half
+/// the arc's angle times the geometric mean of the end weights), the arcs
+/// each less than half a turn and all turning one way round, the row's
+/// first and last points the piece's ends (either way round) and its arcs'
+/// angles adding up to the piece's: then the row runs along the circle
+/// from one end of the piece to the other the same way round, and is the
+/// piece. Points within `bound` (the net's rounding), the cosines to 1e-9.
+/// (The rims of a face a revolution makes of a spline, `revolve`, are such
+/// pieces, circles, and its net's rows there such splines.)
+fn is_circle_row(
+    circle: &craft3d_geom::Circle,
+    (range, ends): ((f64, f64), (Vec3, Vec3)),
+    row: &[usize],
+    (knots, degree): (&[f64], usize),
+    point: &dyn Fn(usize) -> Option<Vec3>,
+    weight: &dyn Fn(usize) -> Option<f64>,
+    bound: f64,
+) -> bool {
+    use craft3d_math::Portable;
+    if degree != 2 {
+        return false;
+    }
+    let points: Vec<Vec3> = row.iter().filter_map(|&i| point(i)).collect();
+    let weights: Vec<f64> = row.iter().filter_map(|&i| weight(i)).collect();
+    if points.len() != row.len() || weights.len() != row.len() {
+        return false;
+    }
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let same_way = first.distance(ends.0) <= bound && last.distance(ends.1) <= bound;
+    let other_way = first.distance(ends.1) <= bound && last.distance(ends.0) <= bound;
+    if !(same_way || other_way) {
+        return false;
+    }
+    let Ok(spline) = NurbsCurve::new(2, knots.to_vec(), points, weights) else {
+        return false;
+    };
+    let frame = circle.frame();
+    let (centre, normal, radius) = (frame.origin(), frame.z(), circle.radius());
+    let mut turned = 0.0_f64;
+    let mut sense = 0.0_f64;
+    for (_, piece) in spline.bezier_pieces() {
+        let [(p0, w0), (p1, w1), (p2, w2)] = piece.as_slice() else {
+            return false;
+        };
+        let (a, b) = (*p0 - centre, *p2 - centre);
+        let in_plane = [*p0, *p1, *p2]
+            .iter()
+            .all(|p| (*p - centre).dot(normal).abs() <= bound);
+        if !(in_plane
+            && (a.length() - radius).abs() <= bound
+            && (b.length() - radius).abs() <= bound)
+        {
+            return false;
+        }
+        let cos = a.dot(b) / (radius * radius);
+        let turn = a.cross(b).dot(normal);
+        let half = ((1.0 + cos) * 0.5).max(0.0).sqrt();
+        if !(cos > -1.0 + 1e-9 && half > 0.0 && turn.is_finite() && turn != 0.0) {
+            return false;
+        }
+        if sense == 0.0 {
+            sense = turn.signum();
+        } else if turn.signum() != sense {
+            return false;
+        }
+        let Some(towards) = (a + b).normalized() else {
+            return false;
+        };
+        let corner = centre + towards * (radius / half);
+        let mean = (w0 * w2).sqrt();
+        if !(p1.distance(corner) <= bound / half
+            && mean.is_finite()
+            && mean > 0.0
+            && (w1 / mean - half).abs() <= 1e-9)
+        {
+            return false;
+        }
+        turned += (turn.abs() / (radius * radius)).patan2(cos);
+    }
+    (turned - (range.1 - range.0).abs()).abs() <= 1e-9
 }
 
 /// Whether `knots` hold the degree's count of equal knots at each end.
@@ -1405,7 +1569,7 @@ mod whole_review {
 
     use super::super::outline::{Outline, Seg};
     use super::{side_in, whole_patch};
-    use craft3d_geom::{Curve3, NurbsCurve, NurbsSurface, Surface};
+    use craft3d_geom::{Curve3, Line, NurbsCurve, NurbsSurface, Surface};
     use craft3d_math::Vec3;
 
     const TOL: f64 = 1e-6;
@@ -1453,6 +1617,12 @@ mod whole_review {
     /// The strip's four borders as one loop, the top moved by `off` along
     /// y and, when `split`, in two pieces.
     fn loops(off: f64, split: bool, reverse_data: bool) -> Vec<Vec<Seg>> {
+        loops_with(off, split, reverse_data, false)
+    }
+
+    /// [`loops`], its two straight sides lines when `lines` (the net's rows
+    /// across are degree one).
+    fn loops_with(off: f64, split: bool, reverse_data: bool, lines: bool) -> Vec<Vec<Seg>> {
         let (points, weights, knots) = profile();
         let rise = Vec3::new(0.0, 0.0, 0.5);
         let bottom = NurbsCurve::new(2, knots.clone(), points.clone(), weights.clone()).unwrap();
@@ -1468,16 +1638,30 @@ mod whole_review {
             top_knots = top_knots.iter().rev().map(|k| 12.0 - k).collect();
         }
         let top = NurbsCurve::new(2, top_knots, top_points, top_weights).unwrap();
-        let side = |p: Vec3| {
-            NurbsCurve::new(
-                1,
-                vec![0.0, 0.0, 1.0, 1.0],
-                vec![p, p + rise],
-                vec![1.0, 1.0],
-            )
-            .unwrap()
+        let side = |p: Vec3, reversed: bool| {
+            if lines {
+                // A line from the bottom up, its parameter the distance.
+                Seg {
+                    curve: Curve3::Line(Line::through(p, p + rise).unwrap()),
+                    range: (0.0, 0.5),
+                    a: p,
+                    b: p + rise,
+                    reversed,
+                }
+            } else {
+                seg(
+                    NurbsCurve::new(
+                        1,
+                        vec![0.0, 0.0, 1.0, 1.0],
+                        vec![p, p + rise],
+                        vec![1.0, 1.0],
+                    )
+                    .unwrap(),
+                    reversed,
+                )
+            }
         };
-        let mut pieces = vec![seg(bottom, false), seg(side(points[4]), false)];
+        let mut pieces = vec![seg(bottom, false), side(points[4], false)];
         if split {
             let (t0, t1) = top.domain();
             let mid = 0.5 * (t0 + t1);
@@ -1493,7 +1677,7 @@ mod whole_review {
         } else {
             pieces.push(seg(top, !reverse_data));
         }
-        pieces.push(seg(side(points[0]), true));
+        pieces.push(side(points[0], true));
         vec![pieces]
     }
 
@@ -1523,6 +1707,125 @@ mod whole_review {
             }
             assert_eq!(told, 41 * 21);
         }
+    }
+
+    #[test]
+    fn straight_sides_that_are_lines_are_the_patch_borders_too() {
+        let face = outline(loops_with(0.0, false, false, true));
+        assert!(whole_patch(&face));
+        let ((u0, u1), (v0, v1)) = face.surface.domain();
+        for i in 0..=40 {
+            for j in 0..=20 {
+                let (u, v) = (
+                    u0 + (u1 - u0) * f64::from(i) / 40.0,
+                    v0 + (v1 - v0) * f64::from(j) / 20.0,
+                );
+                let p = face.surface.eval(u, v);
+                let long = face.side(p, TOL).unwrap();
+                let short = side_in(&face, true, p, Some((u, v)), TOL, &mut None).unwrap();
+                assert_eq!(short, long, "({u}, {v})");
+            }
+        }
+        // A side a hair short of the top is not the border.
+        let mut short = loops_with(0.0, false, false, true);
+        if let Some(piece) = short[0].get_mut(1) {
+            piece.range = (0.0, 0.5 - 1e-9);
+            piece.b = piece.b - Vec3::new(0.0, 0.0, 1e-9);
+        }
+        assert!(!whole_patch(&outline(short)));
+    }
+
+    /// Half a turn about z of a quadratic profile from (2, 0) through
+    /// (2.6, 0.5) to (2, 1) in (r, z), as a revolution writes it: the turn
+    /// two quarter arcs (5 columns, the corners' weights cos 45°), the
+    /// profile's rows along it; its loop the two rims (half circles, or
+    /// one at radius 2 + `off`) and the two straight-ends' meridians.
+    fn half_turn(off: f64) -> Outline {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, half),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, half),
+            (-1.0, 0.0, 1.0),
+        ];
+        let profile = [(2.0, 0.0, 1.0), (2.6, 0.5, 0.8), (2.0, 1.0, 1.0)];
+        let mut ctrl = Vec::new();
+        let mut w = Vec::new();
+        for &(x, y, wr) in &ring {
+            for &(r, z, wp) in &profile {
+                ctrl.push(Vec3::new(r * x, r * y, z));
+                w.push(wr * wp);
+            }
+        }
+        let net = NurbsSurface::new(
+            2,
+            2,
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            5,
+            3,
+            ctrl,
+            w,
+        )
+        .unwrap();
+        let rim = |z: f64, radius: f64, reversed: bool| {
+            let frame = craft3d_math::Frame::new(
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let circle = craft3d_geom::Circle::new(frame, radius).unwrap();
+            Seg {
+                curve: Curve3::Circle(circle),
+                range: (0.0, std::f64::consts::PI),
+                a: Vec3::new(radius, 0.0, z),
+                b: Vec3::new(-radius, 0.0, z),
+                reversed,
+            }
+        };
+        let meridian = |x: f64, reversed: bool| {
+            let points = profile
+                .iter()
+                .map(|&(r, z, _)| Vec3::new(r * x, 0.0, z))
+                .collect();
+            let curve = NurbsCurve::new(
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                points,
+                profile.iter().map(|p| p.2).collect(),
+            )
+            .unwrap();
+            seg(curve, reversed)
+        };
+        let loops = vec![vec![
+            rim(0.0, 2.0, false),
+            meridian(-1.0, false),
+            rim(1.0, 2.0 + off, true),
+            meridian(1.0, true),
+        ]];
+        Outline::new(Surface::Nurbs(net), false, loops, TOL).unwrap()
+    }
+
+    #[test]
+    fn a_half_turn_bounded_by_its_rims_and_meridians_is_its_patch() {
+        let face = half_turn(0.0);
+        assert!(whole_patch(&face));
+        let ((u0, u1), (v0, v1)) = face.surface.domain();
+        for i in 0..=40 {
+            for j in 0..=20 {
+                let (u, v) = (
+                    u0 + (u1 - u0) * f64::from(i) / 40.0,
+                    v0 + (v1 - v0) * f64::from(j) / 20.0,
+                );
+                let p = face.surface.eval(u, v);
+                let long = face.side(p, TOL).unwrap();
+                let short = side_in(&face, true, p, Some((u, v)), TOL, &mut None).unwrap();
+                assert_eq!(short, long, "({u}, {v})");
+            }
+        }
+        assert!(!whole_patch(&half_turn(1e-9)));
     }
 
     #[test]
