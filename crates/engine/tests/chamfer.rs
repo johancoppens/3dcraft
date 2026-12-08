@@ -1365,3 +1365,94 @@ fn a_chamfer_never_loses_track_of_an_entity() {
         }
     }
 }
+
+/// Random design 20798935, step 4 (the third review of `check/blend-end`,
+/// fix 5): four shelled rods in a ring, a turned rectangle's ring taken
+/// out of them by intersection, and an edge of what is left chamfered by
+/// 2.5 and 5. The chamfer's end is not built at those distances, and the
+/// search for what fits builds it at a quarter of both. The refusal said
+/// *"(0.625 mm builds)"*, the first distance alone, and with 0.625 typed
+/// into `distance` and `second` left at 5 the chamfer is refused: the
+/// search makes every size of the feature smaller together, so no one
+/// number is that build. Both distances are said now, and asked for as
+/// they are said they build.
+#[test]
+fn two_distances_that_build_made_smaller_together_are_both_said() {
+    let mut s = Session::new(Workspace::unrestricted());
+    s.execute("file.new", &json!({"units": "mm", "tolerance": 1e-6}))
+        .unwrap();
+    let steps = json!([
+        {"command": "feature.cylinder", "params": {"angle": "0 deg", "axis": [0.0, 0.0, -1.0], "height": 15.0, "name": "N0", "position": [-7.5, 2.5, 5.0], "radius": 5.0}},
+        {"command": "feature.pattern", "params": {"angle": "90 deg", "axis": [0.0, 0.0, 1.0], "count": 4, "name": "N1", "point": [0.0, 7.5, 2.5], "source": "N0"}},
+        {"command": "feature.shell", "params": {"name": "N2", "open": [], "source": "N1", "thickness": 0.625}},
+        {"command": "sketch.create", "params": {"name": "S3", "offset": 2.5, "plane": "yz"}},
+        {"command": "sketch.polyline", "params": {"closed": true, "points": [[5.0, -7.5], [10.0, -7.5], [10.0, 2.5], [5.0, 2.5]], "sketch": "S3"}},
+        {"command": "feature.revolve", "params": {"angle": "360 deg", "axis": "y", "intersect": "N2", "name": "N3", "sketch": "S3"}}
+    ]);
+    for step in steps.as_array().unwrap() {
+        let id = step["command"].as_str().unwrap();
+        let result = s.execute(id, &step["params"]).unwrap();
+        if result.get("status").is_some() {
+            assert_eq!(result["status"], "ok", "{step}: {result}");
+        }
+    }
+    // The features by name, as the fuzzer's runner fills them in.
+    let features = inspect(&mut s)["features"].clone();
+    let fill = |text: &str| {
+        let mut text = text.to_string();
+        for f in features.as_array().unwrap() {
+            let (name, id) = (f["name"].as_str().unwrap(), f["id"].as_str().unwrap());
+            text = text.replace(&format!("{{{name}}}"), id);
+        }
+        text
+    };
+    let edge = [
+        fill("{N3}:copy(1)/{Revolve1}:side(e5)"),
+        fill("{N3}:copy(1)/{Revolve1}:side(e8)"),
+    ];
+    let result = s
+        .execute(
+            "feature.chamfer",
+            &json!({"chain": false, "distance": 2.5, "second": 5.0, "name": "N4",
+                    "edges": [edge]}),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "failed", "{result}");
+    let reason = result["error"].as_str().unwrap();
+    assert!(
+        reason.starts_with(&format!(
+            "edges.0 (between {} and {}): the chamfer does not end cleanly at these distances (with distances of ",
+            edge[0], edge[1]
+        )),
+        "{reason}"
+    );
+    let said = reason.split("(with distances of ").nth(1).unwrap();
+    let (first, rest) = said.split_once(" mm and ").unwrap();
+    let (second, rest) = rest.split_once(" mm it builds): ").unwrap();
+    assert!(
+        rest.ends_with(
+            "; give smaller distances, or chamfer the edges it continues in as well, or leave this one out"
+        ),
+        "{reason}"
+    );
+    let (first, second): (f64, f64) = (first.parse().unwrap(), second.parse().unwrap());
+    // Both smaller, by the same factor.
+    assert!(
+        first > 0.0 && first < 2.5 && second == 2.0 * first,
+        "{reason}"
+    );
+    let result = s
+        .execute(
+            "feature.edit",
+            &json!({"feature": "N4", "distance": first, "second": second}),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "ok", "at {first} and {second}: {result}");
+    let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+    assert_eq!(check["ok"], true, "at {first} and {second}: {check}");
+    assert_eq!(
+        check["problems"],
+        json!([]),
+        "at {first} and {second}: {check}"
+    );
+}
