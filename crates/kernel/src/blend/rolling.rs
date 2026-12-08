@@ -5829,6 +5829,64 @@ fn corner_taken(
     }
 }
 
+/// Per piece of `chain` (by the index of its request), the exact surface
+/// of its blend face: the section at the piece's middle, against its own
+/// two faces, swept by the motion that carries its edge and those faces
+/// into themselves ([`exact::motion`]: along a straight piece, about the
+/// axis of an arc). Refused where a piece has no such motion, or a radius
+/// that varies: within [`turning`] a chain with an arc in it is built
+/// with exact faces or not at all.
+fn swept_pieces(
+    body: &Body,
+    chain: &chain::Chain,
+    items: &[Item],
+    tolerance: &Tolerance,
+) -> Result<Vec<(usize, Surface)>, BlendError> {
+    let tol = tolerance.linear;
+    let mut found = Vec::with_capacity(chain.pieces.len());
+    for piece in &chain.pieces {
+        let edge = piece.edge;
+        let unsolvable = || refuse(edge, None, Reason::FreeSurface);
+        let Item {
+            request,
+            faces: [first, second],
+            into,
+            convex,
+        } = *items.get(piece.item).ok_or_else(lost)?;
+        let shape = match request.size {
+            Size::Radius(radius) => Shape::Ball { radius, convex },
+            Size::Law(_) => return Err(refuse(edge, None, Reason::LawAlone)),
+            Size::Chamfer(ChamferSize::Distances { first, second }) => Shape::Cut {
+                distances: [first, second],
+            },
+            Size::Chamfer(ChamferSize::DistanceAngle { distance, angle }) => {
+                Shape::angled(edge, distance, angle, into, convex)?
+            }
+        };
+        let data = body.edge(edge).ok_or_else(lost)?;
+        let solver = Solver {
+            spine: Spine {
+                curve: &data.curve,
+                range: data.range,
+                closed: false,
+                joints: [None, None],
+                turn: 0.0,
+            },
+            sides: [Side::of(body, first)?, Side::of(body, second)?],
+            shape,
+            scale: scale_of(data, shape.size(), tol),
+            moved: None,
+            settle: 0.0,
+            law: None,
+        };
+        let seed = first_section(&solver, 0.5, into, edge, ([first, second], body), tolerance)?;
+        let motion = exact::motion(&solver.spine, solver.sides, true).ok_or_else(unsolvable)?;
+        let surface = exact::swept(motion, &seed, shape).ok_or_else(unsolvable)?;
+        found.push((piece.item, surface));
+    }
+    Ok(found)
+}
+
 /// Refused where a piece of `chain` is a fillet whose radius varies along
 /// its edge: such a fillet is built along an edge on its own.
 fn alone(chain: &chain::Chain, items: &[Item]) -> Result<(), BlendError> {
@@ -5892,11 +5950,31 @@ fn blend_items(
                 .map_err(|error| corner_taken(body, piece, &built, error))?;
             blends.push((face, piece.item));
         } else {
-            for piece in &found.pieces {
-                turned_alone(body, piece.edge)?;
-            }
+            // Within `turning`, a chain with an arc in it (the pieces of
+            // one rim through the vertex of a seam; a rim that goes on in
+            // a straight edge) is built where every piece is the section
+            // moved, and each piece's face is then that exact face.
+            let arcs = turns()
+                && found.pieces.iter().any(|piece| {
+                    body.edge(piece.edge)
+                        .is_some_and(|e| matches!(e.curve, Curve3::Circle(_)))
+                });
+            let swept = if arcs {
+                swept_pieces(body, found, items, tolerance)?
+            } else {
+                Vec::new()
+            };
             let made = chain::build(&mut out, found, items, tolerance)?;
             behind_all(body, &out, &made, items, first, tolerance)?;
+            for (face, item) in &made {
+                let surface = swept
+                    .iter()
+                    .find(|(of, _)| of == item)
+                    .map(|(_, surface)| surface.clone());
+                if let Some(surface) = surface {
+                    exact::make_exact(&mut out, *face, surface, true, tolerance)?;
+                }
+            }
             blends.extend(made);
         }
         // A stretch of a face this chain used up exactly goes out of the

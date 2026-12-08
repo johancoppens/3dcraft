@@ -1003,18 +1003,19 @@ fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
                         let rim = pick(&joined);
                         assert!(!rim.is_empty(), "{what}: no rim");
                         if rim.len() > 1 {
-                            // Two arcs through the seam's vertex.
+                            // Two arcs through the seam's vertex: a chain.
                             match blended(&joined, &rim, blend, f, k) {
-                                Ok(_) => panic!("{what}: built"),
+                                Ok(_) => eprintln!("{what}: two arcs, built"),
                                 Err(error) => {
                                     let said = error.to_string();
+                                    eprintln!("{what}: two arcs, refused: {said}");
                                     assert!(
                                         said.contains("does not end cleanly"),
                                         "{what}: {said}"
                                     );
+                                    continue;
                                 }
                             }
-                            continue;
                         }
                         built += 1;
                         holds(

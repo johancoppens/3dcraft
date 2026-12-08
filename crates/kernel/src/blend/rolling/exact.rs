@@ -321,6 +321,29 @@ pub(super) fn make_exact(
             return Err(lost());
         };
         let through = data.curve.eval(0.5 * (data.range.0 + data.range.1));
+        // Turned about an axis, the face is the exact one only where
+        // every edge of it lies on that surface (at its ends and its
+        // middle, to the tolerance): else it is not built.
+        if turned {
+            for p in [from, through, to] {
+                let on = surface
+                    .project(p)
+                    .is_ok_and(|(u, v)| surface.eval(u, v).distance(p) <= tolerance.linear);
+                if !on {
+                    return Err(BlendError::Refused {
+                        edge: None,
+                        face: None,
+                        reason: Reason::FreeApproximation,
+                    });
+                }
+            }
+        }
+        // (Against a fitted face no closed form is looked for: the piece
+        // of a chain next to this one, the same surface not yet made the
+        // exact one, or a freeform wall.)
+        if turned && other.is_freeform() {
+            continue;
+        }
         if let Some((curve, range)) = closed_form(&surface, other, [from, through, to], tolerance)
             && let Some(slot) = body.edges.get_mut(edge.0 as usize)
         {
