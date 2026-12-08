@@ -712,3 +712,73 @@ fn an_extruded_spline_wall_on_a_copy_with_other_knots() {
     }
     done(&failures);
 }
+
+/// The price (run by hand: `--ignored --nocapture --test-threads=1`): the
+/// time and the counted work of booleans between two spline faces that do
+/// lie on each other, the tube's wall on the spline cylinder, the wall on
+/// 72, 300 and 980 even spans and on 300 uneven ones, each asked twice
+/// (cold, warm); and walls off the cylinder by 0.3, 0.7, 1.2 and 1.9
+/// tolerances (within the tolerance, so `main` takes them as one; held to
+/// each other, those beyond half of it are refused): what each gives.
+#[test]
+#[ignore = "the price, measured by hand"]
+fn the_price_of_holding_spline_faces_to_each_other() {
+    let k = 1.0;
+    let tol = tolerance(k);
+    let side = cylinder_side();
+    let tool = turned(
+        &[
+            line(1, [0.0, -1.0], [5.0, -1.0]),
+            spline(2, &side),
+            line(3, [5.0, 3.0], [0.0, 3.0]),
+            line(4, [0.0, 3.0], [0.0, -1.0]),
+        ],
+        k,
+    );
+    let uneven = |spans: usize| {
+        let mut knots = vec![0.0; 3];
+        for i in 1..spans {
+            let x = i as f64 / spans as f64;
+            knots.push(x + 0.3 * x * (1.0 - x) * (7.0 * x).psin());
+        }
+        knots.extend([1.0; 3]);
+        knots
+    };
+    let mut walls: Vec<(String, Spl)> = Vec::new();
+    for spans in [72, 300, 980] {
+        walls.push((
+            format!("{spans} even spans"),
+            wall(uniform(spans), &|_, _| 5.0, 0.0, 2.0),
+        ));
+    }
+    walls.push((
+        "300 uneven spans".to_string(),
+        wall(uneven(300), &|_, _| 5.0, 0.0, 2.0),
+    ));
+    for off in [0.3, 0.7, 1.2, 1.9] {
+        walls.push((
+            format!("72 spans, {off} t off the cylinder"),
+            wall(uniform(72), &|_, _| 5.0 + off * 1e-6, 0.0, 2.0),
+        ));
+    }
+    for (what, w) in &walls {
+        let tube = turned(&around(w, 8.0), k);
+        for op in [Subtract, Intersect, Union] {
+            for round in ["cold", "warm"] {
+                let before = craft3d_geom::allowance::asked();
+                let started = std::time::Instant::now();
+                let got = boolean(&tube, &tool, op, &tol);
+                let took = started.elapsed().as_secs_f64();
+                let asked = craft3d_geom::allowance::asked().saturating_sub(before);
+                let said = match &got {
+                    Ok(r) => format!(
+                        "built, {:.9}",
+                        mass_properties(&r.body).map_or(f64::NAN, |m| m.volume)
+                    ),
+                    Err(e) => format!("refused: {e}"),
+                };
+                println!("PRICE {what} {op:?} {round}: {took:.3} s, {asked} units, {said}");
+            }
+        }
+    }
+}
