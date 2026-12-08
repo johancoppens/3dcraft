@@ -133,7 +133,7 @@ impl Made {
             .origins
             .iter()
             .enumerate()
-            .filter(|(_, (role, sources))| *role == Role::Side && sources.as_slice() == &[curve])
+            .filter(|(_, (role, sources))| *role == Role::Side && sources.as_slice() == [curve])
             .map(|(i, _)| FaceId(i as u32))
             .collect();
         assert!(!found.is_empty(), "no face of curve {curve}");
