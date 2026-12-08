@@ -1276,17 +1276,17 @@ fn a_nested_segment_is_refused_with_the_form_it_should_have() {
 }
 
 #[test]
-fn an_arc_off_its_circle_written_with_expressions_builds_as_one_of_plain_numbers() {
+fn an_arc_off_its_circle_written_with_expressions_fails_in_the_paths_words() {
     let mut s = session();
     findings_slot_sketch(&mut s);
     let left = "slotCx - (slotLen - slotW) / 2";
     let right = "slotCx + (slotLen - slotW) / 2";
     // Turn 37: three segments, the first line left out, so the first arc
     // starts at (40, 7), 10.44 from its centre (50, 10), and ends 3 from
-    // it at (50, 13). Its start and end are held at their expressions, so
-    // its centre is not: the solver moves the centre, the sketch builds,
-    // and the warning says so in the path's own words, at the variables'
-    // values (0.3.1: "constraint c6 conflicts", the sketch failed).
+    // it at (50, 13). Its start, end and centre are all held at their
+    // expressions: nothing is moved, the path is stored, the sketch fails
+    // (0.3.1 too), and the error says why in the path's own words, at the
+    // variables' values, where 0.3.1 said "constraint c6 conflicts".
     let path = run(
         &mut s,
         "sketch.path",
@@ -1295,41 +1295,30 @@ fn an_arc_off_its_circle_written_with_expressions_builds_as_one_of_plain_numbers
             {"line": [left, "slotCy1 + slotW / 2"]},
             {"arc": [left, "slotCy1 - slotW / 2"], "center": [left, "slotCy1"]}]}),
     );
-    assert_eq!(path["status"], "ok", "{path}");
-    assert!(path.get("conflicting").is_none(), "{path}");
-    let warnings = path["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{path}");
-    let warning = warnings[0].as_str().unwrap();
+    assert_eq!(path["status"], "failed", "{path}");
+    let error = path["error"].as_str().unwrap();
     assert!(
-        warning.starts_with("segments[0]: the arc's end (50, 13) is 7.44"),
-        "{warning}"
+        error.starts_with(
+            "segments[0]: the arc's start (40, 7), its end (50, 13) and its centre (50, 10) are all held at their expressions, and with the variables as they are now the end is 3 from the centre where the start is 10.44"
+        ),
+        "{error}"
     );
     assert!(
-        warning.contains("with the variables as they are now. The start and the end are held at their expressions, so the centre is not held at its own: the solver moves it, as little as it can, until both ends are on one circle about it"),
-        "{warning}"
+        error.contains("no solve can put both ends on one circle, so the sketch fails")
+            && error
+                .contains("give the arc by `through`, `radius` or `tangent` instead of `center`"),
+        "{error}"
     );
-    // The centre slides along the line midway between the ends: one
-    // degree of freedom, and the ends where their expressions put them.
-    let inspected = clean(&mut s, 1, "turn 37");
-    at(
-        xy(&inspected, &path["points"][0]),
-        (40.0, 7.0),
-        1.0,
-        "start",
-    );
+    assert!(path.get("warnings").is_none(), "{path}");
+    // The constraint the solver stopped at is still named.
+    assert!(path["conflicting"].as_array().is_some(), "{path}");
+    // Stored as given: the end is where its expressions put it.
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
     at(xy(&inspected, &path["points"][1]), (50.0, 13.0), 1.0, "end");
-    let center = xy(&inspected, &path["centers"][0]);
-    let reach = |p: (f64, f64)| (p.0 - center.0).phypot(p.1 - center.1);
-    assert!(
-        // Within the document's tolerance, what the solver holds an arc
-        // to.
-        (reach((40.0, 7.0)) - reach((50.0, 13.0))).abs() <= 1e-6,
-        "{center:?}"
-    );
     run(&mut s, "edit.undo", json!({}));
 
-    // The same mistake in plain numbers (turn 47): the solver moves the
-    // points, as the warning said before.
+    // The same mistake in plain numbers (turn 47): a free drawing, which
+    // the solver moves, with the warning as before.
     let path = run(
         &mut s,
         "sketch.path",
@@ -1346,8 +1335,9 @@ fn an_arc_off_its_circle_written_with_expressions_builds_as_one_of_plain_numbers
     );
     run(&mut s, "edit.undo", json!({}));
 
-    // Held corners and a centre in plain numbers: only the centre moves,
-    // as before; the warning says which.
+    // Held corners and a centre in plain numbers (the path's rule holds
+    // corners, not centres): the centre is free, so only it moves and the
+    // path builds; the warnings say both.
     let path = run(
         &mut s,
         "sketch.path",
@@ -1370,43 +1360,68 @@ fn an_arc_off_its_circle_written_with_expressions_builds_as_one_of_plain_numbers
     clean(&mut s, 1, "a plain centre");
 }
 
-/// The two-command case of the report on the public repository (issue 6,
-/// point 6; its script under the MIT licence): an arc whose centre is
-/// written with expressions and does not fit its ends answered with the
-/// solver's "constraint c8 conflicts"; in plain numbers it warned and
-/// built. Both now warn in the path's words and build.
+/// The two-command script of the report on the public repository (issue
+/// 6, point 6; under the MIT licence), as written: an arc whose centre is
+/// written with expressions and does not fit its ends. 0.2.1 to 0.3.1
+/// answered "constraint c8 conflicts with the constraints before it";
+/// the error now names the segment, the two distances (5 and 4.12) and
+/// what to change. In plain numbers it is a free drawing that builds
+/// with a warning; with its centre put right it builds, fully held.
 #[test]
-fn an_arc_whose_centre_does_not_fit_builds_with_expressions_as_with_numbers() {
-    for (start, line, end, center) in [
-        (
-            json!(["0 mm", "0 mm"]),
-            json!(["20 mm", "0 mm"]),
-            json!(["24 mm", "4 mm"]),
-            json!(["20 mm", "5 mm"]),
-        ),
-        (
-            json!([0, 0]),
-            json!([20, 0]),
-            json!([24, 4]),
-            json!([20, 5]),
-        ),
-    ] {
+fn the_arc_of_issue_6_fails_naming_its_segment_and_builds_when_put_right() {
+    let script = |end: Value, center: Value| {
         let mut s = session();
         run(&mut s, "file.new", json!({"units": "mm"}));
         run(&mut s, "sketch.create", json!({"plane": "xy", "name": "s"}));
         let path = run(
             &mut s,
             "sketch.path",
-            json!({"sketch": "s", "start": start, "segments": [{"line": line}, {"arc": end, "center": center}]}),
+            json!({"sketch": "s", "start": ["0 mm", "0 mm"], "segments": [
+                {"line": ["20 mm", "0 mm"]}, {"arc": end, "center": center}]}),
         );
-        assert_eq!(path["status"], "ok", "{path}");
-        assert!(path.get("conflicting").is_none(), "{path}");
-        let warning = path["warnings"][0].as_str().unwrap();
-        assert!(
-            warning.starts_with("segments[1]: the arc's end (24, 4) is "),
-            "{warning}"
-        );
-    }
+        (s, path)
+    };
+    let (_, path) = script(json!(["24 mm", "4 mm"]), json!(["20 mm", "5 mm"]));
+    assert_eq!(path["status"], "failed", "{path}");
+    let error = path["error"].as_str().unwrap();
+    assert!(
+        error.starts_with(
+            "segments[1]: the arc's start (20, 0), its end (24, 4) and its centre (20, 5) are all held at their expressions, and with the variables as they are now the end is 4.12"
+        ) && error.contains("from the centre where the start is 5, 0.87")
+            && error.contains("nearer"),
+        "{error}"
+    );
+    assert!(!error.contains("constraint c8"), "{error}");
+
+    // In plain numbers: a free drawing, moved and warned about.
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "sketch.create", json!({"plane": "xy", "name": "s"}));
+    let path = run(
+        &mut s,
+        "sketch.path",
+        json!({"sketch": "s", "start": [0, 0], "segments": [
+            {"line": [20, 0]}, {"arc": [24, 4], "center": [20, 5]}]}),
+    );
+    assert_eq!(path["status"], "ok", "{path}");
+    assert!(
+        path["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("segments[1]: the arc's end (24, 4) is "),
+        "{path}"
+    );
+
+    // The centre put where both ends are 4 from it: it builds, held.
+    let (mut s, path) = script(json!(["24 mm", "4 mm"]), json!(["20 mm", "4 mm"]));
+    assert_eq!(path["status"], "ok", "{path}");
+    assert!(path.get("warnings").is_none(), "{path}");
+    assert_eq!(path["dof"], 0, "{path}");
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "s"}));
+    assert!(
+        inspected.get("redundant").is_none() && inspected.get("conflicting").is_none(),
+        "{inspected}"
+    );
 }
 
 // ------------------------------------- a closed path that repeats its start
