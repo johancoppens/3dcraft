@@ -2171,6 +2171,11 @@ impl Marcher {
             if cells > MAX_CELLS {
                 return Err(too_many());
             }
+            // The bound in force on this thread's work reached (see
+            // `Marcher::spent`): nothing found after it is believed.
+            if crate::allowance::exhausted() {
+                return Err(out_of_work());
+            }
             let (hu, hv) = (0.5 * size as f64 * grid.du, 0.5 * size as f64 * grid.dv);
             let (u, v) = (
                 grid.u0 + grid.du * i as f64 + hu,

@@ -9,8 +9,8 @@
 //! Pappus where a body is built, to the zero-thickness refusal where parts
 //! touch at the pole, at three scales, from either side, about the world
 //! plane's y axis and (copies that abut, a mirror image, sixths apart) on a
-//! turned plane about a slanted axis; each answer in a few seconds at most
-//! (a test build), where before it took from 13 s to 21 minutes
+//! turned plane about a slanted axis; each answer in a second or two in
+//! release, where before it took from 13 s to 21 minutes
 //! (`docs/design/booleans.md` › *Faces on one surface of revolution*). The
 //! rest on the turned plane is owed (`sectors_on_a_turned_plane_owed`).
 
@@ -153,9 +153,10 @@ fn assert_empty(result: &Result<Body, KernelError>, what: &str) {
 }
 
 /// The slowest answer allowed: what a march took before was 13 s at the
-/// least, a test build of a body of a few faces does this in well under
-/// a second.
-const QUICK: f64 = 5.0;
+/// least in release, 6 to 30 minutes for most of these cases; they take
+/// up to 1.7 s in release (2.6 to 5.1 s on a busy runner), and a debug
+/// build is some ten times slower.
+const QUICK: f64 = 60.0;
 
 /// What a boolean is held to.
 #[derive(Clone, Copy, Debug)]
