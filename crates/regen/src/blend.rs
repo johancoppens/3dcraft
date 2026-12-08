@@ -30,7 +30,7 @@ use crate::datum::listed;
 use crate::query::{edges_between, faces_named, faces_of_edges};
 use crate::selfcheck;
 use crate::{Contributors, Kept, Names, entity};
-use craft3d_doc::{EdgeRef, FeatureId, NameRole, PersistentName};
+use craft3d_doc::{Document, EdgeRef, FeatureId, NameRole, PersistentName, identity};
 use craft3d_kernel::chamfer::tangent_chain;
 use craft3d_math::BUG;
 use craft3d_math::Vec3;
@@ -297,6 +297,116 @@ pub(crate) fn pick(
         }
     }
     Ok(picked)
+}
+
+/// How a refusal names the edges its edge goes on in smoothly that are
+/// not selected (`into`: each with its two faces, first the one that goes
+/// on as the refused edge's first face, `fillet::goes_on_into`), so that
+/// what it names is what a feature takes: "the edge between F and G,
+/// which is not selected", "the edges … and …, which are not selected".
+/// `None` where none of them is unselected.
+///
+/// - An edge is named by **the two faces it lies between**, the way a
+///   feature takes an edge; and where those faces have more edges between
+///   them than the ones meant the sentence says so, "(one of 2)": the
+///   pair selects them all, which `chain` does not.
+/// - Its **own name** is given instead only where it picks the edge among
+///   several and a feature takes it: every part of it proven to stay with
+///   its edge (`identity::unproven`, the test `feature.fillet` applies),
+///   and the face a chamfer's first distance goes on along as well. A
+///   name with a number at its end (told from the others between the
+///   same faces only by where it lies) or one that holds a blend's face
+///   is not given: the feature refuses it outright (the review of
+///   `check/blend-end-3`, fix 1: 20 of 413 refusals of a night named
+///   such a name).
+/// - **A pair is named once**: an edge that goes on at both its ends into
+///   edges between the same two faces named the pair twice, which a
+///   feature refuses as given twice (3 of 413). The same two faces by
+///   their names: a face a boolean left in pieces has one name for all
+///   of them, and the pair of names means the edges of every piece.
+pub(crate) fn goes_on_in(
+    doc: &Document,
+    body: &Body,
+    names: &Names,
+    picked: &[Picked],
+    into: Vec<(EdgeId, [FaceId; 2])>,
+) -> Option<String> {
+    let called = |face: FaceId| {
+        names
+            .faces
+            .get(face.0 as usize)
+            .map_or_else(|| format!("face {}", face.0), ToString::to_string)
+    };
+    // A pair of names means every edge between faces of those names (a
+    // face a boolean left in pieces has one name for all of them): so the
+    // edges are counted, and a pair is told from another, by the names.
+    let users: Vec<Vec<String>> = craft3d_topo::edge_faces(body)
+        .iter()
+        .map(|faces| faces.iter().map(|face| called(*face)).collect())
+        .collect();
+    let between = |a: &str, b: &str| {
+        users
+            .iter()
+            .filter(|faces| faces.iter().any(|f| f == a) && faces.iter().any(|f| f == b))
+            .count()
+    };
+    let open: Vec<(EdgeId, [FaceId; 2])> = into
+        .into_iter()
+        .filter(|(next, _)| !picked.iter().any(|pick| pick.edge == *next))
+        .collect();
+    let mut items: Vec<String> = Vec::new();
+    // The pairs named as pairs, each with how many of the edges meant lie
+    // between its faces.
+    let mut pairs: Vec<([String; 2], usize)> = Vec::new();
+    for (next, [a, b]) in &open {
+        let (first, second) = (called(*a), called(*b));
+        let several = between(&first, &second);
+        let own = if several > 1 {
+            names.edge_name(next.0 as usize)
+        } else {
+            None
+        };
+        let taken = own.filter(|name| {
+            identity::unproven(doc, name).is_none()
+                && names
+                    .faces
+                    .get(a.0 as usize)
+                    .is_some_and(|face| identity::unproven(doc, face).is_none())
+        });
+        match taken {
+            Some(own) => items.push(format!(
+                "{own} (one of {several} between {first} and {second})"
+            )),
+            None => {
+                let same = pairs.iter_mut().find(|([x, y], _)| {
+                    (*x == first && *y == second) || (*x == second && *y == first)
+                });
+                match same {
+                    Some((_, count)) => *count += 1,
+                    None => pairs.push(([first, second], 1)),
+                }
+            }
+        }
+    }
+    for ([first, second], count) in pairs {
+        let several = between(&first, &second);
+        let of = if count >= several {
+            String::new()
+        } else if count == 1 {
+            format!(" (one of {several})")
+        } else {
+            format!(" ({count} of {several})")
+        };
+        items.push(format!("between {first} and {second}{of}"));
+    }
+    match (open.len(), items.as_slice()) {
+        (1, [one]) => Some(format!("the edge {one}, which is not selected")),
+        (_, [one]) => Some(format!("the edges {one}, which are not selected")),
+        (_, [one, other]) => Some(format!(
+            "the edges {one} and {other}, which are not selected"
+        )),
+        _ => None,
+    }
 }
 
 /// The reference at `index` of `edges` as reasons name it:

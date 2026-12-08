@@ -3101,6 +3101,14 @@ fn torus_region(
 /// span, when there is one. A loop that does not wind lies within the
 /// stretch between its least and its greatest value of the parameter, and
 /// so does every segment between its points.
+///
+/// A stretch may run past the end of the parameter's range and on round
+/// the circle, over the stretches that start before it: random design
+/// 307 (2026-12-08), a torus whose loop around a dent spans 351° of the
+/// tube from 183° on, with a small hole at 32° to 55°. No gap starts
+/// before that stretch ends a period on: counted from the end of the
+/// small hole, the seam went through the dent's loop, and the face could
+/// not be meshed.
 fn clear_of(holes: &[(usize, &Ring)], k: usize, low: f64, period: f64) -> Option<f64> {
     if !(period.is_finite() && period > 0.0) {
         return None;
@@ -3131,12 +3139,18 @@ fn clear_of(holes: &[(usize, &Ring)], k: usize, low: f64, period: f64) -> Option
         }
     }
     let first = runs.first().copied()?;
+    // How far the last run (the one that ends last) reaches round the
+    // circle into the first runs, a period on.
+    let wrapped = runs
+        .last()
+        .map_or(f64::NEG_INFINITY, |last| last.1 - period);
     let mut best: Option<(f64, f64)> = None;
     for (n, run) in runs.iter().enumerate() {
         let next = runs.get(n + 1).map_or(first.0 + period, |next| next.0);
-        let gap = next - run.1;
+        let from = run.1.max(wrapped);
+        let gap = next - from;
         if positive(gap) && best.is_none_or(|(g, _)| gap > g) {
-            best = Some((gap, run.1 + 0.5 * gap));
+            best = Some((gap, from + 0.5 * gap));
         }
     }
     best.map(|(_, middle)| low + middle.rem_euclid(period))
@@ -7279,6 +7293,58 @@ mod tests {
             None
         );
         assert_eq!(clear_of(&[(0, &one)], 0, 0.0, f64::NAN), None);
+    }
+
+    #[test]
+    fn a_stretch_past_the_end_of_the_range_covers_the_holes_it_reaches_round_to() {
+        // Random design 307 (2026-12-08): a stretch from 3 on to 10.5, a
+        // period of 8, reaches round to 2.5; a hole at 0.5 to 1 starts
+        // before it and lies under it. The gap after that hole begins
+        // where the long stretch ends (it was taken from 1, and its
+        // middle, 2, lay under the stretch).
+        let period = 8.0;
+        let (long, small) = (
+            square((3.0, 10.5), (0.0, 1.0)),
+            square((0.5, 1.0), (2.0, 3.0)),
+        );
+        let gap = clear_of(&[(0, &long), (1, &small)], 0, 0.0, period);
+        assert_eq!(gap, Some(2.75));
+        // Whichever order the holes come in, from any start, in either
+        // parameter.
+        assert_eq!(clear_of(&[(0, &small), (1, &long)], 0, 0.0, period), gap);
+        let shifted = clear_of(&[(0, &long), (1, &small)], 0, -4.0, period).unwrap();
+        assert!((-4.0..4.0).contains(&shifted), "{shifted}");
+        assert_eq!((shifted - 2.75_f64).rem_euclid(period), 0.0);
+        let (long_b, small_b) = (
+            square((0.0, 1.0), (3.0, 10.5)),
+            square((2.0, 3.0), (0.5, 1.0)),
+        );
+        assert_eq!(
+            clear_of(&[(0, &long_b), (1, &small_b)], 1, 0.0, period),
+            Some(2.75)
+        );
+        // Two holes under the stretch's far end: the widest gap left is
+        // the one beyond it (from 2.6 to 3), not the one between them.
+        let reach = square((3.0, 10.6), (0.0, 1.0));
+        let middle = square((2.0, 2.9), (4.0, 5.0));
+        assert_eq!(
+            clear_of(&[(0, &reach), (1, &small), (2, &middle)], 0, 0.0, period),
+            Some(2.95)
+        );
+        // Under it all the way to the next hole: no gap at all.
+        let up_to = square((2.0, 3.0), (4.0, 5.0));
+        let far = square((3.0, 10.95), (0.0, 1.0));
+        assert_eq!(
+            clear_of(&[(0, &far), (1, &small), (2, &up_to)], 0, 0.0, period),
+            None
+        );
+        // A stretch that does not reach that far leaves the gap as it was,
+        // to the bit.
+        let short = square((3.0, 8.75), (0.0, 1.0));
+        assert_eq!(
+            clear_of(&[(0, &short), (1, &small)], 0, 0.0, period),
+            Some(2.0)
+        );
     }
 
     /// Nine rational quadratic control points `(x, y, w)` of the unit

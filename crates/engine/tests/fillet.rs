@@ -560,11 +560,58 @@ fn a_chain_of_lines_and_arcs_is_picked_by_one_of_its_edges() {
             json!({"feature": "Rim", "chain": false}),
         );
         assert!(reason.starts_with("edges.0 (between "), "{reason}");
-        assert!(reason.contains("does not end cleanly"), "{reason}");
+        // The straight edge goes on into the rim's arcs at both its ends,
+        // and the refusal names them (since 2026-12-08; until then "the
+        // fillet does not end cleanly: at one end of the edge it would
+        // stop in a face of its own, because …", the tools' words for
+        // several causes, of which this was one: an expectation changed,
+        // the words).
         assert!(
-            reason.contains("fillet the edges it continues in as well"),
+            reason.contains(
+                "): the fillet cannot stop where this edge goes on smoothly into the edges "
+            ),
             "{reason}"
         );
+        assert!(
+            reason.ends_with(
+                ", which are not selected: fillet the edges it continues in as well (chain selects them), or leave this one out"
+            ),
+            "{reason}"
+        );
+        // Each is named, by its own name and by its two faces. Selecting
+        // what a refusal names, refusal by refusal (the arcs go on in the
+        // rim's other straight edge), ends in the fillet the chain gives.
+        assert_eq!(named_edges(&reason).len(), 2, "{reason}");
+        let mut edges = vec![pair.clone()];
+        let mut reason = reason;
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds <= 4, "{reason}");
+            let named = named_edges(&reason);
+            assert!(!named.is_empty(), "{reason}");
+            for (own, faces) in named {
+                edges.push(match own {
+                    Some(edge) => json!(edge),
+                    None => json!(faces),
+                });
+            }
+            let result = run(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Rim", "chain": false, "edges": edges}),
+            );
+            if result["status"] == "ok" {
+                break;
+            }
+            reason = result["error"].as_str().unwrap().to_string();
+            assert!(
+                reason.contains("cannot stop where this edge goes on smoothly into the edge"),
+                "{reason}"
+            );
+        }
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        assert_solid(&mut s, "Rim", whole - removed, Some(area), k);
     }
 }
 
@@ -1166,7 +1213,17 @@ fn a_boss_on_the_face_next_to_a_fillet_and_blends_on_neighbouring_edges() {
             "feature.chamfer",
             json!({"edges": neighbour, "distance": d * k, "name": "Bevel"}),
         );
-        assert!(reason.contains("does not end cleanly"), "{reason}");
+        // Said as that, with the arc it goes on in named by its faces,
+        // the fillet's first as the top is of this edge (since 2026-12-08;
+        // until then "does not end cleanly: at one end of the edge it
+        // would stop in a face of its own, because …": an expectation
+        // changed, the words).
+        assert!(
+            reason.contains(
+                "the chamfer cannot stop where this edge goes on smoothly into the edge between F2:fillet(0) and F2:copy(0)/F1:face(4), which is not selected"
+            ),
+            "{reason}"
+        );
         assert!(
             reason.contains("chamfer the edges it continues in as well"),
             "{reason}"

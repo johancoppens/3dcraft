@@ -1330,6 +1330,14 @@ pub fn fits_number(largest: f64) -> String {
 /// F)" reads as part of what was said last.
 pub const FACE_AT_END: &str = "the face at one end of this edge";
 
+/// The words in which a blend's refusal speaks of the edge its edge goes
+/// on in smoothly where that edge is not selected ([`KernelError::Fillet`],
+/// [`KernelError::Chamfer`]: "the fillet cannot stop where this edge goes
+/// on smoothly into an edge that is not selected: …"). A message that can
+/// name the edge (`fillet::goes_on_into` finds it) puts "the edge between
+/// F and G, which is not selected" in their place.
+pub const GOES_ON_INTO: &str = "an edge that is not selected";
+
 /// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.
 pub const UNSEARCHED: &str =
     "what size would fit was not found: the search for it was stopped at its bound on work";
