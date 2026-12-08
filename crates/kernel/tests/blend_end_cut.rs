@@ -619,14 +619,14 @@ fn simpson(a: f64, b: f64, n: usize, f: &dyn Fn(f64) -> f64) -> f64 {
 
 /// How far along x the slab's material lies in front of a wall, on the
 /// line through `(y, z)`.
-type Reach = dyn Fn(f64, f64) -> f64;
+type Reach<'a> = dyn Fn(f64, f64) -> f64 + 'a;
 
 /// The volume `blend` takes off the slab's front edge (along x at y = 0,
 /// z = 3) up to a wall, unscaled: the integral over the blend's section
 /// (the corner between the edge and a fillet's arc, a chamfer's triangle)
 /// of `reach(y, z)`, how far along x from the slab's start its material
 /// lies in front of the wall on the line through `(y, z)`.
-fn taken(blend: Blend, reach: &Reach) -> f64 {
+fn taken(blend: Blend, reach: &Reach<'_>) -> f64 {
     // The section's column at `y`, from its lower end `from` up to the top.
     let column = |y: f64, from: f64| simpson(from, 3.0, 200, &|z| reach(y, z));
     let triangle = |first: f64, second: f64| {
@@ -672,7 +672,7 @@ fn what_an_end_in_a_rod_or_a_cone_takes_is_the_closed_form() {
                 let in_front = |rho: f64, y: f64| 9.0 - (rho * rho - (y - 0.8) * (y - 0.8)).sqrt();
                 let rod_reach = |y: f64, _z: f64| in_front(2.5, y);
                 let cone_reach = |y: f64, z: f64| in_front(3.5 * (1.0 - (z + 1.0) / 12.0), y);
-                let cases: [(&str, Body, &Reach); 2] = [
+                let cases: [(&str, Body, &Reach<'_>); 2] = [
                     ("a rod", rod(f, k, [9.0, 0.8, -1.0], 2.5, 7.0), &rod_reach),
                     (
                         "a cone",
