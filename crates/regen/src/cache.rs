@@ -98,10 +98,23 @@ struct Context {
     later_at: Option<(usize, Option<Arc<str>>)>,
 }
 
+/// Whether `entry` fits the features after its feature that take its
+/// body as they stand (`takers`): always, unless it is a revolve that
+/// touches itself (its result depends on them then, `crate::revolve`).
+fn takers_fit(entry: &Entry, takers: &[(Feature, bool)]) -> bool {
+    entry.result.pinched.is_none() || entry.takers == takers
+}
+
 #[derive(Clone)]
 struct Entry {
     feature: Feature,
     context: Context,
+    /// For a revolve: the features after it that take its body, as they
+    /// stood (`crate::revolve::takers_state`). Its result depends on them
+    /// only where its full turn touches itself (`FeatureResult::pinched`),
+    /// so they are compared for such a result alone: a revolve that does
+    /// not touch itself is not rebuilt because a feature after it changed.
+    takers: Vec<(Feature, bool)>,
     /// As built: before a later feature took the body.
     result: FeatureResult,
     stamp: u64,
@@ -369,6 +382,7 @@ impl RegenCache {
                 || theirs.stamp != entry.stamp
                 || theirs.feature != entry.feature
                 || theirs.context != entry.context
+                || theirs.takers != entry.takers
             {
                 continue;
             }
@@ -861,6 +875,7 @@ pub(crate) fn features(
             _ => None,
         };
         let group = crate::split::group_state(doc, variables, stated);
+        let takers = crate::revolve::takers_state(doc, variables, stated);
         let unchanged = !changed.is_marked(stated.id)
             && feature
                 .kind
@@ -885,6 +900,7 @@ pub(crate) fn features(
                     && entry.context.grid_table == grid_table
                     && entry.context.followed == followed
                     && entry.context.group == group
+                    && takers_fit(entry, &takers)
             })
             .map(|entry| (entry.result.clone(), entry.stamp));
         let (result, stamp) = match reused {
@@ -916,7 +932,11 @@ pub(crate) fn features(
                 let hit = cache
                     .entries
                     .get(&feature.id)
-                    .filter(|entry| entry.context == context && entry.feature == *stated)
+                    .filter(|entry| {
+                        entry.context == context
+                            && entry.feature == *stated
+                            && takers_fit(entry, &takers)
+                    })
                     .map(|entry| (entry.result.clone(), entry.stamp));
                 match hit {
                     Some(hit) => {
@@ -948,6 +968,7 @@ pub(crate) fn features(
                                 offset: None,
                                 fades: None,
                                 cut: None,
+                                pinched: None,
                                 consumed_by: None,
                                 followed: None,
                                 passed: None,
@@ -990,6 +1011,7 @@ pub(crate) fn features(
                             Entry {
                                 feature: stated.clone(),
                                 context,
+                                takers: takers.clone(),
                                 bytes: result.body.as_deref().map_or(0, crate::body_bytes),
                                 evicted: false,
                                 result: result.clone(),

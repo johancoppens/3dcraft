@@ -1,0 +1,543 @@
+//! The developer's two decisions on revolve of 2026-12-08, through the
+//! commands (docs/decisions.md):
+//!
+//! 1. A full turn that brings a profile round to meet itself in a point of
+//!    the axis (a circle that touches the axis, a corner of the profile on
+//!    it where no line runs along it) is refused by the revolve itself, in
+//!    words that say where and what to do; as the tool of a boolean whose
+//!    result leaves that point out it is built (a cut or an intersection
+//!    whose target does not hold it, a join whose target holds it), and
+//!    the boolean refuses it where its result would keep it.
+//! 2. The faces a curve sweeps in pieces on one surface answer to its side
+//!    name, and the pieces of a rim cut at the axis to the rim's name: a
+//!    colour or a fillet given by the plain name keeps the whole face and
+//!    the whole rim as the circle goes clear of the axis, touches it and
+//!    goes clear again.
+//!
+//! At three scales, with a spline among the profiles; every command held
+//! to a regeneration from nothing (`common::checked`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use common::checked::{body, deep, failure, inspect, new_document, run};
+use craft3d_engine::{Session, Workspace};
+use craft3d_math::Portable;
+use serde_json::{Value, json};
+use std::f64::consts::PI;
+
+const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
+
+/// The words every refusal of a revolve's own full turn starts with.
+const MEETS: &str = "a full turn brings the profile round to meet itself on the axis";
+
+fn session(k: f64) -> Session {
+    let mut s = Session::new(Workspace::none());
+    new_document(&mut s, k);
+    s
+}
+
+/// Sketch `Profile` (xy, about its y axis) holding `form` at scale `k`:
+/// each touches the axis at the origin, the clear circle does not.
+fn profile(s: &mut Session, form: &str, k: f64) {
+    run(s, "sketch.create", json!({"name": "Profile"}));
+    let p = |s: &mut Session, id: &str, mut v: Value| {
+        v["sketch"] = "Profile".into();
+        run(s, id, v);
+    };
+    match form {
+        "circle" => p(
+            s,
+            "sketch.circle",
+            json!({"center": [5.0 * k, 0], "radius": 5.0 * k}),
+        ),
+        "clear circle" => p(
+            s,
+            "sketch.circle",
+            json!({"center": [6.0 * k, 0], "radius": 5.0 * k}),
+        ),
+        "two arcs" => {
+            p(
+                s,
+                "sketch.arc",
+                json!({"center": [5.0 * k, 0], "start": [0, 0], "end": [10.0 * k, 0]}),
+            );
+            p(
+                s,
+                "sketch.arc",
+                json!({"center": [5.0 * k, 0], "start": [10.0 * k, 0], "end": [0, 0]}),
+            );
+        }
+        "triangle" => p(
+            s,
+            "sketch.polyline",
+            json!({"points": [[0, 0], [5.0 * k, -5.0 * k], [5.0 * k, 5.0 * k]], "closed": true}),
+        ),
+        "spline" => {
+            p(
+                s,
+                "sketch.spline",
+                json!({"control": [[0, 0], [2.0 * k, -5.0 * k], [8.0 * k, -5.0 * k], [9.0 * k, 0]]}),
+            );
+            p(
+                s,
+                "sketch.polyline",
+                json!({"points": [[9.0 * k, 0], [4.0 * k, 4.0 * k], [0, 0]]}),
+            );
+        }
+        other => panic!("{other}"),
+    }
+}
+
+/// `feature.revolve` about y: alone named `Turned` (F2 after the
+/// sketch); with a target, the boolean is named `Combined` and the revolve
+/// gets the name the command gives it.
+fn turn(s: &mut Session, angle: &str, combine: Option<(&str, &str)>) -> Value {
+    let mut params = json!({"sketch": "Profile", "axis": "y", "angle": angle});
+    match combine {
+        Some((op, target)) => {
+            params[op] = target.into();
+            params["name"] = "Combined".into();
+        }
+        None => params["name"] = "Turned".into(),
+    }
+    run(s, "feature.revolve", params)
+}
+
+fn block(s: &mut Session, position: [f64; 3], size: [f64; 3], k: f64) {
+    run(
+        s,
+        "feature.block",
+        json!({"size": size.map(|v| v * k), "position": position.map(|v| v * k), "name": "Block"}),
+    );
+}
+
+fn volume(s: &mut Session, name: &str) -> f64 {
+    body(s, name)["volume"].as_f64().unwrap()
+}
+
+fn close(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 1e-9 * expected.abs(),
+        "{what}: {actual} vs {expected} (off by {:e})",
+        (actual - expected) / expected
+    );
+}
+
+#[test]
+fn a_full_turn_that_meets_itself_on_the_axis_is_refused_with_what_to_do() {
+    for k in SCALES {
+        for (form, said) in [
+            ("circle", "e2 touches the axis at (0, 0, 0)"),
+            (
+                "two arcs",
+                "meet on the axis at (0, 0, 0), where no line of the profile runs along it",
+            ),
+            (
+                "triangle",
+                "meet on the axis at (0, 0, 0), where no line of the profile runs along it",
+            ),
+            (
+                "spline",
+                "meet on the axis at (0, 0, 0), where no line of the profile runs along it",
+            ),
+        ] {
+            let what = format!("{form} at {k}");
+            let mut s = session(k);
+            profile(&mut s, form, k);
+            let result = turn(&mut s, "360 deg", None);
+            assert_eq!(result["status"], "failed", "{what}: {result}");
+            let why = failure(&mut s, "Turned");
+            for words in [
+                "sketch `Profile`: ",
+                MEETS,
+                said,
+                "so the body would touch itself there (zero thickness); turn it through less than a full turn",
+                "or make the revolve the tool of a cut or an intersection whose target leaves that point out, or of a join whose target holds it",
+            ] {
+                assert!(why.contains(words), "{what}: `{words}` is not in: {why}");
+            }
+            assert!(
+                why.contains(if form == "circle" {
+                    "or move e2 clear of the axis by more than the tolerance"
+                } else {
+                    "off the axis by more than the tolerance"
+                }),
+                "{what}: {why}"
+            );
+            assert_eq!(inspect(&mut s)["bodies"], json!([]), "{what}");
+            // Less than a full turn builds, and is sound.
+            run(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Turned", "angle": "359 deg"}),
+            );
+            assert_eq!(body(&mut s, "Turned")["valid"], true, "{what}");
+            deep(&mut s);
+        }
+    }
+}
+
+/// The circle's segment beyond the chord `d` from its centre, its area,
+/// whose centroid lies level with the centre (5 k from the axis): what a
+/// block whose face is that chord shares with the turned circle.
+fn segment(k: f64) -> f64 {
+    let (r, d) = (5.0 * k, 2.0 * k);
+    r * r * (d / r).pacos() - d * (r * r - d * d).sqrt()
+}
+
+#[test]
+fn as_a_tool_it_is_built_where_the_result_leaves_the_point_out() {
+    for k in SCALES {
+        let tool = 2.0 * PI * PI * 5.0 * k * 25.0 * k * k;
+        let shared = 2.0 * PI * 5.0 * k * segment(k);
+        for form in ["circle", "two arcs"] {
+            // Below the chord y = -2: the point of touch is outside it.
+            let below = ([-20.0, -20.0, -20.0], [40.0, 18.0, 40.0]);
+            // Up to the chord y = 2: the point of touch inside it.
+            let holding = ([-20.0, -20.0, -20.0], [40.0, 22.0, 40.0]);
+            let block_volume = |size: [f64; 3]| size[0] * size[1] * size[2] * k * k * k;
+            for (op, (position, size), expected) in [
+                ("cut", below, block_volume(below.1) - shared),
+                ("intersect", below, shared),
+                ("join", holding, block_volume(holding.1) + shared),
+            ] {
+                let what = format!("{form} {op} at {k}");
+                let mut s = session(k);
+                block(&mut s, position, size, k);
+                profile(&mut s, form, k);
+                let result = turn(&mut s, "360 deg", Some((op, "Block")));
+                assert_eq!(result["status"], "ok", "{what}: {result}");
+                assert_eq!(result["sweep"]["status"], "ok", "{what}: {result}");
+                close(volume(&mut s, "Combined"), expected, &what);
+                assert!(expected < block_volume(size) + tool, "{what}");
+                deep(&mut s);
+            }
+        }
+    }
+}
+
+#[test]
+fn as_a_tool_it_is_refused_where_the_result_would_keep_the_point() {
+    for k in SCALES {
+        for (op, (position, size), place) in [
+            ("cut", ([-2.0, -2.0, -2.0], [4.0, 4.0, 4.0]), "inside"),
+            ("intersect", ([-2.0, -2.0, -2.0], [4.0, 4.0, 4.0]), "inside"),
+            ("join", ([8.0, -1.0, -1.0], [4.0, 2.0, 2.0]), "outside"),
+            (
+                "cut",
+                ([-2.0, 0.0, -2.0], [4.0, 4.0, 4.0]),
+                "on the surface of",
+            ),
+            (
+                "join",
+                ([-2.0, 0.0, -2.0], [4.0, 4.0, 4.0]),
+                "on the surface of",
+            ),
+        ] {
+            for form in ["circle", "spline"] {
+                let what = format!("{form} {op} {place} at {k}");
+                let mut s = session(k);
+                block(&mut s, position, size, k);
+                profile(&mut s, form, k);
+                let result = turn(&mut s, "360 deg", Some((op, "Block")));
+                assert_eq!(result["status"], "failed", "{what}: {result}");
+                let why = result["error"].as_str().unwrap();
+                let verb = match op {
+                    "cut" => "the cut",
+                    "join" => "the join",
+                    _ => "the intersection",
+                };
+                let wanted = if op == "join" { "inside" } else { "outside" };
+                let made_by = result["sweep"]["name"].as_str().unwrap();
+                for words in [
+                    format!("tool: `{made_by}` is a full turn that meets itself on the axis ("),
+                    "so the tool touches itself there (zero thickness)".to_string(),
+                    format!(
+                        "that point lies {place} `Block`, so {verb} would keep it in the result"
+                    ),
+                    "turn it through less than a full turn".to_string(),
+                    format!("or place the tool so that point lies {wanted} `Block`"),
+                ] {
+                    assert!(why.contains(&words), "{what}: `{words}` is not in: {why}");
+                }
+                // The revolve itself is built: the boolean said no.
+                assert_eq!(result["sweep"]["status"], "ok", "{what}: {result}");
+            }
+        }
+    }
+}
+
+/// Whether a revolve that meets itself is a tool is a matter of the
+/// features after it: a boolean added later takes it, switched off or
+/// keeping its tool it does not, and rolled back before it neither.
+#[test]
+fn what_takes_the_body_decides_and_the_cache_follows() {
+    let k = 1.0;
+    let mut s = session(k);
+    block(&mut s, [-20.0, -20.0, -20.0], [40.0, 18.0, 40.0], k);
+    profile(&mut s, "circle", k);
+    turn(&mut s, "360 deg", None);
+    assert!(failure(&mut s, "Turned").contains(MEETS));
+    let cut = run(
+        &mut s,
+        "feature.boolean",
+        json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "Cut"}),
+    );
+    assert_eq!(cut["status"], "ok", "{cut}");
+    let expected = 40.0 * 18.0 * 40.0 - 2.0 * PI * 5.0 * segment(k);
+    close(volume(&mut s, "Cut"), expected, "cut added later");
+    run(&mut s, "feature.suppress", json!({"feature": "Cut"}));
+    assert!(failure(&mut s, "Turned").contains(MEETS));
+    run(
+        &mut s,
+        "feature.suppress",
+        json!({"feature": "Cut", "suppressed": false}),
+    );
+    close(volume(&mut s, "Cut"), expected, "cut on again");
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Cut", "keepTool": true}),
+    );
+    assert!(failure(&mut s, "Turned").contains(MEETS));
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Cut", "keepTool": false}),
+    );
+    close(volume(&mut s, "Cut"), expected, "keeps its tool no more");
+    run(&mut s, "history.rollback", json!({"feature": "Turned"}));
+    assert!(failure(&mut s, "Turned").contains(MEETS));
+    run(&mut s, "history.rollback", json!({"feature": null}));
+    close(volume(&mut s, "Cut"), expected, "rolled forward");
+    // A quarter turn needs no taker.
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Turned", "angle": "90 deg"}),
+    );
+    deep(&mut s);
+}
+
+/// Per face of the body of `feature` in the scene: its name and colour.
+fn scene_faces(s: &mut Session, feature: &str) -> Vec<(String, Option<[u8; 3]>)> {
+    let scene = s.scene(None).unwrap().unwrap();
+    let body = scene
+        .bodies
+        .iter()
+        .find(|b| b.feature == feature)
+        .unwrap_or_else(|| panic!("no body of {feature} in the scene"));
+    body.face_names
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            (
+                name.clone(),
+                scene
+                    .face_colors
+                    .get(body.first_face_id + u32::try_from(k).unwrap()),
+            )
+        })
+        .collect()
+}
+
+const RED: [u8; 3] = [200, 16, 46];
+
+fn red_faces(s: &mut Session) -> Vec<String> {
+    scene_faces(s, "F2")
+        .into_iter()
+        .filter(|(_, c)| *c == Some(RED))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn side_e2_keeps_the_whole_face_as_the_circle_touches_the_axis_and_leaves_it() {
+    for k in SCALES {
+        let what = format!("at {k}");
+        let mut s = session(k);
+        profile(&mut s, "clear circle", k);
+        turn(&mut s, "90 deg", None);
+        run(
+            &mut s,
+            "face.appearance",
+            json!({"faces": ["F2:side(e2)"], "color": RED}),
+        );
+        assert_eq!(red_faces(&mut s), ["F2:side(e2)"], "{what}");
+        // Moved onto the axis: both halves answer to side(e2).
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "Profile", "entity": "e1", "at": [5.0 * k, 0]}),
+        );
+        assert_eq!(
+            red_faces(&mut s),
+            ["F2:side(e2)", "F2:piece(1)/F2:side(e2)"],
+            "{what}"
+        );
+        let turned = body(&mut s, "Turned");
+        assert_eq!(
+            turned["faceAliases"],
+            json!([[], ["F2:side(e2)"], [], []]),
+            "{what}: {turned}"
+        );
+        assert!(inspect(&mut s).get("lostFaces").is_none(), "{what}");
+        // And clear again: the one face.
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "Profile", "entity": "e1", "at": [6.0 * k, 0]}),
+        );
+        assert_eq!(red_faces(&mut s), ["F2:side(e2)"], "{what}");
+        // A colour on the second half alone stays on it, and is listed as
+        // lost while the circle is clear.
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "Profile", "entity": "e1", "at": [5.0 * k, 0]}),
+        );
+        run(
+            &mut s,
+            "face.appearance",
+            json!({"faces": ["F2:side(e2)"], "clear": true}),
+        );
+        run(
+            &mut s,
+            "face.appearance",
+            json!({"faces": ["F2:piece(1)/F2:side(e2)"], "color": RED}),
+        );
+        assert_eq!(red_faces(&mut s), ["F2:piece(1)/F2:side(e2)"], "{what}");
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "Profile", "entity": "e1", "at": [6.0 * k, 0]}),
+        );
+        assert!(
+            inspect(&mut s)["lostFaces"]
+                .to_string()
+                .contains("F2:piece(1)/F2:side(e2)"),
+            "{what}"
+        );
+        assert_eq!(red_faces(&mut s), Vec::<String>::new(), "{what}");
+    }
+}
+
+/// A full turn of a spline: its two halves answer to its side name, so a
+/// colour on it covers the whole face.
+#[test]
+fn a_full_turn_of_a_spline_is_one_face_by_its_side_name() {
+    for k in SCALES {
+        let mut s = session(k);
+        run(&mut s, "sketch.create", json!({"name": "Profile"}));
+        run(
+            &mut s,
+            "sketch.spline",
+            json!({"sketch": "Profile", "control": [[2.0 * k, 0], [6.0 * k, 2.0 * k], [3.0 * k, 6.0 * k], [2.0 * k, 8.0 * k]]}),
+        );
+        run(
+            &mut s,
+            "sketch.line",
+            json!({"sketch": "Profile", "from": [2.0 * k, 8.0 * k], "to": [2.0 * k, 0]}),
+        );
+        turn(&mut s, "360 deg", None);
+        let names: Vec<String> = body(&mut s, "Turned")["faceNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_string())
+            .collect();
+        // The spline's face: the one whose second half is there too.
+        let spline = names
+            .iter()
+            .find(|n| names.contains(&format!("F2:piece(1)/{n}")))
+            .unwrap_or_else(|| panic!("no halves among {names:?}"))
+            .clone();
+        run(
+            &mut s,
+            "face.appearance",
+            json!({"faces": [spline.clone()], "color": RED}),
+        );
+        let red = red_faces(&mut s);
+        assert_eq!(red.len(), 2, "at {k}: {red:?}");
+        assert!(red.contains(&format!("F2:piece(1)/{spline}")), "{red:?}");
+    }
+}
+
+/// A rim fillet by the plain names, where the rim passes through the pole
+/// on the axis: it takes the whole rim (both halves), and is built right or
+/// refused in words about the pole; never refused for half an edge that
+/// "does not end cleanly", never a body that fails the deep check.
+#[test]
+fn a_rim_fillet_by_the_plain_name_takes_the_whole_rim() {
+    for k in SCALES {
+        for edges in [
+            json!([["F2:side(e2)", "F2:startCap(e2)"]]),
+            json!(["F2:startEdge(e2)"]),
+        ] {
+            let what = format!("{edges} at {k}");
+            let mut s = session(k);
+            profile(&mut s, "circle", k);
+            turn(&mut s, "90 deg", None);
+            let before = volume(&mut s, "Turned");
+            let result = run(
+                &mut s,
+                "feature.fillet",
+                json!({"edges": edges, "radius": 0.5 * k, "name": "Round"}),
+            );
+            let status = result["status"].as_str().unwrap();
+            if status == "ok" {
+                let after = volume(&mut s, "Round");
+                assert!(after < before, "{what}: {after} vs {before}");
+                deep(&mut s);
+            } else {
+                let why = result["error"].as_str().unwrap();
+                assert!(!why.contains("does not end cleanly"), "{what}: {why}");
+                assert!(
+                    why.contains("pole") || why.contains("axis"),
+                    "{what}: not about the pole: {why}"
+                );
+            }
+            println!("RIM-FILLET {what}: {status} {}", result["error"]);
+        }
+    }
+}
+
+/// Bad input around the decisions: refused or failed in words, never a
+/// panic, and nothing built from it.
+#[test]
+fn bad_input_is_an_error() {
+    let mut s = session(1.0);
+    profile(&mut s, "circle", 1.0);
+    for params in [
+        json!({"sketch": "Profile", "axis": "y", "cut": "Nothing"}),
+        json!({"sketch": "Profile", "axis": "y", "join": "Profile"}),
+        json!({"sketch": "Profile", "axis": "y", "intersect": 7}),
+        json!({"sketch": "Profile", "axis": "y", "angle": "720 deg", "cut": "Profile"}),
+        json!({"sketch": "Profile", "axis": "y", "angle": "nan", "cut": "Profile"}),
+    ] {
+        match s.execute("feature.revolve", &params) {
+            Ok(made) => assert_ne!(made["status"], "ok", "{params}: {made}"),
+            Err(e) => assert!(!e.message().contains("internal error"), "{params}: {e}"),
+        }
+    }
+    // A boolean whose tool and target are the same revolve that meets
+    // itself: failed in words.
+    let _ = s.execute(
+        "feature.revolve",
+        &json!({"sketch": "Profile", "axis": "y", "name": "Turned"}),
+    );
+    match s.execute(
+        "feature.boolean",
+        &json!({"op": "subtract", "target": "Turned", "tool": "Turned"}),
+    ) {
+        Ok(made) => assert_eq!(made["status"], "failed", "{made}"),
+        Err(e) => assert!(!e.message().contains("internal error"), "{e}"),
+    }
+}

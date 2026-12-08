@@ -58,10 +58,13 @@ const MAX_NEAR_VERTICES: usize = 4096;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Entities {
     /// Each name as it is: a primitive's or a sweep's, by where the
-    /// entity came from.
+    /// entity came from; with, per edge that has them, the other names it
+    /// answers to (a revolve's piece of an edge cut in pieces on one curve
+    /// answers to the first piece's name: `craft3d_kernel::revolve`).
     Listed {
         edges: Vec<PersistentName>,
         vertices: Vec<PersistentName>,
+        edge_aliases: BTreeMap<usize, Vec<PersistentName>>,
     },
     /// By the faces they lie on, with the names each kept from the body
     /// it came from.
@@ -101,6 +104,7 @@ impl Default for Entities {
         Entities::Listed {
             edges: Vec::new(),
             vertices: Vec::new(),
+            edge_aliases: BTreeMap::new(),
         }
     }
 }

@@ -77,11 +77,13 @@ fn of_the_body(
     Ok(())
 }
 
-/// The one edge of `body` the reference by its own name `edge` means,
-/// with the face of it that answers to `first` (or, when none is given
-/// and `measured` does not ask for one, the first of its faces).
+/// The edge of `body` the reference by its own name `edge` means, with
+/// the face of it that answers to `first` (or, when none is given and
+/// `measured` does not ask for one, the first of its faces): one edge,
+/// or the pieces of one edge cut on one curve that answer to its name (a
+/// revolve's rim cut at the axis, [`Names::edges_named`]).
 #[allow(clippy::too_many_arguments)]
-fn named_edge(
+fn named_edges(
     edge: &PersistentName,
     first: Option<&PersistentName>,
     measured: First,
@@ -91,7 +93,7 @@ fn named_edge(
     names: &Names,
     users: &[Vec<FaceId>],
     made_by: &str,
-) -> Result<(EdgeId, FaceId), String> {
+) -> Result<Vec<(EdgeId, FaceId)>, String> {
     if !edge.is_edge() {
         return Err(format!(
             "{role}: {edge} is not an edge; an edge is referred to by its own name (document.edges lists it under name) or by the two faces it lies between"
@@ -103,60 +105,65 @@ fn named_edge(
             edge.feature
         ));
     }
-    let Some(index) = names.edge_named(edge) else {
+    let found = names.edges_named(edge);
+    if found.is_empty() {
         return Err(format!(
             "{role}: `{made_by}` has no edge {edge} (any more); document.edges lists its edges"
         ));
-    };
-    let (Ok(id), Some(sides)) = (u32::try_from(index), users.get(index)) else {
-        return Err(format!(
-            "{BUG}: {role}: the edge {edge} of `{made_by}` is not in its body"
-        ));
-    };
-    let face_list = || {
-        sides
-            .iter()
-            .filter_map(|face| names.faces.get(face.0 as usize))
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let first_face = match first {
-        Some(face) => {
-            if !face.is_face() {
-                return Err(format!(
-                    "{role}: {face} is not a face; after an edge's name comes the face of it the first distance is measured along"
-                ));
+    }
+    let mut out = Vec::with_capacity(found.len());
+    for index in found {
+        let (Ok(id), Some(sides)) = (u32::try_from(index), users.get(index)) else {
+            return Err(format!(
+                "{BUG}: {role}: the edge {edge} of `{made_by}` is not in its body"
+            ));
+        };
+        let face_list = || {
+            sides
+                .iter()
+                .filter_map(|face| names.faces.get(face.0 as usize))
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let first_face = match first {
+            Some(face) => {
+                if !face.is_face() {
+                    return Err(format!(
+                        "{role}: {face} is not a face; after an edge's name comes the face of it the first distance is measured along"
+                    ));
+                }
+                of_the_body(face, role, noun, source, made_by)?;
+                if let Some(why) = crate::query::ambiguous_cap(names, face) {
+                    return Err(format!("{role}: {why}"));
+                }
+                let named = faces_named(names, face);
+                let Some(side) = sides.iter().copied().find(|side| named.contains(side)) else {
+                    return Err(format!(
+                        "{role}: {face} is not a face of the edge {edge}; its faces are: {}",
+                        face_list()
+                    ));
+                };
+                side
             }
-            of_the_body(face, role, noun, source, made_by)?;
-            if let Some(why) = crate::query::ambiguous_cap(names, face) {
-                return Err(format!("{role}: {why}"));
-            }
-            let named = faces_named(names, face);
-            let Some(side) = sides.iter().copied().find(|side| named.contains(side)) else {
+            None if measured == First::Measured => {
                 return Err(format!(
-                    "{role}: {face} is not a face of the edge {edge}; its faces are: {}",
+                    "{role}: a {noun} whose two sides differ measures its first size along one face of the edge: give the edge with that face, [\"{edge}\", face] (its faces: {})",
                     face_list()
                 ));
-            };
-            side
-        }
-        None if measured == First::Measured => {
-            return Err(format!(
-                "{role}: a {noun} whose two sides differ measures its first size along one face of the edge: give the edge with that face, [\"{edge}\", face] (its faces: {})",
-                face_list()
-            ));
-        }
-        None => {
-            let Some(side) = sides.first().copied() else {
-                return Err(format!(
-                    "{role}: the edge {edge} of `{made_by}` lies on no face"
-                ));
-            };
-            side
-        }
-    };
-    Ok((EdgeId(id), first_face))
+            }
+            None => {
+                let Some(side) = sides.first().copied() else {
+                    return Err(format!(
+                        "{role}: the edge {edge} of `{made_by}` lies on no face"
+                    ));
+                };
+                side
+            }
+        };
+        out.push((EdgeId(id), first_face));
+    }
+    Ok(out)
 }
 
 /// The edges the pair of faces `[a, b]` means in `body` (every edge
@@ -251,7 +258,7 @@ pub(crate) fn pick(
             EdgeRef::Faces([a, b]) => {
                 edges_of_pair(a, b, &role, noun, source, body, names, &users, made_by)?
             }
-            EdgeRef::Edge { edge, first } => vec![named_edge(
+            EdgeRef::Edge { edge, first } => named_edges(
                 edge,
                 first.as_ref(),
                 measured,
@@ -261,7 +268,7 @@ pub(crate) fn pick(
                 names,
                 &users,
                 made_by,
-            )?],
+            )?,
         };
         for (edge, first_face) in found {
             let members = if chain {
