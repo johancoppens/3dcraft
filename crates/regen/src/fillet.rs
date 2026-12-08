@@ -27,7 +27,7 @@ const ROLES: Roles = Roles {
 fn explain(
     error: KernelError,
     fillet: &Fillet,
-    body: &Body,
+    (doc, body): (&Document, &Body),
     picked: &[Picked],
     names: &Names,
     unit: &str,
@@ -169,7 +169,7 @@ fn explain(
         }
         KernelError::BlendUnsearched { error } => format!(
             "{}; {}",
-            explain(*error, fillet, body, picked, names, unit),
+            explain(*error, fillet, (doc, body), picked, names, unit),
             craft3d_kernel::UNSEARCHED
         ),
         KernelError::FilletNearAxis {
@@ -185,49 +185,23 @@ fn explain(
         KernelError::Fillet { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
             // An edge that goes on smoothly into edges that are not
-            // selected: those edges, each by the two faces it lies
-            // between, as a feature takes an edge (first the face that
-            // goes on as this edge's first face); and where those two
-            // faces have more edges between them than this one, by its
-            // own name as well, which picks the one. (Not by its own name
-            // always: the feature takes such a name only where it is
-            // proven to stay with its edge, which one made of a blend's
-            // face is not; of 413 named so in a night's refusals 139 were
-            // not taken.)
+            // selected: those edges, named as a feature takes them
+            // (`blend::goes_on_in`).
             if let Some(edge) = edge
                 && reason.contains(craft3d_kernel::GOES_ON_INTO)
                 && let Some(pick) = reference(edge)
+                && let Some(named) = blend::goes_on_in(
+                    doc,
+                    body,
+                    names,
+                    picked,
+                    kernel::goes_on_into(body, edge, pick.first),
+                )
             {
-                let into: Vec<String> = kernel::goes_on_into(body, edge, pick.first)
-                    .into_iter()
-                    .filter(|(next, _)| reference(*next).is_none())
-                    .map(|(next, [a, b])| {
-                        let between = format!("between {} and {}", face_name(a), face_name(b));
-                        let several = craft3d_topo::edge_faces(body)
-                            .iter()
-                            .filter(|faces| faces.contains(&a) && faces.contains(&b))
-                            .count();
-                        match names.edge_name(next.0 as usize) {
-                            Some(own) if several > 1 => {
-                                format!("{own} (one of {several} {between})")
-                            }
-                            _ => between,
-                        }
-                    })
-                    .collect();
-                let named = match into.as_slice() {
-                    [one] => Some(format!("the edge {one}, which is not selected")),
-                    [one, other] => Some(format!(
-                        "the edges {one} and {other}, which are not selected"
-                    )),
-                    _ => None,
-                };
-                if let Some(named) = named {
-                    return format!(
-                        "{at}: {}",
-                        reason.replacen(craft3d_kernel::GOES_ON_INTO, &named, 1)
-                    );
-                }
+                return format!(
+                    "{at}: {}",
+                    reason.replacen(craft3d_kernel::GOES_ON_INTO, &named, 1)
+                );
             }
             match face {
                 // A reason that speaks of its face inside the sentence
@@ -643,7 +617,7 @@ pub(crate) fn build(
             KernelError::InvalidSize { value, .. } => format!(
                 "radius: a radius of {value} {unit} is too small to tell from the edge at this document's tolerance"
             ),
-            other => explain(other, fillet, body, &picked, names, unit),
+            other => explain(other, fillet, (doc, body), &picked, names, unit),
         })?;
         (made, Vec::new())
     } else {
@@ -682,7 +656,7 @@ pub(crate) fn build(
             KernelError::FilletFade { edge, fault } => {
                 fade_fault(fault, edge, fillet, &picked, &faded, unit)
             }
-            other => explain(other, fillet, body, &picked, names, unit),
+            other => explain(other, fillet, (doc, body), &picked, names, unit),
         })?;
         (made, faded)
     };
