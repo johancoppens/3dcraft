@@ -184,7 +184,7 @@ pub(super) fn shown_wrong(
     // construction's balls are the seed moved, and so are these.
     let moved = match solver.law {
         Some(_) => None,
-        None => exact::motion(&solver.spine, solver.sides)
+        None => exact::motion(&solver.spine, solver.sides, crate::blend::rolling::turns())
             .and_then(|m| exact::Moved::new(m, &solver.spine, seed, centre)),
     };
     // From the middle out to each end, each plane from the one before.

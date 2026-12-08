@@ -412,11 +412,60 @@ fn a_chain_of_lines_and_arcs_is_picked_by_one_of_its_edges() {
             json!({"feature": "Rim", "chain": false}),
         );
         assert!(reason.starts_with("edges.0 (between "), "{reason}");
-        assert!(reason.contains("does not end cleanly"), "{reason}");
+        // The straight edge goes on into the rim's arcs at both its ends,
+        // and the refusal names them (since 2026-12-08; until then "the
+        // chamfer does not end cleanly: at one end of the edge it would
+        // stop in a face of its own, because …", the tools' words for
+        // several causes, of which this was one: an expectation changed,
+        // the words).
         assert!(
-            reason.contains("chamfer the edges it continues in as well"),
+            reason.contains(
+                "): the chamfer cannot stop where this edge goes on smoothly into the edges "
+            ),
             "{reason}"
         );
+        assert!(
+            reason.ends_with(
+                ", which are not selected: chamfer the edges it continues in as well (chain selects them), or leave this one out"
+            ),
+            "{reason}"
+        );
+        // Each is named, by its own name and by its two faces, the top
+        // first: the face the first distance goes on along. Selecting
+        // what a refusal names, with that face, refusal by refusal, ends
+        // in the chamfer the chain gives.
+        assert_eq!(named_edges(&reason).len(), 2, "{reason}");
+        let mut edges = vec![json!([top, wall])];
+        let mut reason = reason;
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds <= 4, "{reason}");
+            let named = named_edges(&reason);
+            assert!(!named.is_empty(), "{reason}");
+            for (own, faces) in named {
+                assert_eq!(faces[0], *top, "{reason}");
+                edges.push(match own {
+                    Some(edge) => json!([edge, faces[0]]),
+                    None => json!(faces),
+                });
+            }
+            let result = run(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Rim", "chain": false, "edges": edges}),
+            );
+            if result["status"] == "ok" {
+                break;
+            }
+            reason = result["error"].as_str().unwrap().to_string();
+            assert!(
+                reason.contains("cannot stop where this edge goes on smoothly into the edge"),
+                "{reason}"
+            );
+        }
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        assert_solid(&mut s, "Rim", whole - removed, None, k);
     }
 }
 
@@ -614,6 +663,46 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
                 "{k} {d}: {reason}"
             );
         }
+    }
+}
+
+/// The ramp pocket's rim chamfered by 3 and 3, the second distance given
+/// as well and the same: the kernel sees one number, a person two fields,
+/// and the distance that fits just below is said as both (the third
+/// review of `check/blend-end`: said as one number, a person who changes
+/// `distance` alone changes one of two fields). Asked for in both, it
+/// builds and is the closed form.
+#[test]
+fn a_second_distance_given_equal_to_the_first_is_named_with_it() {
+    for k in SCALES {
+        let mut s = session();
+        new_document(&mut s, k);
+        let rim = ramp_pocket(&mut s, k);
+        let asked = 3.0 * k;
+        let reason = failed(
+            &mut s,
+            "feature.chamfer",
+            json!({"edges": [rim], "distance": asked, "second": asked, "name": "Bevel"}),
+        );
+        assert!(
+            reason.contains(&format!(": {asked} mm is just too large along the face ")),
+            "{k}: {reason}"
+        );
+        let said = reason.rsplit("; ").next().unwrap();
+        let fits: f64 = said
+            .strip_prefix("with both distances ")
+            .and_then(|rest| rest.strip_suffix(" mm it fits"))
+            .unwrap_or_else(|| panic!("{k}: {reason}"))
+            .parse()
+            .unwrap();
+        assert!(fits < 3.0 * k && fits > 2.997 * k, "{k}: {reason}");
+        built(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Bevel", "distance": fits, "second": fits}),
+        );
+        let gone = |d: f64| 5.0 * d * d - d * d * d / 3.0;
+        assert_solid(&mut s, "Bevel", 5595.0 - gone(fits / k), None, k);
     }
 }
 
@@ -1457,4 +1546,158 @@ fn two_distances_that_build_made_smaller_together_are_both_said() {
         json!([]),
         "at {first} and {second}: {check}"
     );
+}
+
+/// What a refusal names as the edge its edge goes on in is something the
+/// feature takes as a selection (the review of `check/blend-end-3`, fix
+/// 1): three random designs whose refusal named a form it rejects
+/// outright.
+///
+/// - 20856243: a rod patterned five times round an axis; a rim goes on into edges
+///   whose own names tell them apart only by a number at their end (where
+///   they lie in space), `F2:between[…](0)`: such a name is refused.
+/// - 20836864: an edge that goes on into one whose own name holds a
+///   blend's face, `F4:between[…|…,F4:copy(1)/F3:fillet(0),…]`: refused.
+/// - 20822284: a disc joined to a block; the edge goes on at both its
+///   ends into edges between the same two faces by name (the block's face
+///   is in two pieces of one name): the pair was named twice, which is
+///   refused as given twice.
+///
+/// Now, in the first two, such an edge is named by its two faces alone,
+/// with how many edges lie between them where that is more than the ones
+/// meant; in the third, where the two names have two edges between them
+/// and each has a name of its own the feature takes, each edge by that
+/// name. Held: those forms at the first refusal; an own name never with a
+/// number at its end nor holding a blend's face; nothing named twice; and
+/// what each refusal names, added to `edges`, is accepted by the command,
+/// refusal by refusal (accepted: the feature may still fail for another
+/// end).
+#[test]
+fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
+    let cases = [
+        (
+            "20856243",
+            false,
+            1e-3,
+            json!([
+                {"command": "feature.cylinder", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "height": 2500.0, "name": "N0", "position": [7500.0, -2500.0, 10000.0], "radius": 5000.0}},
+                {"command": "feature.pattern", "params": {"angle": "360 deg / 5", "axis": [0.0, 0.0, 1.0], "count": 5, "name": "N1", "point": [12500.0, -7496.33090525405, 10000.0], "source": "N0", "step": 2500.0}},
+                {"command": "feature.chamfer", "params": {"chain": false, "distance": 2500.0, "edges": [["{N1}:copy(0)/{N0}:face(0)", "{N1}:copy(0)/{N0}:face(1)"], ["{N1}:copy(2)/{N0}:face(0)", "{N1}:copy(2)/{N0}:face(1)"]], "name": "N2"}}
+            ]),
+        ),
+        (
+            "20836864",
+            false,
+            1e-3,
+            json!([
+                {"command": "sketch.create", "params": {"name": "S0", "offset": 0.0, "plane": "yz"}},
+                {"command": "sketch.polyline", "params": {"closed": true, "points": [[7500.0, -10000.0], [17500.0, -10000.0], [17500.0, 5000.0], [7500.0, 5000.0]], "sketch": "S0"}},
+                {"command": "feature.revolve", "params": {"angle": "360 deg", "axis": "y", "name": "N0", "sketch": "S0"}},
+                {"command": "feature.fillet", "params": {"chain": false, "edges": [["{N0}:side(e6)", "{N0}:side(e7)"]], "name": "N1", "radius": 5000.0}},
+                {"command": "feature.pattern", "params": {"angle": "45 deg", "axis": [0.0, 0.0, 1.0], "count": 3, "name": "N3", "point": [17474.612853621406, -17500.0, 5000.0], "source": "N1", "step": 15000.0}},
+                {"command": "feature.fillet", "params": {"chain": false, "edges": [["{N3}:copy(2)/{N0}:side(e5)", "{N3}:copy(2)/{N0}:side(e6)"], ["{N3}:copy(1)/{N0}:side(e8)", "{N3}:copy(2)/{N0}:side(e5)"]], "name": "N4", "radius": 625.0}}
+            ]),
+        ),
+        (
+            "20822284",
+            true,
+            1e-9,
+            json!([
+                {"command": "feature.block", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "name": "N0", "position": [0.0075, 0.0, -0.0025], "size": [0.0175, 0.02, 0.0125]}},
+                {"command": "sketch.create", "params": {"name": "S1", "offset": 0.0, "plane": "yz"}},
+                {"command": "sketch.circle", "params": {"center": [0.0075, 0.0075], "radius": 0.0075, "sketch": "S1"}},
+                {"command": "feature.extrude", "params": {"distance": 0.0075, "join": "N0", "name": "N1", "sketch": "S1"}},
+                {"command": "feature.chamfer", "params": {"chain": false, "distance": 0.005, "edges": [["{N1}:copy(0)/{N0}:face(1)", "{N1}:copy(1)/{Extrude1}:endCap(e2)"]], "name": "N2"}}
+            ]),
+        ),
+    ];
+    for (seed, by_own_name, tolerance, steps) in cases {
+        let mut s = Session::new(Workspace::unrestricted());
+        s.execute("file.new", &json!({"units": "mm", "tolerance": tolerance}))
+            .unwrap();
+        let steps = steps.as_array().unwrap();
+        let (last, before) = steps.split_last().unwrap();
+        for step in before {
+            // The steps name their features, `{N0}`, filled in as the
+            // fuzzer's runner fills them in.
+            let features = inspect(&mut s)["features"].clone();
+            let mut text = step["params"].to_string();
+            for f in features.as_array().unwrap() {
+                let (name, id) = (f["name"].as_str().unwrap(), f["id"].as_str().unwrap());
+                text = text.replace(&format!("{{{name}}}"), id);
+            }
+            let params: Value = serde_json::from_str(&text).unwrap();
+            let id = step["command"].as_str().unwrap();
+            let result = s.execute(id, &params).unwrap();
+            if result.get("status").is_some() {
+                assert_eq!(result["status"], "ok", "{seed}: {step}: {result}");
+            }
+        }
+        let features = inspect(&mut s)["features"].clone();
+        let mut text = last["params"].to_string();
+        for f in features.as_array().unwrap() {
+            let (name, id) = (f["name"].as_str().unwrap(), f["id"].as_str().unwrap());
+            text = text.replace(&format!("{{{name}}}"), id);
+        }
+        let params: Value = serde_json::from_str(&text).unwrap();
+        let command = last["command"].as_str().unwrap();
+        let name = params["name"].as_str().unwrap().to_string();
+        let mut edges: Vec<Value> = params["edges"].as_array().unwrap().clone();
+        let mut result = s.execute(command, &params).unwrap();
+        let mut named_at_all = false;
+        for round in 0..6 {
+            if result["status"] != "failed" {
+                break;
+            }
+            let reason = result["error"].as_str().unwrap().to_string();
+            assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
+            let named = named_edges(&reason);
+            if named.is_empty() {
+                break;
+            }
+            named_at_all = true;
+            // No own name where the feature would not take it, and
+            // nothing twice.
+            for (i, (own, faces)) in named.iter().enumerate() {
+                if round == 0 {
+                    assert_eq!(own.is_some(), by_own_name, "{seed}: {reason}");
+                }
+                for (other, others) in named.iter().skip(i + 1) {
+                    let same = match (own, other) {
+                        (Some(a), Some(b)) => a == b,
+                        (None, None) => {
+                            (faces[0] == others[0] && faces[1] == others[1])
+                                || (faces[0] == others[1] && faces[1] == others[0])
+                        }
+                        _ => false,
+                    };
+                    assert!(!same, "{seed}, round {round}: {reason}");
+                }
+                match own {
+                    Some(own) => {
+                        assert!(
+                            own.ends_with(']')
+                                && !own.contains(":fillet(")
+                                && !own.contains(":chamfer("),
+                            "{seed}, round {round}: {reason}"
+                        );
+                        // A fillet takes an edge by its name alone; a
+                        // chamfer with the face its first distance is on.
+                        edges.push(if command == "feature.chamfer" {
+                            json!([own, faces[0]])
+                        } else {
+                            json!(own)
+                        });
+                    }
+                    None => edges.push(json!(faces)),
+                }
+            }
+            // Taken by the command: built, or failed as a feature, never
+            // refused as a selection.
+            result = s
+                .execute("feature.edit", &json!({"feature": name, "edges": edges}))
+                .unwrap_or_else(|e| panic!("{seed}, round {round}: {reason}: {e}"));
+        }
+        assert!(named_at_all, "{seed}: {result}");
+    }
 }
