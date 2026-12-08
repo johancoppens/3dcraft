@@ -613,6 +613,23 @@ fn exempt(what: &str, base: f64, wanted: &[(Vec3, f64)]) {
     }
 }
 
+/// A trough `1e-3 x²` touching the plane along the line `x = 0` (the discs
+/// of `one_sided`, where the Hessian is flat), a dip 19 tolerances through
+/// it 0.05 to 0.35 beside the line: three scales, given and turned (the
+/// ninth review's R9-5: on `main` every one missed, `one_sided`'s discs of
+/// radius 0.45 laid along the line).
+#[test]
+fn a_closed_curve_beside_a_touch_along_a_line_is_traced() {
+    let mut verdicts = Vec::new();
+    for x0 in [0.05, 0.1, 0.2, 0.35] {
+        for k in [1e-3, 1.0, 1e3] {
+            let roof = Roof::new(1e-3, 0.0, 0.0, (x0, 0.0125), 0.025, 19.0, Other::Plane);
+            verdicts.extend(ask(&format!("trough at={x0}"), &roof, k));
+        }
+    }
+    none_missed("beside a touch along a line, against a plane", &verdicts);
+}
+
 /// The bowl over a ball, a cone and a torus as over the cylinder: against
 /// the ball the disc is bound (the squared distance to its centre), against
 /// the cone and the torus only capped.

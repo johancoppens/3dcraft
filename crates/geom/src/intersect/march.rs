@@ -2830,7 +2830,9 @@ impl Marcher {
     /// a crossing leave the disc, are found outside it and are marched to
     /// the point (`a_degenerate_contact_that_crosses_in_a_cusp_is_not_a_touch`).
     /// What a disc could hide is a closed curve wholly inside it that
-    /// every one of its 48 samples misses.
+    /// every one of its 48 samples misses: the disc is held to what a bound
+    /// proves of the side `f` keeps, or to the span its point lies in
+    /// (`proven.rs` › `one_sided_limit`).
     fn one_sided(&mut self, s: &Stationary, finest: f64) -> Option<Disc> {
         let c = &self.chart;
         let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
@@ -2871,12 +2873,21 @@ impl Marcher {
             // surface (not two surfaces that coincide there).
             let (most, least_side) = (above.max(below) + beyond, above.min(below));
             if least_side == 0 && seen > 0 && 2 * most >= seen {
+                // No wider than a bound proves `f` keeps to that side within
+                // the slack, or than the piece of the walked surface the
+                // point lies in where none does (`proven.rs`): the rings
+                // are no proof (the ninth review's trough, R9-5).
+                let side = if below > above { -1.0 } else { 1.0 };
+                let radius = (0.9 * radius).min(self.one_sided_limit(s, side, slack));
+                if !(radius >= 0.9 * least) {
+                    return None;
+                }
                 return Some(Disc {
                     u: s.u,
                     v: s.v,
                     lu: s.lu,
                     lv: s.lv,
-                    radius: 0.9 * radius,
+                    radius,
                 });
             }
             radius *= 0.5;

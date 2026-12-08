@@ -378,7 +378,11 @@ impl Marcher {
         (k.p, k.lift) = (centre.p, centre.f);
         let sign = lambda.signum();
         let c = &self.chart;
-        let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
+        // (No wider than the span the point lies in, of the chart and of a
+        // spline field: the samples are no proof, and no polynomial bound
+        // reaches the model of a tacnode; `proven.rs` › `cap_limit`.)
+        let widest =
+            (0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv)).min(self.cap_limit(s));
         let clear = 64.0 * self.on;
         let apart = 64.0 * self.tol.linear;
         // The smallest radius at which each side is clear.

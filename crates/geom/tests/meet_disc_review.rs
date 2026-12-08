@@ -721,8 +721,10 @@ fn r9_one_sided() {
             );
         }
     }
-    eprintln!(
-        "R9-TOTAL r9_one_sided: {} missed (counted, not held)",
-        missed_since()
+    let missed = missed_since();
+    eprintln!("R9-TOTAL r9_one_sided: {missed} missed");
+    assert_eq!(
+        missed, 0,
+        "beside a touch along a line: a closed curve missed"
     );
 }

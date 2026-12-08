@@ -74,6 +74,17 @@
 //! fence that keeps clear of it). The disc is cut back to the nearest piece
 //! past the rectangle that does not keep the sign, or to the rectangle
 //! where the point is no extremum.
+//!
+//! **A touch along a curve** (`one_sided`, where the Hessian is flat):
+//! that disc claims only that `f` keeps to one side within the slack (a
+//! quarter of the tolerance) inside it. It is held to the nearest piece on
+//! which a coefficient passes the slack to the other side
+//! ([`Marcher::one_sided_limit`]; against a cylinder or a ball `g` within
+//! the slack times the radius, since `f = g / (ρ + r)`), or capped as
+//! above (the ninth review's trough, R9-5). **A tacnode** (`tacnode.rs`)
+//! makes the smallest disc that parts its arms; its model (the arms, across
+//! which `f` changes sign) no polynomial bound here reaches, so it is
+//! capped ([`Marcher::cap_limit`]).
 
 use super::{DISC_MODEL, Marcher, Stationary};
 use crate::intersect::field::{Field, flat_spline};
@@ -178,17 +189,10 @@ impl Marcher {
     pub(super) fn disc_limit(&self, s: &Stationary) -> f64 {
         let c = &self.chart;
         let field_cap = self.field_cap(s);
-        let spans: Arc<Vec<BezierSpan>> = match &c.surface {
-            Surface::Nurbs(n) => match n.bezier_spans_shared() {
-                Ok(spans) => spans,
-                Err(_) => return 0.0,
-            },
-            Surface::Bezier(b) => Arc::new(vec![BezierSpan {
-                u: (0.0, 1.0),
-                v: (0.0, 1.0),
-                patch: RationalBezierPatch::from_bezier(b),
-            }]),
-            _ => return field_cap,
+        let spans = match spans_of(&c.surface) {
+            Spans::Of(spans) => spans,
+            Spans::Unknown => return 0.0,
+            Spans::Analytic => return field_cap,
         };
         let (form, form_cap) = match self.form(s) {
             Some((form, cap)) => (Some(form), cap),
@@ -200,14 +204,7 @@ impl Marcher {
         let Some(form) = proven else {
             // The cap: the distance to the edge of the span the point lies
             // in, of the chart and of a spline field.
-            let own = spans
-                .iter()
-                .find(|sp| sp.u.0 <= s.u && s.u <= sp.u.1 && sp.v.0 <= s.v && s.v <= sp.v.1)
-                .map_or(0.0, |sp| {
-                    ((s.u - sp.u.0).min(sp.u.1 - s.u) * s.lu)
-                        .min((s.v - sp.v.0).min(sp.v.1 - s.v) * s.lv)
-                });
-            return own.min(field_cap).min(form_cap);
+            return own_cap(&spans, s).min(field_cap).min(form_cap);
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
         // (times its factor), and its weaker eigenvalue.
@@ -235,24 +232,8 @@ impl Marcher {
             let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
             (most(s.u, poly.u) * s.lu).max(most(s.v, poly.v) * s.lv)
         };
-        // The spans nearest the point first: the limits below are minima,
-        // the same in any order, and a span beyond one found is not asked.
-        let mut nearest: Vec<(f64, usize)> = spans
-            .iter()
-            .enumerate()
-            .map(|(k, sp)| {
-                let whole = Poly {
-                    du: 0,
-                    dv: 0,
-                    c: Vec::new(),
-                    u: sp.u,
-                    v: sp.v,
-                };
-                (reach(&whole), k)
-            })
-            .collect();
-        nearest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let spans: Vec<&BezierSpan> = nearest.iter().filter_map(|(_, k)| spans.get(*k)).collect();
+        // The spans nearest the point first (`nearest_first`).
+        let spans = nearest_first(&spans, s);
         let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
         // The rectangle over which the Hessian's model is proven: out to
         // the nearest piece (halved up to `DEPTH` times) whose second
@@ -427,6 +408,80 @@ impl Marcher {
         }
     }
 
+    /// The cap alone (no bound): the distance from the point to the edge
+    /// of the span of the chart it lies in, and from its foot to the edge
+    /// of the span of a spline field, or of a flat one; unlimited between
+    /// analytic surfaces. For the discs of a tacnode, whose model no
+    /// polynomial bound reaches.
+    pub(super) fn cap_limit(&self, s: &Stationary) -> f64 {
+        let field_cap = self.field_cap(s);
+        let form_cap = self.form(s).map_or(f64::INFINITY, |(_, cap)| cap);
+        let own = match spans_of(&self.chart.surface) {
+            Spans::Analytic => f64::INFINITY,
+            Spans::Unknown => 0.0,
+            Spans::Of(spans) => own_cap(&spans, s),
+        };
+        own.min(field_cap).min(form_cap)
+    }
+
+    /// The widest a disc of a touch that keeps to one side (`one_sided`)
+    /// may be, in units of length: out to the nearest piece of a span
+    /// (halved up to [`DEPTH`] times) on which `f` may pass `slack` to the
+    /// other side than `side`, where the chart is a polynomial spline and
+    /// the field a plane, a flat spline, a cylinder or a ball (its
+    /// coefficients bound it: `f = n · S − n · o` is the polynomial;
+    /// against a cylinder or a ball `g = ρ² − r²` beyond `slack r` keeps
+    /// `f = g / (ρ + r)` beyond `slack`); [`Marcher::cap_limit`] elsewhere.
+    /// The disc claims no more than that `f` keeps to that side within
+    /// `slack` in it, which is what the bound proves.
+    pub(super) fn one_sided_limit(&self, s: &Stationary, side: f64, slack: f64) -> f64 {
+        let c = &self.chart;
+        let spans = match spans_of(&c.surface) {
+            Spans::Of(spans) => spans,
+            Spans::Analytic | Spans::Unknown => return self.cap_limit(s),
+        };
+        let Some((form, form_cap)) = self.form(s) else {
+            return self.cap_limit(s);
+        };
+        if c.periodic_u || c.periodic_v || !spans.iter().all(|sp| sp.patch.is_polynomial()) {
+            return self.cap_limit(s);
+        }
+        let threshold = match &form {
+            Form::Linear { .. } => slack,
+            Form::Squares { r2, .. } => slack * r2.max(0.0).sqrt(),
+        };
+        let mut limit = f64::INFINITY;
+        for sp in nearest_first(&spans, s) {
+            if reach(s, sp.u, sp.v) >= limit {
+                break;
+            }
+            let Some(poly) = poly_of(sp, &form) else {
+                limit = limit.min(reach(s, sp.u, sp.v));
+                continue;
+            };
+            let mut todo = vec![(poly, 0_u32)];
+            while let Some((piece, depth)) = todo.pop() {
+                let near = reach(s, piece.u, piece.v);
+                if near >= limit || keeps_side(&piece, side, threshold) {
+                    continue;
+                }
+                if depth >= DEPTH {
+                    limit = near;
+                    continue;
+                }
+                match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
+                {
+                    Some((a, b)) => {
+                        todo.push((a, depth + 1));
+                        todo.push((b, depth + 1));
+                    }
+                    None => limit = near,
+                }
+            }
+        }
+        limit.min(form_cap).min(self.field_cap(s))
+    }
+
     /// The cap a spline field sets (the distance from the foot of the point
     /// to the edge of its span there, by its speeds), where it is no flat
     /// spline; unlimited for any other field.
@@ -438,17 +493,10 @@ impl Marcher {
         if flat_spline(surface).is_some() {
             return f64::INFINITY;
         }
-        let spans: Arc<Vec<BezierSpan>> = match surface {
-            Surface::Nurbs(n) => match n.bezier_spans_shared() {
-                Ok(spans) => spans,
-                Err(_) => return 0.0,
-            },
-            Surface::Bezier(b) => Arc::new(vec![BezierSpan {
-                u: (0.0, 1.0),
-                v: (0.0, 1.0),
-                patch: RationalBezierPatch::from_bezier(b),
-            }]),
-            _ => return f64::INFINITY,
+        let spans = match spans_of(surface) {
+            Spans::Of(spans) => spans,
+            Spans::Unknown => return 0.0,
+            Spans::Analytic => return f64::INFINITY,
         };
         let (fu, fv, _) = projector.foot(s.e.p);
         spans
@@ -485,6 +533,60 @@ impl Marcher {
         };
         jumps(n.knots_u(), p, s.u, s.lu).min(jumps(n.knots_v(), q, s.v, s.lv))
     }
+}
+
+/// The Bézier spans of a surface, if it is a spline.
+enum Spans {
+    Analytic,
+    /// A spline whose spans could not be had.
+    Unknown,
+    Of(Arc<Vec<BezierSpan>>),
+}
+
+fn spans_of(surface: &Surface) -> Spans {
+    match surface {
+        Surface::Nurbs(n) => match n.bezier_spans_shared() {
+            Ok(spans) => Spans::Of(spans),
+            Err(_) => Spans::Unknown,
+        },
+        Surface::Bezier(b) => Spans::Of(Arc::new(vec![BezierSpan {
+            u: (0.0, 1.0),
+            v: (0.0, 1.0),
+            patch: RationalBezierPatch::from_bezier(b),
+        }])),
+        _ => Spans::Analytic,
+    }
+}
+
+/// How far the rectangle `(u, v)` of parameters lies from the point `s`,
+/// by the speeds at the point (the larger of the two gaps; zero inside).
+fn reach(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
+    let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
+    (gap(s.u, u) * s.lu).max(gap(s.v, v) * s.lv)
+}
+
+/// The distance from the point `s` to the edge of the span it lies in, by
+/// the speeds there; zero where it lies in none.
+fn own_cap(spans: &[BezierSpan], s: &Stationary) -> f64 {
+    spans
+        .iter()
+        .find(|sp| sp.u.0 <= s.u && s.u <= sp.u.1 && sp.v.0 <= s.v && s.v <= sp.v.1)
+        .map_or(0.0, |sp| {
+            ((s.u - sp.u.0).min(sp.u.1 - s.u) * s.lu).min((s.v - sp.v.0).min(sp.v.1 - s.v) * s.lv)
+        })
+}
+
+/// The spans nearest the point first (ties in their order): a limit that
+/// is a minimum is the same in any order, and a span beyond one found
+/// need not be asked.
+fn nearest_first<'a>(spans: &'a [BezierSpan], s: &Stationary) -> Vec<&'a BezierSpan> {
+    let mut nearest: Vec<(f64, usize)> = spans
+        .iter()
+        .enumerate()
+        .map(|(k, sp)| (reach(s, sp.u, sp.v), k))
+        .collect();
+    nearest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    nearest.iter().filter_map(|(_, k)| spans.get(*k)).collect()
 }
 
 /// How far `at` lies from the border of the rectangle of parameters
@@ -580,6 +682,14 @@ fn rounding(poly: &Poly) -> f64 {
 fn keeps_sign(poly: &Poly, side: f64) -> bool {
     let margin = rounding(poly);
     !poly.c.is_empty() && poly.c.iter().all(|x| x * side > margin)
+}
+
+/// Whether no coefficient of the piece lies past `threshold` on the other
+/// side than `side`, beyond its rounding: the polynomial keeps to that
+/// side within `threshold` over the piece.
+fn keeps_side(poly: &Poly, side: f64, threshold: f64) -> bool {
+    let margin = rounding(poly);
+    !poly.c.is_empty() && poly.c.iter().all(|x| x * side + threshold > margin)
 }
 
 /// A bound on how far the second derivatives of `poly` over its piece

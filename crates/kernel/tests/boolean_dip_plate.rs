@@ -153,12 +153,17 @@ fn above(a: f64, c: f64) -> f64 {
         * step
 }
 
+/// `∫∫ a (x² + ay y²)` over [-1, 1]²: `4 a (1 + ay) / 3`.
+fn plain(roof: &Roof) -> f64 {
+    4.0 * roof.a * (1.0 + roof.ay) / 3.0
+}
+
 /// `∫∫ max(0, h − δ)` over [-1, 1]²: the saddle's by [`above`], the dip's
 /// change to it over its support by a grid of 600 by 600.
 fn shared(roof: &Roof, delta: f64) -> f64 {
-    // (A bowl over the plate: all of it over.)
-    let base = if roof.ay > 0.0 {
-        8.0 * roof.a / 3.0 - 4.0 * delta
+    // (A bowl or a trough over the plate: all of it over.)
+    let base = if roof.ay >= 0.0 {
+        plain(roof) - 4.0 * delta
     } else {
         above(roof.a, -delta)
     };
@@ -318,11 +323,7 @@ impl Tally {
         let k3 = k * k * k;
         let common = shared(&roof, delta);
         let vb = 4.0 * ROOF
-            + if roof.ay > 0.0 {
-                8.0 * roof.a / 3.0
-            } else {
-                0.0
-            }
+            + if roof.ay >= 0.0 { plain(&roof) } else { 0.0 }
             + roof
                 .dip
                 .map_or(0.0, |(_, _, dz)| dz * (2.0 / N as f64) * (2.0 / N as f64));
@@ -528,6 +529,32 @@ fn the_roof_is_its_closed_form() {
             roof.h(x, y)
         );
     }
+}
+
+/// A trough `1e-3 x²` touching the plate's bottom along the line `x = 0`
+/// from side to side, a dip 2e-5 through the plate 0.05 to 0.35 beside the
+/// line: three scales, given and turned (the ninth review's R9-5: the
+/// march's discs of a touch along a line, `one_sided`, covered the dip).
+#[test]
+fn a_dip_beside_a_trough_touching_the_plate() {
+    let mut tally = Tally::default();
+    for k in [1e-3, 1.0, 1e3] {
+        for turned in [false, true] {
+            for x0 in [0.05, 0.1, 0.2, 0.35] {
+                let roof = Roof::dipped_on(1e-3, 0.0, 0.0, x0, 0.0125);
+                let Some((i, j, _)) = roof.dip else { continue };
+                tally.ask(
+                    &format!("trough a=1e-3, dip at=({x0},0.0125)"),
+                    roof,
+                    0.0,
+                    (greville(i), greville(j)),
+                    k,
+                    turned,
+                );
+            }
+        }
+    }
+    tally.holds("dips beside a trough touching the plate");
 }
 
 /// A bowl `1e-3` whose bottom is `d` tolerances over the plate, no touch
