@@ -390,7 +390,9 @@ enum Found {
 
 /// The parameters at which `own` is sampled: each span of its surface
 /// within `lo..hi` in [`PER_SPAN`] pieces, and at least [`LEAST`] pieces
-/// in all.
+/// in all. (The early review's comparison asks it; the boolean asks
+/// [`sample_stations`].)
+#[cfg(test)]
 fn stations(breaks: &[f64], lo: f64, hi: f64) -> Vec<f64> {
     stations_per(breaks, lo, hi, PER_SPAN)
 }
