@@ -28,9 +28,9 @@ fn tolerance(k: f64) -> Tolerance {
     Tolerance::new(1e-6 * k, 1e-9).unwrap()
 }
 
-/// The design's sector: in the plane of world y and z, the circle about
-/// (y, z) = (5k, 5k) of radius 5k, which touches the y axis, turned half a
-/// turn about it.
+/// The design's sector: in the plane of world y and z (the sketch's x and
+/// y), the circle about (y, z) = (5k, 5k) of radius 5k, which touches the
+/// sketch's y axis (world z), turned half a turn about it.
 fn horn(k: f64) -> Body {
     let plane = Frame::new(
         Vec3::ZERO,
@@ -47,13 +47,14 @@ fn horn(k: f64) -> Body {
     }];
     let tol = tolerance(k);
     let profiles = detect_profiles(&curves, &tol).unwrap();
-    revolve(&profiles, &plane, [0.0, 0.0], [1.0, 0.0], 0.0, PI, &tol)
+    revolve(&profiles, &plane, [0.0, 0.0], [0.0, 1.0], 0.0, PI, &tol)
         .unwrap()
         .body
 }
 
 /// Instance `i` of the design's pattern: turned a sixth of a turn `i`
-/// times about the line along z through (-5k, 0, 5k).
+/// times about the line along z through (-5k, 0, 5k), parallel to the
+/// sector's own axis and 5k from it.
 fn instance(body: &Body, i: u32, k: f64) -> Body {
     let turn = Transform::rotation_about(
         Vec3::new(-5.0 * k, 0.0, 5.0 * k),
