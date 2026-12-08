@@ -437,10 +437,12 @@ fn a_rounded_regular_polygon_keeps_its_sides_equal() {
             4,
             &format!("rounded at {k}"),
         );
-        // The sides' equal lengths moved onto construction lines between
-        // the corners, one per side.
-        assert_eq!(rounded["construction"].as_array().unwrap().len(), 6);
-        assert_eq!(rounded["rewired"].as_array().unwrap().len(), 5);
+        // The polygon keeps each side as long as the next, for all but the
+        // last two (sketch.polygon): those four equal lengths moved onto
+        // construction lines between the corners, one for each of the
+        // five sides they name; the turns between sides stay on the sides.
+        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5);
+        assert_eq!(rounded["rewired"].as_array().unwrap().len(), 4);
         extrude(&mut s, k);
         // Per corner of 120 degrees the kite between the corner and the
         // arc's centre less the arc's sector.
