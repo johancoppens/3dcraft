@@ -201,7 +201,10 @@ fn a_ledge_between_a_wall_and_an_open_face() {
         (volume - want).abs() <= 1e-9 * want,
         "{name}: {volume} is not {want}"
     );
-    assert_eq!(shells, 1, "{name}");
+    // Two pieces: with the lower cone open, the base's wall (z 0 to t) and
+    // the upper cone's cup (its wall and the ledge's, from z 2.5 up) do not
+    // touch.
+    assert_eq!(shells, 2, "{name}");
 }
 
 /// Half a ring whose side is deleted: its two ends lie in one plane.

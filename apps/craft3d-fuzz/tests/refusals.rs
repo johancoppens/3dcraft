@@ -36,8 +36,9 @@
 //! behind them there (35 052.218 where 37 490.566 is right: 2 438 of
 //! wall taken). Its open face stays in its plane now
 //! (docs/design/face-operations.md › *A shell's opening carried past its
-//! plane*), and its volume is held to the same body made another way: the
-//! layer `feature.thicken` makes inside every face but the open one.
+//! plane*), and its volume is held to its closed form (37 490.566) and to
+//! the same body made another way: the layer `feature.thicken` makes
+//! inside every face but the open one, before the shell takes the solid.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -164,76 +165,68 @@ fn shells_whose_hollow_touches_itself_or_a_plane() {
     }
 }
 
+/// Replays the first `groups` groups of `seed`'s design, each held to the
+/// oracles as the nightly holds it: the document before a later group.
+fn replayed_before(seed: u64, groups: usize) -> Runner {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/refusals")
+        .join(format!("{seed}.json"));
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let design = Design::from_json(&value).unwrap();
+    let options = Options {
+        deep: Deep::EveryGroup,
+        identities: true,
+        determinism: false,
+        scratch: PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("refusals-{seed}-before-{groups}")),
+    };
+    let mut runner = Runner::new(design.setup, options).unwrap();
+    for group in design.groups.iter().take(groups) {
+        let applied = runner.apply(group);
+        assert!(
+            applied != Applied::Found,
+            "{seed}: {:?}",
+            runner.report.finding
+        );
+    }
+    runner
+}
+
+/// The body named `name` in `runner`'s document, as `document.inspect`
+/// lists it.
+fn body_named(runner: &mut Runner, seed: u64, name: &str) -> serde_json::Value {
+    let inspect = runner
+        .query("document.inspect", &serde_json::json!({}))
+        .unwrap();
+    inspect["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == name)
+        .unwrap_or_else(|| panic!("{seed}: no body {name}"))
+        .clone()
+}
+
 /// 20808679 (see the module documentation): the shell, open at the third
-/// instance's ring, against the layer `feature.thicken` makes inside every
-/// other face of the same body, the solid less the same hollow made by
-/// another route (each within the tolerance over its area: the rings'
-/// meeting curves are fitted).
+/// instance's ring, against its closed form, and against the layer
+/// `feature.thicken` makes inside every other face of the solid before the
+/// shell takes it (the solid less the same hollow, by another route), each
+/// within the tolerance over the area (the rings' meeting curves are
+/// fitted).
 #[test]
 fn a_shell_open_at_a_ring_its_neighbours_meet_keeps_their_walls() {
     let seed = 20808679;
     let mut runner = replayed(seed);
     assert_eq!(refusal(&runner.report, 4), None, "{seed}, group 4");
-    let id = |name: &str| {
-        runner
-            .names()
-            .iter()
-            .find(|(_, n)| n.as_str() == name)
-            .map(|(id, _)| id.clone())
-            .unwrap_or_else(|| panic!("{seed}: no feature {name}"))
-    };
-    let open = format!("{}:copy(2)/{}:face(0)", id("N3"), id("N0"));
-    let inspect = runner
-        .query("document.inspect", &serde_json::json!({}))
-        .unwrap();
-    let bodies = inspect["bodies"].as_array().unwrap();
-    let body = |name: &str| {
-        bodies
-            .iter()
-            .find(|b| b["name"] == name)
-            .unwrap_or_else(|| panic!("{seed}: no body {name}"))
-            .clone()
-    };
-    let mut kept: Vec<String> = Vec::new();
-    for name in body("N3")["faceNames"].as_array().unwrap() {
-        let name = name.as_str().unwrap().to_string();
-        if name != open && !kept.contains(&name) {
-            kept.push(name);
-        }
-    }
-    assert!(
-        body("N3")["faceNames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n.as_str() == Some(open.as_str())),
-        "{seed}: no face {open}"
-    );
-    let shell = body("N4");
-    runner
-        .query(
-            "feature.thicken",
-            &serde_json::json!({"name": "Layer", "faces": kept, "thickness": 2.5, "side": "inside"}),
-        )
-        .unwrap_or_else(|| panic!("{seed}: the layer was not made"));
-    let inspect = runner
-        .query("document.inspect", &serde_json::json!({}))
-        .unwrap();
-    let layer = inspect["bodies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["name"] == "Layer")
-        .unwrap()
-        .clone();
-    let (made, want) = (
+    let shell = body_named(&mut runner, seed, "N4");
+    let (made, area) = (
         shell["volume"].as_f64().unwrap(),
-        layer["volume"].as_f64().unwrap(),
+        shell["area"].as_f64().unwrap(),
     );
-    let slack = 1e-6 * (shell["area"].as_f64().unwrap() + layer["area"].as_f64().unwrap());
-    assert!((made - want).abs() <= slack, "{seed}: {made} is not {want}");
-    // And its closed form: the rings are coaxial, so each section is discs
-    // of the tube about r = 15 and Pappus takes each lens at r = 15. The
+    let slack = 1e-6 * area;
+    // Its closed form: the rings are coaxial, so each section is discs of
+    // the tube about r = 15 and Pappus takes each lens at r = 15. The
     // rings: four of radius 10, 15 apart (three lenses), less the hollow,
     // the open third whole and the others' tubes of radius 7.5 (two
     // lenses with the third; the first two touch along a circle). The
@@ -259,4 +252,39 @@ fn a_shell_open_at_a_ring_its_neighbours_meet_keeps_their_walls() {
         (made - exact).abs() <= slack,
         "{seed}: {made} is not {exact}"
     );
+    // The layer, on the solid as it is before the shell (group 4) takes it.
+    let mut before = replayed_before(seed, 4);
+    let id = |name: &str| {
+        before
+            .names()
+            .iter()
+            .find(|(_, n)| n.as_str() == name)
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| panic!("{seed}: no feature {name}"))
+    };
+    let open = format!("{}:copy(2)/{}:face(0)", id("N3"), id("N0"));
+    let solid = body_named(&mut before, seed, "N3");
+    let names: Vec<String> = solid["faceNames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&open), "{seed}: no face {open} in {names:?}");
+    let mut kept: Vec<String> = Vec::new();
+    for name in names {
+        if name != open && !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    before
+        .query(
+            "feature.thicken",
+            &serde_json::json!({"name": "Layer", "faces": kept, "thickness": 2.5, "side": "inside"}),
+        )
+        .unwrap_or_else(|| panic!("{seed}: the layer was not made"));
+    let layer = body_named(&mut before, seed, "Layer");
+    let want = layer["volume"].as_f64().unwrap();
+    let slack = slack + 1e-6 * layer["area"].as_f64().unwrap();
+    assert!((made - want).abs() <= slack, "{seed}: {made} is not {want}");
 }
