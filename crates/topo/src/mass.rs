@@ -1936,12 +1936,11 @@ fn on_its_side(
     (loop_index, piece_index): (usize, usize),
     (u, v): (f64, f64),
 ) -> (f64, f64) {
-    let closes = spline_closure(surface);
-    if closes == [None, None] || as_main() {
+    if as_main() || outline.closes == [None, None] {
         return (u, v);
     }
     let mut on = [u, v];
-    for (k, closing) in closes.iter().enumerate() {
+    for (k, closing) in outline.closes.iter().enumerate() {
         let Some((low, high)) = *closing else {
             continue;
         };
@@ -1991,9 +1990,8 @@ fn seam_sides(
         return [None; 2];
     };
     *piece.seam.get_or_init(|| {
-        let closes = spline_closure(surface);
         let mut sides = [None; 2];
-        for (k, (side, closing)) in sides.iter_mut().zip(closes).enumerate() {
+        for (k, (side, closing)) in sides.iter_mut().zip(outline.closes).enumerate() {
             if let Some(range) = closing {
                 *side = side_along(pieces, piece_index, surface, (k, range));
             }
@@ -2542,6 +2540,12 @@ struct Outline<'a> {
     /// The evaluations the looks along the borders took while the outline
     /// was found ([`knot_crossings`], [`stands_still`]): the face's work.
     looked: u64,
+    /// Where the spline surface closes on itself, in u and in v
+    /// ([`spline_closure`]: a pass over the whole control net), found once
+    /// for the face: what [`on_its_side`] asks of every sample (the
+    /// review of the seam's side, 2026-12-08: asked of every sample, it
+    /// took a 150 × 150 sheet from 305 to 637 ms).
+    closes: [Option<(f64, f64)>; 2],
 }
 
 fn outline<'a>(
@@ -2784,6 +2788,7 @@ fn outline<'a>(
         stills,
         feet,
         looked,
+        closes: spline_closure(surface),
     })
 }
 
