@@ -195,9 +195,10 @@ fn draw_and_follow(n: usize, ties: Ties) -> (Option<u64>, Option<u64>) {
 #[test]
 #[ignore = "a measurement of many minutes; its numbers are in the comment"]
 fn the_work_of_a_held_polygon_by_its_sides() {
-    // Shared ties, and chained ones at 1000 sides, were measured once
-    // (above) and take an hour more; these take a few minutes.
+    // Shared ties past 100 sides, and chained ones at 1000, were measured
+    // once (above) and take an hour more; these take a few minutes.
     for (n, ties) in [
+        (100, Ties::Shared),
         (250, Ties::Chained),
         (500, Ties::Chained),
         (500, Ties::Placed),
