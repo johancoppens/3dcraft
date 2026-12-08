@@ -136,8 +136,8 @@ a part from below, a sketch on the `xy` plane is often simpler.
 **Drawing.** Entities are added with `sketch.point`, `sketch.line`, `sketch.polyline`, `sketch.rect`,
 `sketch.circle`, `sketch.arc`, `sketch.path` (lines and arcs end to end), `sketch.slot`, `sketch.polygon`,
 `sketch.spline`, `sketch.curve` (a curve from formulas, [Formulas › Curves from
-formulas](formulas.md#curves-from-formulas)) and `sketch.pattern`. Each gets an id, `e1`, `e2`, …,
-returned by the command.
+formulas](formulas.md#curves-from-formulas)), `sketch.pattern` and `sketch.mirror`, and changed by
+`sketch.fillet` and `sketch.chamfer`. Each gets an id, `e1`, `e2`, …, returned by the command.
 
 **Shapes in one command.** `sketch.slot` draws a straight slot (two half circles joined by two straight
 sides) by the centres of its ends and its width, or by its middle, length, angle and width.
@@ -160,6 +160,28 @@ the variables:
 
 Each answers with the ids of its points, lines and arcs in an order its summary gives (`command_list`),
 so a later `sketch.constrain` or a fillet can name them.
+
+**Corners and mirrors.** `sketch.fillet` rounds corners where two lines meet, `sketch.chamfer` cuts them
+straight (by one `distance`, by `distance` and `second`, or by `distance` and `angle`), and `sketch.mirror`
+mirrors entities about a line of the sketch or its `"x"` or `"y"` axis. A corner is the point where two lines
+end, or the two lines; one call takes several. The lines keep their ids, so an extrusion's faces keep their
+names, and the corner point stays where the lines would meet, held on both, so a dimension to it still means
+the sharp corner. A mirror's images follow their originals (each point is `symmetric` to its own), and the
+points on the mirror line are shared, so a half profile drawn once closes into the whole:
+
+```json
+[["sketch.rect", {"sketch": "Plate", "from": [0, 0], "to": ["w", "h"]}],
+ ["sketch.fillet", {"sketch": "Plate", "corners": ["e1", "e2", "e3"], "radius": "3 mm"}],
+ ["sketch.chamfer", {"sketch": "Plate", "corners": ["e4"], "distance": 2, "angle": "30 deg"}]]
+```
+
+```json
+[["sketch.polyline", {"sketch": "Half", "points": [[0, 0], [20, 0], [20, 10], [0, 15]]}],
+ ["sketch.mirror", {"sketch": "Half", "entities": ["e5", "e6", "e7"], "about": "y"}]]
+```
+
+A size given as a number is how it is drawn; given as an expression it is held and follows the variables.
+Only a corner of two lines is rounded or cut yet.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,
 `parallel`, `perpendicular`, `tangent`, `equal`, `concentric`, `symmetric`, `midpoint`, `fixed`, `x`, `y`,

@@ -1683,44 +1683,60 @@ fn the_slot_whose_arcs_bent_inward_is_right_by_sketch_slot() {
 
 // ------------------------------------------------ the summaries' examples
 
-/// The JSON objects that follow the word "Example" in a summary.
-fn examples(summary: &str) -> Vec<Value> {
+/// The first JSON object in `text`, and the text after it.
+fn json_object<'a>(text: &'a str, summary: &str) -> (Value, &'a str) {
+    let Some(open) = text.find('{') else {
+        panic!("an example without a JSON object in: {summary}");
+    };
+    let text = &text[open..];
+    let (mut depth, mut in_string, mut escaped, mut end) = (0_usize, false, false, None);
+    for (i, c) in text.char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = end.unwrap_or_else(|| panic!("an example not closed in: {summary}"));
+    let json = &text[..=end];
+    let value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    (value, &text[end + 1..])
+}
+
+/// The JSON objects that follow the word "Example" in a summary, each with
+/// the step it is written to run after, when it says one: "Example, after
+/// sketch.rect {...}: {...}" (a command that works on what is drawn).
+fn examples(summary: &str) -> Vec<(Option<(String, Value)>, Value)> {
     let mut found = Vec::new();
     let mut rest = summary;
     while let Some(word) = rest.find("Example") {
         let after = &rest[word..];
-        let Some(open) = after.find('{') else {
-            panic!("an example without a JSON object in: {summary}");
-        };
-        let text = &after[open..];
-        let (mut depth, mut in_string, mut escaped, mut end) = (0_usize, false, false, None);
-        for (i, c) in text.char_indices() {
-            if in_string {
-                match c {
-                    _ if escaped => escaped = false,
-                    '\\' => escaped = true,
-                    '"' => in_string = false,
-                    _ => {}
-                }
-                continue;
-            }
-            match c {
-                '"' => in_string = true,
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = Some(i);
-                        break;
-                    }
-                }
-                _ => {}
-            }
+        let (first, tail) = json_object(after, summary);
+        let head = &after[..after.find('{').unwrap()];
+        if let Some(command) = head.strip_prefix("Example, after ") {
+            let (params, tail) = json_object(tail, summary);
+            found.push((Some((command.trim().to_string(), first)), params));
+            rest = tail;
+        } else {
+            found.push((None, first));
+            rest = tail;
         }
-        let end = end.unwrap_or_else(|| panic!("an example not closed in: {summary}"));
-        let json = &text[..=end];
-        found.push(serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}")));
-        rest = &text[end + 1..];
     }
     found
 }
@@ -1736,11 +1752,15 @@ fn every_example_in_the_sketch_summaries_runs() {
         .iter()
         .filter(|c| c.id.starts_with("sketch."))
     {
-        for params in examples(command.summary) {
+        for (setup, params) in examples(command.summary) {
             let sketch = params["sketch"].as_str().unwrap().to_string();
             let mut s = session();
             run(&mut s, "file.new", json!({"units": "mm"}));
             run(&mut s, "sketch.create", json!({"name": sketch}));
+            if let Some((id, setup)) = setup {
+                let drawn = run(&mut s, &id, setup);
+                assert_eq!(drawn["status"], "ok", "{id}: {drawn}");
+            }
             let made = run(&mut s, command.id, params.clone());
             let what = format!("{} {params}", command.id);
             assert_eq!(made["status"], "ok", "{what}: {made}");
@@ -1762,6 +1782,9 @@ fn every_example_in_the_sketch_summaries_runs() {
         "sketch.polygon",
         "sketch.rect",
         "sketch.path",
+        "sketch.fillet",
+        "sketch.chamfer",
+        "sketch.mirror",
     ] {
         assert!(with_examples.contains(&id), "{id} has no example");
     }

@@ -76,20 +76,20 @@ type Xy = (f64, f64);
 
 /// A length or an angle as given.
 #[derive(Clone)]
-struct Given {
+pub(crate) struct Given {
     /// Its value now: a length in the document's unit, an angle in
     /// radians.
-    value: f64,
+    pub(crate) value: f64,
     /// The number as written (a length in the document's unit, an angle
     /// in its angle unit), held at itself when the shape is held.
-    written: f64,
+    pub(crate) written: f64,
     /// The expression it was written as; none for a plain number.
-    expr: Option<Expr>,
+    pub(crate) expr: Option<Expr>,
 }
 
 impl Given {
     /// The expression a constraint holds it at.
-    fn held(&self) -> Expr {
+    pub(crate) fn held(&self) -> Expr {
         match &self.expr {
             Some(expr) => expr.clone(),
             None => Expr::new(number_expr(self.written)),
@@ -115,7 +115,7 @@ fn too_long(command: &str, key: &str, text: &str) -> Result<(), CommandError> {
 }
 
 /// A length: a number in the document's unit, or an expression.
-fn length_value(
+pub(crate) fn length_value(
     typed: &Typed<'_>,
     command: &str,
     key: &str,
@@ -152,7 +152,7 @@ fn length_value(
 /// An angle: a number in the document's angle unit, or an expression (an
 /// angle such as `"30 deg"`, or a bare number in that unit), read as
 /// regeneration reads an angle constraint.
-fn angle_value(
+pub(crate) fn angle_value(
     session: &Session,
     command: &str,
     key: &str,
@@ -256,7 +256,7 @@ fn hold_at_numbers(point: &mut PointArg) {
     }
 }
 
-fn the_tolerance(session: &Session) -> Result<f64, CommandError> {
+pub(crate) fn the_tolerance(session: &Session) -> Result<f64, CommandError> {
     let tolerance = session.document()?.history.current().tolerance.linear;
     // A document's tolerance is a positive number; were it not, only a
     // shape of no size at all would be refused.
@@ -306,7 +306,7 @@ fn pin(
     Ok(())
 }
 
-fn new_point(s: &mut Sketch, at: Xy) -> Result<EntityId, SketchError> {
+pub(crate) fn new_point(s: &mut Sketch, at: (f64, f64)) -> Result<EntityId, SketchError> {
     if !(at.0.is_finite() && at.1.is_finite()) {
         return invalid("the shape is too large to draw: a point of it is beyond the numbers");
     }

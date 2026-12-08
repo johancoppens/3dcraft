@@ -109,7 +109,9 @@ mod sheetmetal_cmds;
 mod sheetmetal_curved;
 mod sketch_cmds;
 mod sketch_conflicts;
+mod sketch_corner_cmds;
 mod sketch_curve_cmds;
+mod sketch_mirror_cmds;
 mod sketch_path_cmds;
 mod sketch_pattern_cmds;
 mod sketch_picture;
@@ -980,6 +982,8 @@ impl Session {
                 sketch_cmds::SPECS,
                 sketch_path_cmds::SPECS,
                 sketch_shapes_cmds::SPECS,
+                sketch_corner_cmds::SPECS,
+                sketch_mirror_cmds::SPECS,
                 sketch_pattern_cmds::SPECS,
                 sketch_spline_cmds::SPECS,
                 text_cmds::SPECS,

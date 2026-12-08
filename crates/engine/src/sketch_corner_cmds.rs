@@ -1,0 +1,1023 @@
+//! Rounding and cutting the corners of a sketch where two lines meet:
+//! `sketch.fillet` and `sketch.chamfer` (2026-12-08).
+//!
+//! The two lines keep their ids, so the faces an extrusion makes of them
+//! keep their names (`side(e5)`): each is cut back from the corner to
+//! where the new arc or line begins. The corner point stays where it was,
+//! held on both lines by `pointOn`, so every constraint and dimension on
+//! it keeps its meaning. A constraint whose meaning is the line's own two
+//! ends (its length, an equal length, a midpoint on it) is rewired to
+//! those ends as they were: a length to the distance between its two
+//! points, an equal length or a midpoint to a construction line between
+//! them. Nothing is removed.
+//!
+//! The new curve is tied to the lines by ordinary constraints (an arc
+//! tangent to both, its ends the lines' new ends), counted so that the
+//! sketch keeps the degrees of freedom it had and gains the size of the
+//! cut when that is a plain number: one for the radius of the arcs of one
+//! call (kept equal), two per corner for a chamfer's distances. A size
+//! written as an expression is held by a constraint and follows the
+//! variables. Only a corner of two lines is taken: one where a line meets
+//! an arc, or two arcs meet, is refused (not yet).
+
+use crate::commands::{Run, fail, failing, spec};
+use crate::params::Params;
+use crate::sketch_cmds::{change, entity_id, ids, number_expr, sketch_ref, sketch_result};
+use crate::sketch_shapes_cmds::{Given, angle_value, length_value, new_point, the_tolerance};
+use crate::{CommandError, CommandSpec, Session};
+use craft3d_doc::{
+    ConstraintId, ConstraintKind, DistanceDirection, EntityId, Expr, Geometry, Sketch, SketchError,
+};
+use craft3d_math::Portable;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) static SPECS: &[CommandSpec] = &[
+    spec!("sketch.fillet", "Sketch Fillet", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "radius": number or expr}"#,
+        "Rounds corners of a sketch where two lines meet, in one undo step: each corner gets an arc of radius tangent to both lines, and the lines are cut back to where it begins. The lines keep their ids, so the faces an extrusion makes of them keep their names (side(e5)). A corner is the point where its two lines end (\"e2\"; ends made coincident count as one point; construction lines count only where no profile line ends) or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds several corners with one radius (the four corners of a sketch.rect: its points). Only a corner of two lines is rounded yet: where a line meets an arc or two arcs meet is refused, as are lines in a pattern's seed and lines a text follows. The corner point stays where the lines would meet, held on both by pointOn, so a dimension to it keeps its meaning. A constraint that measures a line by its ends is rewired to those ends as they were: its length (a distance of the line) to the distance between its two points, an equal length or a midpoint to a construction line between them; each is listed under rewired, the lines made under construction, and nothing is removed. A radius given as a number is how the arcs are drawn, kept equal to each other: the sketch gains one degree of freedom; given as an expression it is held by a radius constraint on the first arc and follows the variables, and the sketch gains none. A radius the lines are too short for is refused with the largest that fits. Returns arcs (one per corner, in the order given), centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]: the line that ends at the corner, then the one that starts there, else the lower id first; a pair as given), corners (the corner points), constraints (those added: per corner the arc tangent to each line and the corner point on each line; then the arcs equal and the radius), and rewired ({constraint, type, was, now}) and construction when there are any. An edge of a body between the two lines' side faces is gone: a feature that named it by those faces fails, saying they no longer meet in an edge. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
+    spec!("sketch.chamfer", "Sketch Chamfer", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "distance": number or expr, "second": number or expr, "angle": number or expr}"#,
+        "Cuts corners of a sketch where two lines meet with a straight line, in one undo step, the lines cut back to its ends and keeping their ids (sketch.fillet rounds them; the corners are given as there: the point where two lines end, \"e2\", or the two lines, [\"e5\", \"e6\"], several at once). Three forms, as feature.chamfer has them: distance alone, the same along both lines from the corner; distance and second, distance along the corner's first line and second along the other; distance and angle, distance along the first line and the cut leaving that line at angle, measured inside the corner between the cut and the first line (a bare number is in the document's angle unit; 45 deg at a square corner cuts the same along both). The first line is the one that ends at the corner, then the one that starts there, else the lower id first; a pair is taken as given, and the answer's sides says which. Only a corner of two lines is cut yet; lines in a pattern's seed and lines a text follows are refused. The corner point stays, held on both lines, and constraints that measure a line by its ends are rewired, as for sketch.fillet. Sizes are numbers or expressions in the document's variables: plain numbers alone are a free drawing, two degrees of freedom more per corner; once any value is an expression every value is held (a plain number at that number): distance and second as the distances from the corner point along each line, angle by an angle constraint from the first line to the cut, so the sketch gains none and follows the variables. A size the lines are too short for is refused, with the largest distance that fits where there is one. Returns lines (the cut of each corner, in the order given), points (per corner the cut's ends: [on the first line, on the second]), sides, corners, constraints (those added: per corner the corner point on each line, then the holds), and rewired and construction when there are any. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [[\"e5\", \"e6\"]], \"distance\": 4, \"angle\": \"30 deg\"}", doc: true, sketch_chamfer),
+];
+
+/// Most corners one command rounds or cuts.
+const MAX_CORNERS: usize = 1_000;
+
+type Xy = (f64, f64);
+
+fn invalid<T>(what: impl Into<String>) -> Result<T, SketchError> {
+    Err(SketchError::Invalid(what.into()))
+}
+
+/// An entity kind with its article, for messages: "an arc", "a circle".
+pub(crate) fn a_kind(type_name: &str) -> String {
+    let name = match type_name {
+        "interpolated" => "live spline",
+        "formula" => "formula curve",
+        "image" => "image point",
+        other => other,
+    };
+    let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {name}")
+}
+
+// ---------------------------------------------------------------- corners
+
+/// A corner as a command names it.
+#[derive(Clone, Copy)]
+enum CornerArg {
+    /// The point where its two lines end.
+    Point(EntityId),
+    /// Its two lines, in the order the sizes of a cut refer to.
+    Lines(EntityId, EntityId),
+}
+
+fn corner_args(p: &Params, command: &str) -> Result<Vec<CornerArg>, CommandError> {
+    let Some(value) = p.get("corners") else {
+        return fail(format!(
+            "{command}: missing parameter `corners`: each corner the point where two lines end (\"e2\") or the two lines ([\"e5\", \"e6\"])"
+        ));
+    };
+    let items: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        Value::String(_) | Value::Number(_) => vec![value],
+        _ => {
+            return fail(format!(
+                "{command}: `corners` must be a list of corners, each the point where two lines end (\"e2\") or the two lines ([\"e5\", \"e6\"])"
+            ));
+        }
+    };
+    if items.is_empty() {
+        return fail(format!(
+            "{command}: `corners` is empty: give at least one corner"
+        ));
+    }
+    if items.len() > MAX_CORNERS {
+        return fail(format!(
+            "{command}: at most {MAX_CORNERS} corners at a time, got {}",
+            items.len()
+        ));
+    }
+    let mut corners = Vec::with_capacity(items.len());
+    for item in items {
+        corners.push(match item {
+            Value::Array(pair) => match pair.as_slice() {
+                [a, b] => CornerArg::Lines(
+                    entity_id(command, "corners", a)?,
+                    entity_id(command, "corners", b)?,
+                ),
+                _ => {
+                    return fail(format!(
+                        "{command}: a corner given by its lines is the two lines that meet there, [\"e5\", \"e6\"], got {} ids",
+                        pair.len()
+                    ));
+                }
+            },
+            _ => CornerArg::Point(entity_id(command, "corners", item)?),
+        });
+    }
+    Ok(corners)
+}
+
+/// One of the two lines of a corner, and its end there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Side {
+    line: EntityId,
+    at: EntityId,
+}
+
+/// A corner found in the sketch.
+#[derive(Clone, Copy)]
+struct Corner {
+    /// The point it is named by.
+    point: EntityId,
+    first: Side,
+    second: Side,
+    /// Both lines are construction lines; the new curve is one too.
+    construction: bool,
+}
+
+/// A line's two ends.
+fn line_ends(s: &Sketch, id: EntityId) -> Result<(EntityId, EntityId), SketchError> {
+    match &s.entity(id)?.geometry {
+        Geometry::Line { start, end } => Ok((*start, *end)),
+        other => invalid(format!(
+            "{id} is {}: only a corner where two lines meet is rounded or cut yet, not one where a line meets an arc or another curve",
+            a_kind(other.type_name())
+        )),
+    }
+}
+
+/// The end of the line of `side` away from the corner.
+fn far_end(s: &Sketch, side: Side) -> Result<EntityId, SketchError> {
+    let (start, end) = line_ends(s, side.line)?;
+    Ok(if end == side.at { start } else { end })
+}
+
+/// Two points that are one, or are tied by a coincident constraint.
+fn meet(s: &Sketch, p: EntityId, q: EntityId) -> bool {
+    p == q
+        || s.constraints.iter().any(|c| {
+            matches!(c.kind, ConstraintKind::Coincident { a, b }
+                if (a, b) == (p, q) || (a, b) == (q, p))
+        })
+}
+
+/// The first line of a corner: the one that ends at the corner before the
+/// one that starts there (round a polyline, the side before the corner);
+/// when both end or both start there, the lower id.
+fn ordered(s: &Sketch, a: Side, b: Side) -> (Side, Side) {
+    let ends_there = |side: Side| matches!(line_ends(s, side.line), Ok((_, end)) if end == side.at);
+    match (ends_there(a), ends_there(b)) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ if a.line <= b.line => (a, b),
+        _ => (b, a),
+    }
+}
+
+/// The corner at a point: the two lines of the profile that end there or
+/// at a point made coincident with it (construction lines when no curve
+/// of the profile ends there).
+fn corner_at(s: &Sketch, point: EntityId) -> Result<Corner, SketchError> {
+    match &s.entity(point)?.geometry {
+        Geometry::Point { .. } => {}
+        Geometry::Image { .. } => {
+            return invalid(format!(
+                "{point} is an image point of a pattern: a corner of a pattern's images is not rounded or cut yet; do it in the seed before making the pattern"
+            ));
+        }
+        other => {
+            return invalid(format!(
+                "{point} is {}, not a point: a corner is the point where two lines end (\"e2\") or the two lines as a pair ([\"e5\", \"e6\"])",
+                a_kind(other.type_name())
+            ));
+        }
+    }
+    let mut here = BTreeSet::from([point]);
+    for constraint in &s.constraints {
+        if let ConstraintKind::Coincident { a, b } = constraint.kind {
+            if a == point {
+                here.insert(b);
+            } else if b == point {
+                here.insert(a);
+            }
+        }
+    }
+    let mut profile = Vec::new();
+    let mut guides = Vec::new();
+    for entity in &s.entities {
+        let Some((start, end)) = entity.geometry.ends() else {
+            continue;
+        };
+        let ends: Vec<EntityId> = [start, end]
+            .into_iter()
+            .filter(|p| here.contains(p))
+            .collect();
+        if ends.is_empty() {
+            continue;
+        }
+        if entity.construction {
+            guides.push((entity.id, ends));
+        } else {
+            profile.push((entity.id, ends));
+        }
+    }
+    let chosen = if profile.is_empty() { guides } else { profile };
+    let [(a, ends_a), (b, ends_b)] = chosen.as_slice() else {
+        let named: Vec<String> = chosen
+            .iter()
+            .take(10)
+            .map(|(id, _)| id.to_string())
+            .collect();
+        return invalid(match chosen.len() {
+            0 => format!("no line ends at {point}: a corner is the point where two lines end"),
+            1 => format!(
+                "only {} ends at {point}: a corner is the point where two lines end",
+                named.join(", ")
+            ),
+            n => format!(
+                "{n} curves end at {point} ({}{}): give the corner as the two lines that meet there, [\"e5\", \"e6\"]",
+                named.join(", "),
+                if n > named.len() { ", …" } else { "" }
+            ),
+        });
+    };
+    let side = |line: EntityId, ends: &[EntityId]| -> Result<Side, SketchError> {
+        line_ends(s, line)?;
+        match ends {
+            [at] => Ok(Side { line, at: *at }),
+            _ => invalid(format!(
+                "both ends of {line} are at {point}: it has no length"
+            )),
+        }
+    };
+    let (first, second) = ordered(s, side(*a, ends_a)?, side(*b, ends_b)?);
+    Ok(Corner {
+        point,
+        first,
+        second,
+        construction: s.entity(first.line)?.construction,
+    })
+}
+
+/// The corner where two given lines meet, at one end of each.
+fn corner_of(s: &Sketch, a: EntityId, b: EntityId) -> Result<Corner, SketchError> {
+    if a == b {
+        return invalid(format!("a corner is two different lines, got {a} twice"));
+    }
+    let (a0, a1) = line_ends(s, a)?;
+    let (b0, b1) = line_ends(s, b)?;
+    let mut shared = Vec::new();
+    for p in [a0, a1] {
+        for q in [b0, b1] {
+            if meet(s, p, q) {
+                shared.push((p, q));
+            }
+        }
+    }
+    let [(pa, pb)] = shared.as_slice() else {
+        return invalid(if shared.is_empty() {
+            format!(
+                "{a} and {b} share no end: a corner is where two lines meet, at one point or at ends made coincident"
+            )
+        } else {
+            format!("{a} and {b} meet at both ends: there is no one corner between them")
+        });
+    };
+    let (ca, cb) = (s.entity(a)?.construction, s.entity(b)?.construction);
+    if ca != cb {
+        let (guide, line) = if ca { (a, b) } else { (b, a) };
+        return invalid(format!(
+            "{guide} is a construction line and {line} is not: a corner is two lines of the profile, or two construction lines"
+        ));
+    }
+    Ok(Corner {
+        point: *pa,
+        first: Side { line: a, at: *pa },
+        second: Side { line: b, at: *pb },
+        construction: ca,
+    })
+}
+
+/// Refuses a corner whose lines something else follows: a pattern repeats
+/// the points of its seed, and a text along a line is placed from its
+/// start.
+fn check_free(s: &Sketch, corner: &Corner) -> Result<(), SketchError> {
+    for line in [corner.first.line, corner.second.line] {
+        if let Some(pattern) = s.patterns.iter().find(|p| p.seed.contains(&line)) {
+            return invalid(format!(
+                "{line} is in the seed of pattern {}: a corner of a pattern's seed is not rounded or cut yet (the pattern repeats the seed's points); do it before making the pattern",
+                pattern.id
+            ));
+        }
+        let follows = |e: &&craft3d_doc::Entity| {
+            matches!(&e.geometry, Geometry::Text(text)
+                if text.path.as_ref().is_some_and(|path| path.curve == line))
+        };
+        if let Some(text) = s.entities.iter().find(follows) {
+            return invalid(format!(
+                "text {} follows {line}: cutting the line back would move the text along it",
+                text.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Where a point is stored.
+fn place_of(s: &Sketch, id: EntityId) -> Result<Xy, SketchError> {
+    match &s.entity(id)?.geometry {
+        Geometry::Point { x, y } => Ok((*x, *y)),
+        Geometry::Image { .. } => invalid(format!(
+            "{id} is an image point of a pattern: a line that ends at one is not cut back yet"
+        )),
+        other => invalid(format!(
+            "{id} is {}, not a point",
+            a_kind(other.type_name())
+        )),
+    }
+}
+
+/// A corner's place and the ways along its lines.
+struct Shape {
+    at: Xy,
+    /// Unit directions from the corner along the first line and along the
+    /// second.
+    u1: Xy,
+    u2: Xy,
+    /// The lines' lengths now.
+    len1: f64,
+    len2: f64,
+    /// Cosine and sine of the angle between the lines (the sine positive).
+    cos: f64,
+    sin: f64,
+}
+
+fn shape(s: &Sketch, corner: &Corner, tolerance: f64, angular: f64) -> Result<Shape, SketchError> {
+    let at = place_of(s, corner.first.at)?;
+    let way = |side: Side| -> Result<(Xy, f64), SketchError> {
+        let from = place_of(s, side.at)?;
+        let to = place_of(s, far_end(s, side)?)?;
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let len = dx.phypot(dy);
+        if !(len.is_finite() && len > tolerance) {
+            return invalid(format!(
+                "{} has no length (not more than the document's tolerance, {tolerance})",
+                side.line
+            ));
+        }
+        Ok(((dx / len, dy / len), len))
+    };
+    let (u1, len1) = way(corner.first)?;
+    let (u2, len2) = way(corner.second)?;
+    let cos = u1.0 * u2.0 + u1.1 * u2.1;
+    let sin = (u1.0 * u2.1 - u1.1 * u2.0).abs();
+    if !(sin.is_finite() && sin > angular) {
+        let (a, b, p) = (corner.first.line, corner.second.line, corner.point);
+        return invalid(if cos > 0.0 {
+            format!("{a} and {b} meet at {p} at no angle: they run back along each other")
+        } else {
+            format!(
+                "{a} and {b} go on in one straight line at {p}: there is no corner to round or cut"
+            )
+        });
+    }
+    Ok(Shape {
+        at,
+        u1,
+        u2,
+        len1,
+        len2,
+        cos,
+        sin,
+    })
+}
+
+/// What a corner cuts from its lines: the length along each, and that
+/// length for a unit of the command's one size (none for a chamfer by two
+/// distances).
+struct Take {
+    d1: f64,
+    d2: f64,
+    per1: Option<f64>,
+    per2: Option<f64>,
+}
+
+struct Plan {
+    corner: Corner,
+    shape: Shape,
+    take: Take,
+}
+
+/// The corners found, each with its shape and what it cuts; a corner
+/// given twice, or a line end in two corners, is refused.
+fn plan(
+    s: &Sketch,
+    args: &[CornerArg],
+    tolerance: f64,
+    angular: f64,
+    take: impl Fn(&Corner, &Shape) -> Result<Take, SketchError>,
+) -> Result<Vec<Plan>, SketchError> {
+    let mut plans: Vec<Plan> = Vec::with_capacity(args.len());
+    let mut taken: Vec<(Side, EntityId)> = Vec::new();
+    for arg in args {
+        let corner = match *arg {
+            CornerArg::Point(point) => corner_at(s, point)?,
+            CornerArg::Lines(a, b) => corner_of(s, a, b)?,
+        };
+        for side in [corner.first, corner.second] {
+            if let Some((_, other)) = taken.iter().find(|(seen, _)| *seen == side) {
+                return invalid(if *other == corner.point {
+                    format!("the corner at {other} is given twice")
+                } else {
+                    format!(
+                        "the end {} of {} is in two corners, at {other} and at {}",
+                        side.at, side.line, corner.point
+                    )
+                });
+            }
+        }
+        taken.push((corner.first, corner.point));
+        taken.push((corner.second, corner.point));
+        check_free(s, &corner)?;
+        let found = shape(s, &corner, tolerance, angular)?;
+        let cut = take(&corner, &found)?;
+        plans.push(Plan {
+            corner,
+            shape: found,
+            take: cut,
+        });
+    }
+    Ok(plans)
+}
+
+/// Refuses cuts the lines are too short for: what the corners of this
+/// call cut from a line, together, must leave more of it than the
+/// document's tolerance. `what` is the size as the message says it ("a
+/// radius of 12"), `name` the size the largest that fits is said of.
+fn fits(plans: &[Plan], tolerance: f64, what: &str, name: &str) -> Result<(), SketchError> {
+    type Cuts = Vec<(EntityId, f64, Option<f64>)>;
+    let mut lines: BTreeMap<EntityId, (f64, Cuts)> = BTreeMap::new();
+    for plan in plans {
+        let (corner, shape, take) = (&plan.corner, &plan.shape, &plan.take);
+        for (side, len, d, per) in [
+            (corner.first, shape.len1, take.d1, take.per1),
+            (corner.second, shape.len2, take.d2, take.per2),
+        ] {
+            lines
+                .entry(side.line)
+                .or_insert((len, Vec::new()))
+                .1
+                .push((corner.point, d, per));
+        }
+    }
+    let largest = lines
+        .values()
+        .map(|(len, cuts)| {
+            cuts.iter()
+                .map(|c| c.2)
+                .sum::<Option<f64>>()
+                .map(|per| len / per)
+        })
+        .collect::<Option<Vec<f64>>>()
+        .and_then(|each| each.into_iter().reduce(f64::min))
+        .filter(|max| max.is_finite());
+    for (line, (len, cuts)) in &lines {
+        let total: f64 = cuts.iter().map(|c| c.1).sum();
+        if total.is_finite() && total < len - tolerance {
+            continue;
+        }
+        let at: Vec<String> = cuts.iter().map(|c| c.0.to_string()).collect();
+        let each: Vec<String> = cuts.iter().map(|c| c.1.to_string()).collect();
+        return invalid(format!(
+            "{what} does not fit: {line} is {len} long, and the corner{} at {} would cut {} of it{}",
+            if cuts.len() == 1 { "" } else { "s" },
+            at.join(" and "),
+            each.join(" and "),
+            match largest {
+                Some(max) => format!("; the largest {name} that fits is less than {max}"),
+                None => String::new(),
+            }
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- making
+
+/// What a command made, for its answer.
+#[derive(Default)]
+struct Made {
+    /// The arc or the cut of each corner.
+    curves: Vec<EntityId>,
+    centers: Vec<EntityId>,
+    points: Vec<[EntityId; 2]>,
+    sides: Vec<[EntityId; 2]>,
+    corners: Vec<EntityId>,
+    constraints: Vec<ConstraintId>,
+    rewired: Vec<Rewired>,
+    construction: Vec<EntityId>,
+}
+
+/// A constraint moved from a line onto its ends: what it was on before
+/// the command and what it is on after it (a line rounded at both ends in
+/// one call moves its constraints once, onto the same ends).
+struct Rewired {
+    id: ConstraintId,
+    was: Vec<EntityId>,
+    now: Vec<EntityId>,
+    type_name: &'static str,
+}
+
+/// The construction line between a line's two ends as they were, made
+/// once per line: it carries what measured the line by its ends.
+fn sharp_line(
+    s: &mut Sketch,
+    copy: &mut Option<EntityId>,
+    ends: (EntityId, EntityId),
+    made: &mut Made,
+) -> Result<EntityId, SketchError> {
+    if let Some(line) = *copy {
+        return Ok(line);
+    }
+    let line = s.add_line(ends.0, ends.1, true)?;
+    made.construction.push(line);
+    *copy = Some(line);
+    Ok(line)
+}
+
+/// Cuts the line of `side` back from the corner to the point `to`. First
+/// the constraints whose meaning is the line's own two ends are rewired
+/// to those ends as they are now: its length to the distance between
+/// them, an equal length and a midpoint to a construction line between
+/// them. Every other constraint on a line is about the whole line or its
+/// direction (horizontal, parallel, an angle, a point on it, a distance
+/// from it, symmetric about it, tangent to it), which the cut leaves as
+/// it was.
+fn cut_back(s: &mut Sketch, side: Side, to: EntityId, made: &mut Made) -> Result<(), SketchError> {
+    let line = side.line;
+    let (start, end) = line_ends(s, line)?;
+    let mut copy = None;
+    for index in 0..s.constraints.len() {
+        let Some(constraint) = s.constraints.get(index) else {
+            continue;
+        };
+        let (id, kind) = (constraint.id, constraint.kind.clone());
+        let was = kind.entities();
+        let rewired = match kind {
+            ConstraintKind::Distance {
+                a,
+                b: None,
+                direction,
+                value,
+            } if a == line => ConstraintKind::Distance {
+                a: start,
+                b: Some(end),
+                direction,
+                value,
+            },
+            ConstraintKind::Equal { a, b } if a == line || b == line => {
+                let sharp = sharp_line(s, &mut copy, (start, end), made)?;
+                let swap = |e: EntityId| if e == line { sharp } else { e };
+                ConstraintKind::Equal {
+                    a: swap(a),
+                    b: swap(b),
+                }
+            }
+            ConstraintKind::Midpoint { point, line: on } if on == line => {
+                ConstraintKind::Midpoint {
+                    point,
+                    line: sharp_line(s, &mut copy, (start, end), made)?,
+                }
+            }
+            _ => continue,
+        };
+        s.check_constraint(&rewired)?;
+        let now = rewired.entities();
+        match made.rewired.iter_mut().find(|r| r.id == id) {
+            Some(before) => before.now = now,
+            None => made.rewired.push(Rewired {
+                id,
+                was,
+                now,
+                type_name: rewired.type_name(),
+            }),
+        }
+        if let Some(slot) = s.constraints.get_mut(index) {
+            slot.kind = rewired;
+        }
+    }
+    let geometry = if end == side.at {
+        Geometry::Line { start, end: to }
+    } else {
+        Geometry::Line { start: to, end }
+    };
+    s.entity_mut(line)?.geometry = geometry;
+    Ok(())
+}
+
+/// Holds the corner point on both lines, where it was their end.
+fn hold_on_lines(s: &mut Sketch, corner: &Corner, made: &mut Made) -> Result<(), SketchError> {
+    for side in [corner.first, corner.second] {
+        let kind = ConstraintKind::PointOn {
+            point: side.at,
+            curve: side.line,
+        };
+        if !s.constraints.iter().any(|c| c.kind == kind) {
+            made.constraints.push(s.add_constraint(kind)?);
+        }
+    }
+    Ok(())
+}
+
+fn along(at: Xy, u: Xy, d: f64) -> Xy {
+    (at.0 + u.0 * d, at.1 + u.1 * d)
+}
+
+fn record(made: &mut Made, corner: &Corner, curve: EntityId, ends: [EntityId; 2]) {
+    made.curves.push(curve);
+    made.points.push(ends);
+    made.sides.push([corner.first.line, corner.second.line]);
+    made.corners.push(corner.point);
+}
+
+fn round_corners(
+    s: &mut Sketch,
+    plans: &[Plan],
+    radius: &Given,
+    held: bool,
+) -> Result<Made, SketchError> {
+    let mut made = Made::default();
+    let r = radius.value;
+    for plan in plans {
+        let (corner, shape) = (&plan.corner, &plan.shape);
+        let d = plan.take.d1;
+        let (a1, a2) = (along(shape.at, shape.u1, d), along(shape.at, shape.u2, d));
+        // The centre on the bisector, as far from the corner as the
+        // hypotenuse of the cut and the radius.
+        let (bx, by) = (shape.u1.0 + shape.u2.0, shape.u1.1 + shape.u2.1);
+        let half = bx.phypot(by);
+        let reach = d.phypot(r);
+        if !(half.is_finite() && half > 0.0 && reach.is_finite()) {
+            return invalid(format!(
+                "the corner at {} has no side to round toward",
+                corner.point
+            ));
+        }
+        let c = (
+            shape.at.0 + bx / half * reach,
+            shape.at.1 + by / half * reach,
+        );
+        let t1 = new_point(s, a1)?;
+        let t2 = new_point(s, a2)?;
+        let center = new_point(s, c)?;
+        // Counter-clockwise from start to end, the short way round.
+        let turn = (a1.0 - c.0) * (a2.1 - c.1) - (a1.1 - c.1) * (a2.0 - c.0);
+        let arc = if turn > 0.0 {
+            s.add_arc(center, t1, t2, corner.construction)?
+        } else {
+            s.add_arc(center, t2, t1, corner.construction)?
+        };
+        cut_back(s, corner.first, t1, &mut made)?;
+        cut_back(s, corner.second, t2, &mut made)?;
+        for side in [corner.first, corner.second] {
+            made.constraints
+                .push(s.add_constraint(ConstraintKind::Tangent {
+                    a: side.line,
+                    b: arc,
+                })?);
+        }
+        hold_on_lines(s, corner, &mut made)?;
+        record(&mut made, corner, arc, [t1, t2]);
+        made.centers.push(center);
+    }
+    // One radius: the arcs of the call equal, the first held when the
+    // radius is an expression.
+    let arcs = made.curves.clone();
+    if let Some((&first, rest)) = arcs.split_first() {
+        for &other in rest {
+            made.constraints
+                .push(s.add_constraint(ConstraintKind::Equal { a: first, b: other })?);
+        }
+        if held {
+            made.constraints
+                .push(s.add_constraint(ConstraintKind::Radius {
+                    curve: first,
+                    value: radius.held(),
+                })?);
+        }
+    }
+    Ok(made)
+}
+
+/// How far along the second line a chamfer cuts.
+enum Second {
+    /// As far as along the first.
+    Same,
+    /// A distance of its own.
+    Distance(Given),
+    /// Where the cut, leaving the first line at this angle inside the
+    /// corner, meets it.
+    Angle(Given),
+}
+
+struct Chamfer {
+    distance: Given,
+    second: Second,
+    held: bool,
+}
+
+/// A held angle as the angle constraint from the first line to the cut
+/// takes it: the cut turns from the way to the corner by `+angle` or
+/// `-angle`.
+fn signed(angle: &Given, negative: bool) -> Expr {
+    match (negative, &angle.expr) {
+        (false, _) => angle.held(),
+        (true, Some(expr)) => Expr::new(format!("-({})", expr.source())),
+        (true, None) => Expr::new(number_expr(-angle.written)),
+    }
+}
+
+fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made, SketchError> {
+    let mut made = Made::default();
+    for plan in plans {
+        let (corner, shape) = (&plan.corner, &plan.shape);
+        let (a1, a2) = (
+            along(shape.at, shape.u1, plan.take.d1),
+            along(shape.at, shape.u2, plan.take.d2),
+        );
+        let t1 = new_point(s, a1)?;
+        let t2 = new_point(s, a2)?;
+        // The cut runs the way the first line does when it runs toward
+        // the corner (from it otherwise), so that an angle from the first
+        // line to the cut is the angle inside the corner, signed.
+        let toward =
+            matches!(line_ends(s, corner.first.line), Ok((_, end)) if end == corner.first.at);
+        let cut = if toward {
+            s.add_line(t1, t2, corner.construction)?
+        } else {
+            s.add_line(t2, t1, corner.construction)?
+        };
+        cut_back(s, corner.first, t1, &mut made)?;
+        cut_back(s, corner.second, t2, &mut made)?;
+        hold_on_lines(s, corner, &mut made)?;
+        if chamfer.held {
+            made.constraints
+                .push(s.add_constraint(ConstraintKind::Distance {
+                    a: corner.first.at,
+                    b: Some(t1),
+                    direction: DistanceDirection::Direct,
+                    value: chamfer.distance.held(),
+                })?);
+            let hold = match &chamfer.second {
+                Second::Same => ConstraintKind::Distance {
+                    a: corner.second.at,
+                    b: Some(t2),
+                    direction: DistanceDirection::Direct,
+                    value: chamfer.distance.held(),
+                },
+                Second::Distance(second) => ConstraintKind::Distance {
+                    a: corner.second.at,
+                    b: Some(t2),
+                    direction: DistanceDirection::Direct,
+                    value: second.held(),
+                },
+                Second::Angle(angle) => {
+                    // From the way to the corner at t1 to the cut, turning
+                    // clockwise when this is negative.
+                    let to_corner = (shape.at.0 - a1.0, shape.at.1 - a1.1);
+                    let to_cut = (a2.0 - a1.0, a2.1 - a1.1);
+                    let turn = to_corner.0 * to_cut.1 - to_corner.1 * to_cut.0;
+                    ConstraintKind::Angle {
+                        a: corner.first.line,
+                        b: cut,
+                        value: signed(angle, turn < 0.0),
+                    }
+                }
+            };
+            made.constraints.push(s.add_constraint(hold)?);
+        }
+        record(&mut made, corner, cut, [t1, t2]);
+    }
+    Ok(made)
+}
+
+// --------------------------------------------------------------- commands
+
+fn the_angular_tolerance(session: &Session) -> Result<f64, CommandError> {
+    let angular = session.document()?.history.current().tolerance.angular;
+    Ok(if angular.is_finite() && angular > 0.0 {
+        angular
+    } else {
+        0.0
+    })
+}
+
+/// A size of a cut: more than the document's tolerance.
+fn size(
+    session: &Session,
+    p: &Params,
+    command: &str,
+    key: &str,
+    tolerance: f64,
+) -> Result<Option<Given>, CommandError> {
+    let Some(value) = p.get(key) else {
+        return Ok(None);
+    };
+    let given = length_value(&session.typed(), command, key, value)?;
+    if !(given.value.is_finite() && given.value > tolerance) {
+        return fail(format!(
+            "{command}: `{key}` must be more than the document's tolerance ({tolerance}), got {}",
+            given.value
+        ));
+    }
+    Ok(Some(given))
+}
+
+fn answer(made: &Made, curves: &str) -> Value {
+    let pairs = |list: &[[EntityId; 2]]| -> Vec<Vec<String>> {
+        list.iter().map(|pair| ids(pair.as_slice())).collect()
+    };
+    let mut own = Map::new();
+    own.insert(curves.into(), ids(&made.curves).into());
+    if !made.centers.is_empty() {
+        own.insert("centers".into(), ids(&made.centers).into());
+    }
+    own.insert("points".into(), pairs(&made.points).into());
+    own.insert("sides".into(), pairs(&made.sides).into());
+    own.insert("corners".into(), ids(&made.corners).into());
+    let constraints: Vec<String> = made.constraints.iter().map(ToString::to_string).collect();
+    own.insert("constraints".into(), constraints.into());
+    if !made.rewired.is_empty() {
+        let rewired: Vec<Value> = made
+            .rewired
+            .iter()
+            .map(|r| {
+                json!({
+                    "constraint": r.id.to_string(),
+                    "type": r.type_name,
+                    "was": ids(&r.was),
+                    "now": ids(&r.now),
+                })
+            })
+            .collect();
+        own.insert("rewired".into(), rewired.into());
+    }
+    if !made.construction.is_empty() {
+        own.insert("construction".into(), ids(&made.construction).into());
+    }
+    Value::Object(own)
+}
+
+fn sketch_fillet(session: &mut Session, params: &Value) -> Run {
+    const COMMAND: &str = "sketch.fillet";
+    let p = Params::new(COMMAND, params, &["sketch", "corners", "radius"])?;
+    let id = sketch_ref(session, &p, COMMAND)?;
+    let corners = corner_args(&p, COMMAND)?;
+    let tolerance = the_tolerance(session)?;
+    let angular = the_angular_tolerance(session)?;
+    let Some(radius) = size(session, &p, COMMAND, "radius", tolerance)? else {
+        return fail(format!(
+            "{COMMAND}: missing parameter `radius`: the radius of the arcs, a number or an expression such as \"r\""
+        ));
+    };
+    let held = radius.expr.is_some();
+    let r = radius.value;
+    let label = if corners.len() == 1 {
+        "Round corner"
+    } else {
+        "Round corners"
+    };
+    let before = failing(session)?;
+    let made = change(session, COMMAND, label, id, |s| {
+        let plans = plan(s, &corners, tolerance, angular, |_, shape| {
+            // Along each line the arc begins r cot(theta / 2) from the
+            // corner.
+            let per = (1.0 + shape.cos) / shape.sin;
+            Ok(Take {
+                d1: r * per,
+                d2: r * per,
+                per1: Some(per),
+                per2: Some(per),
+            })
+        })?;
+        fits(&plans, tolerance, &format!("a radius of {r}"), "radius")?;
+        round_corners(s, &plans, &radius, held)
+    })?;
+    sketch_result(session, id, Some(&before), answer(&made, "arcs"))
+}
+
+fn sketch_chamfer(session: &mut Session, params: &Value) -> Run {
+    const COMMAND: &str = "sketch.chamfer";
+    let p = Params::new(
+        COMMAND,
+        params,
+        &["sketch", "corners", "distance", "second", "angle"],
+    )?;
+    let id = sketch_ref(session, &p, COMMAND)?;
+    let corners = corner_args(&p, COMMAND)?;
+    let tolerance = the_tolerance(session)?;
+    let angular = the_angular_tolerance(session)?;
+    let Some(distance) = size(session, &p, COMMAND, "distance", tolerance)? else {
+        return fail(format!(
+            "{COMMAND}: missing parameter `distance`: how far the cut is from the corner along its first line (and along the other, without second or angle)"
+        ));
+    };
+    let second = match (
+        size(session, &p, COMMAND, "second", tolerance)?,
+        p.get("angle"),
+    ) {
+        (Some(_), Some(_)) => {
+            return fail(format!(
+                "{COMMAND}: give `second` (the distance along the other line) or `angle` (that of the cut from the first line), not both"
+            ));
+        }
+        (Some(second), None) => Second::Distance(second),
+        (None, Some(value)) => {
+            let angle = angle_value(session, COMMAND, "angle", value)?;
+            if !(angle.value > 0.0 && angle.value < std::f64::consts::PI) {
+                return fail(format!(
+                    "{COMMAND}: `angle` must be more than 0 and less than half a turn, got {} deg",
+                    angle.value.to_degrees()
+                ));
+            }
+            Second::Angle(angle)
+        }
+        (None, None) => Second::Same,
+    };
+    let held = distance.expr.is_some()
+        || match &second {
+            Second::Same => false,
+            Second::Distance(g) | Second::Angle(g) => g.expr.is_some(),
+        };
+    let d = distance.value;
+    let what = match &second {
+        Second::Same => format!("a distance of {d}"),
+        Second::Distance(g) => format!("a cut of {d} by {}", g.value),
+        Second::Angle(g) => format!("a distance of {d} at {} deg", g.value.to_degrees()),
+    };
+    let chamfer = Chamfer {
+        distance,
+        second,
+        held,
+    };
+    let label = if corners.len() == 1 {
+        "Chamfer corner"
+    } else {
+        "Chamfer corners"
+    };
+    let before = failing(session)?;
+    let made = change(session, COMMAND, label, id, |s| {
+        let plans = plan(s, &corners, tolerance, angular, |corner, shape| {
+            Ok(match &chamfer.second {
+                Second::Same => Take {
+                    d1: d,
+                    d2: d,
+                    per1: Some(1.0),
+                    per2: Some(1.0),
+                },
+                Second::Distance(second) => Take {
+                    d1: d,
+                    d2: second.value,
+                    per1: None,
+                    per2: None,
+                },
+                Second::Angle(angle) => {
+                    // In the triangle of the corner and the cut's ends,
+                    // the angles are the corner's and the given one at the
+                    // cut's end on the first line: by the law of sines the
+                    // cut meets the second line d sin(alpha) /
+                    // sin(alpha + theta) from the corner.
+                    let theta = shape.sin.patan2(shape.cos);
+                    let alpha = angle.value;
+                    let meets = (alpha + theta).psin();
+                    if !(alpha + theta < std::f64::consts::PI && meets > 0.0) {
+                        return invalid(format!(
+                            "a cut at {} deg from {} never meets {}: the lines meet at {} deg at {}, so the angle must be less than {} deg",
+                            alpha.to_degrees(),
+                            corner.first.line,
+                            corner.second.line,
+                            theta.to_degrees(),
+                            corner.point,
+                            180.0 - theta.to_degrees()
+                        ));
+                    }
+                    let per = alpha.psin() / meets;
+                    Take {
+                        d1: d,
+                        d2: d * per,
+                        per1: Some(1.0),
+                        per2: Some(per),
+                    }
+                }
+            })
+        })?;
+        fits(&plans, tolerance, &what, "distance")?;
+        cut_corners(s, &plans, &chamfer)
+    })?;
+    sketch_result(session, id, Some(&before), answer(&made, "lines"))
+}
