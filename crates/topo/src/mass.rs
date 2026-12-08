@@ -533,8 +533,9 @@ const NOT_TOLD: &str = "a point of its boundary could not be placed on its surfa
 thread_local! {
     /// Whether the measure reads the boundary as it did before the shared
     /// foot (2026-12-07): the projection's point stands wherever it is,
-    /// for the tests and the report that compare the two
-    /// ([`measured_as_before`]).
+    /// and a foot on a seam is read at whichever end the projection gives
+    /// it (before the seam's side, 2026-12-08: [`on_its_side`]), for the
+    /// tests and the report that compare the two ([`measured_as_before`]).
     static AS_MAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -599,10 +600,11 @@ pub fn shared_feet_taken() -> u64 {
 }
 
 /// `work` with the measure reading every boundary point as before
-/// 2026-12-07 (the projection's point wherever it lies; the measure's work
-/// handed to other threads reads the same way): for the tests and the
-/// report that show where the shared foot changes a number, and by how
-/// much.
+/// 2026-12-07 (the projection's point wherever it lies, a foot on a seam
+/// at whichever end of the domain the projection gives it; the measure's
+/// work handed to other threads reads the same way): for the tests and
+/// the report that show where the shared foot and the seam's side change
+/// a number, and by how much.
 #[doc(hidden)]
 pub fn measured_as_before<R>(work: impl FnOnce() -> R) -> R {
     struct Restore(bool);
@@ -1907,6 +1909,153 @@ fn spline_closure(surface: &Surface) -> [Option<(f64, f64)>; 2] {
     [closes_u.then_some((u0, u1)), closes_v.then_some((v0, v1))]
 }
 
+/// How near an end of the domain, as a share of its width, a foot's
+/// parameter lies on the seam there ([`on_its_side`]): the projection
+/// holds a foot on a seam at the end of the domain, to the bit, or within
+/// rounding of it.
+const ON_SEAM: f64 = 1e-12;
+
+/// A foot's parameters `(u, v)` as the face's side of a seam reads them
+/// (2026-12-08, ABC 00005758; docs/design/topology.md › *A face along a
+/// seam*). On a spline surface that closes on itself in a direction, a
+/// point of the seam is the surface's at both ends of the domain, and the
+/// projection gives either. The inner integral from a value of that
+/// parameter is not the same at the two ends: it differs by the integral
+/// all the way around. Where the plan integrates against the other
+/// parameter's rate (`Plan::From`) every sample is taken where it is, and
+/// a foot of an edge that runs along the seam read at the far end added
+/// or took away a whole band around the surface as wide as the edge: eleven
+/// faces of a wheel's rim, each 67 mm² by the mesh, came out 39 245 mm²,
+/// with no error, on main and in 0.3.1. Here a foot on a seam where the
+/// face lies on the other side ([`seam_sides`]) is read at that side's
+/// end; every other foot as it is, bit for bit. Not where the measure
+/// reads as before (`measured_as_before`).
+fn on_its_side(
+    outline: &Outline,
+    surface: &Surface,
+    (loop_index, piece_index): (usize, usize),
+    (u, v): (f64, f64),
+) -> (f64, f64) {
+    let closes = spline_closure(surface);
+    if closes == [None, None] || as_main() {
+        return (u, v);
+    }
+    let mut on = [u, v];
+    for (k, closing) in closes.iter().enumerate() {
+        let Some((low, high)) = *closing else {
+            continue;
+        };
+        let Some(x) = on.get(k).copied() else {
+            continue;
+        };
+        let width = high - low;
+        let near = ON_SEAM * width;
+        let at_high = if (x - high).abs() <= near {
+            true
+        } else if (x - low).abs() <= near {
+            false
+        } else {
+            continue;
+        };
+        let sides = seam_sides(outline, surface, (loop_index, piece_index));
+        let Some(Some(upper)) = sides.get(k).copied() else {
+            continue;
+        };
+        if at_high != upper
+            && let Some(slot) = on.get_mut(k)
+        {
+            *slot = if upper { x + width } else { x - width };
+        }
+    }
+    (on[0], on[1])
+}
+
+/// For the piece `piece_index` of loop `loop_index`: in u and in v, where
+/// the spline surface closes on itself that way, whether the face is on
+/// the upper side of the seam along it (`true`) or the lower: the side
+/// the first of its points off the seam is on, near either end of the
+/// domain (within a quarter of it), else the side of the first such
+/// point of the loop going on from either end of the piece, nearest the
+/// piece first (the points of an edge that runs along the seam are all
+/// on it, and the edges it meets leave it on the face's side). `None`
+/// where nothing tells. Kept with the piece once found.
+fn seam_sides(
+    outline: &Outline,
+    surface: &Surface,
+    (loop_index, piece_index): (usize, usize),
+) -> [Option<bool>; 2] {
+    let Some(pieces) = outline.loops.get(loop_index) else {
+        return [None; 2];
+    };
+    let Some(piece) = pieces.get(piece_index) else {
+        return [None; 2];
+    };
+    *piece.seam.get_or_init(|| {
+        let closes = spline_closure(surface);
+        let mut sides = [None; 2];
+        for (k, (side, closing)) in sides.iter_mut().zip(closes).enumerate() {
+            if let Some(range) = closing {
+                *side = side_along(pieces, piece_index, surface, (k, range));
+            }
+        }
+        sides
+    })
+}
+
+/// [`seam_sides`] in one direction (`k`: 0 for u, 1 for v, the domain
+/// `(low, high)` that way).
+fn side_along(
+    pieces: &[Piece],
+    index: usize,
+    surface: &Surface,
+    (k, (low, high)): (usize, (f64, f64)),
+) -> Option<bool> {
+    let width = high - low;
+    let decide = |p: Vec3| -> Option<bool> {
+        let (u, v) = surface.project(p).ok()?;
+        let x = if k == 0 { u } else { v };
+        let off = 1e-6 * width;
+        // Off the seam, and near enough an end to say which side it is on.
+        if !(x - low > off && high - x > off) {
+            return None;
+        }
+        if x <= low + 0.25 * width {
+            Some(false)
+        } else if x >= high - 0.25 * width {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    let at = |piece: &Piece, f: f64| {
+        piece
+            .curve
+            .eval(piece.start + (piece.end - piece.start) * f)
+    };
+    let own = pieces.get(index)?;
+    for f in [0.5, 0.25, 0.75, 0.125, 0.875] {
+        if let Some(side) = decide(at(own, f)) {
+            return Some(side);
+        }
+    }
+    let n = pieces.len();
+    for step in 1..n {
+        // The piece before, back from its end; the piece after, on from
+        // its start.
+        let before = pieces.get((index + n - step) % n)?;
+        let after = pieces.get((index + step) % n)?;
+        for f in [1.0 / 64.0, 1.0 / 16.0, 0.25] {
+            if let Some(side) = decide(at(before, 1.0 - f)) {
+                return Some(side);
+            }
+            if let Some(side) = decide(at(after, f)) {
+                return Some(side);
+            }
+        }
+    }
+    None
+}
+
 /// Whether the boundary samples jump, between two in a row of one loop
 /// (around its end too), by more than half of `width` in the parameter
 /// `pick` gives: the boundary goes over the seam of a surface that closes
@@ -2100,6 +2249,12 @@ struct Piece<'a> {
     /// way along it ([`stands_still`]), so that the panel there is summed
     /// in a graded parameter ([`graded_points`]).
     graded: [bool; 2],
+    /// In u and in v, where the spline surface closes on itself that way:
+    /// whether the face, along this piece, is on the upper side of the
+    /// seam (`true`) or the lower (`false`), as far as its points and its
+    /// neighbours' tell ([`seam_sides`]); asked once, by the first foot of
+    /// the piece found on a seam.
+    seam: OnceLock<[Option<bool>; 2]>,
 }
 
 /// Whether the feet on `surface` of `curve` leave its end `end` (its
@@ -2593,6 +2748,7 @@ fn outline<'a>(
                         crossings,
                         iso: OnceLock::new(),
                         graded,
+                        seam: OnceLock::new(),
                     }
                 } else {
                     Piece {
@@ -2602,6 +2758,7 @@ fn outline<'a>(
                         crossings,
                         iso: OnceLock::new(),
                         graded,
+                        seam: OnceLock::new(),
                     }
                 });
             }
@@ -2704,6 +2861,14 @@ struct Sample {
     t: f64,
     u: f64,
     v: f64,
+    /// `u` and `v` as the face's side of a seam reads them: where the foot
+    /// lies on a seam of a spline surface that closes on itself (its
+    /// parameter at one end of the domain, and the same point at the
+    /// other) and the face lies on the other side of it there, that other
+    /// end's value ([`on_its_side`]); else `u` and `v`. What the inner
+    /// integral from a value of the parameter is taken to (`Plan::From`).
+    u_on: f64,
+    v_on: f64,
     du: f64,
     dv: f64,
     /// Where its foot was taken on a border of the surface that it lies
@@ -2879,6 +3044,8 @@ fn sampled(
                             }
                         }
                     };
+                    let (u_on, v_on) =
+                        on_its_side(outline, surface, (loop_index, piece_index), (u, v));
                     samples.push(Sample {
                         off: point.distance(foot),
                         loop_index,
@@ -2886,6 +3053,8 @@ fn sampled(
                         t,
                         u,
                         v,
+                        u_on,
+                        v_on,
                         du: du * w * direction,
                         dv: dv * w * direction,
                         strip,
@@ -3868,7 +4037,15 @@ fn boundary_integral(
                 }
                 if s.du != 0.0 {
                     total.add(
-                        inner(surface, rule, Along::V, s.u, (*v_ref, s.v), doublings, work),
+                        inner(
+                            surface,
+                            rule,
+                            Along::V,
+                            s.u,
+                            (*v_ref, s.v_on),
+                            doublings,
+                            work,
+                        ),
                         -sense * s.du,
                     );
                 }
@@ -3884,7 +4061,15 @@ fn boundary_integral(
                 }
                 if s.dv != 0.0 {
                     total.add(
-                        inner(surface, rule, Along::U, s.v, (*u_ref, s.u), doublings, work),
+                        inner(
+                            surface,
+                            rule,
+                            Along::U,
+                            s.v,
+                            (*u_ref, s.u_on),
+                            doublings,
+                            work,
+                        ),
                         sense * s.dv,
                     );
                 }

@@ -146,25 +146,41 @@ fn frames(k: f64) -> [Frame; 2] {
 
 /// A strip of the torus 0.065 rad about the axis (as the wheel's), half
 /// way around the tube, one of its edges on the seam where the surface
-/// closes in v, the face on either side of the seam, either sense; and a
-/// strip whose edges keep off the seam. Each measured to its closed form
-/// within 1e-9, or not measured; before (main, 0.3.1) the faces with an
-/// edge on the seam came out as the whole torus less a band of the tube
-/// as wide as the strip, plus the strip, with no error.
+/// closes in v, the face on either side of the seam, either sense; a
+/// strip whose edges keep off the seam; and a strip across the seam in v
+/// one of whose edges runs along the seam in u (measured against `dv`,
+/// where the seam in u is the one that matters). Each measured to its
+/// closed form within 1e-9, or not measured; before the seam's side
+/// (main, 0.3.1) some faces with an edge on the seam came out as the whole
+/// torus less a band of the tube as wide as the strip, plus the strip,
+/// with no error (Check 47977410300: 6 of 36, at scales 1 and 1e3 in the
+/// world's frame, 58 911.32 against 306.31 at scale 1).
 #[test]
 fn a_face_with_an_edge_on_the_seam_of_a_spline_torus_measures_right_or_not_at_all() {
     let (big, small) = (100.0, 15.0);
     let (mut right, mut refused, mut wrong, mut wrong_before) = (0, 0, Vec::new(), 0);
     for k in [1e-3, 1.0, 1e3] {
         for (f, frame) in frames(k).iter().enumerate() {
-            for (what, phis) in [
-                ("above the seam, below it the strip", (PI, TAU)),
-                ("below the seam, above it the strip", (0.0, PI)),
-                ("off the seam", (PI, 1.8 * PI)),
+            for (what, thetas, phis) in [
+                (
+                    "above the seam, below it the strip",
+                    (0.4, 0.465),
+                    (PI, TAU),
+                ),
+                (
+                    "below the seam, above it the strip",
+                    (0.4, 0.465),
+                    (0.0, PI),
+                ),
+                ("off the seam", (0.4, 0.465), (PI, 1.8 * PI)),
+                (
+                    "across the seam in v, an edge on the seam in u",
+                    (0.0, 0.065),
+                    (-0.6, 0.6),
+                ),
             ] {
                 for reversed in [true, false] {
-                    let (body, area) =
-                        patch(frame, (big * k, small * k), (0.4, 0.465), phis, reversed);
+                    let (body, area) = patch(frame, (big * k, small * k), thetas, phis, reversed);
                     let whole = 4.0 * PI * PI * big * small * k * k;
                     let now = face_areas(&body).remove(0);
                     let then = measured_as_before(|| face_areas(&body)).remove(0);
@@ -193,4 +209,8 @@ fn a_face_with_an_edge_on_the_seam_of_a_spline_torus_measures_right_or_not_at_al
         wrong.len()
     );
     assert!(wrong.is_empty(), "measured wrong:\n{}", wrong.join("\n"));
+    assert!(
+        wrong_before > 0,
+        "the measure before was never wrong: not the case meant"
+    );
 }
