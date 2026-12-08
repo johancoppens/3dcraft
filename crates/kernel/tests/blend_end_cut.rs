@@ -24,7 +24,13 @@
 //! it), where its ends are corners of a block or square end faces, which
 //! the tools have built since the first blend, and the boolean after
 //! that. The blend's strip is the same strip; the boolean keeps of it
-//! what lies on the edge's side of the third face's surface. Held to it:
+//! what lies on the edge's side of the third face's surface, which is
+//! what is built where the strip does not come out of the wall again:
+//! the blend is cut where it first meets the wall's surface going out
+//! from the edge, and what lies beyond is left as it is, where blending
+//! first would blend that too
+//! (`a_wall_the_blend_comes_out_of_again_ends_it_at_the_first_crossing`,
+//! held to closed forms). Held to it:
 //! the volume and the area (by bounds from the tolerance, below), which
 //! points are inside (a grid about the end, by the boolean's own point
 //! classification, which does not use the measure), `check`, the deep
@@ -781,6 +787,107 @@ fn a_cut_that_reaches_back_past_the_middle_of_the_edge_is_found() {
                         "{what}: volume {} against {expected}",
                         after.volume
                     );
+                }
+            }
+        }
+    }
+}
+
+/// A wall the blend comes out of again. A ball of radius 3 about
+/// (8, 0, 4.8) sits on the slab's front edge: the edge enters it at
+/// x = 5.6 and stays in it to the slab's end, but the blend's border on
+/// the front face, one unit down, enters it at x = 6.92 and leaves it
+/// again at x = 9.08, short of the end. **What is built is the blend cut
+/// where it first meets the wall's surface going out from the edge; what
+/// lies beyond is left as it is**: the slab keeps its sharp corner where
+/// it comes out of the ball again. That is not the solid of the edge
+/// blended first and the ball joined after, which rounds or cuts that
+/// corner too, a sliver of blend beyond the ball: the two differ by
+/// exactly that corner, 5.58e-3 for the fillet (the second review of
+/// `check/blend-end-2`, 2026-12-08, with a ball that left 3.2e-6 and
+/// 7.2e-5, which the bound of [`holds`], twice the tolerance times the
+/// area, 4e-4, does not see; it is how `main` ends a blend in place too).
+/// So this end is held to closed forms, to a hundredth of that bound: the
+/// volume to the joined body less the integral over the blend's section
+/// of how far the slab runs before the line first enters the ball
+/// ([`taken`]); its difference to the body blended first to the integral
+/// over the section of what lies past the line's second crossing, the
+/// corner left, which is some thousand times the bound; and points in
+/// that corner are inside the body, and outside the body blended first.
+/// A fillet and a chamfer by two distances, at three scales, in both
+/// frames.
+#[test]
+fn a_wall_the_blend_comes_out_of_again_ends_it_at_the_first_crossing() {
+    for blend in [Blend::Round(1.0), Blend::Cut(0.8, 1.0)] {
+        for k in SCALES {
+            for (turned, f) in frames(k).iter().enumerate() {
+                let what = format!("{blend:?}, scale {k}, frame {turned}");
+                let tol = tolerance(k);
+                let a = slab(f, k);
+                let c = ball(f, k, [8.0, 0.0, 4.8], 3.0);
+                // Half the chord of the ball on the line through (y, z),
+                // squared.
+                let under = |y: f64, z: f64| 9.0 - y * y - (z - 4.8) * (z - 4.8);
+                let entered = |y: f64, z: f64| 8.0 - under(y, z).sqrt();
+                let left = |y: f64, z: f64| (2.0 - under(y, z).sqrt()).max(0.0);
+                let joined = boolean(&a, &c, BooleanOp::Union, &tol).unwrap().body;
+                let made = match blended(&joined, &front(f, k)(&joined), blend, f, k) {
+                    Ok(made) => made,
+                    Err(error) => panic!("{what}: {error}"),
+                };
+                assert_eq!(check(&made.body, &tol), [], "{what}");
+                let deep =
+                    body_self_intersections(&made.body, &SelfCheckParams::new(tol.linear)).unwrap();
+                assert_eq!(deep.certain_crossings, 0, "{what}: {deep:?}");
+                let (before, after) = (mass(&joined), mass(&made.body));
+                let fine = 0.01 * 2.0 * tol.linear * before.area;
+                // The first crossing.
+                let expected = before.volume - taken(blend, &entered) * k * k * k;
+                let off = (after.volume - expected).abs();
+                eprintln!(
+                    "{what}: the closed form of the first crossing off by {:.2e} of the fine bound",
+                    off / fine
+                );
+                assert!(
+                    off <= fine,
+                    "{what}: volume {} against {expected}",
+                    after.volume
+                );
+                // Not the edge blended first: that takes the corner beyond
+                // the ball as well.
+                let alone = match blended(&a, &front(f, k)(&a), blend, f, k) {
+                    Ok(alone) => alone,
+                    Err(error) => panic!("{what}, blended first: {error}"),
+                };
+                let first = boolean(&alone.body, &c, BooleanOp::Union, &tol)
+                    .unwrap()
+                    .body;
+                assert_eq!(check(&first, &tol), [], "{what}, blended first");
+                let corner = taken(blend, &left) * k * k * k;
+                assert!(
+                    corner > 100.0 * fine,
+                    "{what}: the corner left, {corner}, is not seen at {fine}"
+                );
+                let more = after.volume - mass(&first).volume;
+                eprintln!(
+                    "{what}: {more:.6e} more than blended first, the corner left {corner:.6e} ({:.2e} of the fine bound apart)",
+                    (more - corner).abs() / fine
+                );
+                assert!(
+                    (more - corner).abs() <= fine,
+                    "{what}: {more} more than blended first, the corner left is {corner}"
+                );
+                // Points in the corner beyond the ball, between the edge
+                // and where the blend would be.
+                let points: Vec<Vec3> = [[9.9, 0.03, 2.4], [9.7, 0.02, 2.3], [9.95, 0.05, 2.45]]
+                    .iter()
+                    .map(|p| point(f, k, *p))
+                    .collect();
+                let kept = contains_points(&made.body, &points, &tol).unwrap();
+                let gone = contains_points(&first, &points, &tol).unwrap();
+                for ((p, here), there) in points.iter().zip(&kept).zip(&gone) {
+                    assert_eq!(*here, Some(true), "{what}: at {p:?}");
+                    assert_eq!(*there, Some(false), "{what}, blended first: at {p:?}");
                 }
             }
         }
