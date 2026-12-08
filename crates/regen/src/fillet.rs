@@ -118,9 +118,22 @@ fn explain(
             shown: Shown::Smaller,
             ..
         } => format!(
-            "{}: the fillet does not end cleanly at this radius ({} {unit} builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; give a smaller radius, or fillet the edges it continues in as well, or leave this one out",
+            "{}: the fillet does not end cleanly at this radius ({largest} {unit} builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; give a smaller radius, or fillet the edges it continues in as well, or leave this one out",
             role(edge),
-            craft3d_kernel::short_number(largest),
+        ),
+        // The same where no one number gives the build that was made: a
+        // radius that fades, built with the radius and the radius each
+        // fade ends at made smaller together (the third review's fix 5).
+        KernelError::FilletTooLarge {
+            edge,
+            radius,
+            largest,
+            shown: Shown::SmallerTogether,
+            ..
+        } => format!(
+            "{}: the fillet does not end cleanly at this radius (it builds with the radius, and the radius each fade ends at, {} times as large): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; give a smaller radius, or fillet the edges it continues in as well, or leave this one out",
+            role(edge),
+            largest / radius,
         ),
         // It builds, and every radius between it and the one asked is past
         // the rim's axis (worked out).

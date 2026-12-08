@@ -117,8 +117,16 @@ pub enum Shown {
     /// asked (the blend would stop in a face of its own there), and
     /// `largest` is a smaller size that was tried and builds (the first
     /// the search for what fits built: a quarter, a sixteenth, … of the
-    /// size asked). Sizes between may build too.
+    /// size asked), the feature's one number: asked for alone, it is that
+    /// build. Sizes between may build too.
     Smaller,
+    /// As [`Shown::Smaller`] where no one number of the feature gives the
+    /// build (a chamfer by two different distances, a radius that
+    /// varies): every size of the feature was made smaller by the same
+    /// factor, which is `largest` over the size asked (the first distance
+    /// and what it was made). `largest` asked for alone, the other sizes
+    /// as they were, is another blend, which may be refused.
+    SmallerTogether,
     /// As [`Shown::Builds`] where the room ends within the six digits
     /// shown of the size asked: `largest` is a size just below it that
     /// builds, the very number a message shows (a size that was built a
@@ -782,9 +790,21 @@ impl fmt::Display for KernelError {
                 ..
             } => write!(
                 f,
-                "the chamfer of edge {} does not end cleanly at this distance ({} builds)",
+                "the chamfer of edge {} does not end cleanly at this distance ({largest} builds)",
                 edge.0,
-                short(*largest)
+            ),
+            KernelError::ChamferTooLarge {
+                edge,
+                distance,
+                largest,
+                shown: Shown::SmallerTogether,
+                ..
+            } => write!(
+                f,
+                "the chamfer of edge {} does not end cleanly at these distances (with each {} \
+                 times as large it builds)",
+                edge.0,
+                largest / distance
             ),
             KernelError::ChamferTooLarge {
                 edge,
@@ -879,9 +899,21 @@ impl fmt::Display for KernelError {
                 ..
             } => write!(
                 f,
-                "the fillet of edge {} does not end cleanly at this radius ({} builds)",
+                "the fillet of edge {} does not end cleanly at this radius ({largest} builds)",
                 edge.0,
-                short(*largest)
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                radius,
+                largest,
+                shown: Shown::SmallerTogether,
+                ..
+            } => write!(
+                f,
+                "the fillet of edge {} does not end cleanly at these radii (with each {} times \
+                 as large it builds)",
+                edge.0,
+                largest / radius
             ),
             KernelError::FilletTooLarge {
                 edge,
