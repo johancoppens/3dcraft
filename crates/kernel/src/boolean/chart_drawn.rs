@@ -130,10 +130,13 @@ impl Chart {
             // there the parameters move at most `1 / σ` per unit of
             // length (`PatchTree::sigma_near`, a lower bound on the
             // Jacobian's least singular value there). A face whose
-            // parameter crawls somewhere is cut finely only there, not
-            // all along by the surface's least `σ` (the fifth review of
-            // the band's mend, R5-1: a wall whose parameter's pace
-            // varies 58 times was not drawn within [`MOST`] stretches).
+            // parameter crawls somewhere is cut finely only near there,
+            // not all along by the surface's least `σ` (the fifth review
+            // of the band's mend, R5-1: walls whose pace varies 4 and 13
+            // times drew in 3 984 and 10 544 stretches, not 10 240 and
+            // 24 576). The wall whose pace varies 58 times is still not
+            // drawn: its surface's own chart is not made and its evened
+            // chart is not drawn either (not traced further; owed).
             Chart::Patch {
                 tree,
                 speed,
