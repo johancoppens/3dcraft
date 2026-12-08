@@ -1412,16 +1412,17 @@ fn the_arc_of_issue_6_fails_naming_its_segment_and_builds_when_put_right() {
         "{path}"
     );
 
-    // The centre put where both ends are 4 from it: it builds, held.
+    // The centre put where both ends are 4 from it: it builds, held. (An
+    // arc whose start, end and centre are all held has one hold more than
+    // it needs, its own equation keeping both ends equally far from the
+    // centre, which the solver lists as redundant; it holds.)
     let (mut s, path) = script(json!(["24 mm", "4 mm"]), json!(["20 mm", "4 mm"]));
     assert_eq!(path["status"], "ok", "{path}");
     assert!(path.get("warnings").is_none(), "{path}");
+    assert!(path.get("conflicting").is_none(), "{path}");
     assert_eq!(path["dof"], 0, "{path}");
     let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "s"}));
-    assert!(
-        inspected.get("redundant").is_none() && inspected.get("conflicting").is_none(),
-        "{inspected}"
-    );
+    assert_eq!(inspected["status"], "ok", "{inspected}");
 }
 
 // ------------------------------------- a closed path that repeats its start
