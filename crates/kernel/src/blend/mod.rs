@@ -3339,43 +3339,67 @@ fn construct(
     ) {
         return Ok(made);
     }
-    // Last, where edges are routed in place: the same with the cut at an
-    // end looked for behind the edge's middle too (`rolling::walking`,
-    // since 2026-12-08). Only behind all of the above, so that what was
-    // built before is built as it was, bit for bit, and the walk adds
-    // what it builds. What it refuses is said only where it is a size too
-    // large for the faces at the end, which is true of it; otherwise the
-    // first refusal stands.
-    if routed.is_empty() {
+    // Last, behind the refusal of an end: the same with the cut at an end
+    // looked for behind the edge's middle too (`rolling::walking`, since
+    // 2026-12-08). Only behind all of the above, so that what was built
+    // before is built as it was, bit for bit, and the walk adds what it
+    // builds. What it refuses is said only where it is a size too large
+    // for the faces at the end, which is true of it; otherwise the first
+    // refusal stands.
+    let of_an_end = matches!(
+        first.error,
+        BlendError::Refused {
+            reason: Reason::EndsBadly
+                | Reason::FreeEnd
+                | Reason::FreePastEnd
+                | Reason::FreeCornerTaken
+                | Reason::FreeEndWide,
+            ..
+        }
+    );
+    if !of_an_end {
         return Err(first);
     }
-    let second = match rolling::walking(|| {
-        construct_routed(
-            body,
-            uses,
-            at,
-            requests,
-            plans.clone(),
-            routed,
-            tolerance,
-            snap,
-        )
-    }) {
-        Ok(made) => return Ok(made),
-        Err(failure) => failure,
+    // (With no edge routed in place the first build is the tools' alone,
+    // the same with the walk.)
+    let second = if routed.is_empty() {
+        None
+    } else {
+        match rolling::walking(|| {
+            construct_routed(
+                body,
+                uses,
+                at,
+                requests,
+                plans.clone(),
+                routed,
+                tolerance,
+                snap,
+            )
+        }) {
+            Ok(made) => return Ok(made),
+            Err(failure) => Some(failure),
+        }
     };
+    let from = second.as_ref().unwrap_or(&first);
     if let Some(made) = rolling::walking(|| {
         other_ends(
-            body, uses, at, requests, &plans, routed, &second, tolerance, snap,
+            body, uses, at, requests, &plans, routed, from, tolerance, snap,
         )
     }) {
         return Ok(made);
     }
-    Err(match second.error {
-        BlendError::Refused {
-            reason: Reason::FreeTooLargeBack,
-            ..
-        } => second,
+    Err(match second {
+        Some(
+            failure @ Failure {
+                error:
+                    BlendError::Refused {
+                        reason: Reason::FreeTooLargeBack,
+                        ..
+                    },
+                ..
+            },
+        ) => failure,
         _ => first,
     })
 }
