@@ -2499,6 +2499,8 @@ fn in_room<T>(
 ) -> Result<T, GeomError> {
     match meet(within) {
         Ok(met) => Ok(met),
+        // Past a bound in force on the work, nothing more is asked.
+        Err(first) if craft3d_geom::allowance::exhausted() => Err(first),
         Err(first @ (GeomError::NoConvergence(_) | GeomError::Unsupported(_))) => {
             let near = room_of(tol, box_a.diagonal().min(box_b.diagonal()));
             match overlap(box_a, box_b, near) {
@@ -2531,6 +2533,10 @@ fn meet_in(
         Ok(met) => return Ok(met),
         Err(error) => error,
     };
+    // Past a bound in force on the work, nothing more is asked.
+    if craft3d_geom::allowance::exhausted() {
+        return Err(first);
+    }
     let (Some(near_a), Some(near_b)) = near else {
         return Err(first);
     };

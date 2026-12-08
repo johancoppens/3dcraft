@@ -662,6 +662,12 @@ fn numeric(
         if first.out_of_work {
             return first.gave;
         }
+        // The bound in force on this thread's work reached during the
+        // march (`crate::allowance::exhausted`): nothing more is asked,
+        // and its holder believes nothing found.
+        if crate::allowance::exhausted() {
+            return Err(super::march::out_of_work());
+        }
         let short = match &first.gave {
             Ok(Some(m)) => m.curves.is_empty() && m.points.is_empty(),
             Ok(None) => true,
@@ -695,7 +701,7 @@ fn numeric(
     // Where the cells ran out, once more with the bound that leaves out
     // the cells of surfaces side by side (`Marcher::bounded`).
     let meeting = match march(false) {
-        Err(e) if e == super::march::too_many() => {
+        Err(e) if e == super::march::too_many() && !crate::allowance::exhausted() => {
             BOUNDED.with(|n| n.set(n.get().saturating_add(1)));
             march(true)?
         }
