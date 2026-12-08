@@ -84,7 +84,7 @@ fn reference_coincide(
                 same = Some(agree);
                 evidence += count;
             }
-            Found::Partly => partly = true,
+            Found::Partly | Found::Nearly => partly = true,
             Found::Nothing => {}
             Found::Unknown => return Ok(Coincidence::Unknown),
         }
@@ -694,7 +694,13 @@ fn compare(tally: &mut Tally, what: &str, a: &Body, b: &Body, tolerance: &Tolera
                 reference_coincide(&ra, fa, &rb, fb, tol, &mut counted)
             });
             let ways = possible(&pa, fa, &pb, fb, tol);
-            let (new_text, old_text) = (format!("{new:?}"), format!("{old:?}"));
+            // (Faces nearly on one another over part are main's `Partly`
+            // in other words, 2026-12-07.)
+            let new_as_main = new.as_ref().map(|c| match c {
+                Coincidence::NearlyOn => Coincidence::Partly,
+                other => *other,
+            });
+            let (new_text, old_text) = (format!("{new_as_main:?}"), format!("{old:?}"));
             if new_text != old_text {
                 tally
                     .mismatches
@@ -715,7 +721,7 @@ fn compare(tally: &mut Tally, what: &str, a: &Body, b: &Body, tolerance: &Tolera
             match (&new, total) {
                 (Ok(Coincidence::Faces(true)), _) => tally.same += 1,
                 (Ok(Coincidence::Faces(false)), _) => tally.opposite += 1,
-                (Ok(Coincidence::Partly), _) => tally.partly += 1,
+                (Ok(Coincidence::Partly | Coincidence::NearlyOn), _) => tally.partly += 1,
                 (Ok(Coincidence::Unknown), Some(t)) if t < EVIDENCE => tally.early += 1,
                 (Ok(Coincidence::Unknown), _) => tally.late += 1,
                 (Err(_), _) => tally.stopped += 1,

@@ -2,7 +2,7 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, PARTLY, coincide};
+use super::coincide::{Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_to_faces};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -16,7 +16,9 @@ use super::{
     Vertices, face_id, geometry,
 };
 use crate::{KernelError, MAX_REPORTED};
-use craft3d_geom::certify::{CurveBound, Within, curve_on_surface, pieces_apart};
+use craft3d_geom::certify::{
+    CurveBound, NotProven, Within, curve_on_surface, curves_within, pieces_apart,
+};
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
 use craft3d_geom::{Curve3, GeomError, Surface};
@@ -1080,6 +1082,338 @@ fn flat_face_clear_of(
     })
 }
 
+/// Places along a stretch at which [`along_boundary`] measures its
+/// distance from the boundary: every 64th of it.
+const ALONG_PLACES: u32 = 64;
+
+/// The most pieces [`along_boundary`]'s proof may cut a stretch and its
+/// piece of the boundary into.
+const ALONG_PIECES: usize = 1 << 12;
+
+/// What [`along_boundary`] found of a stretch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Along {
+    /// Within twice the tolerance of one piece of the boundary all its
+    /// length, and that piece within as much of it: proven.
+    Held,
+    /// Further than that from the boundary at a place measured.
+    Leaves,
+    /// Within it at every place measured (every 64th, each of its knots,
+    /// where each proof stopped), and not proven between them: taken as
+    /// along it, as before the proof (the bounds of some pieces are too
+    /// loose for it: rational splines, a spline read past its domain).
+    Measured,
+}
+
+/// Whether the stretch `range` of `curve`, within the tolerance of the
+/// boundary of `outline` at its middle and its quarter points, keeps to
+/// the boundary all its length, within twice the tolerance (the curve and
+/// the boundary each within the tolerance of what they stand for).
+///
+/// Proven against a piece of the boundary near its middle (`craft3d_geom::certify::curves_within`: the
+/// distance between the stretch and the piece bounded from above over
+/// every part of them, both ways, by the bounds of their derivatives, the
+/// parts halved until each bound is within twice the tolerance, at most
+/// [`ALONG_PIECES`] of them), the piece's range the feet of the stretch's
+/// ends on it ([`footprint`]); where it runs along several pieces in turn
+/// (a rim of two arcs), each part against its own piece
+/// ([`along_pieces`]). Where no piece is proven, the stretch is
+/// measured at every 64th of its length, where the proof stopped and at
+/// its own knots ([`Along::Leaves`] where it is off the boundary at one
+/// of them), and is [`Along::Measured`] where it is not: taken as along
+/// it, not proven. `stretch` is the bound of `curve`, made once for all
+/// its stretches (its Bézier pieces are made the first time they are
+/// read).
+/// A stretch the proof holds is never off the boundary by more than twice
+/// the tolerance; one it cannot hold is off it nowhere it was measured.
+///
+/// **Why** (2026-12-04, docs/design/booleans.md › *A band within the
+/// tolerance hid the crossings beside it*). [`clip`] took a stretch as
+/// along a face's boundary where its middle and its quarter points are
+/// within the tolerance of it. A spline extruded, lying 0.3 tolerances
+/// above a block's face over a band with a hump beside the band, less a
+/// block over part of its length: the curve in which the block's side
+/// meets the spline ran within the tolerance of the side's bottom edge
+/// over the band and rose 0.005 above it over the hump, the last tenth of
+/// the stretch, and with no cut where it left the band the stretch over
+/// both was taken as that edge (`main` 9a803381, one placing of six: the
+/// difference 2.1e-4 off its closed form, `topo::check` clean). Measured
+/// at every 64th, a hump narrowed to 0.004 lay between two places in one
+/// placing of eighteen and the difference was built 1.3e-3 off (the
+/// review of 2026-12-04, finding 1). A proof against the piece near the
+/// middle, at the tolerance and with the piece's range taken from the
+/// feet as they come, refused 789 booleans of the corpus that agree with
+/// the reference kernel. Measured (2026-12-04, the corpus and this
+/// family): of the 13 428 stretches the 64 places hold, 1 626 were not
+/// proven so at twice the tolerance, every one within the tolerance of
+/// its piece at 513 places, along a circle whose one edge closes on
+/// itself, the feet on either side of its seam or both on it (a stretch
+/// that closes too): the range, not the bound; and 102 lie between one
+/// and two tolerances from their pieces, fitted curves along exact edges
+/// in booleans that agree, which a band of the tolerance would refuse.
+/// Refused where unproven, stretches that lie on their pieces at every
+/// place looked at were refused in four tests `main` builds right (a
+/// closed rational can and ring against tools, the tool a rolling fillet
+/// takes away, a fillet on a face that lies on the other body: rational
+/// splines and a spline read past its domain, whose bounds the proof
+/// cannot bring within twice the tolerance in its pieces, and a fillet's
+/// border of arcs the pairing does not follow; probe Checks 47275541752
+/// and 47275545916), so those are measured instead: the 64ths and the
+/// knots, the knots of a fitted meeting curve being the points the march
+/// found, closer where it bends, which found every narrow hump of the
+/// review.
+fn along_boundary(
+    outline: &Outline,
+    curve: &Curve3,
+    stretch: &CurveBound,
+    (t0, t1): (f64, f64),
+    tol: f64,
+) -> Along {
+    let reach = Band::of(tol).apart();
+    let within = Within {
+        target: reach,
+        most: ALONG_PIECES,
+    };
+    let middle = curve.eval(0.5 * t0 + 0.5 * t1);
+    // Where a proof stopped, and the stretch's own knots (where the fit of
+    // a meeting curve put the points the march found, closer where it
+    // bends): the places measured again where no piece is proven.
+    let mut stopped: Vec<f64> = Vec::new();
+    for (l, k) in outline.pieces_near(middle, reach) {
+        let Some(seg) = outline.loops.get(l).and_then(|lp| lp.get(k)) else {
+            continue;
+        };
+        // The stretch on the piece's own curve, within the piece's range:
+        // every point of it is a point of the boundary.
+        if *curve == seg.curve && seg.range.0 <= t0 && t1 <= seg.range.1 {
+            return Along::Held;
+        }
+        let Some((range, same_way)) = footprint(seg, curve, (t0, t1), reach, true) else {
+            continue;
+        };
+        let piece = CurveBound::new(&seg.curve);
+        match curves_within(&piece, range, stretch, (t0, t1), same_way, within) {
+            Ok(_) => return Along::Held,
+            Err(NotProven { at }) => stopped.push(at),
+        }
+    }
+    // Along several pieces in turn (a hole's rim of two arcs, a stretch
+    // that passes a vertex where the boundary runs on smoothly): each
+    // part, cut where it passes the vertex two pieces share, proven
+    // against its own piece.
+    if let Some(parts) = along_pieces(outline, curve, (t0, t1), reach) {
+        let mut all = true;
+        for (seg, part) in parts {
+            let proven =
+                footprint(seg, curve, part, reach, false).is_some_and(|(range, same_way)| {
+                    let piece = CurveBound::new(&seg.curve);
+                    match curves_within(&piece, range, stretch, part, same_way, within) {
+                        Ok(_) => true,
+                        Err(NotProven { at }) => {
+                            stopped.push(at);
+                            false
+                        }
+                    }
+                });
+            all &= proven;
+        }
+        if all {
+            return Along::Held;
+        }
+    }
+    // Not proven: measured at every 64th, where each proof stopped, and at
+    // the stretch's own knots. (A stretch a proof holds is within twice
+    // the tolerance of the boundary all its length, which every place
+    // would show: measured only where no proof holds, the answer is the
+    // same, and a stretch that keeps to the boundary costs the proof
+    // alone.)
+    let knots: &[f64] = match curve {
+        Curve3::Nurbs(spline) => spline.knots(),
+        Curve3::Line(_) | Curve3::Circle(_) | Curve3::Ellipse(_) => &[],
+    };
+    let off = (1..ALONG_PLACES)
+        .map(|k| t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG_PLACES))
+        .chain(stopped)
+        .chain(knots.iter().copied().filter(|&t| t > t0 && t < t1))
+        .any(|t| {
+            let p = curve.eval(t);
+            !p.is_finite() || !outline.within(p, reach)
+        });
+    if off { Along::Leaves } else { Along::Measured }
+}
+
+/// The pieces of the boundary that the stretch `(t0, t1)` of `curve` runs
+/// along in turn, each with the part of the stretch along it: from the
+/// piece nearest to each 64th of the stretch, a part ending where the
+/// stretch passes nearest to the vertex the piece shares with the next
+/// (within `reach` of each other); once round a spline rim, the two parts
+/// on either side of where the stretch passes its vertex. `None` where it
+/// runs along one piece otherwise, or a place has no piece within
+/// `reach`, or two pieces in turn share no vertex, or a part is empty.
+fn along_pieces<'o>(
+    outline: &'o Outline,
+    curve: &Curve3,
+    (t0, t1): (f64, f64),
+    reach: f64,
+) -> Option<Vec<(&'o Seg, (f64, f64))>> {
+    let at = |k: u32| t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG_PLACES);
+    // The runs of places nearest to one piece: the piece and the last
+    // place of the run.
+    let mut runs: Vec<((usize, usize), u32)> = Vec::new();
+    for k in 1..ALONG_PLACES {
+        let p = curve.eval(at(k));
+        let mut best: Option<((usize, usize), f64)> = None;
+        for (l, i) in outline.pieces_near(p, reach) {
+            let Some(seg) = outline.loops.get(l).and_then(|lp| lp.get(i)) else {
+                continue;
+            };
+            let Some((_, d)) = nearest(&seg.curve, seg.range, p) else {
+                continue;
+            };
+            if d <= reach && best.is_none_or(|(_, least)| d < least) {
+                best = Some(((l, i), d));
+            }
+        }
+        let (piece, _) = best?;
+        match runs.last_mut() {
+            Some((last, end)) if *last == piece => *end = k,
+            _ => runs.push((piece, k)),
+        }
+    }
+    let seg_of = |(l, i): (usize, usize)| outline.loops.get(l).and_then(|lp| lp.get(i));
+    if let [(only, _)] = runs.as_slice() {
+        // Once round a piece whose ends are one vertex and whose curve does
+        // not go on round (a spline rim): the stretch, starting beside
+        // that vertex, cut where it passes it.
+        let seg = seg_of(*only)?;
+        let closes = curve.eval(t0).distance(curve.eval(t1)) <= reach;
+        let rim = closes && seg.curve.period().is_none() && seg.a.distance(seg.b) <= reach;
+        if !rim {
+            return None;
+        }
+        let (cut, _) = curve.nearest_in((t0, t1), seg.a)?;
+        let inside = t0 < cut && cut < t1;
+        return inside.then(|| vec![(seg, (t0, cut)), (seg, (cut, t1))]);
+    }
+    if runs.len() < 2 {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(runs.len());
+    let mut from = t0;
+    for pair in runs.windows(2) {
+        let [(piece, end), (next, _)] = pair else {
+            return None;
+        };
+        let (seg, after) = (seg_of(*piece)?, seg_of(*next)?);
+        // The vertex the two share that the stretch passes between the
+        // last place of one run and the first of the next (two arcs of a
+        // rim share both their ends), and where it passes nearest to it.
+        let (cut, _) = [
+            (seg.a, after.a),
+            (seg.a, after.b),
+            (seg.b, after.a),
+            (seg.b, after.b),
+        ]
+        .into_iter()
+        .filter(|(x, y)| x.distance(*y) <= reach)
+        .filter_map(|(x, _)| curve.nearest_in((at(*end), at(end + 1)), x))
+        .min_by(|(_, d), (_, e)| d.total_cmp(e))?;
+        let inside = from < cut && cut < t1;
+        if !inside {
+            return None;
+        }
+        parts.push((seg, (from, cut)));
+        from = cut;
+    }
+    let (last, _) = runs.last()?;
+    parts.push((seg_of(*last)?, (from, t1)));
+    Some(parts)
+}
+
+/// The range of the boundary piece `seg` that the stretch `(t0, t1)` of
+/// `curve` runs along, and whether the stretch starts at the range's
+/// start: from the feet on the piece of the stretch's ends and middle,
+/// each within `reach` of it, the range from end to end through the
+/// middle's; across the seam of a piece that closes on itself (a circle's
+/// one edge), from the higher foot round; once round such a piece for a
+/// stretch that closes on itself too (where `may_close`: not a part of a
+/// stretch, which ends at a vertex), the way its tangent goes; a foot
+/// beside the one vertex of a spline rim (a piece whose ends are one
+/// vertex) read at either end of it, the shortest range through the
+/// middle's foot. `None` where a foot is further than `reach` or the feet
+/// run no way through the middle's. The range only steers the proof: any pairing of the two
+/// that runs from end to end gives a true bound.
+fn footprint(
+    seg: &Seg,
+    curve: &Curve3,
+    (t0, t1): (f64, f64),
+    reach: f64,
+    may_close: bool,
+) -> Option<((f64, f64), bool)> {
+    let (start, end) = (curve.eval(t0), curve.eval(t1));
+    let middle = curve.eval(0.5 * t0 + 0.5 * t1);
+    let foot = |p: Vec3| {
+        nearest(&seg.curve, seg.range, p)
+            .filter(|&(_, d)| d <= reach)
+            .map(|(s, _)| s)
+    };
+    let (s0, s1, sm) = (foot(start)?, foot(end)?, foot(middle)?);
+    // The piece goes once round (a whole circle or ellipse): a range of
+    // up to a turn from anywhere on it is on the boundary. (A piece of
+    // less than a turn is never read beyond its own range.)
+    let round = seg.curve.period().filter(|&period| {
+        seg.range.1 - seg.range.0 >= period * (1.0 - 1e-12) && seg.a.distance(seg.b) <= reach
+    });
+    if may_close && start.distance(end) <= reach && middle.distance(start) > reach {
+        let (_, along) = curve.derivatives(t0);
+        let (_, own) = seg.curve.derivatives(s0);
+        let same_way = along.dot(own) > 0.0;
+        let range = match round {
+            Some(period) if same_way => (s0, s0 + period),
+            Some(period) => (s0 - period, s0),
+            // A spline piece whose ends are one vertex: from it round.
+            None if seg.curve.period().is_none() && seg.a.distance(seg.b) <= reach => seg.range,
+            None => return None,
+        };
+        return Some((range, same_way));
+    }
+    let (lo, hi) = (s0.min(s1), s0.max(s1));
+    if lo < sm && sm < hi {
+        return Some(((lo, hi), s0 < s1));
+    }
+    if let Some(period) = round {
+        let range = (hi, lo + period);
+        let sm = seg.curve.lift(range, sm);
+        if range.0 < sm && sm < range.1 {
+            return Some((range, s0 > s1));
+        }
+    }
+    // A foot beside the one vertex of a piece whose ends are one vertex
+    // (a spline rim) may be read at either end: of the pairs that run
+    // through the middle's foot, the shortest.
+    if seg.a.distance(seg.b) > reach {
+        return None;
+    }
+    let ends = |s: f64| -> Vec<f64> {
+        if seg.curve.eval(s).distance(seg.a) <= reach {
+            vec![s, seg.range.0, seg.range.1]
+        } else {
+            vec![s]
+        }
+    };
+    let mut best: Option<((f64, f64), bool)> = None;
+    for s0 in ends(s0) {
+        for s1 in ends(s1) {
+            let (lo, hi) = (s0.min(s1), s0.max(s1));
+            let shorter = best.is_none_or(|((l, h), _)| hi - lo < h - l);
+            if lo < sm && sm < hi && shorter {
+                best = Some(((lo, hi), s0 < s1));
+            }
+        }
+    }
+    best
+}
+
 /// The stretches of `meeting`, a curve in which the surfaces of face `fa`
 /// of A and `fb` of B meet, that are within both faces. `found` are the
 /// places where an edge of either face meets the other's surface.
@@ -1117,6 +1451,9 @@ fn clip(
         return Err(Stop::of(LOST));
     };
     let curve = &meeting.curve;
+    // (The bound of the curve for `along_boundary`, its pieces made once
+    // for all its stretches.)
+    let curve_bound = CurveBound::new(curve);
     let (first, last) = meeting.range;
     if !(first.is_finite() && last.is_finite() && last > first) {
         return Err(Stop::of(LOST).at(&named));
@@ -1534,7 +1871,15 @@ fn clip(
                         break;
                     }
                     Some(Side::In) if all_along(Side::In) => *inside = true,
-                    _ => {}
+                    // Along the boundary: proven all its length, or
+                    // measured at its 64ths and its own knots, not taken
+                    // at its three places (`along_boundary`); a stretch
+                    // on the boundary there and off it elsewhere, with no
+                    // cut between, is refused.
+                    _ => match along_boundary(outline, curve, &curve_bound, (t0, t1), tol) {
+                        Along::Held | Along::Measured => {}
+                        Along::Leaves => return Err(Stop::of(AMBIGUOUS).at(&named)),
+                    },
                 }
             }
         }
@@ -2548,33 +2893,62 @@ fn section_with(
             // that a box or `coincide` answered is answered by it still.
             let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
             let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
-            let met = match meet_in((box_a, box_b), near, (&within, room), tol, once) {
-                Ok(met) => met,
+            let (met, by_samples) = match meet_in((box_a, box_b), near, (&within, room), tol, once)
+            {
+                Ok(met) => (met, true),
                 // Surfaces that cannot be traced may be faces that lie on
                 // one another where one is over the other, though the
                 // surfaces part beyond them (`coincide`).
                 Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {
                     match coincide(a, fa, b, fb, tol).map_err(|s| s.at(&named))? {
                         Coincidence::Faces(same_normal) => {
-                            SurfaceMeeting::Coincident { same_normal }
+                            (SurfaceMeeting::Coincident { same_normal }, false)
                         }
                         Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
+                        Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
                         // (The boxes asked the old way come from the
                         // shelf; its first refusal stands where the march
                         // taken up refuses too.)
-                        Coincidence::Unknown => meet_once_then_again(
-                            (box_a, box_b),
-                            near,
-                            (&within, room),
-                            tol,
-                            once,
-                            again,
-                        )
-                        .map_err(|first| geometry(first, &named))?,
+                        Coincidence::Unknown => (
+                            meet_once_then_again(
+                                (box_a, box_b),
+                                near,
+                                (&within, room),
+                                tol,
+                                once,
+                                again,
+                            )
+                            .map_err(|first| geometry(first, &named))?,
+                            true,
+                        ),
                     }
                 }
                 Err(error) => return Err(geometry(error, &named)),
             };
+            // Surfaces the intersection took as one from a grid of samples
+            // in the box it was asked in, a freeform face and a plane face
+            // whose net strays from the plane, or a freeform face and a
+            // cylinder, a cone, a sphere or a torus (`held_to_faces`): held
+            // to the faces themselves (`coincide_within`, each sample over
+            // the other face within half the tolerance of it, between the
+            // samples bounded against a plane), and refused where they lie
+            // on one another over part of where one is over the other and
+            // apart over the rest: a ridge between the grid's samples would
+            // be taken as lying on the other face (docs/design/booleans.md
+            // › *A band within the tolerance hid the crossings beside it*,
+            // › *The cost of the band's mend*).
+            if by_samples
+                && matches!(met, SurfaceMeeting::Coincident { .. })
+                && held_to_faces(&oa.surface, &ob.surface, band.same())
+            {
+                match coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))? {
+                    Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
+                    // (Within twice the tolerance where they part: the
+                    // words of the edge of tolerance, with what to do.)
+                    Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
+                    Coincidence::Faces(_) | Coincidence::Unknown => {}
+                }
+            }
             // Faces on one surface, or on two that never cross: the same
             // surface when they are within half the tolerance of each
             // other where one is over the other, apart when twice the
@@ -3834,6 +4208,10 @@ fn lying_edges(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "section_along_review.rs"]
+mod along_review;
 
 #[cfg(test)]
 pub(super) mod tests {

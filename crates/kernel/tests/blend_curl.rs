@@ -549,6 +549,7 @@ fn chamfers(
             let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
             for (frame, frame_name) in frames(k) {
                 let (body, edge, first) = body_of(ctrl, kind, k, &frame, concave, &tol);
+                measured_as_main(&body, "a curled wall");
                 let before = mass_properties(&body).unwrap().volume;
                 for &(d, deep, area) in &cases {
                     let what =
@@ -597,6 +598,7 @@ fn judge(
     let clear = deep < 0.5e-6;
     match made {
         Ok(body) => {
+            measured_as_main(&body, "a curled wall, chamfered");
             let after = mass_properties(&body).unwrap().volume;
             let dv = (after - before) / (k * k * k);
             let want = sign * LENGTH * area;
@@ -1410,4 +1412,19 @@ fn random_curled_walls_are_never_built_through() {
     );
     assert!(found >= 200, "{found} walls");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The measure reads `body` as it did before the shared foot, to the bit
+/// (2026-12-07, docs/design/topology.md › *The measure's foot*): the
+/// earlier probe of the measure's boundary nodes on main found nodes that
+/// are not their feet in this file's bodies (borders, poles, loose edges
+/// within their tolerance), and the shared foot replaces none of them.
+/// Main's reading is `topo::measured_as_before`, the projection's point
+/// wherever it lies; the file's own pins and closed forms hold the values.
+#[track_caller]
+fn measured_as_main(body: &Body, what: &str) {
+    let bits = |m: craft3d_topo::MassProperties| (m.area.to_bits(), m.volume.to_bits());
+    let now = craft3d_topo::mass_properties(body).map(bits);
+    let then = craft3d_topo::measured_as_before(|| craft3d_topo::mass_properties(body)).map(bits);
+    assert_eq!(now, then, "{what}: the shared foot moved the measure");
 }

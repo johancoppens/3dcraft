@@ -194,6 +194,14 @@ const FIRST_LOOK: usize = 16;
 /// How far the gradient of `f` may stray from its second-order model on
 /// the rings of a disc, as a fraction of the model.
 const DISC_MODEL: f64 = 0.25;
+/// How far the Hessian of `f` by differences over half and over twice
+/// its step may differ from it, as a fraction of its largest entry, for
+/// it to be more than rounding ([`Marcher::resolved`]). Chosen, not
+/// derived: rounding grows as the step shrinks, so where it rules the
+/// three differ by about the Hessian itself; a Hessian of a smooth `f`
+/// changes between them by the square of the step (about 1e-5 of the
+/// box).
+const RESOLVED: f64 = 0.25;
 /// Deepest subdivision: the finest cell is `2^-MAX_LEVELS` of a base cell.
 const MAX_LEVELS: u32 = 40;
 /// Largest turn of the tangent in one step, in radians.
@@ -462,6 +470,185 @@ impl Disc {
         [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
             .iter()
             .all(|&(su, sv)| self.holds(u + su * hu, v + sv * hv))
+    }
+}
+
+/// The levels of [`Discs`], finest first: buckets along each parameter of
+/// the chart. A disc is kept in the finest level where its box reaches at
+/// most [`DISC_REACH`] buckets.
+const DISC_LEVELS: [usize; 3] = [512, 64, 8];
+
+/// The most buckets of a level a disc's box may reach, its margins of one
+/// bucket included (a disc a bucket or two across).
+const DISC_REACH: usize = 16;
+
+/// Up to this many discs, a cell asks every one of them, as before the
+/// buckets: fewer than the buckets' lookups would cost.
+const DISC_FEW: usize = 32;
+
+/// One parameter of the chart as a level of [`Discs`] buckets it: from
+/// `start`, of `width`, in `count` buckets, round and round where
+/// `periodic`.
+#[derive(Clone, Copy, Debug)]
+struct DiscAxis {
+    start: f64,
+    width: f64,
+    periodic: bool,
+    count: usize,
+}
+
+impl DiscAxis {
+    /// The bucket of `x`: never decreasing in `x` along a parameter that
+    /// is not periodic (clamped to the first and the last), its place in
+    /// the turn along one that is.
+    fn bucket(&self, x: f64) -> usize {
+        let t = (x - self.start) / self.width;
+        let t = if self.periodic { t.rem_euclid(1.0) } else { t };
+        let k = (t * self.count as f64).floor();
+        if k >= 0.0 {
+            // (A NaN or a number past the last is the last; the cast of a
+            // number at most `count` cannot overflow.)
+            (k.min(self.count.saturating_sub(1) as f64)) as usize
+        } else {
+            0
+        }
+    }
+
+    /// The buckets of every place from `lo` to `hi`, with one more on
+    /// each side (for rounding at a bucket's edge); `None` where the
+    /// places are not numbers or go round the whole turn.
+    fn span(&self, lo: f64, hi: f64) -> Option<Vec<usize>> {
+        let count = self.count;
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi && self.width > 0.0 && count >= 8) {
+            return None;
+        }
+        let (first, last) = (self.bucket(lo), self.bucket(hi));
+        if !self.periodic {
+            let first = first.saturating_sub(1);
+            let last = (last + 1).min(count - 1);
+            return Some((first..=last).collect());
+        }
+        if hi - lo >= self.width * (1.0 - 4.0 / count as f64) {
+            return None;
+        }
+        let reach = (last + count - first) % count + 3;
+        Some(
+            (0..reach)
+                .map(|k| (first + count - 1 + k) % count)
+                .collect(),
+        )
+    }
+}
+
+/// The discs of the cells of one march ([`Marcher::seeds`]), each also in
+/// the buckets of the chart its box in the parameters reaches, in the
+/// finest of [`DISC_LEVELS`] where that is a few, so that a cell asks only
+/// the discs whose box holds its centre, not every disc. A disc that
+/// covers a cell holds the cell's centre (an ellipse is convex), so it is
+/// among those asked: which cells are covered is what asking every disc
+/// gives, the same cells, at the cost of a few.
+///
+/// **Why** (2026-12-04, the review of check/coincident-band, finding 2).
+/// A ring turned from a spline lying within the tolerance of a block's
+/// face over two bands with a dip between them: the march found a touch,
+/// and its disc, in each of 14 000 to 15 000 cells of the bands until it
+/// ran out of its million cells, and asked every disc at every cell, 23 to
+/// 31 s of each 25 to 33 s march; the intersection was refused after 226
+/// s, where the march's evaluations took about 13 s. In buckets of a
+/// sixty-fourth of the chart each way the discs of the bands still filled
+/// a few of them, 6.5 to 7.5 s of each 8 s march (probe Check
+/// 47264846203); hence the finer levels: 1.5 to 1.8 s of each 3 s march,
+/// the intersection refused after 25 s, the same cells covered and the
+/// same evaluations made (probe Check 47266976817).
+struct Discs {
+    all: Vec<Disc>,
+    /// Per level, the parameters as it buckets them.
+    axes: Vec<(DiscAxis, DiscAxis)>,
+    /// By level and bucket (`u`'s first within a level): the discs whose
+    /// box reaches it. Only the buckets a disc reaches are kept.
+    buckets: BTreeMap<(usize, usize), Vec<usize>>,
+    /// The discs whose box is not bucketed: not numbers, round the whole
+    /// turn, or past [`DISC_REACH`] buckets of the coarsest level.
+    everywhere: Vec<usize>,
+}
+
+impl Discs {
+    /// For a chart over `u` and `v`, each periodic or not.
+    fn new((u, periodic_u): ((f64, f64), bool), (v, periodic_v): ((f64, f64), bool)) -> Discs {
+        let axis = |range: (f64, f64), periodic: bool, count: usize| DiscAxis {
+            start: range.0,
+            width: range.1 - range.0,
+            periodic,
+            count,
+        };
+        Discs {
+            all: Vec::new(),
+            axes: DISC_LEVELS
+                .iter()
+                .map(|&count| (axis(u, periodic_u, count), axis(v, periodic_v, count)))
+                .collect(),
+            buckets: BTreeMap::new(),
+            everywhere: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, disc: Disc) {
+        self.all.push(disc);
+        // The buckets are made once there are more than a few discs, for
+        // all of them; after that each disc goes in as it comes.
+        match self.all.len() {
+            n if n <= DISC_FEW => {}
+            n if n == DISC_FEW + 1 => {
+                for index in 0..n {
+                    self.bucket(index);
+                }
+            }
+            n => self.bucket(n - 1),
+        }
+    }
+
+    /// Puts the disc `index` in the buckets its box reaches, in the finest
+    /// level where they are a few, or among those asked everywhere.
+    fn bucket(&mut self, index: usize) {
+        let Some(&disc) = self.all.get(index) else {
+            return;
+        };
+        let (ru, rv) = (disc.radius / disc.lu, disc.radius / disc.lv);
+        for (level, (u, v)) in self.axes.iter().enumerate() {
+            let spans = u
+                .span(disc.u - ru, disc.u + ru)
+                .zip(v.span(disc.v - rv, disc.v + rv))
+                .filter(|(us, vs)| us.len() * vs.len() <= DISC_REACH);
+            let Some((us, vs)) = spans else {
+                continue;
+            };
+            for &iu in &us {
+                for &iv in &vs {
+                    self.buckets
+                        .entry((level, iu * v.count + iv))
+                        .or_default()
+                        .push(index);
+                }
+            }
+            return;
+        }
+        self.everywhere.push(index);
+    }
+
+    /// Whether a disc for which `covers` holds may cover the cell around
+    /// `(u, v)`: every disc where they are a few; else the discs of the
+    /// cell centre's bucket in every level and those everywhere.
+    fn any(&self, u: f64, v: f64, covers: impl Fn(&Disc) -> bool) -> bool {
+        if self.all.len() <= DISC_FEW {
+            return self.all.iter().any(&covers);
+        }
+        let asked = |i: &usize| self.all.get(*i).is_some_and(&covers);
+        self.everywhere.iter().any(asked)
+            || self.axes.iter().enumerate().any(|(level, (au, av))| {
+                self.buckets
+                    .get(&(level, au.bucket(u) * av.count + av.bucket(v)))
+                    .is_some_and(|near| near.iter().any(asked))
+            })
     }
 }
 
@@ -2155,7 +2342,10 @@ impl Marcher {
         let merge = 8.0 * self.tol.linear;
         // The size of a floor cell in space.
         let finest = 0.5 * (b.lu * grid.du + b.lv * grid.dv);
-        let mut discs: Vec<Disc> = Vec::new();
+        let mut discs = Discs::new(
+            (self.chart.u, self.chart.periodic_u),
+            (self.chart.v, self.chart.periodic_v),
+        );
         // Stationary points already looked at, in space.
         let mut looked: Vec<Vec3> = Vec::new();
         let (mut waiting, mut patience) = (0_usize, FIRST_LOOK);
@@ -2169,7 +2359,7 @@ impl Marcher {
                 grid.u0 + grid.du * i as f64 + hu,
                 grid.v0 + grid.dv * j as f64 + hv,
             );
-            if discs.iter().any(|d| self.disc_covers(d, u, v, hu, hv)) {
+            if discs.any(u, v, |d| self.disc_covers(d, u, v, hu, hv)) {
                 continue;
             }
             let b = self.chart.bounds_in((u - hu, u + hu), (v - hv, v + hv));
@@ -2390,8 +2580,13 @@ impl Marcher {
     /// The Hessian of `f` in parameters, by central differences of its
     /// gradient over about `1e-5` of the box.
     fn hessian(&mut self, u: f64, v: f64) -> Option<(f64, f64, f64)> {
+        self.hessian_over(u, v, 1.0)
+    }
+
+    /// [`Marcher::hessian`] over `share` of its step.
+    fn hessian_over(&mut self, u: f64, v: f64, share: f64) -> Option<(f64, f64, f64)> {
         let b = self.chart.bounds;
-        let reach = 3.2e-4 * self.hmax;
+        let reach = 3.2e-4 * self.hmax * share;
         let eu = if b.lu > 0.0 {
             reach / b.lu
         } else {
@@ -2414,9 +2609,76 @@ impl Marcher {
         (fuu.is_finite() && fuv.is_finite() && fvv.is_finite()).then_some((fuu, fuv, fvv))
     }
 
+    /// Whether the Hessian `h` of `f` at `(u, v)`, in units of length
+    /// (the chart's speeds there `lu`, `lv`), is more than rounding: the
+    /// same within [`RESOLVED`] of its largest entry by differences over
+    /// half and over twice the step of [`Marcher::hessian`].
+    fn resolved(&mut self, u: f64, v: f64, (lu, lv): (f64, f64), h: (f64, f64, f64)) -> bool {
+        let (ha, hb, hc) = h;
+        let size = ha.abs().max(hb.abs()).max(hc.abs());
+        if !(size > 0.0) {
+            return false;
+        }
+        for share in [0.5, 2.0] {
+            let Some((a, b, c)) = self.hessian_over(u, v, share) else {
+                return false;
+            };
+            let off = (a / (lu * lu) - ha)
+                .abs()
+                .max((b / (lu * lv) - hb).abs())
+                .max((c / (lv * lv) - hc).abs());
+            if !(off <= RESOLVED * size) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether a stationary point at `(u, v)` (its evaluation `e`, the
+    /// chart's speeds there, its Hessian `h` in units of length) within
+    /// the tolerance of the other surface is one its Hessian cannot
+    /// classify, as if flat: a plateau of `f`, where the surfaces lie
+    /// within the tolerance of each other over an area and `f` is
+    /// constant to rounding. Either the Hessian is no more than rounding
+    /// ([`Marcher::resolved`]), or it is so weak that where a crossing
+    /// there would turn away from the point, `sqrt(2 |f| / λ)` with `λ`
+    /// its weaker eigenvalue, lies beyond the longest step of the march.
+    ///
+    /// **Why** (2026-12-03, the review of check/boolean-refused-bug, R4:
+    /// docs/design/booleans.md › *A band within the tolerance hid the
+    /// crossings beside it*). A turned spline lay 0.3 tolerances above a
+    /// block's face over a band and crossed it beside the band at slopes
+    /// of order one. Of the stationary points the cells found on the band,
+    /// 18 had a Hessian of rounding (central differences of a gradient that
+    /// is rounding there) that passed the relative test for flatness by
+    /// chance, and its sign said saddle: crossings whose arms were 7 000 to
+    /// 28 000 out, whose zones covered every one of the 1 539 seeds. The
+    /// meeting was the band's touch points and no curve, and the boolean's
+    /// differences were the operands unchanged.
+    fn plateau(
+        &mut self,
+        u: f64,
+        v: f64,
+        e: &Eval,
+        (lu, lv): (f64, f64),
+        h: (f64, f64, f64),
+    ) -> bool {
+        if !(e.dist <= self.tol.linear) {
+            return false;
+        }
+        let (ha, hb, hc) = h;
+        let mean = 0.5 * (ha + hc);
+        let weaker = (mean.abs() - (0.25 * (ha - hc) * (ha - hc) + hb * hb).sqrt()).abs();
+        if !(weaker * self.hmax * self.hmax > 2.0 * e.f.abs()) {
+            return true;
+        }
+        !self.resolved(u, v, (lu, lv), h)
+    }
+
     /// Newton on the gradient of `f`: the point near `(u0, v0)` where the
     /// surfaces are tangent (their normals parallel), wherever the other
-    /// surface is.
+    /// surface is. Flat where the Hessian is nearly singular, or cannot
+    /// classify the point ([`Marcher::plateau`]).
     fn stationary(&mut self, u0: f64, v0: f64) -> Option<Stationary> {
         let (mut u, mut v) = (u0, v0);
         let start = self.eval(u0, v0)?;
@@ -2431,7 +2693,8 @@ impl Marcher {
             let (ha, hb, hc) = (a / (lu * lu), b / (lu * lv), c / (lv * lv));
             let det = ha * hc - hb * hb;
             let size = ha.abs().max(hb.abs()).max(hc.abs());
-            let flat = !(det.abs() > 1e-3 * size * size);
+            let flat =
+                !(det.abs() > 1e-3 * size * size) || self.plateau(u, v, &e, (lu, lv), (ha, hb, hc));
             let (gu, gv) = (e.gu / lu, e.gv / lv);
             let (step_u, step_v) = if flat {
                 (0.0, 0.0)
@@ -2471,7 +2734,8 @@ impl Marcher {
         d.covers(u, v, hu, hv)
     }
 
-    /// The gradient and Hessian of `f` at `(u, v)`, as a stationary point.
+    /// The gradient and Hessian of `f` at `(u, v)`, as a stationary point
+    /// (flat as [`Marcher::stationary`] has it).
     fn stationary_at(&mut self, u: f64, v: f64) -> Option<Stationary> {
         let e = self.eval(u, v)?;
         let (a, b, c) = self.hessian(u, v)?;
@@ -2481,7 +2745,8 @@ impl Marcher {
         }
         let (ha, hb, hc) = (a / (lu * lu), b / (lu * lv), c / (lv * lv));
         let size = ha.abs().max(hb.abs()).max(hc.abs());
-        let flat = !((ha * hc - hb * hb).abs() > 1e-3 * size * size);
+        let flat = !((ha * hc - hb * hb).abs() > 1e-3 * size * size)
+            || self.plateau(u, v, &e, (lu, lv), (ha, hb, hc));
         Some(Stationary {
             u,
             v,
@@ -6131,6 +6396,86 @@ mod tests {
     use super::*;
     use crate::{BezierPatch, Cylinder, Plane, Torus};
     use craft3d_math::Frame;
+
+    /// The discs a cell asks through their buckets (`Discs::any`) cover
+    /// the cells asking every disc covers, and no others: discs of many
+    /// sizes (from a speck to past the whole chart),
+    /// centres on and past the chart's ends, speeds that stretch one
+    /// parameter a thousand times, charts periodic in neither, one or
+    /// both parameters, over ranges from a thousandth to millions, off
+    /// the origin.
+    #[test]
+    fn discs_in_buckets_cover_what_every_disc_covers() {
+        // A fixed sequence (an LCG), the same on every platform.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for (lo, width) in [
+            (0.0, 1e-3),
+            (-0.5, 1.0),
+            (3.0, std::f64::consts::TAU),
+            (-2e6, 4e6),
+        ] {
+            for (pu, pv) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (u, v) = ((lo, lo + width), (2.0 * lo, 2.0 * lo + 0.5 * width));
+                let mut discs = Discs::new((u, pu), (v, pv));
+                let mut every: Vec<Disc> = Vec::new();
+                let covers = |d: &Disc, cu: f64, cv: f64, hu: f64, hv: f64| {
+                    let cu = Marcher::unwrap(cu, d.u, pu, u.1 - u.0);
+                    let cv = Marcher::unwrap(cv, d.v, pv, v.1 - v.0);
+                    d.covers(cu, cv, hu, hv)
+                };
+                for round in 0..400 {
+                    let scale = [1e-4, 1e-2, 0.1, 0.4, 2.0][round % 5];
+                    let (lu, lv) = if round % 3 == 0 {
+                        (1.0, 1e3)
+                    } else {
+                        (1.0 + next(), 1.0 + next())
+                    };
+                    let disc = Disc {
+                        u: u.0 + (u.1 - u.0) * (1.4 * next() - 0.2),
+                        v: v.0 + (v.1 - v.0) * (1.4 * next() - 0.2),
+                        lu,
+                        lv,
+                        radius: scale * width * next(),
+                    };
+                    discs.push(disc);
+                    every.push(disc);
+                    for _ in 0..25 {
+                        let (cu, cv) = (u.0 + (u.1 - u.0) * next(), v.0 + (v.1 - v.0) * next());
+                        let size = [1e-5, 1e-3, 1e-2][round % 3] * width * next();
+                        let (hu, hv) = (size, 0.5 * size);
+                        let all = every.iter().any(|d| covers(d, cu, cv, hu, hv));
+                        let some = discs.any(cu, cv, |d| covers(d, cu, cv, hu, hv));
+                        assert_eq!(
+                            all, some,
+                            "lo {lo} width {width} periodic {pu} {pv} round {round}"
+                        );
+                    }
+                    // A cell at the disc's own centre, smaller than it, is
+                    // covered, and found so through the buckets.
+                    let (cu, cv) = (
+                        Marcher::unwrap(disc.u, u.0 + 0.5 * width, pu, u.1 - u.0),
+                        Marcher::unwrap(disc.v, v.0 + 0.25 * width, pv, v.1 - v.0),
+                    );
+                    let (hu, hv) = (0.1 * disc.radius / lu, 0.1 * disc.radius / lv);
+                    if (u.0..=u.1).contains(&cu)
+                        && (v.0..=v.1).contains(&cv)
+                        && covers(&disc, cu, cv, hu, hv)
+                    {
+                        assert!(
+                            discs.any(cu, cv, |d| covers(d, cu, cv, hu, hv)),
+                            "round {round}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// A marcher on the plane z = 0 (its chart is x and y) at scale `k`.
     fn marcher(k: f64) -> Marcher {

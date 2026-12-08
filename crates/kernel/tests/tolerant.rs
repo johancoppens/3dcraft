@@ -299,6 +299,7 @@ fn sizes(body: &Body) -> (f64, f64) {
                 .sum::<f64>()
         })
         .sum::<f64>();
+    measured_as_main(body, "a perturbed body");
     (1.1 * length, mass_properties(body).unwrap().area)
 }
 
@@ -415,6 +416,7 @@ fn run_case_capped(scale: f64, k: f64, a_kind: usize, b_kind: usize, seed: u64, 
                 );
                 // ... and its tolerances are those it was built at, at most.
                 assert!(result.body.working_tolerance(tol.linear) <= working);
+                measured_as_main(&result.body, "a boolean of perturbed bodies");
                 let v = mass_properties(&result.body).unwrap().volume;
                 // The bound, derived. Every point of a perturbed operand
                 // is within `W` (the working tolerance) of the unperturbed
@@ -677,4 +679,19 @@ fn looseness_does_not_spread_through_a_row_of_booleans() {
     // The four edges of the top and their vertices are still the only
     // loose entities; the holes' edges and vertices are exact.
     assert_eq!(loose(&body), start, "{:?}", body.tolerances);
+}
+
+/// The measure reads `body` as it did before the shared foot, to the bit
+/// (2026-12-07, docs/design/topology.md › *The measure's foot*): the
+/// earlier probe of the measure's boundary nodes on main found nodes that
+/// are not their feet in this file's bodies (borders, poles, loose edges
+/// within their tolerance), and the shared foot replaces none of them.
+/// Main's reading is `topo::measured_as_before`, the projection's point
+/// wherever it lies; the file's own pins and closed forms hold the values.
+#[track_caller]
+fn measured_as_main(body: &Body, what: &str) {
+    let bits = |m: craft3d_topo::MassProperties| (m.area.to_bits(), m.volume.to_bits());
+    let now = craft3d_topo::mass_properties(body).map(bits);
+    let then = craft3d_topo::measured_as_before(|| craft3d_topo::mass_properties(body)).map(bits);
+    assert_eq!(now, then, "{what}: the shared foot moved the measure");
 }
