@@ -127,7 +127,9 @@ struct Event {
     /// chamfer's distance along the face).
     size: f64,
     /// Whether what the border reaches there is a corner (a vertex) of
-    /// the face.
+    /// the face that lies beside the edge (between the ends of a straight
+    /// edge, anywhere round a whole circle), so that the border, as long
+    /// as the edge, passes through it.
     corner: bool,
 }
 
@@ -615,6 +617,21 @@ fn events(
                     });
                 }
             };
+            // Whether a point of the face lies beside the edge: between
+            // the ends of a straight edge, anywhere round a whole circle
+            // (an arc's are not told, and are not said to be).
+            let beside = |point: Vec3| match plan.path {
+                Path::Line {
+                    start,
+                    along,
+                    length,
+                } => {
+                    let at = (point - start).dot(along);
+                    at >= -tol && at <= length + tol
+                }
+                Path::Circle { arc: None, .. } => true,
+                Path::Circle { .. } => false,
+            };
             // What of the face the border can reach.
             let mut reaches = Vec::new();
             let mut corners = BTreeSet::new();
@@ -637,7 +654,7 @@ fn events(
                     continue;
                 }
                 if let Some(v) = body.vertex(vertex) {
-                    reaches.push((across(body, plan, side, v.point), true));
+                    reaches.push((across(body, plan, side, v.point), beside(v.point)));
                 }
             }
             for &(reach, corner) in &reaches {
