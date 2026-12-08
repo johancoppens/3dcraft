@@ -516,12 +516,43 @@ pub fn domed_block(
     nurbs: bool,
 ) -> Result<Reference, GeomError> {
     positive(&[dx, dy, height])?;
+    let mut heights = [[0.0; 4]; 4];
+    for (i, row) in heights.iter_mut().enumerate() {
+        for (j, z) in row.iter_mut().enumerate() {
+            // Heights between 0.7 and 1.3 times `height`, without symmetry.
+            *z = height * (1.0 + 0.15 * (((i * 7 + j * 3) % 5) as f64 - 2.0));
+        }
+    }
+    let mut reference = roofed_block(frame, dx, dy, heights, nurbs)?;
+    reference.name = if nurbs {
+        "domed block (nurbs roof)"
+    } else {
+        "domed block"
+    };
+    Ok(reference)
+}
+
+/// A block `dx` × `dy` standing on the frame's xy plane under the bicubic
+/// Bézier roof (or, with `nurbs`, the same patch as a NURBS surface) whose
+/// control net is the regular grid over the block with the heights
+/// `heights[i][j]` (`i` along x, `j` along y), all above the floor: as
+/// [`domed_block`], whose roof is one such net. Any polynomial of degree at
+/// most three each way is such a roof (a saddle `z = h + a (x² − y²)` over
+/// the block, its net by degree elevation), and the volume is `dx × dy ×`
+/// the mean of the heights.
+pub fn roofed_block(
+    frame: &Frame,
+    dx: f64,
+    dy: f64,
+    heights: [[f64; 4]; 4],
+    nurbs: bool,
+) -> Result<Reference, GeomError> {
+    positive(&[dx, dy])?;
+    positive(heights.as_flattened())?;
     let mut net = [[Vec3::ZERO; 4]; 4];
     let mut sum = 0.0;
-    for (i, row) in net.iter_mut().enumerate() {
-        for (j, point) in row.iter_mut().enumerate() {
-            // Heights between 0.7 and 1.3 times `height`, without symmetry.
-            let z = height * (1.0 + 0.15 * (((i * 7 + j * 3) % 5) as f64 - 2.0));
+    for (i, (row, zs)) in net.iter_mut().zip(heights.iter()).enumerate() {
+        for (j, (point, &z)) in row.iter_mut().zip(zs.iter()).enumerate() {
             sum += z;
             *point = frame.point(dx * i as f64 / 3.0, dy * j as f64 / 3.0, z);
         }
@@ -631,19 +662,19 @@ pub fn domed_block(
     };
     faces.push(body.add_face(surface, false, vec![roof_loop]));
     body.add_shell(faces);
-    let exact = mass_properties(&body).map_err(|_| invalid("the domed block has no mass"))?;
+    let exact = mass_properties(&body).map_err(|_| invalid("the roofed block has no mass"))?;
     Ok(Reference {
         name: if nurbs {
-            "domed block (nurbs roof)"
+            "roofed block (nurbs roof)"
         } else {
-            "domed block"
+            "roofed block"
         },
         body,
         volume: dx * dy * sum / 16.0,
         area: exact.area,
         centroid: exact
             .centroid
-            .ok_or(invalid("the domed block has no volume"))?,
+            .ok_or(invalid("the roofed block has no volume"))?,
         counts: (8, 12, 6),
         genus: 0,
     })
