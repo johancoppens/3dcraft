@@ -1,14 +1,16 @@
 //! Booleans of faces on one surface of revolution (2026-12-07): sectors
 //! of one horn torus (a circle that touches the axis, turned through part
-//! of a turn) about their own axis, overlapping, abutting, one inside the
-//! other, and apart but for the pole. Their curved faces are proven one
-//! surface (`craft3d_geom::swept`) and taken as faces on one surface,
-//! without a march: held to Pappus where a body is built, to the
-//! zero-thickness refusal where parts touch at the pole, at three scales,
-//! on a turned plane about a slanted axis, from either side; each answer
-//! in about a second at most (a test build), where before it took from 13
-//! s to 21 minutes (`docs/design/booleans.md` › *Faces on one surface of
-//! revolution*).
+//! of a turn) about their own axis, overlapping, abutting (patterns of
+//! two, three and four quarters), one inside the other, mirrored in the
+//! plane of an end (2026-12-08), and apart but for the pole. Their curved
+//! faces are proven one surface (`craft3d_geom::swept`) and taken as faces
+//! on one surface, without a march; a cap's plane through the axis away
+//! from a face's turn meets it only at its pole (`pole_touch`). Held to
+//! Pappus where a body is built, to the zero-thickness refusal where parts
+//! touch at the pole, at three scales, on a turned plane about a slanted
+//! axis, from either side; each answer in a few seconds at most (a test
+//! build), where before it took from 13 s to 21 minutes
+//! (`docs/design/booleans.md` › *Faces on one surface of revolution*).
 
 #![allow(
     clippy::unwrap_used,
@@ -153,133 +155,224 @@ fn assert_empty(result: &Result<Body, KernelError>, what: &str) {
 /// a second.
 const QUICK: f64 = 5.0;
 
+/// What a boolean is held to.
+#[derive(Clone, Copy, Debug)]
+enum Expect {
+    /// A sector through this angle (Pappus).
+    Sector(f64),
+    /// Refused as zero thickness: parts that touch at the pole.
+    Touch,
+    /// Refused as empty.
+    Empty,
+}
+
+/// `body` mirrored in the plane through the axis a quarter turn on from
+/// where the revolution starts (the plane of a quarter sector's end).
+fn mirrored_at_quarter(body: &Body, s: &Setting) -> Body {
+    let length = s.direction[0].phypot(s.direction[1]);
+    let d = [s.direction[0] / length, s.direction[1] / length];
+    let towards = s.plane.vector(-d[1] * s.side, d[0] * s.side, 0.0);
+    let point = s.plane.point(s.point[0], s.point[1], 0.0);
+    body.transformed(&Transform::mirror(point, towards).unwrap())
+        .unwrap()
+}
+
+/// Runs `case`; what it panicked with, if it did.
+fn failed(case: impl FnOnce()) -> Option<String> {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)).err()?;
+    Some(
+        caught
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| caught.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default(),
+    )
+}
+
+/// The review's patterns (2026-12-08) among them: copies about the axis
+/// that abut (two, three and four quarters, the last the whole turn,
+/// pinched at the pole), a quarter and its mirror image in the plane of
+/// its end, two halves, and sectors of 100 degrees a third of a turn
+/// apart, which meet only at the pole. Every case is run and every
+/// failure listed.
 #[test]
 fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
+    let mut failures: Vec<String> = Vec::new();
     let mut slowest: (f64, String) = (0.0, String::new());
     for k in [1e-3, 1.0, 1e3] {
         for s in settings(k) {
             let at = |what: &str| format!("scale {k}, {s:?}: {what}");
-            let mut timed = |(result, seconds): (Result<Body, KernelError>, f64), what: String| {
-                assert!(seconds < QUICK, "{what}: {seconds} s");
+            let mut case = |what: &str, a: &Body, b: &Body, op: BooleanOp, expect: Expect| {
+                let what = at(what);
+                let (result, seconds) = run(a, b, op, k);
                 if seconds > slowest.0 {
-                    slowest = (seconds, what);
+                    slowest = (seconds, what.clone());
                 }
+                failures.extend(failed(|| {
+                    assert!(seconds < QUICK, "{what}: {seconds} s");
+                    match expect {
+                        Expect::Sector(angle) => assert_sector(&result, k, angle, &what),
+                        Expect::Touch => assert_touch(&result, &what),
+                        Expect::Empty => assert_empty(&result, &what),
+                    }
+                }));
                 result
             };
-            // Abutting quarters: the half sector.
+            // Abutting quarters: the half sector; a pattern of three
+            // quarters, three quarters of a turn; of four, the whole turn,
+            // which touches itself at the pole; two halves the same.
             let quarter = sector(k, &s, 0.0, FRAC_PI_2);
-            let next = turned(&quarter, &s, FRAC_PI_2);
-            let half = timed(
-                run(&quarter, &next, BooleanOp::Union, k),
-                at("quarters joined"),
+            let second = turned(&quarter, &s, FRAC_PI_2);
+            let union = BooleanOp::Union;
+            let half = case(
+                "quarters joined",
+                &quarter,
+                &second,
+                union,
+                Expect::Sector(PI),
             );
-            assert_sector(&half, k, PI, &at("quarters joined"));
-            assert_empty(
-                &timed(
-                    run(&quarter, &next, BooleanOp::Intersect, k),
-                    at("quarters met"),
-                ),
-                &at("quarters met"),
+            case(
+                "quarters met",
+                &quarter,
+                &second,
+                BooleanOp::Intersect,
+                Expect::Empty,
             );
-            let less = timed(
-                run(&quarter, &next, BooleanOp::Subtract, k),
-                at("quarter less the next"),
+            case(
+                "quarter less the next",
+                &quarter,
+                &second,
+                BooleanOp::Subtract,
+                Expect::Sector(FRAC_PI_2),
             );
-            assert_sector(&less, k, FRAC_PI_2, &at("quarter less the next"));
-            // Four quarters: the whole turn, which touches itself at the
-            // pole.
-            let half = half.unwrap();
-            let other_half = turned(&half, &s, PI);
-            assert_touch(
-                &timed(
-                    run(&half, &other_half, BooleanOp::Union, k),
-                    at("halves joined"),
-                ),
-                &at("halves joined"),
+            if let Ok(half) = &half {
+                let third = turned(&quarter, &s, PI);
+                let three = case(
+                    "three quarters",
+                    half,
+                    &third,
+                    union,
+                    Expect::Sector(1.5 * PI),
+                );
+                if let Ok(three) = &three {
+                    let fourth = turned(&quarter, &s, 1.5 * PI);
+                    case("four quarters", three, &fourth, union, Expect::Touch);
+                }
+                let other_half = turned(half, &s, PI);
+                case("halves joined", half, &other_half, union, Expect::Touch);
+            }
+            // The quarter mirrored in the plane of its end: the half.
+            let mirrored = mirrored_at_quarter(&quarter, &s);
+            case(
+                "quarter and its mirror image joined",
+                &quarter,
+                &mirrored,
+                union,
+                Expect::Sector(PI),
+            );
+            case(
+                "quarter and its mirror image met",
+                &quarter,
+                &mirrored,
+                BooleanOp::Intersect,
+                Expect::Empty,
+            );
+            case(
+                "quarter less its mirror image",
+                &quarter,
+                &mirrored,
+                BooleanOp::Subtract,
+                Expect::Sector(FRAC_PI_2),
             );
             // Overlapping: a quarter and a quarter turned on by an eighth
             // (made by the revolution from there, not moved).
             let later = sector(k, &s, PI / 4.0, 3.0 * PI / 4.0);
-            assert_sector(
-                &timed(
-                    run(&quarter, &later, BooleanOp::Union, k),
-                    at("overlapping joined"),
-                ),
-                k,
-                3.0 * PI / 4.0,
-                &at("overlapping joined"),
+            case(
+                "overlapping joined",
+                &quarter,
+                &later,
+                union,
+                Expect::Sector(3.0 * PI / 4.0),
             );
-            assert_sector(
-                &timed(
-                    run(&quarter, &later, BooleanOp::Intersect, k),
-                    at("overlapping met"),
-                ),
-                k,
-                PI / 4.0,
-                &at("overlapping met"),
+            case(
+                "overlapping met",
+                &quarter,
+                &later,
+                BooleanOp::Intersect,
+                Expect::Sector(PI / 4.0),
             );
-            assert_sector(
-                &timed(
-                    run(&quarter, &later, BooleanOp::Subtract, k),
-                    at("overlapping less"),
-                ),
-                k,
-                PI / 4.0,
-                &at("overlapping less"),
+            case(
+                "overlapping less",
+                &quarter,
+                &later,
+                BooleanOp::Subtract,
+                Expect::Sector(PI / 4.0),
             );
-            // One inside the other: a twelfth inside the quarter.
+            // One inside the other: a twelfth inside the quarter. What is
+            // left of the quarter is two wedges that touch at the pole.
             let inner = sector(k, &s, PI / 6.0, PI / 3.0);
-            assert_sector(
-                &timed(
-                    run(&quarter, &inner, BooleanOp::Union, k),
-                    at("inner joined"),
-                ),
-                k,
-                FRAC_PI_2,
-                &at("inner joined"),
+            case(
+                "inner joined",
+                &quarter,
+                &inner,
+                union,
+                Expect::Sector(FRAC_PI_2),
             );
-            assert_sector(
-                &timed(
-                    run(&quarter, &inner, BooleanOp::Intersect, k),
-                    at("inner met"),
-                ),
-                k,
-                PI / 6.0,
-                &at("inner met"),
+            case(
+                "inner met",
+                &quarter,
+                &inner,
+                BooleanOp::Intersect,
+                Expect::Sector(PI / 6.0),
             );
-            // What is left of the quarter is two wedges that touch at the
-            // pole.
-            assert_touch(
-                &timed(
-                    run(&quarter, &inner, BooleanOp::Subtract, k),
-                    at("quarter less inner"),
-                ),
-                &at("quarter less inner"),
+            case(
+                "quarter less inner",
+                &quarter,
+                &inner,
+                BooleanOp::Subtract,
+                Expect::Touch,
             );
-            // Apart but for the pole: sixths a third of a turn apart.
+            // Apart but for the pole: sectors of 100 degrees a third of a
+            // turn apart (a pattern of three), and sixths.
+            let hundred = sector(k, &s, 0.0, 100.0 * PI / 180.0);
+            let next_hundred = turned(&hundred, &s, 2.0 * PI / 3.0);
+            case(
+                "100 degrees, a third of a turn apart, joined",
+                &hundred,
+                &next_hundred,
+                union,
+                Expect::Touch,
+            );
+            case(
+                "100 degrees, a third of a turn apart, met",
+                &hundred,
+                &next_hundred,
+                BooleanOp::Intersect,
+                Expect::Empty,
+            );
             let sixth = sector(k, &s, 0.0, PI / 3.0);
             let away = turned(&sixth, &s, 2.0 * PI / 3.0);
-            assert_touch(
-                &timed(run(&sixth, &away, BooleanOp::Union, k), at("sixths joined")),
-                &at("sixths joined"),
+            case("sixths joined", &sixth, &away, union, Expect::Touch);
+            case(
+                "sixths met",
+                &sixth,
+                &away,
+                BooleanOp::Intersect,
+                Expect::Empty,
             );
-            assert_empty(
-                &timed(
-                    run(&sixth, &away, BooleanOp::Intersect, k),
-                    at("sixths met"),
-                ),
-                &at("sixths met"),
-            );
-            assert_sector(
-                &timed(
-                    run(&sixth, &away, BooleanOp::Subtract, k),
-                    at("sixth less the other"),
-                ),
-                k,
-                PI / 3.0,
-                &at("sixth less the other"),
+            case(
+                "sixth less the other",
+                &sixth,
+                &away,
+                BooleanOp::Subtract,
+                Expect::Sector(PI / 3.0),
             );
         }
     }
     println!("slowest: {:.3} s, {}", slowest.0, slowest.1);
+    assert!(
+        failures.is_empty(),
+        "{} failed: {failures:#?}",
+        failures.len()
+    );
 }

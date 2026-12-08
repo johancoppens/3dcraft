@@ -26,16 +26,22 @@
 //! merely close to a sweep (a fit within the modelling tolerance, which is
 //! millions of units in the last place) is not recognised, and `None` says
 //! only that: not "not a sweep", but "not proven one". [`same_surface`]
-//! answers `Some` only for two sweeps about one axis turned the same way
-//! (each centre on the other's axis, the directions parting by less than
-//! the bound over the profiles' reach) whose profiles are one curve: one
-//! profile with one set of knots and weights in proportion, or two arcs of
-//! one circle ([`Revolution::circle`]: the two halves of a circle that
-//! touches the axis, each the revolution's own arc), within the larger of
-//! the two bounds. Then the two surfaces lie on one surface of revolution
-//! to rounding (each is a part of that curve turned about the axis), and
-//! the answer says whether their normals agree there (`true`: one profile,
-//! or two arcs run the same way round their circle). A caller holds the
+//! answers `Some` only for two sweeps about one axis (each centre on the
+//! other's axis, the directions parting from one line by less than the
+//! bound over the profiles' reach), turned the same way round it or the
+//! other (a mirror image in a plane through the axis), whose profiles are
+//! one curve: one profile with one set of knots and weights in
+//! proportion, or two arcs of one circle ([`Revolution::circle`]: the two
+//! halves of a circle that touches the axis, each the revolution's own
+//! arc), within the larger of the two bounds. Then the two surfaces lie on
+//! one surface of revolution to rounding (each is a part of that curve
+//! turned about the axis), and the answer says whether their normals agree
+//! there: a surface's normal is its profile's right-hand normal in its own
+//! half-plane (distance across, height along its own direction), so for
+//! one profile they agree where the two are turned the same way, and for
+//! two arcs of one circle where each runs counter-clockwise round it in
+//! its own half-plane, or each clockwise (outward from the circle's
+//! centre, or inward, whichever way the two are turned). A caller holds the
 //! bound to its own tolerance before it leans on the answer (it is far
 //! below any tolerance of a part near the origin, and grows with the
 //! distance from it).
@@ -350,11 +356,15 @@ fn same_revolution(a: &Revolution, b: &Revolution) -> Option<bool> {
     if !bound.is_finite() {
         return None;
     }
-    // One axis, turned the same way: each centre on the other's axis, the
-    // directions parting by less than the bound over the profiles' reach.
-    if !(a.direction.dot(b.direction) > 0.0) {
+    // One axis: each centre on the other's axis, the directions parting
+    // from one line by less than the bound over the profiles' reach; turned
+    // the same way round it, or the other (a mirror image in a plane
+    // through the axis).
+    let along = a.direction.dot(b.direction);
+    if !(along.abs() > 0.5) {
         return None;
     }
+    let same_way = along > 0.0;
     let off = |p: Vec3, r: &Revolution| {
         let q = p - r.point;
         (q - r.direction * q.dot(r.direction)).length()
@@ -383,7 +393,9 @@ fn same_revolution(a: &Revolution, b: &Revolution) -> Option<bool> {
         (across, up, (radial - b.reference * across).length())
     };
     // Two arcs of one circle: one surface, the normals agreeing where the
-    // arcs run the same way round it.
+    // arcs run the same way round it, each in its own half-plane (the
+    // normal of each points out of the circle where it runs
+    // counter-clockwise there, whichever way it is turned).
     if let (Some(ca), Some(cb)) = (&a.circle, &b.circle) {
         let (rho, height, out) = about_a(cb.rho, cb.height);
         return ((rho - ca.rho).abs() <= bound
@@ -393,7 +405,9 @@ fn same_revolution(a: &Revolution, b: &Revolution) -> Option<bool> {
             .then_some(ca.counter_clockwise == cb.counter_clockwise);
     }
     // One profile: b's control points are a's, with one set of knots, the
-    // weights in one proportion.
+    // weights in one proportion; the normals agree where the two are turned
+    // the same way (turned the other way, the height along b's own
+    // direction runs against a's, and its right-hand normal with it).
     if a.degree != b.degree || a.knots.len() != b.knots.len() || a.profile.len() != b.profile.len()
     {
         return None;
@@ -426,7 +440,7 @@ fn same_revolution(a: &Revolution, b: &Revolution) -> Option<bool> {
                 && out <= bound
                 && (wb - ratio * wa).abs() <= EXACT * wb.abs()
         })
-        .then_some(true)
+        .then_some(same_way)
 }
 
 #[cfg(test)]
@@ -587,12 +601,14 @@ mod tests {
                         swept(&other_turn.transformed(&moved).unwrap()).unwrap(),
                     );
                     assert_eq!(same_surface(&both_moved.0, &both_moved.1), Some(true));
-                    // Not one surface: mirrored in a plane through the
-                    // axis (turned the other way), a profile moved by a
-                    // hundred bounds, the axis moved or tilted.
+                    // Mirrored in a plane through the axis (turned the
+                    // other way): one surface, the normals opposite.
                     let mirror = Transform::mirror(frame.origin(), frame.y()).unwrap();
                     let mirrored = swept(&s.transformed(&mirror).unwrap()).unwrap();
-                    assert_eq!(same_surface(&a, &mirrored), None);
+                    assert_eq!(same_surface(&a, &mirrored), Some(false));
+                    assert_eq!(same_surface(&mirrored, &a), Some(false));
+                    // Not one surface: a profile moved by a hundred
+                    // bounds, the axis moved or tilted.
                     let nudged: Vec<_> = profile
                         .iter()
                         .map(|&(r, h, w)| (r, h + 1e-10 * k * 100.0, w))
@@ -646,6 +662,27 @@ mod tests {
                     ))
                     .unwrap();
                     assert_eq!(same_surface(&a, &backwards), Some(false), "scale {k}");
+                    // A cubic profile (one profile, no circle): turned
+                    // about its axis, one surface, the normals agreeing;
+                    // mirrored, the normals opposite.
+                    let cubic: Vec<_> = [
+                        (1.0, 0.0, 1.0),
+                        (3.0, 1.0, 1.0),
+                        (2.0, 3.0, 1.0),
+                        (4.0, 5.0, 1.0),
+                    ]
+                    .iter()
+                    .map(|&(r, h, w)| (r * k, h * k, w))
+                    .collect();
+                    let clamped = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                    let spun = turned(&frame, &cubic, 3, clamped, from, turn);
+                    let c = swept(&spun).unwrap();
+                    assert!(matches!(&c, Swept::Revolution(r) if r.circle.is_none()));
+                    let spun_copy = swept(&spun.transformed(&about).unwrap()).unwrap();
+                    assert_eq!(same_surface(&c, &spun_copy), Some(true), "scale {k}");
+                    let spun_mirror = swept(&spun.transformed(&mirror).unwrap()).unwrap();
+                    assert_eq!(same_surface(&c, &spun_mirror), Some(false), "scale {k}");
+                    assert_eq!(same_surface(&a, &c), None, "scale {k}");
                 }
             }
         }

@@ -899,8 +899,15 @@ impl Marcher {
         u64::try_from(self.evals).unwrap_or(u64::MAX)
     }
 
+    /// Refuses where the march did more work than it may: its own
+    /// allowance, or the bound in force on this thread's work reached
+    /// (`crate::allowance::exhausted`: a pair of faces held to less than a
+    /// march may do, an operation at its bound, a helper called off), where
+    /// whoever holds that bound believes nothing found after it (and the
+    /// shelf keeps nothing made then: `crate::allowance::counting`). Until
+    /// 2026-12-08 a march asked for no bound and ran on to its own end.
     fn spent(&self) -> Result<(), GeomError> {
-        if self.evals > self.cap {
+        if self.evals > self.cap || crate::allowance::exhausted() {
             Err(out_of_work())
         } else {
             Ok(())
