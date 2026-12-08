@@ -1,0 +1,524 @@
+//! A small closed curve beside a stationary point of `f`: a quadratic
+//! spline roof `h(x, y)` over [-1, 1]² (its parameters are x and y, each
+//! control point over its Greville place) with one control point moved so
+//! that the roof goes `depth` tolerances through the other face over a
+//! small closed curve (a dip or a bump), its knots refined to spans `w`
+//! there, against a plane or a cylinder. Beside the saddle's point on the
+//! plane, the bowl's bottom over it, the march made a disc of radius 0.45
+//! at the stationary point that its 24 samples took as the second-order
+//! model, the dip between them; the disc settled every cell it covered and
+//! the curve was never traced (the ninth round of check/coincident-band,
+//! 2026-12-08: booleans wrong with their checks clean,
+//! `crates/kernel/tests/boolean_dip_plate.rs`).
+//!
+//! The truth's places of the curve: where `h` less the other face's height
+//! changes sign along a fine grid's edges over the moved point's support,
+//! the base keeping its sign there. An answer finds the curve (every place
+//! within a fifth of its size of a curve of the answer), or refuses; it
+//! never misses it.
+
+// Test code: a failure in a helper is a failed test.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
+use craft3d_geom::{Cylinder, NurbsSurface, Plane, Sphere, Surface, Torus};
+use craft3d_math::{Bbox3, Frame, Portable, Tolerance, Transform, Vec3};
+
+/// Knots on [-1, 1]: spans of `coarse`, and seven knots `w` apart about
+/// `x0` in place of the coarse ones there; the ends tripled.
+fn knots(coarse: f64, x0: f64, w: f64) -> Vec<f64> {
+    let n = (2.0 / coarse).round() as usize;
+    let mut inner: Vec<f64> = (1..n)
+        .map(|i| -1.0 + i as f64 * coarse)
+        .filter(|x| (x - x0).abs() > 3.5 * w)
+        .collect();
+    inner.extend(
+        (-3..=3)
+            .map(|k| x0 + f64::from(k) * w)
+            .filter(|x| *x > -1.0 && *x < 1.0),
+    );
+    inner.sort_by(f64::total_cmp);
+    inner.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+    let mut t = vec![-1.0; 3];
+    t.extend(inner);
+    t.extend([1.0; 3]);
+    t
+}
+
+/// Quadratic basis function `i` of `t` at `x` (Cox and de Boor).
+fn basis(t: &[f64], i: usize, x: f64) -> f64 {
+    let step = |j: usize| f64::from(u8::from(t[j] <= x && x < t[j + 1]));
+    let ratio = |num: f64, den: f64| if den > 0.0 { num / den } else { 0.0 };
+    let one = |j: usize| {
+        ratio(x - t[j], t[j + 1] - t[j]) * step(j)
+            + ratio(t[j + 2] - x, t[j + 2] - t[j + 1]) * step(j + 1)
+    };
+    ratio(x - t[i], t[i + 2] - t[i]) * one(i)
+        + ratio(t[i + 3] - x, t[i + 3] - t[i + 1]) * one(i + 1)
+}
+
+/// The other face, at scale 1: the plane `z = 0`, or a cylinder of
+/// radius `r` along x whose top line is `z = 0`.
+#[derive(Clone, Copy, Debug)]
+enum Other {
+    Plane,
+    Cylinder(f64),
+}
+
+impl Other {
+    /// Its height over `(x, y)` (the cylinder's upper half).
+    fn z(self, _x: f64, y: f64) -> f64 {
+        match self {
+            Other::Plane => 0.0,
+            Other::Cylinder(r) => (r * r - y * y).max(0.0).sqrt() - r,
+        }
+    }
+
+    fn surface(self, k: f64) -> Surface {
+        match self {
+            Other::Plane => Surface::Plane(Plane::new(Frame::WORLD)),
+            Other::Cylinder(r) => Surface::Cylinder(
+                Cylinder::new(
+                    Frame::new(Vec3::new(0.0, 0.0, -r * k), Vec3::X, Vec3::Z).unwrap(),
+                    r * k,
+                )
+                .unwrap(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Roof {
+    tx: Vec<f64>,
+    ty: Vec<f64>,
+    /// `h = ax x² + ay y² + c` before the dip.
+    ax: f64,
+    ay: f64,
+    c: f64,
+    dip: (usize, usize, f64),
+    other: Other,
+}
+
+impl Roof {
+    fn base(&self, x: f64, y: f64) -> f64 {
+        self.ax * x * x + self.ay * y * y + self.c
+    }
+
+    fn h(&self, x: f64, y: f64) -> f64 {
+        let (i, j, d) = self.dip;
+        self.base(x, y) + d * basis(&self.tx, i, x) * basis(&self.ty, j, y)
+    }
+
+    /// The roof with its dip at `(x0, y0)` (spans `w` there), `depth`
+    /// tolerances through the other face at its middle.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ax: f64,
+        ay: f64,
+        c: f64,
+        (x0, y0): (f64, f64),
+        w: f64,
+        depth: f64,
+        other: Other,
+    ) -> Self {
+        let coarse = 0.025_f64.max(2.0 * w).min(0.25);
+        let (tx, ty) = (knots(coarse, x0, w), knots(coarse, y0, w));
+        let g = |t: &[f64], i: usize| 0.5 * (t[i + 1] + t[i + 2]);
+        let nearest = |t: &[f64], c0: f64| {
+            (0..t.len() - 3)
+                .min_by(|&p, &q| (g(t, p) - c0).abs().total_cmp(&(g(t, q) - c0).abs()))
+                .unwrap()
+        };
+        let (i, j) = (nearest(&tx, x0), nearest(&ty, y0));
+        let mut roof = Roof {
+            tx,
+            ty,
+            ax,
+            ay,
+            c,
+            dip: (i, j, 0.0),
+            other,
+        };
+        let (gx, gy) = (g(&roof.tx, i), g(&roof.ty, j));
+        let peak = basis(&roof.tx, i, gx) * basis(&roof.ty, j, gy);
+        let here = roof.base(gx, gy) - other.z(gx, gy);
+        let sign = if here >= 0.0 { 1.0 } else { -1.0 };
+        roof.dip.2 = -(here + sign * depth * 1e-6) / peak;
+        roof
+    }
+
+    fn surface(&self, k: f64) -> Surface {
+        let (mx, my) = (self.tx.len() - 3, self.ty.len() - 3);
+        let mut ctrl = Vec::with_capacity(mx * my);
+        for i in 0..mx {
+            for j in 0..my {
+                let (x1, x2) = (self.tx[i + 1], self.tx[i + 2]);
+                let (y1, y2) = (self.ty[j + 1], self.ty[j + 2]);
+                let (gx, gy) = (0.5 * (x1 + x2), 0.5 * (y1 + y2));
+                let mut z = self.ax * x1 * x2 + self.ay * y1 * y2 + self.c;
+                if (i, j) == (self.dip.0, self.dip.1) {
+                    z += self.dip.2;
+                }
+                ctrl.push(Vec3::new(gx, gy, z) * k);
+            }
+        }
+        let scaled = |t: &[f64]| t.iter().map(|x| x * k).collect::<Vec<f64>>();
+        Surface::Nurbs(
+            NurbsSurface::new(
+                2,
+                2,
+                scaled(&self.tx),
+                scaled(&self.ty),
+                mx,
+                my,
+                ctrl,
+                vec![1.0; mx * my],
+            )
+            .unwrap(),
+        )
+    }
+
+    /// The places of the dip's closed curve, at scale 1.
+    fn truth(&self) -> Vec<Vec3> {
+        let (i, j, _) = self.dip;
+        let (x0, x1) = (self.tx[i], self.tx[i + 3]);
+        let (y0, y1) = (self.ty[j], self.ty[j + 3]);
+        let m = 300_u32;
+        let gap = |x: f64, y: f64| self.h(x, y) - self.other.z(x, y);
+        let apart = |x: f64, y: f64| self.base(x, y) - self.other.z(x, y);
+        let mut out = Vec::new();
+        for p in 0..m {
+            for q in 0..=m {
+                let x = x0 + (x1 - x0) * f64::from(p) / f64::from(m);
+                let xn = x0 + (x1 - x0) * f64::from(p + 1) / f64::from(m);
+                let y = y0 + (y1 - y0) * f64::from(q) / f64::from(m);
+                let (b0, b1) = (apart(x, y), apart(xn, y));
+                let (h0, h1) = (gap(x, y), gap(xn, y));
+                if (b0 > 0.0) == (b1 > 0.0)
+                    && b0.abs() > 1e-6
+                    && b1.abs() > 1e-6
+                    && (h0 > 0.0) != (h1 > 0.0)
+                {
+                    let xm = 0.5 * (x + xn);
+                    out.push(Vec3::new(xm, y, self.h(xm, y)));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The largest distance of the places from their mean.
+fn size(places: &[Vec3]) -> f64 {
+    let n = places.len().max(1) as f64;
+    let mean = places.iter().fold(Vec3::ZERO, |a, p| a + *p) * (1.0 / n);
+    places.iter().map(|p| p.distance(mean)).fold(0.0, f64::max)
+}
+
+fn turn(k: f64) -> Transform {
+    Transform::rotation_about(Vec3::new(1.0, -2.0, 0.5) * k, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap()
+}
+
+fn boxed(lo: [f64; 3], hi: [f64; 3], k: f64, t: Option<&Transform>) -> Bbox3 {
+    let mut corners = Vec::new();
+    for x in [lo[0], hi[0]] {
+        for y in [lo[1], hi[1]] {
+            for z in [lo[2], hi[2]] {
+                let p = Vec3::new(x, y, z) * k;
+                corners.push(t.map_or(p, |t| t.point(p)));
+            }
+        }
+    }
+    Bbox3::from_points(corners)
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Found,
+    Missed(usize, usize),
+    Refused(String),
+}
+
+/// Meets `a` and `b` at scale `k` in the box (both placed, given or
+/// turned) and judges the answer against the places `wanted` (at scale 1,
+/// within `near` of a curve).
+#[allow(clippy::too_many_arguments)]
+fn meet(
+    what: &str,
+    a: &Surface,
+    b: &Surface,
+    lo: [f64; 3],
+    hi: [f64; 3],
+    k: f64,
+    turned: bool,
+    wanted: &[Vec3],
+    near: f64,
+) -> Verdict {
+    let t = turned.then(|| turn(k));
+    let (a, b) = match &t {
+        Some(t) => (a.transformed(t).unwrap(), b.transformed(t).unwrap()),
+        None => (a.clone(), b.clone()),
+    };
+    let back = t.as_ref().map(|t| t.inverse().unwrap());
+    let within = boxed(lo, hi, k, t.as_ref());
+    let tol = Tolerance::new(1e-6 * k, 1e-9).unwrap();
+    let verdict = match meet_surfaces(&a, &b, &within, &tol) {
+        Err(e) => Verdict::Refused(e.to_string()),
+        Ok(SurfaceMeeting::Meets(m)) => {
+            let mut places = Vec::new();
+            for c in &m.curves {
+                let (t0, t1) = c.range;
+                for i in 0..=2048 {
+                    let p = c.curve.eval(t0 + (t1 - t0) * f64::from(i) / 2048.0);
+                    places.push(back.as_ref().map_or(p, |b| b.point(p)) * (1.0 / k));
+                }
+            }
+            let missed = wanted
+                .iter()
+                .filter(|w| !places.iter().any(|p| p.distance(**w) <= near))
+                .count();
+            if missed == 0 {
+                Verdict::Found
+            } else {
+                Verdict::Missed(missed, wanted.len())
+            }
+        }
+        Ok(_) if wanted.is_empty() => Verdict::Found,
+        Ok(_) => Verdict::Missed(wanted.len(), wanted.len()),
+    };
+    println!(
+        "ML {what} k={k} {}: {verdict:?}",
+        if turned { "turned" } else { "given" }
+    );
+    verdict
+}
+
+/// The dip's curve of `roof` asked at scale `k`, given and turned.
+fn ask(what: &str, roof: &Roof, k: f64) -> Vec<Verdict> {
+    let truth = roof.truth();
+    let near = (0.2 * size(&truth)).max(2e-4);
+    let what = format!("{what} loop={:.4} places={}", size(&truth), truth.len());
+    // The box holds the roof over the patch and the other face under it.
+    let lo = match roof.other {
+        Other::Plane => -0.05,
+        Other::Cylinder(_) => -1.0,
+    };
+    let hi = roof.c.max(0.0) + 0.05;
+    [false, true]
+        .into_iter()
+        .map(|turned| {
+            meet(
+                &what,
+                &roof.surface(k),
+                &roof.other.surface(k),
+                [-1.1, -1.1, lo],
+                [1.1, 1.1, hi],
+                k,
+                turned,
+                &truth,
+                near,
+            )
+        })
+        .collect()
+}
+
+/// Every verdict found or refused: none missed.
+fn none_missed(what: &str, verdicts: &[Verdict]) {
+    let missed = verdicts
+        .iter()
+        .filter(|v| matches!(v, Verdict::Missed(..)))
+        .count();
+    let refused = verdicts
+        .iter()
+        .filter(|v| matches!(v, Verdict::Refused(_)))
+        .count();
+    println!(
+        "{what}: {} asked, {missed} missed, {refused} refused",
+        verdicts.len()
+    );
+    assert_eq!(missed, 0, "{what}: a closed curve missed");
+}
+
+/// The review's family against a plane: no stationary point near (flat,
+/// tilted 5 to 100 tolerances clear), the saddle `1e-3` with its point on
+/// the plane, 0.9 tolerances off or clear of it, the bowl `1e-3` touching
+/// it or with its bottom 2 to 100 tolerances over it; the dip at the
+/// review's places, 19 tolerances through.
+#[test]
+fn a_closed_curve_beside_a_stationary_point_is_traced() {
+    let mut verdicts = Vec::new();
+    for d in [-20.0, -2.0, -0.9, 0.0, 0.9, 2.0, 20.0] {
+        for at in [(0.0875, 0.0125), (0.15, 0.0125), (0.0125, 0.0875)] {
+            let roof = Roof::new(1e-3, -1e-3, d * 1e-6, at, 0.025, 19.0, Other::Plane);
+            verdicts.extend(ask(&format!("saddle d={d} at={at:?}"), &roof, 1.0));
+        }
+    }
+    for d in [0.0, 2.0, 5.0, 20.0, 100.0] {
+        for r in [0.0875, 0.15, 0.3, 0.5] {
+            let roof = Roof::new(1e-3, 1e-3, d * 1e-6, (r, 0.0125), 0.025, 19.0, Other::Plane);
+            verdicts.extend(ask(&format!("bowl d={d} at={r}"), &roof, 1.0));
+        }
+    }
+    for s in [5.0, 100.0] {
+        let roof = Roof::new(
+            0.0,
+            0.0,
+            -s * 1e-6,
+            (0.0875, 0.0125),
+            0.025,
+            19.0,
+            Other::Plane,
+        );
+        verdicts.extend(ask(&format!("flat s={s}"), &roof, 1.0));
+    }
+    none_missed("beside a stationary point, against a plane", &verdicts);
+}
+
+/// The curve's size and depth: spans 0.002 to 0.15 about it, 2 to 1 000
+/// tolerances through, beside the saddle on the plane and the bowl 5
+/// tolerances over it.
+#[test]
+fn a_closed_curve_of_any_size_and_depth_is_traced() {
+    let mut verdicts = Vec::new();
+    for (name, ay, c) in [("saddle d=0", -1e-3, 0.0), ("bowl d=5", 1e-3, 5e-6)] {
+        for r in [0.0875, 0.15, 0.3] {
+            for w in [0.002, 0.005, 0.02, 0.05, 0.15] {
+                for depth in [2.0, 19.0, 1000.0] {
+                    let roof = Roof::new(1e-3, ay, c, (r, 0.0125), w, depth, Other::Plane);
+                    verdicts.extend(ask(
+                        &format!("{name} at={r} w={w} depth={depth}"),
+                        &roof,
+                        1.0,
+                    ));
+                }
+            }
+        }
+    }
+    none_missed("any size and depth, against a plane", &verdicts);
+}
+
+/// How far the reach goes: the bowl's bottom 1e3 to 1e6 tolerances (1e-3
+/// to 1) over the plane, the dip still 19 tolerances through it, at three
+/// scales.
+#[test]
+fn a_closed_curve_beside_a_bowl_far_over_a_plane_is_traced() {
+    let mut verdicts = Vec::new();
+    for clear in [1e3, 1e4, 1e5, 1e6] {
+        for k in [1e-3, 1.0, 1e3] {
+            for r in [0.0875, 0.3] {
+                let roof = Roof::new(
+                    1e-3,
+                    1e-3,
+                    clear * 1e-6,
+                    (r, 0.0125),
+                    0.025,
+                    19.0,
+                    Other::Plane,
+                );
+                verdicts.extend(ask(&format!("bowl clear={clear} t at={r}"), &roof, k));
+            }
+        }
+    }
+    none_missed("a bowl far over a plane", &verdicts);
+}
+
+/// The same against a cylinder (radius 5, its top line under the bowl's
+/// bottom), where no bound is had and the disc is only capped at the span
+/// its point lies in: what is still missed is counted, not hoped away
+/// (owed: docs/design/booleans.md › *A closed curve inside a disc*).
+#[test]
+fn a_closed_curve_beside_a_bowl_over_a_cylinder() {
+    let mut verdicts = Vec::new();
+    for clear in [0.0, 5.0, 100.0, 1e4, 1e6] {
+        for k in [1e-3, 1.0, 1e3] {
+            for r in [0.0875, 0.3] {
+                let roof = Roof::new(
+                    1e-3,
+                    1e-3,
+                    clear * 1e-6,
+                    (r, 0.0125),
+                    0.025,
+                    19.0,
+                    Other::Cylinder(5.0),
+                );
+                verdicts.extend(ask(
+                    &format!("bowl over a cylinder clear={clear} t at={r}"),
+                    &roof,
+                    k,
+                ));
+            }
+        }
+    }
+    let missed = verdicts
+        .iter()
+        .filter(|v| matches!(v, Verdict::Missed(..)))
+        .count();
+    println!(
+        "a bowl over a cylinder: {} asked, {missed} missed (the cap is no proof)",
+        verdicts.len()
+    );
+}
+
+/// Analytic faces: a ball's cap 19 tolerances through the plane; a
+/// torus's outer rim 19 tolerances through a plane across it.
+#[test]
+fn a_closed_curve_on_analytic_faces_is_traced() {
+    let h = 19.0 * 1e-6;
+    let mut verdicts = Vec::new();
+    for k in [1e-3, 1.0, 1e3] {
+        let ball = Surface::Sphere(
+            Sphere::new(
+                Frame::WORLD.at(Vec3::new(0.0, 0.0, 5.0 - h) * k).unwrap(),
+                5.0 * k,
+            )
+            .unwrap(),
+        );
+        let rho = (2.0 * 5.0 * h - h * h).sqrt();
+        let cap: Vec<Vec3> = (0..64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 64.0;
+                Vec3::new(rho * a.pcos(), rho * a.psin(), 0.0)
+            })
+            .collect();
+        for turned in [false, true] {
+            verdicts.push(meet(
+                "ball cap",
+                &ball,
+                &Surface::Plane(Plane::new(Frame::WORLD)),
+                [-1.1, -1.1, -0.05],
+                [1.1, 1.1, 0.05],
+                k,
+                turned,
+                &cap,
+                0.2 * rho,
+            ));
+        }
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 5.0 * k, 2.0 * k).unwrap());
+        let x = 7.0 - h;
+        let wall = Surface::Plane(Plane::new(
+            Frame::new(Vec3::new(x, 0.0, 0.0) * k, Vec3::X, Vec3::Y).unwrap(),
+        ));
+        let (ay, az) = ((2.0 * 7.0 * h).sqrt(), (2.0 * 2.0 * h).sqrt());
+        let rim: Vec<Vec3> = (0..64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 64.0;
+                Vec3::new(x, ay * a.pcos(), az * a.psin())
+            })
+            .collect();
+        for turned in [false, true] {
+            verdicts.push(meet(
+                "torus rim",
+                &torus,
+                &wall,
+                [6.9, -1.1, -1.1],
+                [7.1, 1.1, 1.1],
+                k,
+                turned,
+                &rim,
+                0.2 * az,
+            ));
+        }
+    }
+    none_missed("analytic faces", &verdicts);
+}

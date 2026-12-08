@@ -1,0 +1,572 @@
+//! A block under a saddle roof with a dip or a bump beside the saddle's
+//! point, against a plate whose bottom lies 0.9 tolerances below the point
+//! (or on it): the eighth review of check/coincident-band (R8-2) found the
+//! march, on `main` as with march-arms, missing the small closed curve
+//! (radius about 0.02) in which such a dip, 20 tolerances through the
+//! plane, meets it 0.05 to 0.2 from a weak crossing point, and giving a
+//! branch of the crossing twice. Here the meetings go through booleans.
+//!
+//! The roof is `z = 1 + a (x² − y²) + δ B(x) B(y)` over [-1, 1]², a
+//! quadratic B-spline of 80 spans each way (exact for the saddle), one
+//! control point moved by `δ` (the review's `spline_saddle`); `B` is that
+//! control point's basis, so the roof's height has a closed form. Each
+//! result is judged by points whose place against the operands is known
+//! from it (in the dip's pocket between the roof and the plate, under the
+//! roof, over the plate, in the film beside the dip), classified against
+//! the result by the kernel's rays (`classify_points`, not the mass), and
+//! by its volume and its checks.
+
+// Test code: a failure in a helper is a failed test.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use craft3d_geom::NurbsSurface;
+use craft3d_kernel::boolean::BooleanOp::{Intersect, Subtract, Union};
+use craft3d_kernel::boolean::{Place, VerifyOptions, boolean, classify_points, verify};
+use craft3d_kernel::primitives;
+use craft3d_math::{Frame, Tolerance, Transform, Vec3};
+use craft3d_testkit::trimmed::block_under;
+use craft3d_topo::{check, mass_properties};
+use std::collections::BTreeMap;
+
+/// Spans of the roof each way.
+const N: usize = 80;
+
+/// The roof's height over the block's floor: room under it for the
+/// other operand a unit under the roof.
+const ROOF: f64 = 3.0;
+
+fn tolerance(k: f64) -> Tolerance {
+    Tolerance::new(1e-6 * k, 1e-9).unwrap()
+}
+
+/// The clamped uniform knots of a quadratic spline of `N` spans.
+fn knots() -> Vec<f64> {
+    let mut t = vec![0.0; 3];
+    for i in 1..N {
+        t.push(i as f64 / N as f64);
+    }
+    t.extend([1.0; 3]);
+    t
+}
+
+/// The place in x (or y) of control point `i`: the mean of its two inner
+/// knots, on [-1, 1].
+fn greville(i: usize) -> f64 {
+    let t = knots();
+    t[i + 1] + t[i + 2] - 1.0
+}
+
+/// The quadratic B-spline basis function `i` at `x` (Cox and de Boor).
+fn basis(i: usize, x: f64) -> f64 {
+    let t = knots();
+    let u = 0.5 * (x + 1.0);
+    let step = |j: usize| f64::from(u8::from(t[j] <= u && u < t[j + 1]));
+    let ratio = |num: f64, den: f64| if den > 0.0 { num / den } else { 0.0 };
+    let one = |j: usize| {
+        ratio(u - t[j], t[j + 1] - t[j]) * step(j)
+            + ratio(t[j + 2] - u, t[j + 2] - t[j + 1]) * step(j + 1)
+    };
+    ratio(u - t[i], t[i + 2] - t[i]) * one(i)
+        + ratio(t[i + 3] - u, t[i + 3] - t[i + 1]) * one(i + 1)
+}
+
+/// The saddle `a`, its control point `(i, j)` moved by `dip`.
+#[derive(Clone, Copy)]
+struct Roof {
+    a: f64,
+    /// The y² term as a share of `a`: −1 a saddle, 1 a bowl.
+    ay: f64,
+    dip: Option<(usize, usize, f64)>,
+}
+
+impl Roof {
+    /// The review's dip: the control point nearest `(x0, y0)` moved so that
+    /// the roof goes 2e-5 through the plate's bottom `d` tolerances off the
+    /// saddle's point (a tensor quadratic basis peaks at 9/16).
+    fn dipped(a: f64, d: f64, x0: f64, y0: f64) -> Self {
+        Self::dipped_on(a, -1.0, d, x0, y0)
+    }
+
+    fn dipped_on(a: f64, ay: f64, d: f64, x0: f64, y0: f64) -> Self {
+        let nearest = |c: f64| {
+            (0..N + 2)
+                .min_by(|&p, &q| (greville(p) - c).abs().total_cmp(&(greville(q) - c).abs()))
+                .unwrap()
+        };
+        let lift: f64 = a * (x0 * x0 + ay * y0 * y0) - d * 1e-6;
+        let delta = -(lift + 2e-5 * lift.signum()) / 0.5625;
+        Roof {
+            a,
+            ay,
+            dip: Some((nearest(x0), nearest(y0), delta)),
+        }
+    }
+
+    /// Its height above 1 at `(x, y)`, at scale 1.
+    fn h(&self, x: f64, y: f64) -> f64 {
+        let dip = self
+            .dip
+            .map_or(0.0, |(i, j, delta)| delta * basis(i, x) * basis(j, y));
+        self.a * (x * x + self.ay * y * y) + dip
+    }
+
+    /// The roof at scale `k`.
+    fn surface(&self, k: f64) -> NurbsSurface {
+        let t = knots();
+        let m = N + 2;
+        let xk: Vec<f64> = t.iter().map(|s| 2.0 * s - 1.0).collect();
+        let mut ctrl = Vec::with_capacity(m * m);
+        for i in 0..m {
+            for j in 0..m {
+                let mut z =
+                    ROOF + self.a * (xk[i + 1] * xk[i + 2] + self.ay * xk[j + 1] * xk[j + 2]);
+                if let Some((di, dj, delta)) = self.dip
+                    && (di, dj) == (i, j)
+                {
+                    z += delta;
+                }
+                ctrl.push(Vec3::new(greville(i), greville(j), z) * k);
+            }
+        }
+        NurbsSurface::new(2, 2, t.clone(), t, m, m, ctrl, vec![1.0; m * m]).unwrap()
+    }
+}
+
+/// `∫∫ max(0, a (x² − y²) + c)` over [-1, 1]²: the inner integral exact,
+/// the outer by the midpoint rule.
+fn above(a: f64, c: f64) -> f64 {
+    let inner = |y: f64| {
+        let s = y * y - c / a;
+        if s <= 0.0 {
+            2.0 * a / 3.0 + 2.0 * (c - a * y * y)
+        } else if s < 1.0 {
+            2.0 * a * (1.0 / 3.0 - s + 2.0 / 3.0 * s * s.sqrt())
+        } else {
+            0.0
+        }
+    };
+    const M: usize = 400_000;
+    let step = 2.0 / M as f64;
+    (0..M)
+        .map(|i| inner(-1.0 + (i as f64 + 0.5) * step))
+        .sum::<f64>()
+        * step
+}
+
+/// `∫∫ max(0, h − δ)` over [-1, 1]²: the saddle's by [`above`], the dip's
+/// change to it over its support by a grid of 600 by 600.
+fn shared(roof: &Roof, delta: f64) -> f64 {
+    // (A bowl over the plate: all of it over.)
+    let base = if roof.ay > 0.0 {
+        8.0 * roof.a / 3.0 - 4.0 * delta
+    } else {
+        above(roof.a, -delta)
+    };
+    let Some((i, j, _)) = roof.dip else {
+        return base;
+    };
+    let t = knots();
+    let (x0, x1) = (2.0 * t[i] - 1.0, 2.0 * t[i + 3] - 1.0);
+    let (y0, y1) = (2.0 * t[j] - 1.0, 2.0 * t[j + 3] - 1.0);
+    const M: u32 = 600;
+    let (cx, cy) = ((x1 - x0) / f64::from(M), (y1 - y0) / f64::from(M));
+    let mut change = 0.0;
+    for p in 0..M {
+        let x = x0 + (f64::from(p) + 0.5) * cx;
+        for q in 0..M {
+            let y = y0 + (f64::from(q) + 0.5) * cy;
+            let saddle = roof.a * (x * x + roof.ay * y * y);
+            change += (roof.h(x, y) - delta).max(0.0) - (saddle - delta).max(0.0);
+        }
+    }
+    base + change * cx * cy
+}
+
+/// The area of [-1, 1]² over which the roof lies within twice the
+/// tolerance (at 1, 2e-6) of the plate's bottom.
+fn within_band(roof: &Roof, delta: f64) -> f64 {
+    const M: u32 = 400;
+    let cell = 2.0 / f64::from(M);
+    let mut count = 0_u32;
+    for p in 0..M {
+        let x = -1.0 + (f64::from(p) + 0.5) * cell;
+        for q in 0..M {
+            let y = -1.0 + (f64::from(q) + 0.5) * cell;
+            count += u32::from((roof.h(x, y) - delta).abs() <= 2e-6);
+        }
+    }
+    f64::from(count) * cell * cell
+}
+
+fn placing(k: f64, turned: bool) -> Transform {
+    if turned {
+        Transform::rotation_about(Vec3::new(1.0, -2.0, 0.5) * k, Vec3::new(1.0, 2.0, 3.0), 0.7)
+            .unwrap()
+    } else {
+        Transform::translation(Vec3::ZERO)
+    }
+}
+
+/// Places whose side of the operands is known (at scale 1, before the
+/// placing), each at least three tolerances from both the roof and the
+/// other operand's face under it (its height over `(x, y)` above the
+/// roof's height `ROOF`, `face`): about the dip (its pocket, under the
+/// roof, over the other face) and on a ring about it, in the film or the
+/// gap between them.
+fn witnesses(roof: &Roof, face: &dyn Fn(f64, f64) -> f64, at: (f64, f64)) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    let mut put = |x: f64, y: f64| {
+        let h = roof.h(x, y);
+        let other = face(x, y);
+        let (lo, hi) = (h.min(other), h.max(other));
+        for z in [0.5 * (lo + hi), lo - 5e-6, hi + 5e-6] {
+            if (z - h).abs() >= 3e-6 && (z - other).abs() >= 3e-6 {
+                out.push(Vec3::new(x, y, ROOF + z));
+            }
+        }
+    };
+    put(at.0, at.1);
+    for ring in [0.01, 0.02, 0.03, 0.045] {
+        for s in 0..8 {
+            let angle = std::f64::consts::FRAC_PI_4 * f64::from(s);
+            let (sin, cos) = (
+                craft3d_math::Portable::psin(angle),
+                craft3d_math::Portable::pcos(angle),
+            );
+            put(at.0 + ring * cos, at.1 + ring * sin);
+        }
+    }
+    out
+}
+
+/// The other operand: a plate over [-2, 2]² from its bottom to half a unit
+/// over the roof, or a rod of radius 5 along x (from −2 to 2) whose top
+/// line is where the plate's bottom would be.
+#[derive(Clone, Copy, PartialEq)]
+enum Other {
+    Plate,
+    Rod,
+}
+
+#[derive(Default)]
+struct Tally {
+    right: usize,
+    refused: BTreeMap<String, usize>,
+    witnessed: usize,
+    unsure: usize,
+    wrong: Vec<String>,
+}
+
+impl Tally {
+    /// Every boolean of the block under `roof` and the plate `d`
+    /// tolerances off the saddle's point, judged.
+    fn ask(&mut self, what: &str, roof: Roof, d: f64, at: (f64, f64), k: f64, turned: bool) {
+        self.ask_against(what, roof, d, at, k, turned, Other::Plate);
+    }
+
+    /// [`Tally::ask`] against `other`. Against the rod no closed form of
+    /// the volumes is had: the witnesses and the checks judge it.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_against(
+        &mut self,
+        what: &str,
+        roof: Roof,
+        d: f64,
+        at: (f64, f64),
+        k: f64,
+        turned: bool,
+        other: Other,
+    ) {
+        let tol = tolerance(k);
+        let delta = d * 1e-6;
+        let place = placing(k, turned);
+        let back = place.inverse().unwrap();
+        let block = block_under(roof.surface(k))
+            .unwrap()
+            .transformed(&place)
+            .unwrap();
+        const RADIUS: f64 = 5.0;
+        let slab = match other {
+            Other::Plate => {
+                let frame = Frame::WORLD
+                    .at(Vec3::new(-2.0 * k, -2.0 * k, (ROOF + delta) * k))
+                    .unwrap();
+                primitives::block(&frame, 4.0 * k, 4.0 * k, (0.5 - delta) * k).unwrap()
+            }
+            Other::Rod => {
+                let frame = Frame::new(
+                    Vec3::new(-2.0, 0.0, ROOF + delta - RADIUS) * k,
+                    Vec3::X,
+                    Vec3::Z,
+                )
+                .unwrap();
+                primitives::cylinder(&frame, RADIUS * k, 4.0 * k).unwrap()
+            }
+        }
+        .transformed(&place)
+        .unwrap();
+        let k3 = k * k * k;
+        let common = shared(&roof, delta);
+        let vb = 4.0 * ROOF
+            + if roof.ay > 0.0 {
+                8.0 * roof.a / 3.0
+            } else {
+                0.0
+            }
+            + roof
+                .dip
+                .map_or(0.0, |(_, _, dz)| dz * (2.0 / N as f64) * (2.0 / N as f64));
+        let vs = 16.0 * (0.5 - delta);
+        let allowed = if other == Other::Plate {
+            1e-3 * common + 1e-6 * within_band(&roof, delta) + 1e-10
+        } else {
+            f64::INFINITY
+        };
+        let face = |_x: f64, y: f64| match other {
+            Other::Plate => delta,
+            Other::Rod => delta - (RADIUS - (RADIUS * RADIUS - y * y).max(0.0).sqrt()),
+        };
+        let points = witnesses(&roof, &face, at);
+        let placed: Vec<Vec3> = points.iter().map(|p| place.point(*p * k)).collect();
+        let in_a = |p: &Vec3| {
+            p.z > 0.0 && p.z < ROOF + roof.h(p.x, p.y) && p.x.abs() < 1.0 && p.y.abs() < 1.0
+        };
+        let in_b = |p: &Vec3| match other {
+            Other::Plate => p.z > ROOF + delta && p.z < ROOF + 0.5,
+            Other::Rod => {
+                let up = p.z - (ROOF + delta - RADIUS);
+                p.x.abs() < 2.0 && p.y * p.y + up * up < RADIUS * RADIUS
+            }
+        };
+        for (name, (x, y), op, expected) in [
+            ("A∩B", (&block, &slab), Intersect, common),
+            ("A−B", (&block, &slab), Subtract, vb - common),
+            ("B−A", (&slab, &block), Subtract, vs - common),
+            ("A∪B", (&block, &slab), Union, vb + vs - common),
+        ] {
+            let label = format!(
+                "{what} k={k} {} {name}",
+                if turned { "turned" } else { "given" }
+            );
+            let result = match boolean(x, y, op, &tol) {
+                Err(e) => {
+                    let words = e.to_string();
+                    let words = words.split(" (face").next().unwrap_or(&words).to_string();
+                    println!("DP {label}: refused: {words}");
+                    *self.refused.entry(words).or_default() += 1;
+                    continue;
+                }
+                Ok(r) => r,
+            };
+            let mut faults = Vec::new();
+            let defects = check(&result.body, &tol);
+            if !defects.is_empty() {
+                faults.push(format!("{} defects", defects.len()));
+            }
+            match verify(x, y, op, &result.body, &tol, &VerifyOptions::default()) {
+                Ok(found) if found.violations.is_empty() => {}
+                Ok(found) => faults.push(format!("{} violations", found.violations.len())),
+                Err(e) => faults.push(format!("the check cannot run: {e}")),
+            }
+            let volume = result
+                .body
+                .transformed(&back)
+                .ok()
+                .and_then(|b| mass_properties(&b).ok())
+                .map_or(f64::NAN, |m| m.volume / k3);
+            let near = (volume - expected).abs() <= allowed;
+            if !near {
+                faults.push(format!(
+                    "volume {volume:.12} for {expected:.12} ({allowed:.1e} allowed)"
+                ));
+            }
+            match classify_points(&result.body, &placed, &tol) {
+                Err(e) => faults.push(format!("the witnesses cannot be classified: {e}")),
+                Ok(found) => {
+                    for (p, place) in points.iter().zip(found) {
+                        let inside = match op {
+                            Intersect => in_a(p) && in_b(p),
+                            Union => in_a(p) || in_b(p),
+                            Subtract if name == "A−B" => in_a(p) && !in_b(p),
+                            Subtract => in_b(p) && !in_a(p),
+                        };
+                        self.witnessed += 1;
+                        match place {
+                            Place::Inside if inside => {}
+                            Place::Outside if !inside => {}
+                            Place::OnBoundary | Place::Unknown => self.unsure += 1,
+                            got => faults.push(format!(
+                                "({:.4}, {:.4}, roof {:+.3e}) is {got:?}, {} by the closed form",
+                                p.x,
+                                p.y,
+                                p.z - ROOF,
+                                if inside { "inside" } else { "outside" }
+                            )),
+                        }
+                    }
+                }
+            }
+            if faults.is_empty() {
+                println!("DP {label}: right");
+                self.right += 1;
+            } else {
+                println!("DP {label}: WRONG: {}", faults.join("; "));
+                self.wrong.push(format!("{label}: {}", faults.join("; ")));
+            }
+        }
+    }
+
+    fn holds(&self, what: &str) {
+        let refused: usize = self.refused.values().sum();
+        println!(
+            "{what}: {} right, {refused} refused {:?}, {} witnesses ({} on a boundary or unknown)",
+            self.right, self.refused, self.witnessed, self.unsure
+        );
+        assert!(
+            self.wrong.is_empty(),
+            "{what}: wrong bodies:\n  {}",
+            self.wrong.join("\n  ")
+        );
+    }
+}
+
+/// The review's dips: beside the weak crossing of the saddle `a` and the
+/// plate 0.9 tolerances below its point (or on it), along x (between the
+/// arms, where the roof is over the plate: a pocket) or along y (beyond
+/// the branch's turn, where it is under: a bump), at the review's
+/// distances, and the saddle without one; at three scales, as given and
+/// turned.
+fn dips(a: f64, d: f64, radii: &[f64]) {
+    let mut tally = Tally::default();
+    for k in [1e-3, 1.0, 1e3] {
+        for turned in [false, true] {
+            for &r in radii {
+                for along_x in [true, false] {
+                    let (x0, y0) = if along_x { (r, 0.0125) } else { (0.0125, r) };
+                    let roof = Roof::dipped(a, d, x0, y0);
+                    let Some((i, j, _)) = roof.dip else { continue };
+                    tally.ask(
+                        &format!("dip a={a} d={d} at=({x0},{y0})"),
+                        roof,
+                        d,
+                        (greville(i), greville(j)),
+                        k,
+                        turned,
+                    );
+                }
+            }
+            tally.ask(
+                &format!("dip a={a} d={d} none"),
+                Roof {
+                    a,
+                    ay: -1.0,
+                    dip: None,
+                },
+                d,
+                (radii[0], 0.0125),
+                k,
+                turned,
+            );
+        }
+    }
+    tally.holds(&format!("dips beside the saddle {a}, the plate {d} t off"));
+}
+
+#[test]
+fn dips_beside_a_weak_saddle_1e_3() {
+    dips(1e-3, -0.9, &[0.08, 0.12, 0.16, 0.2, 0.3]);
+}
+
+#[test]
+fn dips_beside_a_weak_saddle_3e_3() {
+    dips(3e-3, -0.9, &[0.05, 0.08, 0.11, 0.2]);
+}
+
+#[test]
+fn dips_beside_a_weak_saddle_1e_2() {
+    dips(1e-2, -0.9, &[0.03, 0.05, 0.07, 0.12]);
+}
+
+#[test]
+fn dips_beside_the_cross_of_a_saddle_on_its_plane() {
+    dips(1e-3, 0.0, &[0.08, 0.15]);
+}
+
+/// The roof's height has its closed form: the spline as evaluated.
+#[test]
+fn the_roof_is_its_closed_form() {
+    let roof = Roof::dipped(1e-2, -0.9, 0.05, 0.0125);
+    let s = roof.surface(1.0);
+    for (x, y) in [(0.05, 0.0125), (0.06, 0.02), (-0.3, 0.7), (0.0375, 0.0)] {
+        let p = s.eval(0.5 * (x + 1.0), 0.5 * (y + 1.0));
+        assert!((p.x - x).abs() < 1e-14 && (p.y - y).abs() < 1e-14, "{p:?}");
+        assert!(
+            (p.z - 1.0 - roof.h(x, y)).abs() < 1e-14,
+            "{} for {}",
+            p.z - 1.0,
+            roof.h(x, y)
+        );
+    }
+}
+
+/// A bowl `1e-3` whose bottom is `d` tolerances over the plate, no touch
+/// and no crossing anywhere but a dip 2e-5 through the plate beside it:
+/// on `main` every boolean of these was wrong, the dip's pocket inside
+/// all four (the march's disc at the bowl's bottom covered the dip).
+fn bowls(clear: &[f64], scales: &[f64], other: Other, what: &str) {
+    let mut tally = Tally::default();
+    for &d in clear {
+        for &k in scales {
+            for r in [0.0875, 0.3] {
+                for turned in [false, true] {
+                    let roof = Roof::dipped_on(1e-3, 1.0, -d, r, 0.0125);
+                    let Some((i, j, _)) = roof.dip else { continue };
+                    tally.ask_against(
+                        &format!("bowl a=1e-3 over by {d} t, dip at=({r},0.0125)"),
+                        roof,
+                        -d,
+                        (greville(i), greville(j)),
+                        k,
+                        turned,
+                        other,
+                    );
+                }
+            }
+        }
+    }
+    tally.holds(what);
+}
+
+#[test]
+fn a_dip_beside_a_bowl_clear_of_the_plate() {
+    bowls(
+        &[5.0, 100.0],
+        &[1e-3, 1.0, 1e3],
+        Other::Plate,
+        "bowls clear of the plate",
+    );
+}
+
+/// How far the reach goes: the bowl's bottom 1e3 to 1e6 tolerances (a
+/// thousandth to a unit) over the plate, the dip still through it.
+#[test]
+fn a_dip_beside_a_bowl_far_over_the_plate() {
+    bowls(
+        &[1e3, 1e4, 1e5, 1e6],
+        &[1e-3, 1.0, 1e3],
+        Other::Plate,
+        "bowls far over the plate",
+    );
+}
+
+/// The same over a rod (a cylinder of radius 5 along x): the march's
+/// disc there is only capped (no bound is had against a cylinder).
+#[test]
+fn a_dip_beside_a_bowl_over_a_rod() {
+    bowls(
+        &[5.0, 100.0, 1e4, 1e6],
+        &[1e-3, 1.0, 1e3],
+        Other::Rod,
+        "bowls over a rod",
+    );
+}
