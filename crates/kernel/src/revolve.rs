@@ -98,10 +98,6 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 type P2 = [f64; 2];
 
-/// Why a curve that comes within the tolerance of another loop on the axis
-/// is not revolved.
-const TWO_ON_THE_AXIS: &str = "it comes within the tolerance of another outline of its region on the axis, where the turn would join the two there and pinch the region between them to nothing; keep them apart on the axis by more than the tolerance";
-
 /// Why a spline that reaches the axis between its ends is not revolved.
 const PINCHED: &str = "the spline reaches the axis between its ends, where the surface it sweeps would pinch into a point; keep it clear of the axis, or end it there";
 
@@ -1459,13 +1455,15 @@ pub fn revolve(
             // and the region between them is pinched (zero thickness,
             // decisions.md 2026-10-15), though the sketch had them apart.
             for &((low, high), source) in &swept.axis {
-                if on_axis
+                if let Some(&((l, h), other)) = on_axis
                     .iter()
-                    .any(|&((l, h), _)| low.max(l) - high.min(h) <= linear)
+                    .find(|&&((l, h), _)| low.max(l) - high.min(h) <= linear)
                 {
-                    return Err(KernelError::UnsupportedCurve {
-                        id: source,
-                        reason: TWO_ON_THE_AXIS,
+                    return Err(KernelError::PinchedOnAxis {
+                        curves: [other, source],
+                        at: 0.5 * (low.max(l) + high.min(h)),
+                        apart: (low.max(l) - high.min(h)).max(0.0),
+                        tolerance: linear,
                     });
                 }
             }

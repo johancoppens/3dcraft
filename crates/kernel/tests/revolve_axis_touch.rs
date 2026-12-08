@@ -600,7 +600,8 @@ fn an_arc_a_hair_clear_of_the_axis_is_measured() {
 /// meet there (`main`'s path). The curves are 1.2 tolerances apart, a
 /// valid profile; turned, the outline's edge and the hole's touch are put
 /// on the axis at one place, and the region between them is pinched to
-/// nothing there (zero thickness). Refused, naming the hole's curve, at
+/// nothing there (zero thickness). Refused, naming a curve of each loop and
+/// where on the axis they meet, at
 /// three scales, about a slanted axis on a turned plane, from either side,
 /// through a quarter and a half turn. A hole whose circle is 2 tolerances
 /// clear of the outline's edge on the axis is a ring torus, built as
@@ -658,13 +659,22 @@ fn two_loops_of_a_region_within_the_tolerance_on_the_axis_are_refused() {
                         |e| e,
                         |made| panic!("{what}: built, {} faces", made.body.faces.len()),
                     );
+                    // The outline's curve on the axis and the hole's, where
+                    // they meet on it (0 along the axis from its point, no
+                    // gap between them), and what to do.
                     assert!(
                         matches!(
                             &error,
-                            KernelError::UnsupportedCurve { id: 9 | 10, reason }
-                                if reason.contains("another outline of its region on the axis")
+                            KernelError::PinchedOnAxis { curves: [1..=8, 9 | 10], at, apart, tolerance }
+                                if at.abs() <= 2.0 * t && *apart <= t && *tolerance == t
                         ),
                         "{what}: {error}"
+                    );
+                    let said = error.to_string();
+                    assert!(
+                        said.contains("each within the tolerance")
+                            && said.contains("move one of them clear of the axis by more than"),
+                        "{what}: {said}"
                     );
                 }
             }

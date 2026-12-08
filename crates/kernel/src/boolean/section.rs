@@ -2268,7 +2268,7 @@ pub(super) const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
 /// not met.
-pub(super) const POLES_DEAR: Reason = "the faces named both pinch to a point (a pole: the tip of a face revolved from a curve that reaches the axis, the top of a dome), and finding where they meet needed more than the work one such pair of faces is allowed, so it was stopped there rather than run on for minutes; parts turned about one axis are joined without that search (their faces are one surface of revolution), and keeping the pinched points apart, or the profile clear of the axis, may fit";
+pub(super) const POLES_DEAR: Reason = "the faces named each pinch to a point (as a face revolved from a curve that reaches the axis does at the axis), lie on two different surfaces, and the curves in which they meet were not found; copies of such a part turned about its own axis lie on one surface and are joined, and a profile clear of the axis has no such point";
 
 /// How a plane through the axis of a face proven a surface of revolution
 /// (`craft3d_geom::swept`, the bound of the proof at most a sixteenth of

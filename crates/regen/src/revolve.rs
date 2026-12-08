@@ -132,6 +132,20 @@ pub(crate) fn build(
                     solved.curve_name(id)
                 )
             }
+            KernelError::PinchedOnAxis {
+                curves: [a, b],
+                at,
+                apart,
+                tolerance,
+            } => format!(
+                "sketch `{name}`: {}",
+                craft3d_kernel::pinched_on_axis(
+                    &format!("{} and {}", solved.curve_name(a), solved.curve_name(b)),
+                    at,
+                    apart,
+                    tolerance
+                )
+            ),
             other => other.to_string(),
         })?;
     // "Start" is the cap in the sketch plane, as for an extrusion.

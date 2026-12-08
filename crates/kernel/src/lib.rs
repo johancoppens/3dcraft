@@ -235,6 +235,18 @@ pub enum KernelError {
         id: u64,
         reason: &'static str,
     },
+    /// Two loops of one region each within the tolerance of the axis of a
+    /// revolution, `apart` from each other along it (at most the
+    /// tolerance; nothing where they overlap) at `at` along it from the
+    /// axis's point: the revolution puts both on the axis there, which
+    /// joins them and pinches the region between them to nothing.
+    /// `curves` are a curve of each loop there.
+    PinchedOnAxis {
+        curves: [u64; 2],
+        at: f64,
+        apart: f64,
+        tolerance: f64,
+    },
     /// The operation built a body that fails the validity checker (at most
     /// [`MAX_REPORTED`] defects). The input is at the edge of what the
     /// tolerance allows, or this is a bug in the kernel.
@@ -634,6 +646,16 @@ impl fmt::Display for KernelError {
             KernelError::UnsupportedCurve { id, reason } => {
                 write!(f, "curve {id} cannot be revolved yet: {reason}")
             }
+            KernelError::PinchedOnAxis {
+                curves: [a, b],
+                at,
+                apart,
+                tolerance,
+            } => write!(
+                f,
+                "{}",
+                pinched_on_axis(&format!("curves {a} and {b}"), *at, *apart, *tolerance)
+            ),
             KernelError::ToleranceAboveCap {
                 operation,
                 tolerance,
@@ -1003,6 +1025,22 @@ fn short(value: f64) -> String {
     } else {
         text
     }
+}
+
+/// What [`KernelError::PinchedOnAxis`] says, the curves named by `named`
+/// (the kernel's numbers, or the sketch's names).
+pub fn pinched_on_axis(named: &str, at: f64, apart: f64, tolerance: f64) -> String {
+    let apart = if apart > 0.0 {
+        format!("{} apart along it", short(apart))
+    } else {
+        "together".to_string()
+    };
+    format!(
+        "{named} are each within the tolerance ({}) of the axis, {apart} at {} along it: the revolve puts both on the axis there, which joins the two outlines of one region and pinches the region between them to nothing; move one of them clear of the axis by more than {}",
+        short(tolerance),
+        short(at),
+        short(tolerance)
+    )
 }
 
 /// A number as a message to a person says it (see `short`): at most nine

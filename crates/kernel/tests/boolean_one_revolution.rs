@@ -112,10 +112,15 @@ fn pappus(k: f64, angle: f64) -> (f64, f64) {
 }
 
 /// The boolean, timed: its result, and the seconds it took.
-fn run(a: &Body, b: &Body, op: BooleanOp, k: f64) -> (Result<Body, KernelError>, f64) {
+/// The boolean, timed and counted: its result, the seconds it took and
+/// the work it asked for (`craft3d_geom::allowance::asked`, the same on
+/// every run and machine).
+fn run(a: &Body, b: &Body, op: BooleanOp, k: f64) -> (Result<Body, KernelError>, f64, u64) {
     let started = Instant::now();
+    let before = craft3d_geom::allowance::asked();
     let result = boolean(a, b, op, &tolerance(k)).map(|r| r.body);
-    (result, started.elapsed().as_secs_f64())
+    let asked = craft3d_geom::allowance::asked().saturating_sub(before);
+    (result, started.elapsed().as_secs_f64(), asked)
 }
 
 fn assert_sector(result: &Result<Body, KernelError>, k: f64, angle: f64, what: &str) {
@@ -157,6 +162,14 @@ fn assert_empty(result: &Result<Body, KernelError>, what: &str) {
 /// up to 1.7 s in release (2.6 to 5.1 s on a busy runner), and a debug
 /// build is some ten times slower.
 const QUICK: f64 = 60.0;
+
+/// The most work a case may ask for: two hundred million units of the
+/// ledger, the same on every run and machine (the time above is not). The
+/// march these cases took before asked from 220 million (the sixths) to
+/// ten billion (the quarters); the dearest horn boolean of the kernel's
+/// tests asked 42 million (2026-12-08), and the test prints its own
+/// dearest case.
+const WORK: u64 = 200_000_000;
 
 /// What a boolean is held to.
 #[derive(Clone, Copy, Debug)]
@@ -213,17 +226,20 @@ fn cases(
     s: &Setting,
     which: Which,
     failures: &mut Vec<String>,
-    slowest: &mut (f64, String),
+    slowest: &mut (f64, u64, String),
 ) {
     let at = |what: &str| format!("scale {k}, {s:?}: {what}");
     let mut case = |what: &str, a: &Body, b: &Body, op: BooleanOp, expect: Expect| {
         let what = at(what);
-        let (result, seconds) = run(a, b, op, k);
+        let (result, seconds, asked) = run(a, b, op, k);
         if seconds > slowest.0 {
-            *slowest = (seconds, what.clone());
+            slowest.0 = seconds;
+            slowest.2.clone_from(&what);
         }
+        slowest.1 = slowest.1.max(asked);
         failures.extend(failed(|| {
             assert!(seconds < QUICK, "{what}: {seconds} s");
+            assert!(asked <= WORK, "{what}: asked {asked} units of work");
             match expect {
                 Expect::Sector(angle) => assert_sector(&result, k, angle, &what),
                 Expect::Touch => assert_touch(&result, &what),
@@ -403,7 +419,7 @@ fn cases(
 #[test]
 fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
     let mut failures: Vec<String> = Vec::new();
-    let mut slowest: (f64, String) = (0.0, String::new());
+    let mut slowest: (f64, u64, String) = (0.0, 0, String::new());
     for k in [1e-3, 1.0, 1e3] {
         for s in settings(k) {
             cases(k, &s, Which::Everywhere, &mut failures, &mut slowest);
@@ -412,7 +428,10 @@ fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
             }
         }
     }
-    println!("slowest: {:.3} s, {}", slowest.0, slowest.1);
+    println!(
+        "slowest: {:.3} s, {}; the dearest case asked {} units",
+        slowest.0, slowest.2, slowest.1
+    );
     assert!(
         failures.is_empty(),
         "{} failed: {failures:#?}",
@@ -428,9 +447,9 @@ fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
 /// for a cap's plane through the axis and the other copy's curved face,
 /// which it crosses along a meridian into the pole, where the face's cusp
 /// lies along the axis in the plane; and three quarters (scales 1e-3 and
-/// 1, one side) and two halves (scale 1, one side) as *"… a freeform …
-/// surface that was not indexed for booleans"*, where a nearest point on
-/// a curved face beside its cusp was not found (Check 47956405156). The
+/// 1, one side) and two halves (scale 1, one side) as the side of a face
+/// not told beside its cusp (until 2026-12-08 in the words of a bug,
+/// Check 47956405156; pinned by `beside_the_cusp_the_side_not_told_is_said`). The
 /// same about the world plane's y axis is built (or refused as zero
 /// thickness) as it should be. Run by hand (`--ignored --nocapture`): it
 /// lists every case that fails.
@@ -438,7 +457,7 @@ fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
 #[ignore = "owed: a cap through the axis crossing a horn's face into its pole, and the nearest point beside the cusp, on a turned plane"]
 fn sectors_on_a_turned_plane_owed() {
     let mut failures: Vec<String> = Vec::new();
-    let mut slowest: (f64, String) = (0.0, String::new());
+    let mut slowest: (f64, u64, String) = (0.0, 0, String::new());
     for k in [1e-3, 1.0, 1e3] {
         for s in settings(k) {
             if s.plane != Frame::WORLD {
@@ -448,4 +467,100 @@ fn sectors_on_a_turned_plane_owed() {
     }
     println!("{} failed: {failures:#?}", failures.len());
     assert!(failures.is_empty());
+}
+
+/// The words of the refusal where the side of a face beside the point it
+/// pinches to could not be told (`hits::SIDE_UNKNOWN`).
+const SIDE_UNKNOWN: &str = "which side of a curved face a curve passes on could not be told";
+
+/// Pinned (the review of 2026-12-08): on the turned plane about its own y
+/// axis (the reviewer's setting) and about this file's slanted axis, eight
+/// joins and meets of copies that abut, or of a quarter and its image in
+/// the plane of its start, were refused in the words of a bug (*"… a
+/// freeform … surface that was not indexed for booleans"*), where the
+/// nearest point of a face beside the point it pinches to was not found,
+/// or has no normal there (Checks 47956405156, 47977255005). They are
+/// refused in true words now. Should one be built, it is held to Pappus
+/// in place of its pin here.
+#[test]
+fn beside_the_cusp_the_side_not_told_is_said() {
+    let union = BooleanOp::Union;
+    let mut failures: Vec<String> = Vec::new();
+    for (k, setting, side) in [
+        (1e-3, "its y axis", -1.0),
+        (1.0, "its y axis", 1.0),
+        (1e3, "its y axis", 1.0),
+        (1e-3, "slanted", 1.0),
+        (1.0, "slanted", 1.0),
+    ] {
+        let s = Setting {
+            plane: settings(k)[1].plane,
+            point: if setting == "slanted" {
+                [-2.0 * k, 0.5 * k]
+            } else {
+                [0.0, 0.0]
+            },
+            direction: if setting == "slanted" {
+                [-1.0, 0.4]
+            } else {
+                [0.0, 1.0]
+            },
+            side,
+        };
+        let at = |what: &str| format!("scale {k}, turned plane, {setting}, side {side}: {what}");
+        let pinned = |what: &str, result: &Result<Body, KernelError>| match result {
+            Err(KernelError::Unsupported { reason, faces, .. })
+                if reason.contains(SIDE_UNKNOWN) && !faces.is_empty() =>
+            {
+                None
+            }
+            Err(other) => Some(format!("{}: refused otherwise: {other}", at(what))),
+            Ok(_) => Some(format!("{}: built", at(what))),
+        };
+        let quarter = sector(k, &s, 0.0, FRAC_PI_2);
+        let second = turned(&quarter, &s, FRAC_PI_2);
+        let half = run(&quarter, &second, union, k).0;
+        if (k, setting) == (1.0, "its y axis") {
+            failures.extend(pinned("quarters joined", &half));
+            continue;
+        }
+        if (k, setting) == (1e3, "its y axis") {
+            let point = s.plane.point(s.point[0], s.point[1], 0.0);
+            let image = quarter
+                .transformed(&Transform::mirror(point, s.plane.z()).unwrap())
+                .unwrap();
+            for (what, op) in [
+                (
+                    "quarter and its image in the plane of its start, joined",
+                    union,
+                ),
+                (
+                    "quarter and its image in the plane of its start, met",
+                    BooleanOp::Intersect,
+                ),
+            ] {
+                failures.extend(pinned(what, &run(&quarter, &image, op, k).0));
+            }
+        }
+        let Ok(half) = half else {
+            failures.push(at("quarters joined, on the way: refused"));
+            continue;
+        };
+        if (k, setting) == (1.0, "slanted") {
+            let other = turned(&half, &s, PI);
+            failures.extend(pinned("halves joined", &run(&half, &other, union, k).0));
+        }
+        let three = run(&half, &turned(&quarter, &s, PI), union, k).0;
+        if setting == "slanted" {
+            failures.extend(pinned("three quarters", &three));
+            continue;
+        }
+        let Ok(three) = three else {
+            failures.push(at("three quarters, on the way: refused"));
+            continue;
+        };
+        let fourth = turned(&quarter, &s, 1.5 * PI);
+        failures.extend(pinned("four quarters", &run(&three, &fourth, union, k).0));
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
