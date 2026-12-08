@@ -307,27 +307,23 @@ fn at(x: f64, y: f64, z: f64) -> Frame {
     Frame::WORLD.at(Vec3::new(x, y, z)).unwrap()
 }
 
-/// Where the rod's cylinder has its seam: the hint for its frame's x. The
-/// mirror in z = 5 turns a seam toward -z into one toward +z.
-fn hint(mirrored: bool, seam: Seam) -> Vec3 {
-    let flip = if mirrored { -1.0 } else { 1.0 };
-    match seam {
-        Seam::Side => Vec3::new(0.0, 1.0, 0.0),
-        Seam::Bottom => Vec3::new(0.0, 0.0, -flip),
-        Seam::Top => Vec3::new(0.0, 0.0, flip),
-    }
-}
-
 /// The solid the design shells, at scale `s` (see the repair's test).
 fn solid(s: f64, tol: &Tolerance, mirrored: bool, seam: Seam) -> Body {
     let (zb, zc) = if mirrored { (-7.5, -2.5) } else { (10.0, 12.5) };
     let block = primitives::block(&at(0.0, 5.0 * s, zb * s), 2.5 * s, 15.0 * s, 7.5 * s).unwrap();
     let ball = primitives::sphere(&at(5.0 * s, 10.0 * s, zc * s), 5.0 * s).unwrap();
     let cut = boolean(&ball, &block, BooleanOp::Subtract, tol).unwrap();
+    // The mirror in z = 5 turns a seam toward -z into one toward +z.
+    let flip = if mirrored { -1.0 } else { 1.0 };
+    let hint = match seam {
+        Seam::Side => Vec3::new(0.0, 1.0, 0.0),
+        Seam::Bottom => Vec3::new(0.0, 0.0, -flip),
+        Seam::Top => Vec3::new(0.0, 0.0, flip),
+    };
     let axis = Frame::new(
         Vec3::new(2.5 * s, 7.5 * s, zc * s),
         Vec3::new(-1.0, 0.0, 0.0),
-        hint(mirrored, seam),
+        hint,
     )
     .unwrap();
     let rod = primitives::cylinder(&axis, 5.0 * s, 12.5 * s).unwrap();
@@ -358,10 +354,10 @@ fn open_faces(body: &Body, s: f64) -> Vec<FaceId> {
         .collect()
 }
 
-/// The solid less the old shell's hollow at 1.25 less `k` tolerances
-/// (`super::carried_out`: the body the shell made until 2026-12-08, as a
-/// solid; the shell refuses this solid above 1.00982 since), turned by
-/// `turn`; why it was not built, in words.
+/// The solid less its old shell's hollow at 1.25 less `k` tolerances
+/// (`shell::carried_out_for_tests`, the body the shell built until
+/// 2026-12-08: see the repair's test), turned by `turn`; the refusal in its
+/// words.
 fn shelled(s: f64, k: f64, mirrored: bool, seam: Seam, turn: &Transform) -> Result<Body, String> {
     let tol = tolerance(s);
     let local = solid(s, &tol, mirrored, seam);
@@ -369,9 +365,11 @@ fn shelled(s: f64, k: f64, mirrored: bool, seam: Seam, turn: &Transform) -> Resu
     if open.len() != 2 {
         return Err(format!("{} open faces", open.len()));
     }
+    let body = local.transformed(turn).unwrap();
     let t = 1.25 - k * 1e-6;
-    let made = super::carried_out(&local, s, t * s, mirrored, hint(mirrored, seam), &tol)?;
-    Ok(made.transformed(turn).unwrap())
+    craft3d_kernel::shell::carried_out_for_tests(&body, t * s, &open, &tol)
+        .map(|made| made.body)
+        .map_err(|e| e.to_string())
 }
 
 /// `body`'s mirror image in the plane y = 7.5 (turned with it).

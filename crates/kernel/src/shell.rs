@@ -551,7 +551,7 @@ fn shell_held(
         tolerance,
         loosest,
         sound,
-        |at, snap| shell_at(body, thickness, open, blends, at, snap),
+        |at, snap| shell_at(body, thickness, open, blends, at, snap, true),
         |r| {
             let outer = |skin: Skin| skin == Skin::Outer;
             let sources = crate::loose_op::Sources {
@@ -576,7 +576,36 @@ fn shell_held(
     )
 }
 
-/// The operation itself, at the tolerance given.
+/// The body [`shell`] built until 2026-12-08: every open face without a
+/// blend along it carried outward by the thickness whatever lies in front
+/// of it, and no check that the hollow cut a wall that stays. Where an open
+/// face meets a face that keeps a wall at a concave edge, or another part
+/// of the body lies within the thickness in front of one, it is a wrong
+/// shell: that wall is cut (docs/design/face-operations.md › *A shell's
+/// opening carried past its plane*). Kept only for tests of other
+/// operations written on such a body as a solid (the booleans at random
+/// design 114519's tangency, `crates/kernel/tests/boolean_mirrored_tangency.rs`):
+/// never for modelling.
+#[doc(hidden)]
+pub fn carried_out_for_tests(
+    body: &Body,
+    thickness: f64,
+    open: &[FaceId],
+    tolerance: &Tolerance,
+) -> Result<Shelled, KernelError> {
+    shell_at(
+        body,
+        thickness,
+        open,
+        &Blends::default(),
+        tolerance,
+        None,
+        false,
+    )
+}
+
+/// The operation itself, at the tolerance given; `guarded` false for
+/// [`carried_out_for_tests`] alone.
 fn shell_at(
     body: &Body,
     thickness: f64,
@@ -584,6 +613,7 @@ fn shell_at(
     blends: &Blends,
     tolerance: &Tolerance,
     snap: Option<Snap>,
+    guarded: bool,
 ) -> Result<Shelled, KernelError> {
     if !(thickness.is_finite() && thickness > 0.0) {
         return Err(KernelError::InvalidSize {
@@ -721,11 +751,17 @@ fn shell_at(
     // carried out of its plane, the hollow would cut that wall open along
     // the edge, so every open face stays in its plane (see the module
     // documentation).
+    if !guarded {
+        return match built(&plan, false, false)? {
+            Built::Made(made) => Ok(*made),
+            Built::WallCut(refusal) => Err(refusal),
+        };
+    }
     let uses = edge_faces(body);
     let in_plane = open
         .iter()
         .any(|face| meets_a_wall_inside(body, &uses, *face, open));
-    match built(&plan, in_plane)? {
+    match built(&plan, in_plane, true)? {
         Built::Made(made) => Ok(*made),
         // Carried out of their planes, the open faces took material of a
         // wall (another part of the body lies within the thickness in
@@ -733,7 +769,7 @@ fn shell_at(
         // plane. Where that is refused, its own refusal is the answer (a
         // thickness too far, with what fits); where it cuts a wall too,
         // the first build's words.
-        Built::WallCut(refusal) if !in_plane => match built(&plan, true) {
+        Built::WallCut(refusal) if !in_plane => match built(&plan, true, true) {
             Ok(Built::Made(made)) => Ok(*made),
             Ok(Built::WallCut(_)) => Err(refusal),
             Err(error) => Err(error),
@@ -849,8 +885,9 @@ fn opened_in_plane(cut: &BooleanResult, faces: &[(Skin, FaceId)], face: FaceId) 
 /// The hollow and the cut, with the open faces without a blend along them
 /// carried outward by the thickness, or with `in_plane` left in their
 /// planes (and the prism of an open face with a blend along it as high as
-/// the thickness, up to the face's plane, instead of twice that).
-fn built(plan: &Plan<'_>, in_plane: bool) -> Result<Built, KernelError> {
+/// the thickness, up to the face's plane, instead of twice that); without
+/// `guarded`, no look for a wall the hollow cut (as until 2026-12-08).
+fn built(plan: &Plan<'_>, in_plane: bool, guarded: bool) -> Result<Built, KernelError> {
     let Plan {
         body,
         thickness,
@@ -1047,14 +1084,16 @@ fn built(plan: &Plan<'_>, in_plane: bool) -> Result<Built, KernelError> {
     // took that wall over the thickness and the body was wrong with no
     // error: docs/design/face-operations.md, *A shell's opening carried
     // past its plane*.)
-    for source in &cut.edges {
-        let EdgeSource::Intersection { a, b } = source else {
-            continue;
-        };
-        if open.contains(a) || (in_plane && inner(*b).is_some_and(|f| open.contains(&f))) {
-            continue;
+    if guarded {
+        for source in &cut.edges {
+            let EdgeSource::Intersection { a, b } = source else {
+                continue;
+            };
+            if open.contains(a) || (in_plane && inner(*b).is_some_and(|f| open.contains(&f))) {
+                continue;
+            }
+            return Ok(Built::WallCut(refuse(OPERATION, vec![*a], None, WALL_CUT)));
         }
-        return Ok(Built::WallCut(refuse(OPERATION, vec![*a], None, WALL_CUT)));
     }
     // What a shell is.
     for index in 0..body.faces.len() {
@@ -1085,12 +1124,12 @@ fn built(plan: &Plan<'_>, in_plane: bool) -> Result<Built, KernelError> {
             }
         } else if !has(Skin::Outer) {
             // Swallowed whole by the hollow: a wall cut too.
-            return Ok(Built::WallCut(refuse(
-                OPERATION,
-                vec![face],
-                None,
-                NOT_WHOLE,
-            )));
+            let refusal = refuse(OPERATION, vec![face], None, NOT_WHOLE);
+            return if guarded {
+                Ok(Built::WallCut(refusal))
+            } else {
+                Err(refusal)
+            };
         } else if !has(Skin::Inner) && !gone.contains(&face) {
             return Err(refuse(OPERATION, vec![face], None, NOT_WHOLE));
         }
