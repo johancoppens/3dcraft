@@ -47,36 +47,108 @@
 //! rings within one span is still unseen (owed: `docs/design/booleans.md` ›
 //! *A closed curve inside a disc*).
 
+//!
+//! **Pieces, and the sign.** A span is asked whole first; one that fails
+//! is halved (de Casteljau, across its longer side by the speeds) and its
+//! halves asked, down to [`DEPTH`] halvings, since a hull bounds a piece
+//! the more tightly the smaller it is (a single bicubic dome is one span,
+//! and only its pieces near the point keep the Hessian's model). Where the
+//! point is an extremum (a minimum over the other surface or touching it,
+//! or a maximum under it), a piece also passes whose coefficients all have
+//! that side's sign beyond their rounding: `f` keeps its sign there, so no
+//! zero of it lies in the piece, which is all the disc claims of it. The
+//! disc is cut back to the nearest piece that fails both.
+
 use super::{DISC_MODEL, Marcher, Stationary};
 use crate::intersect::field::Field;
 use crate::{BezierSpan, RationalBezierPatch, Surface};
 use craft3d_math::{Portable, Vec3};
 use std::sync::Arc;
 
-/// What the bound is taken of: `n · (S − o)` against a plane, or the sum of
-/// the squares of `S − c` along the `axes` against a cylinder or a ball,
-/// with the factor its Hessian at a critical point bears to that of `f`.
+/// How often a span that fails is halved before its piece is taken as
+/// failing.
+const DEPTH: u32 = 6;
+
+/// What the bound is taken of: `n · S − offset` against a plane, or the
+/// sum of the squares of `S − c` along the `axes` less `r²` against a
+/// cylinder or a ball, with the factor its Hessian at a critical point
+/// bears to that of `f`.
 enum Form {
-    Linear(Vec3),
+    Linear {
+        normal: Vec3,
+        offset: f64,
+    },
     Squares {
         center: Vec3,
         axes: Vec<Vec3>,
+        r2: f64,
         factor: f64,
     },
 }
 
-/// A polynomial on a span: its degrees and its Bernstein coefficients,
-/// row-major (`(degree_v + 1)` to a row).
+/// A polynomial on a piece of a span: its degrees and its Bernstein
+/// coefficients, row-major (`(degree_v + 1)` to a row), and the piece's
+/// rectangle of parameters.
+#[derive(Clone)]
 struct Poly {
     du: usize,
     dv: usize,
     c: Vec<f64>,
+    u: (f64, f64),
+    v: (f64, f64),
 }
 
 impl Poly {
     fn at(&self, i: usize, j: usize) -> Option<f64> {
         let index = i.checked_mul(self.dv.checked_add(1)?)?.checked_add(j)?;
         self.c.get(index).copied()
+    }
+
+    /// The two halves at the middle of `u` (`along_u`) or of `v`.
+    fn halves(&self, along_u: bool) -> Option<(Poly, Poly)> {
+        let (n, rows, step, stride) = if along_u {
+            (self.du, self.dv + 1, self.dv + 1, 1)
+        } else {
+            (self.dv, self.du + 1, 1, self.dv + 1)
+        };
+        let (mut lo, mut hi) = (self.c.clone(), self.c.clone());
+        for r in 0..rows {
+            let base = r * stride;
+            let mut w: Vec<f64> = (0..=n)
+                .map(|k| self.c.get(base + k * step).copied())
+                .collect::<Option<_>>()?;
+            // de Casteljau at a half: the left half's coefficients are the
+            // first of each round, the right half's the last.
+            let mut left = Vec::with_capacity(n + 1);
+            let mut right = vec![0.0; n + 1];
+            for round in 0..=n {
+                left.push(*w.first()?);
+                *right.get_mut(n - round)? = *w.get(n - round)?;
+                for k in 0..n - round {
+                    let next = 0.5 * (w.get(k)? + w.get(k + 1)?);
+                    *w.get_mut(k)? = next;
+                }
+            }
+            for k in 0..=n {
+                *lo.get_mut(base + k * step)? = *left.get(k)?;
+                *hi.get_mut(base + k * step)? = *right.get(k)?;
+            }
+        }
+        let (a, b) = if along_u {
+            let mid = 0.5 * (self.u.0 + self.u.1);
+            ((self.u.0, mid), (mid, self.u.1))
+        } else {
+            let mid = 0.5 * (self.v.0 + self.v.1);
+            ((self.v.0, mid), (mid, self.v.1))
+        };
+        let half = |c: Vec<f64>, span: (f64, f64)| Poly {
+            du: self.du,
+            dv: self.dv,
+            c,
+            u: if along_u { span } else { self.u },
+            v: if along_u { self.v } else { span },
+        };
+        Some((half(lo, a), half(hi, b)))
     }
 }
 
@@ -101,20 +173,28 @@ impl Marcher {
             _ => return f64::INFINITY,
         };
         let form = match &self.field {
-            Field::Plane { normal, .. } => Some(Form::Linear(*normal)),
-            Field::Cylinder { frame, .. } => {
+            Field::Plane { origin, normal } => Some(Form::Linear {
+                normal: *normal,
+                offset: normal.dot(*origin),
+            }),
+            Field::Cylinder { frame, radius } => {
                 let (x, y, _) = frame.local(s.e.p);
                 Some(Form::Squares {
                     center: frame.origin(),
                     axes: vec![frame.x(), frame.y()],
+                    r2: radius * radius,
                     factor: 2.0 * x.phypot(y),
                 })
             }
             Field::Sphere {
-                center, lossless, ..
+                center,
+                radius,
+                lossless,
+                ..
             } if !*lossless => Some(Form::Squares {
                 center: *center,
                 axes: vec![Vec3::X, Vec3::Y, Vec3::Z],
+                r2: radius * radius,
                 factor: 2.0 * (s.e.p - *center).length(),
             }),
             _ => None,
@@ -135,7 +215,7 @@ impl Marcher {
         // (times its factor), and its weaker eigenvalue.
         let (ha, hb, hc) = s.h;
         let factor = match &form {
-            Form::Linear(_) => 1.0,
+            Form::Linear { .. } => 1.0,
             Form::Squares { factor, .. } => *factor,
         };
         let h = (
@@ -149,18 +229,47 @@ impl Marcher {
         if budget.is_nan() || budget <= 0.0 {
             return 0.0;
         }
-        let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
+        // The sign `f` keeps about an extremum.
+        let side = (h.0 * h.2 - h.1 * h.1 > 0.0).then_some(if h.0 > 0.0 { 1.0 } else { -1.0 });
+        let reach = |poly: &Poly| {
+            let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
+            (gap(s.u, poly.u) * s.lu).max(gap(s.v, poly.v) * s.lv)
+        };
         let mut limit = f64::INFINITY;
         for sp in spans.iter() {
-            let reach = (gap(s.u, sp.u) * s.lu).max(gap(s.v, sp.v) * s.lv);
-            if reach >= limit {
+            let Some(poly) = poly_of(sp, &form) else {
+                limit = limit.min(reach(&Poly {
+                    du: 0,
+                    dv: 0,
+                    c: Vec::new(),
+                    u: sp.u,
+                    v: sp.v,
+                }));
                 continue;
-            }
-            let holds = poly_of(&sp.patch, &form)
-                .and_then(|poly| second_deviation(&poly, sp, h))
-                .is_some_and(|d| d <= budget);
-            if !holds {
-                limit = reach;
+            };
+            let mut todo = vec![(poly, 0_u32)];
+            while let Some((piece, depth)) = todo.pop() {
+                let far = reach(&piece);
+                if far >= limit {
+                    continue;
+                }
+                let holds = second_deviation(&piece, h).is_some_and(|d| d <= budget)
+                    || side.is_some_and(|sd| keeps_sign(&piece, sd));
+                if holds {
+                    continue;
+                }
+                if depth >= DEPTH {
+                    limit = far;
+                    continue;
+                }
+                let along_u = (piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv;
+                match piece.halves(along_u) {
+                    Some((a, b)) => {
+                        todo.push((a, depth + 1));
+                        todo.push((b, depth + 1));
+                    }
+                    None => limit = far,
+                }
             }
         }
         limit
@@ -168,21 +277,28 @@ impl Marcher {
 }
 
 /// The polynomial the bound is taken of on a span ([`Form`]).
-fn poly_of(patch: &RationalBezierPatch, form: &Form) -> Option<Poly> {
+fn poly_of(sp: &BezierSpan, form: &Form) -> Option<Poly> {
+    let patch = &sp.patch;
     let (p, q) = patch.degrees();
     let count = (p.checked_add(1)?).checked_mul(q.checked_add(1)?)?;
     let points: Vec<Vec3> = (0..count)
         .map(|k| patch.control_point(k))
         .collect::<Option<_>>()?;
     match form {
-        Form::Linear(n) => Some(Poly {
+        Form::Linear { normal, offset } => Some(Poly {
             du: p,
             dv: q,
-            c: points.iter().map(|pt| n.dot(*pt)).collect(),
+            c: points.iter().map(|pt| normal.dot(*pt) - offset).collect(),
+            u: sp.u,
+            v: sp.v,
         }),
-        Form::Squares { center, axes, .. } => {
+        Form::Squares {
+            center, axes, r2, ..
+        } => {
             let (pp, qq) = (p.checked_mul(2)?, q.checked_mul(2)?);
-            let mut c = vec![0.0; (pp + 1).checked_mul(qq + 1)?];
+            // (The squares less r²: every coefficient, the basis summing
+            // to one.)
+            let mut c = vec![-r2; (pp + 1).checked_mul(qq + 1)?];
             let binomial = |n: usize, k: usize| -> f64 {
                 let mut b = 1.0_f64;
                 for t in 0..k {
@@ -193,7 +309,6 @@ fn poly_of(patch: &RationalBezierPatch, form: &Form) -> Option<Poly> {
             for axis in axes {
                 let a: Vec<f64> = points.iter().map(|pt| axis.dot(*pt - *center)).collect();
                 // The product of two Bernstein polynomials of degree (p, q):
-                // a_ij a_kl B^p_i B^p_k B^q_j B^q_l, with
                 // B^p_i B^p_k = C(p,i) C(p,k) / C(2p, i+k) B^2p_(i+k).
                 for i in 0..=p {
                     for k in 0..=p {
@@ -214,26 +329,43 @@ fn poly_of(patch: &RationalBezierPatch, form: &Form) -> Option<Poly> {
                     }
                 }
             }
-            Some(Poly { du: pp, dv: qq, c })
+            Some(Poly {
+                du: pp,
+                dv: qq,
+                c,
+                u: sp.u,
+                v: sp.v,
+            })
         }
     }
 }
 
-/// A bound on how far the second derivatives of `poly` over the span
+/// The rounding a coefficient of `poly` carries: a few units of the
+/// largest of them.
+fn rounding(poly: &Poly) -> f64 {
+    16.0 * f64::EPSILON * poly.c.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+}
+
+/// Whether every coefficient of the piece has the sign `side` beyond its
+/// rounding: the polynomial keeps that sign over the piece.
+fn keeps_sign(poly: &Poly, side: f64) -> bool {
+    let margin = rounding(poly);
+    !poly.c.is_empty() && poly.c.iter().all(|x| x * side > margin)
+}
+
+/// A bound on how far the second derivatives of `poly` over its piece
 /// stray from `h` (in the surface's parameters): the norm, by its entries,
 /// of the largest difference of each one's Bernstein coefficients from the
-/// entry of `h`, with an allowance for their rounding (a difference of
-/// coefficients is rounded at a few units of the largest of them). `None`
-/// where the span has no width or a coefficient is not finite.
-fn second_deviation(poly: &Poly, sp: &BezierSpan, h: (f64, f64, f64)) -> Option<f64> {
+/// entry of `h`, with an allowance for their rounding. `None` where the
+/// piece has no width or a coefficient is not finite.
+fn second_deviation(poly: &Poly, h: (f64, f64, f64)) -> Option<f64> {
     let (p, q) = (poly.du, poly.dv);
-    let (du, dv) = (sp.u.1 - sp.u.0, sp.v.1 - sp.v.0);
+    let (du, dv) = (poly.u.1 - poly.u.0, poly.v.1 - poly.v.0);
     if du.is_nan() || dv.is_nan() || du <= 0.0 || dv <= 0.0 {
         return None;
     }
     let (pf, qf) = (p as f64, q as f64);
-    let largest = poly.c.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    let ulp = 16.0 * f64::EPSILON * largest;
+    let ulp = rounding(poly);
     let mut uu = 0.0_f64;
     if p >= 2 {
         for i in 0..=p - 2 {
@@ -268,11 +400,11 @@ fn second_deviation(poly: &Poly, sp: &BezierSpan, h: (f64, f64, f64)) -> Option<
     } else {
         vv = h.2.abs();
     }
-    // (The rounding of a coefficient's difference, scaled as the
-    // derivative is.)
-    uu += pf * pf * ulp / (du * du);
-    uv += pf * qf * ulp / (du * dv);
-    vv += qf * qf * ulp / (dv * dv);
+    // (A difference of coefficients is rounded at a few of their units,
+    // scaled as the derivative is.)
+    uu += 4.0 * pf * pf * ulp / (du * du);
+    uv += 4.0 * pf * qf * ulp / (du * dv);
+    vv += 4.0 * qf * qf * ulp / (dv * dv);
     let norm = (uu * uu + 2.0 * uv * uv + vv * vv).sqrt();
     norm.is_finite().then_some(norm)
 }
