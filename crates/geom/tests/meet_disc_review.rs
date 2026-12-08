@@ -585,15 +585,33 @@ fn r9_bound() {
             );
         }
     }
-    for (name, base) in [("bowl", bowl(2, 80)), ("saddle", saddle(2, 80))] {
-        let mut s = base.clone();
-        s.crease = Some(0.1);
-        s.dips = vec![(0.1, 0.0125, 20.0)];
-        both(&format!("bound crease {name} p=2 n=80 at 0.1"), &s, plane);
-    }
     eprintln!(
         "R9-TOTAL r9_bound: {} missed (counted, not held)",
         missed_since()
+    );
+}
+
+/// A dip on a double knot (a crease, C0 for degree 2), off the uniform
+/// knots (a knot there already would make it triple).
+#[test]
+fn r9_crease() {
+    missed_since();
+    let plane = Other::Plane { d: 0.0 };
+    for (name, base) in [("bowl", bowl(2, 80)), ("saddle", saddle(2, 80))] {
+        let mut s = base.clone();
+        s.crease = Some(0.1125);
+        s.dips = vec![(0.1125, 0.0125, 20.0)];
+        both(
+            &format!("bound crease {name} p=2 n=80 at 0.1125"),
+            &s,
+            plane,
+        );
+    }
+    let missed = missed_since();
+    eprintln!("R9-TOTAL r9_crease: {missed} missed");
+    assert_eq!(
+        missed, 0,
+        "a dip on a crease (a C0 knot line): a closed curve missed"
     );
 }
 

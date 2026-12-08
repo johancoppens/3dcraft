@@ -504,3 +504,35 @@ fn r9b_island() {
     }
     report("island", &tally);
 }
+
+/// A touch along a line (the march's `one_sided` discs): the trough
+/// `1e-3 x²` on the plate's bottom along x = 0, a dip 20 t through it
+/// 0.05 to 0.2 from the line; and the same trough over the flat spline.
+#[test]
+fn r9b_one_sided() {
+    let mut tally = Tally::default();
+    for other in [Other::Plate, Other::FlatBelow(1)] {
+        for at in [(0.05, 0.0125), (0.1, 0.0125), (0.2, 0.0125)] {
+            for turned in [false, true] {
+                let roof = Roof {
+                    p: 2,
+                    n: 80,
+                    ax: 1e-3,
+                    ay: 0.0,
+                    c: 0.0,
+                    dips: vec![(at.0, at.1, 20.0)],
+                    island: None,
+                };
+                ask(
+                    &mut tally,
+                    &format!("trough p=2 n=80 dip={at:?}"),
+                    &roof,
+                    other,
+                    at,
+                    turned,
+                );
+            }
+        }
+    }
+    report("one-sided", &tally);
+}

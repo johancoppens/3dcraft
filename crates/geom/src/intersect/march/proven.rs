@@ -92,9 +92,21 @@ use crate::{BezierSpan, RationalBezierPatch, Surface};
 use craft3d_math::{Portable, Vec3};
 use std::sync::Arc;
 
-/// How often a span that fails is halved before its piece is taken as
-/// failing.
+/// How often a span that fails the Hessian's model is halved before its
+/// piece is taken as failing.
 const DEPTH: u32 = 6;
+
+/// How often a span that fails the sign (or the side within the slack) is
+/// halved before its piece is taken as failing: deeper than [`DEPTH`],
+/// since the hull of a piece at a distance `r` from the point keeps the
+/// sign of `f ≈ λ r² / 2` only once the piece is narrower than about `2 r`
+/// (its coefficients stray from `f` by its second derivative times the
+/// width squared over eight). A flat face against a domed roof tangent at
+/// its top keeps clear of it all around (the corpus's tangent pairs), and
+/// six halvings of the dome's one span left the disc too small for the
+/// march's cells (`MAX_CELLS`). The nearer half is asked first, so that
+/// the nearest failure cuts off the rest.
+const SIGN_DEPTH: u32 = 16;
 
 /// What the bound is taken of: `n · S − offset` against a plane, or the
 /// sum of the squares of `S − c` along the `axes` less `r²` against a
@@ -308,7 +320,7 @@ impl Marcher {
                     if keeps_sign(&piece, side) {
                         continue;
                     }
-                    if depth >= DEPTH {
+                    if depth >= SIGN_DEPTH {
                         limit = near.max(hessian);
                         continue;
                     }
@@ -316,8 +328,13 @@ impl Marcher {
                         .halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
                     {
                         Some((a, b)) => {
-                            todo.push((a, depth + 1));
-                            todo.push((b, depth + 1));
+                            let (later, first) = if reach(&a) <= reach(&b) {
+                                (b, a)
+                            } else {
+                                (a, b)
+                            };
+                            todo.push((later, depth + 1));
+                            todo.push((first, depth + 1));
                         }
                         None => limit = near.max(hessian),
                     }
@@ -426,7 +443,7 @@ impl Marcher {
 
     /// The widest a disc of a touch that keeps to one side (`one_sided`)
     /// may be, in units of length: out to the nearest piece of a span
-    /// (halved up to [`DEPTH`] times) on which `f` may pass `slack` to the
+    /// (halved up to [`SIGN_DEPTH`] times) on which `f` may pass `slack` to the
     /// other side than `side`, where the chart is a polynomial spline and
     /// the field a plane, a flat spline, a cylinder or a ball (its
     /// coefficients bound it: `f = n · S − n · o` is the polynomial;
@@ -465,15 +482,20 @@ impl Marcher {
                 if near >= limit || keeps_side(&piece, side, threshold) {
                     continue;
                 }
-                if depth >= DEPTH {
+                if depth >= SIGN_DEPTH {
                     limit = near;
                     continue;
                 }
                 match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
                 {
                     Some((a, b)) => {
-                        todo.push((a, depth + 1));
-                        todo.push((b, depth + 1));
+                        let (later, first) = if reach(s, a.u, a.v) <= reach(s, b.u, b.v) {
+                            (b, a)
+                        } else {
+                            (a, b)
+                        };
+                        todo.push((later, depth + 1));
+                        todo.push((first, depth + 1));
                     }
                     None => limit = near,
                 }
