@@ -1999,10 +1999,10 @@ mod thin_review {
         let (us, vs) = sample_stations(&patch(64)).unwrap();
         assert_eq!((us.len(), vs.len()), (257, 257));
         assert!(!too_finely_divided(&patch(64)));
-        // 200 x 200 spans: two a span, 401 x 401, still past the most.
-        const { assert!(401 * 401 > MOST) };
-        assert!(sample_stations(&patch(200)).is_none());
-        assert!(too_finely_divided(&patch(200)));
+        // 300 x 300 spans: two a span, 601 x 601, still past the most.
+        const { assert!(601 * 601 > MOST) };
+        assert!(sample_stations(&patch(300)).is_none());
+        assert!(too_finely_divided(&patch(300)));
     }
 }
 
