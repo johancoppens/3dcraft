@@ -1839,6 +1839,10 @@ fn build_feature(
             }
             None => (off, None),
         }
+    } else if let Some(why) = revolve::read_before_its_boolean(doc, variables, feature, earlier) {
+        // The faces of a revolve that stands only as a boolean's tool,
+        // read before that boolean (`revolve`).
+        (Status::Failed(why), None)
     } else if let Some(through) = pass::operand_absent(doc, feature, earlier) {
         // On, with an operand that is off: identity on what it changes.
         match through.passed {

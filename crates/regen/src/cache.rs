@@ -98,6 +98,11 @@ struct Context {
     later_at: Option<(usize, Option<Arc<str>>)>,
 }
 
+/// What a revolve's stamp is changed by from the step of the boolean that
+/// failed it on (`crate::revolve::fail_with_its_boolean`): stamps count up
+/// from 0, so the top bit tells it from every stamp a result is given.
+const FAILED_WITH_ITS_BOOLEAN: u64 = 1 << 63;
+
 /// Whether `entry` fits the features after its feature that take its
 /// body as they stand (`takers`): always, unless it is a revolve that
 /// touches itself (its result depends on them then, `crate::revolve`).
@@ -1026,8 +1031,23 @@ pub(crate) fn features(
         // A revolve whose full turn meets itself on the axis stands only as
         // the tool of the boolean that takes it, while that boolean builds:
         // where it does not, the revolve fails too, its body withdrawn, on
-        // a reused result as on a rebuilt one (`crate::revolve`).
-        crate::revolve::fail_with_its_boolean(doc, variables, feature, &result, &mut results, &at);
+        // a reused result as on a rebuilt one (`crate::revolve`). What is
+        // made from it after this step sees it failed: it gets a stamp of
+        // its own from here on, so such a feature is never reused from a
+        // regeneration in which it stood before this boolean, nor one that
+        // stood before the boolean from one in which it came after it (the
+        // review of 2026-12-08, round five, R5-2).
+        if let Some(failed) = crate::revolve::fail_with_its_boolean(
+            doc,
+            variables,
+            feature,
+            &result,
+            &mut results,
+            &at,
+        ) && let Some(stamp) = stamps.get_mut(&failed)
+        {
+            *stamp ^= FAILED_WITH_ITS_BOOLEAN;
+        }
         // A feature made from another one's body takes that body, on a
         // reused result as on a rebuilt one.
         // One that passes a body on (`crate::pass`) takes that body only.

@@ -285,9 +285,15 @@ fn as_a_tool_it_is_refused_where_the_result_would_keep_the_point() {
                 let own = result["sweep"]["error"].as_str().unwrap();
                 assert!(own.contains(MEETS), "{what}: {own}");
                 assert!(
-                    own.contains("; `Combined`, which takes it as a tool, failed: tool: `"),
+                    own.contains(&format!(
+                        "; `Combined`, which takes it as a tool, failed: that point lies {place} `Block`"
+                    )),
                     "{what}: {own}"
                 );
+                // The pinch said once, and no advice to make it a tool.
+                assert_eq!(own.matches("meet itself").count(), 1, "{what}: {own}");
+                assert!(!own.contains("meets itself"), "{what}: {own}");
+                assert!(!own.contains("make the revolve the tool"), "{what}: {own}");
                 assert_eq!(body_names(&mut s), ["Block"], "{what}");
             }
         }
@@ -519,6 +525,26 @@ fn the_booleans_outcome_decides_on_every_regeneration() {
         ("edit.undo", json!({})),
         ("file.save", json!({"path": "walk.3dcraft"})),
         ("file.open", json!({"path": "walk.3dcraft"})),
+        // A reader of the revolve's faces put between it and its cut: it
+        // is refused there (round five, R5-2), whatever the cut does.
+        (
+            "datum.axis",
+            json!({"face": "F3:side(e5)", "name": "OnFace"}),
+        ),
+        ("feature.move", json!({"feature": "OnFace", "position": 3})),
+        (
+            "feature.edit",
+            json!({"feature": "Block", "position": [-2, -2, -2], "size": [4, 4, 4]}),
+        ),
+        (
+            "feature.edit",
+            json!({"feature": "Block", "position": below.0, "size": below.1}),
+        ),
+        ("variable.set", json!({"name": "on", "expr": "0"})),
+        ("variable.set", json!({"name": "on", "expr": "1"})),
+        ("feature.move", json!({"feature": "OnFace", "position": 4})),
+        ("file.save", json!({"path": "walk2.3dcraft"})),
+        ("file.open", json!({"path": "walk2.3dcraft"})),
     ];
     for (id, params) in steps {
         let what = format!("after {id} {params}");
@@ -540,6 +566,189 @@ fn the_booleans_outcome_decides_on_every_regeneration() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The review's F1 (round five, R5-2): a datum plane and a sketch on the
+/// face of a revolve that meets itself, made after its cut and moved
+/// between the two. Between, they are refused, whatever the cut does, in
+/// the session as from nothing; after the cut they stand on the revolve's
+/// faces where the cut builds and fail with it where it does not. Every
+/// step is held to a regeneration from nothing (`common::checked`), and the
+/// document saved and opened again reads the same.
+#[test]
+fn a_reader_of_the_revolves_faces_between_it_and_its_boolean() {
+    for (case, position, size, built) in [
+        (
+            "the point inside the block",
+            [-2.0, -2.0, -2.0],
+            [4.0, 4.0, 4.0],
+            false,
+        ),
+        (
+            "the block below the point",
+            [-20.0, -20.0, -20.0],
+            [40.0, 18.0, 40.0],
+            true,
+        ),
+    ] {
+        let dir = common::workdir(
+            "revolve-decisions",
+            if built { "f1-below" } else { "f1-inside" },
+        );
+        let mut s = common::session_in(&dir);
+        new_document(&mut s, 1.0);
+        block(&mut s, position, size, 1.0);
+        profile(&mut s, "chord", 1.0);
+        turn(&mut s, "360 deg", None);
+        run(
+            &mut s,
+            "feature.boolean",
+            json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "Cut"}),
+        );
+        // The disc the chord sweeps: the chord is e7 (after the arc's
+        // three points and the arc, its two points).
+        run(
+            &mut s,
+            "datum.plane",
+            json!({"from": "F3:side(e7)", "distance": 0, "name": "DP"}),
+        );
+        run(
+            &mut s,
+            "sketch.create",
+            json!({"face": "F3:side(e7)", "name": "OnDisc"}),
+        );
+        let after = if built { "ok" } else { "failed" };
+        for name in ["DP", "OnDisc"] {
+            assert_eq!(
+                feature_status(&mut s, name),
+                after,
+                "{case}: {name} after the cut"
+            );
+        }
+        run(
+            &mut s,
+            "feature.move",
+            json!({"feature": "DP", "position": 3}),
+        );
+        run(
+            &mut s,
+            "feature.move",
+            json!({"feature": "OnDisc", "position": 3}),
+        );
+        for name in ["DP", "OnDisc"] {
+            let why = failure(&mut s, name);
+            assert!(
+                why.contains("`Turned` is a full turn that meets itself on the axis and stands only as the tool of the boolean after this feature that takes it"),
+                "{case}: {name}: {why}"
+            );
+        }
+        assert_eq!(
+            feature_status(&mut s, "Cut"),
+            if built { "ok" } else { "failed" },
+            "{case}"
+        );
+        let here = statuses(&mut s);
+        run(&mut s, "file.save", json!({"path": "f1.3dcraft"}));
+        let mut fresh = common::session_in(&dir);
+        run(&mut fresh, "file.open", json!({"path": "f1.3dcraft"}));
+        assert_eq!(statuses(&mut fresh), here, "{case}: from nothing");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Round five, R5-3: something switched off between the revolve and its
+/// boolean that takes nothing of it is passed over. A mirror copy that
+/// keeps its source, switched off by its condition, between the revolve
+/// and a cut that leaves the point out: the cut is built (the block less
+/// the tool below y = -2: 36 pi for the triangle on its tip, 10 pi times
+/// the circle's segment for the circle); switched on, the copy would copy
+/// the pinched body, and the revolve is refused. A Jig's two cuts of one
+/// tool under opposite conditions give the same body either way.
+#[test]
+fn a_feature_switched_off_between_that_takes_nothing_is_passed_over() {
+    let below = ([-20.0, -20.0, -20.0], [40.0, 18.0, 40.0]);
+    let block_volume = 40.0 * 18.0 * 40.0;
+    for (form, shared) in [
+        ("triangle", 36.0 * PI),
+        ("circle", 2.0 * PI * 5.0 * segment(1.0)),
+    ] {
+        for on in ["0", "1"] {
+            let what = format!("{form}, a kept copy between, on = {on}");
+            let mut s = session(1.0);
+            run(&mut s, "variable.set", json!({"name": "on", "expr": on}));
+            block(&mut s, below.0, below.1, 1.0);
+            profile(&mut s, form, 1.0);
+            turn(&mut s, "360 deg", None);
+            run(
+                &mut s,
+                "feature.mirror",
+                json!({"source": "Turned", "normal": [0, 0, 1], "keep": true, "name": "X", "when": "on"}),
+            );
+            run(
+                &mut s,
+                "feature.boolean",
+                json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "Cut"}),
+            );
+            if on == "0" {
+                assert_eq!(feature_status(&mut s, "Turned"), "ok", "{what}");
+                close(volume(&mut s, "Cut"), block_volume - shared, &what);
+                deep(&mut s);
+            } else {
+                assert!(failure(&mut s, "Turned").contains(MEETS), "{what}");
+                assert!(
+                    !body_names(&mut s).contains(&"Turned".to_string()),
+                    "{what}"
+                );
+                assert!(!body_names(&mut s).contains(&"X".to_string()), "{what}");
+            }
+        }
+        let mut bodies = Vec::new();
+        for on in ["1", "0"] {
+            let what = format!("{form}, two cuts of one tool, on = {on}");
+            let mut s = session(1.0);
+            run(&mut s, "variable.set", json!({"name": "on", "expr": on}));
+            block(&mut s, below.0, below.1, 1.0);
+            profile(&mut s, form, 1.0);
+            turn(&mut s, "360 deg", None);
+            run(
+                &mut s,
+                "feature.boolean",
+                json!({"op": "subtract", "target": "Block", "tool": "Turned", "name": "CutA", "when": "on"}),
+            );
+            run(
+                &mut s,
+                "feature.boolean",
+                json!({"op": "subtract", "target": "CutA", "tool": "Turned", "name": "CutB", "when": "1 - on"}),
+            );
+            assert_eq!(feature_status(&mut s, "Turned"), "ok", "{what}");
+            // Either way the body goes on under CutB's name (switched off,
+            // it passes on what CutA made).
+            close(volume(&mut s, "CutB"), block_volume - shared, &what);
+            bodies.push(body(&mut s, "CutB")["area"].as_f64().unwrap());
+            deep(&mut s);
+        }
+        close(
+            bodies[0],
+            bodies[1],
+            &format!("{form}: the same body either way"),
+        );
+    }
+}
+
+/// Every feature's name, status and reason.
+fn statuses(s: &mut Session) -> Vec<(String, String, String)> {
+    inspect(s)["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().to_string(),
+                f["status"].as_str().unwrap().to_string(),
+                f["error"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
 }
 
 fn feature_status(s: &mut Session, name: &str) -> String {
