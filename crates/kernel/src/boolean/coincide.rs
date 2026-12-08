@@ -98,6 +98,40 @@ pub(super) const PARTLY: Reason = "two faces lie on one another over part of whe
 /// faces between half and twice the tolerance apart get.
 pub(super) const NEARLY_ON: Reason = "two faces lie on one another over part of where one is over the other and between half and twice the tolerance apart over the rest: neither one surface there nor safely two (at the edge of tolerance)";
 
+/// Why two faces the intersection took as one surface from a grid of
+/// samples, held to each other ([`held_to_faces`]), are refused where
+/// holding them gave no evidence either way ([`held_answer`]).
+pub(super) const HELD_UNSURE: Reason = "two faces taken as lying on one another could not be held to each other point by point: too few of the points looked at could be compared with the other face, or what they read there could not be told, so whether the faces part between the points looked at first is not known";
+
+/// What a pair of faces held to each other ([`held_to_faces`]) gives for
+/// what [`coincide_within`] found: on, or refused in the words of what was
+/// found. No evidence either way is refused too ([`HELD_UNSURE`]).
+///
+/// **Why** (2026-12-08, the review of spline-on-spline: the answers of a
+/// held pair that leave the grid's word standing): until then no evidence
+/// left the faces taken as one, as the grid had them, and a ridge the
+/// samples did not compare would have been built as if it were not there.
+/// Counted at each place `coincide_within` answers no evidence (feet not
+/// placed, fewer samples near the other face than make an area, the
+/// normals agreeing one way and not the other, a sample not read, too
+/// little evidence, a sample far from the other face's box not told) over
+/// the review's 726 booleans, the family in `boolean_spline_on_spline.rs`,
+/// `boolean_coincident_band.rs`, the boolean corpus, the engine's
+/// benchmark and the repository's models (probe
+/// `check/spline-on-spline-unknown-probe`, never merged; Checks
+/// 48152551699 and 48152561615): never, for any kind. So none is known to
+/// be right or wrong, and none is left open.
+pub(super) fn held_answer(found: Coincidence) -> Result<(), Reason> {
+    match found {
+        Coincidence::Faces(_) => Ok(()),
+        Coincidence::Partly => Err(PARTLY),
+        // (Within twice the tolerance where they part: the words of the
+        // edge of tolerance, with what to do.)
+        Coincidence::NearlyOn => Err(NEARLY_ON),
+        Coincidence::Unknown => Err(HELD_UNSURE),
+    }
+}
+
 /// Samples over the other face, within the tolerance, that make an area.
 const EVIDENCE: usize = 16;
 /// Samples per span of the surface, each way.
@@ -1969,5 +2003,23 @@ mod thin_review {
         const { assert!(401 * 401 > MOST) };
         assert!(sample_stations(&patch(200)).is_none());
         assert!(too_finely_divided(&patch(200)));
+    }
+}
+
+#[cfg(test)]
+mod held_answers {
+    use super::{Coincidence, HELD_UNSURE, NEARLY_ON, PARTLY, held_answer};
+
+    /// A pair held to its faces is on where it lies on the other face
+    /// wherever one is over the other, and refused otherwise: where it
+    /// parts, where it parts by less than twice the tolerance, and where
+    /// holding it gave no evidence either way.
+    #[test]
+    fn a_held_pair_without_evidence_is_refused() {
+        assert_eq!(held_answer(Coincidence::Faces(true)), Ok(()));
+        assert_eq!(held_answer(Coincidence::Faces(false)), Ok(()));
+        assert_eq!(held_answer(Coincidence::Partly), Err(PARTLY));
+        assert_eq!(held_answer(Coincidence::NearlyOn), Err(NEARLY_ON));
+        assert_eq!(held_answer(Coincidence::Unknown), Err(HELD_UNSURE));
     }
 }

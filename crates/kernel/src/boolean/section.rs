@@ -2,7 +2,9 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_to_faces};
+use super::coincide::{
+    Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_answer, held_to_faces,
+};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -3166,19 +3168,16 @@ fn section_with(
             // apart over the rest: a ridge between the grid's samples would
             // be taken as lying on the other face (docs/design/booleans.md
             // › *A band within the tolerance hid the crossings beside it*,
-            // › *The cost of the band's mend*).
+            // › *The cost of the band's mend*); and where holding them gave
+            // no evidence either way (`held_answer`).
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && held_to_faces(&oa.surface, &ob.surface, band.same())
             {
-                match coincide_within(a, fa, b, fb, tol, band.same(), true)
-                    .map_err(|s| s.at(&named))?
-                {
-                    Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
-                    // (Within twice the tolerance where they part: the
-                    // words of the edge of tolerance, with what to do.)
-                    Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
-                    Coincidence::Faces(_) | Coincidence::Unknown => {}
+                let found = coincide_within(a, fa, b, fb, tol, band.same(), true)
+                    .map_err(|s| s.at(&named))?;
+                if let Err(reason) = held_answer(found) {
+                    return Err(Stop::of(reason).at(&named));
                 }
             }
             // Faces on one surface, or on two that never cross: the same
