@@ -354,6 +354,10 @@ fn horns_tilted_about_their_base_are_built_within_the_bound() {
 /// About its pole (the poles together) every tilt is refused: at 0.5° as
 /// a touch along a curve (0.85 M), from 1° to 10° at the operation's bound
 /// after 50 to 70 s. Every union built is right by the identity (to 2e-11).
+/// At the bound of fifty million (Check 48158536570) the tilts that build
+/// are built with the same units; 0.5° to 2.5° about its base and 1° to
+/// 10° about its pole are refused at the bound in 6.4 to 9.6 s, the meet
+/// stopping within 209 units of it.
 #[test]
 #[ignore = "the horn sweep, by hand: --ignored --nocapture"]
 fn horns_tilted_probe() {

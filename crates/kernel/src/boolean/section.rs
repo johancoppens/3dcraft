@@ -2611,10 +2611,11 @@ pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
 
 /// Whether both faces pinch to a point and at least one of them pinches
 /// in a cusp (`craft3d_geom::pole::cusp`: it leaves its pole along one
-/// line, as the halves of a circle that touches the axis do): the kind of
-/// face 3DCraft's revolve makes since 2026-12-07 and `main` refused to
-/// make. Such a pair is held to a bound of its own ([`POLE_PAIR_WORK`]) and
-/// left to the section by the helpers.
+/// line: the halves of a circle that touches the axis, revolved since
+/// 2026-12-07, and an arc that ends on the axis along it or a spline that
+/// leaves the axis along it, revolved before). Such a pair is held to a
+/// bound of its own ([`POLE_PAIR_WORK`]) and left to the section by the
+/// helpers.
 ///
 /// **The invariant.** Where neither face of a pair has a cusp, the pair is
 /// met as `main` meets it, with no bound of its own and met ahead by the
@@ -2623,7 +2624,9 @@ pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
 /// meets such a face only at its pole ([`pole_touch`]), which `main`
 /// marches for minutes and refuses. Held by
 /// `boolean_pole_pairs.rs` › `domes_tilted_as_main_builds_them` (the units
-/// `main` prints) and the probe beside it. Until 2026-12-08 every pair of
+/// `main` prints) and the probe beside it; measured by one probe file on
+/// both, the same 52 lines for the domes (docs/design/booleans.md › *Fifty
+/// million, on pairs with a cusp only*). Until 2026-12-08 every pair of
 /// faces that both pinch was held to a bound, which refused domes and
 /// itself tilted a degree or two that `main` builds (135 million units, the
 /// review's round seven).
@@ -2633,23 +2636,23 @@ pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
 
 /// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
 /// two faces which both pinch to a point, one of them in a cusp
-/// ([`cusp_pair`]: the faces 3DCraft's revolve makes of a circle that
-/// touches the axis, a body `main` could not make), may ask for: fifty
-/// million units, counted in the pair's meet. What it stands on (release,
-/// the Strix, 2026-12-08; docs/design/booleans.md › *Two faces that both
-/// have a pole*): the design's horn sector joined with itself tilted about
-/// a line through its base is built at 3° to 10°, its meet asking 36.9
-/// million at 3° down to 20.8 million at 10° (`boolean_pole_pairs.rs` ›
-/// `horns_tilted_probe`); tilted 0.5° to 2.5° it is refused by the
-/// boolean's own limits after 450 million units and more (*"tangent or
-/// nearly coincident over too large an area"*, the operation's bound), and
-/// tilted about its pole at every angle. So the bound is a third over the
-/// dearest horn pair that builds: shallower crossings of such faces are
-/// refused at it, where they would be refused later or not built at all.
-/// A pair refused at the bound has asked up to some fifteen million units
-/// more by then (the march's step in flight). Pairs of faces with no cusp
-/// (domes, spheres, lemons, cones' tips) have no bound of their own, as on
-/// `main` ([`cusp_pair`]).
+/// ([`cusp_pair`]), may ask for: fifty million units, counted in the
+/// pair's meet. What it stands on (release, the Strix, 2026-12-08;
+/// docs/design/booleans.md › *Fifty million, on pairs with a cusp only*):
+/// the design's horn sector joined with itself tilted about a line through
+/// its base is built at 3° to 10°, its meet asking 36.9 million at 3° down
+/// to 20.8 million at 10° (`boolean_pole_pairs.rs` › `horns_tilted_probe`),
+/// as `main` (573ed8b9) builds the same sector drawn as two arcs, to the
+/// bit. Tilted 0.5° to 2.5° it is refused at the bound in 7 to 10 s, where
+/// `main` refuses it after 450 million units and more and 30 to 56 s; about
+/// its pole every tilt from 1° is refused at the bound, where `main`
+/// refuses it after billions of units and minutes. So the bound is a
+/// third over the dearest horn pair that builds, and a pair with a cusp
+/// that would need more is refused, where `main` goes on. The meet stops
+/// within a few hundred units of the bound (the march's polls, and the
+/// charts' before they are drawn). Pairs of faces with no cusp (domes,
+/// spheres, lemons, cones' tips) have no bound of their own and are met as
+/// on `main`.
 pub const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
