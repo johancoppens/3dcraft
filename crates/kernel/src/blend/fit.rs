@@ -1121,7 +1121,7 @@ mod tests {
         );
         assert_eq!(crate::cut_below(2.999_836, 6).to_string(), "2.99983");
         assert_eq!(crate::cut_below(2.999_83, 6).to_string(), "2.99983");
-        assert_eq!(crate::cut_below(2999.999_999_9, 6).to_string(), "2999.99");
+        assert_eq!(crate::cut_below(2_999.999_999_9, 6).to_string(), "2999.99");
         assert_eq!(crate::cut_below(0.999_999_96, 6).to_string(), "0.999999");
         assert_eq!(crate::cut_below(1.0, 6).to_string(), "1");
         assert_eq!(crate::cut_below(100_000.4, 6).to_string(), "100000");
