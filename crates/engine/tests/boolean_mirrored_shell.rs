@@ -8,24 +8,27 @@
 //! On `main` until 2026-11-25 the union, the difference and the common
 //! part were refused as *"boolean produced an invalid body"* at every
 //! scale: each floor's edge lies on the other's rod face, a little off the
-//! tangency, and nothing divided that face there; the kernel's test holds
-//! those three, built and checked.
+//! tangency, and nothing divided that face there.
 //!
-//! The design's shell itself was a wrong body (2026-12-08): its open cut
-//! face x = 2.5 meets the notch's floor, which keeps a wall, at a concave
-//! edge, and the shell carried the cut face the thickness past its plane,
-//! so the hollow took the floor's wall there
-//! (docs/design/face-operations.md › *A shell's opening carried past its
-//! plane*). The shell keeps its open faces in their planes now, and at
-//! 1.25 the faces of the hollow no longer close up round the floor: the
-//! shell is refused as too far, with what fits, and the booleans of the
-//! design, which take its body, fail with it. Held to here, at scales
-//! 1e-3, 1, 1e3 and 1e6: that refusal, a size that fits short of 1.25
-//! (the size is the kernel's, without a closed form here: a regression
-//! pin). The booleans of the body the shell made before, built as it was
-//! built (the solid less itself with its faces moved by the thickness, the
-//! open ones outward), are the kernel's test,
-//! `crates/kernel/tests/boolean_mirrored_tangency.rs`.
+//! Until 2026-12-08 the operand was the design's shell, and a wrong one:
+//! its open cut face meets the floor and the rod at concave edges, and
+//! the shell carried it the thickness past its plane, taking their walls.
+//! The shell keeps its open faces in their planes now and refuses this
+//! solid above 1.00982 as too far (the offset's limit,
+//! docs/design/face-operations.md › *A shell's opening carried past its
+//! plane*), so the operand is the shell's right body made by the commands
+//! without the shell: the solid less its hollow, the ball less the notch
+//! grown to the floor's copy, united with the rod's hollow (radius
+//! 5 - t, from the end's copy to x = 2.5) less the slab x = 2.5 - t .. 2.5
+//! outside the ball, built below the mirror and mirrored as the solid is
+//! (the kernel's `boolean_mirrored_tangency.rs` › `walled`). Its floor and
+//! rod are the shell's, tangent at 1.25. Held to here, at scales
+//! 1e-3, 1, 1e3 and 1e6 (the document's tolerance a millionth of the
+//! scale): each of the three built and through the deep check, and the
+//! identities of sets between them and the shell (the mirror image has
+//! the shell's volume): `V(A ∪ B) + V(A ∩ B) = 2 V(A)` and
+//! `V(A \ B) = V(A) − V(A ∩ B)`, within the tolerance times the shell's
+//! area.
 
 #![allow(
     clippy::unwrap_used,
@@ -38,8 +41,9 @@
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
 
-/// The design at scale `s`, up to the shell, and the boolean `op` of the
-/// shell's mirror image with the shell where `op` is given.
+/// The design at scale `s`, up to its operand (the shell's right body,
+/// `N8`), and the boolean `op` of the operand's mirror image with it
+/// where `op` is given.
 fn steps(s: f64, op: Option<&str>) -> Vec<(&'static str, Value)> {
     let mut steps = vec![
         ("file.new", json!({"units": "mm", "tolerance": 1e-6 * s})),
@@ -75,11 +79,56 @@ fn steps(s: f64, op: Option<&str>) -> Vec<(&'static str, Value)> {
             "feature.mirror",
             json!({"name": "N7", "source": "N6", "normal": [0, 0, 1], "point": [0, 0, 5.0 * s], "keep": true}),
         ),
-        (
-            "feature.shell",
-            json!({"name": "N8", "source": "N7", "thickness": 1.25 * s, "open": ["F7:copy(0)/F6:copy(1,1)/F1:face(5)", "F7:copy(0)/F6:copy(1)/F2:face(0)"]}),
-        ),
     ];
+    // The shell's right body at t (see the module documentation): its
+    // hollow built below the mirror and mirrored as the solid is.
+    let t = 1.25 * s;
+    steps.extend([
+        (
+            "feature.sphere",
+            json!({"name": "H1", "position": [5.0 * s, 10.0 * s, -2.5 * s], "radius": 5.0 * s}),
+        ),
+        (
+            "feature.block",
+            json!({"name": "H2", "position": [0, 5.0 * s, -7.5 * s], "size": [2.5 * s, 15.0 * s, 7.5 * s + t]}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H3", "op": "subtract", "target": "H1", "tool": "H2"}),
+        ),
+        (
+            "feature.cylinder",
+            json!({"name": "H4", "position": [2.5 * s, 7.5 * s, -2.5 * s], "axis": [-1, 0, 0], "radius": 5.0 * s - t, "height": 12.5 * s - t}),
+        ),
+        (
+            "feature.block",
+            json!({"name": "H5", "position": [2.5 * s - t, 1.5 * s, -8.5 * s], "size": [t, 12.0 * s, 12.0 * s]}),
+        ),
+        (
+            "feature.sphere",
+            json!({"name": "H6", "position": [5.0 * s, 10.0 * s, -2.5 * s], "radius": 5.0 * s}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H7", "op": "subtract", "target": "H5", "tool": "H6"}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H8", "op": "subtract", "target": "H4", "tool": "H7"}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H9", "op": "union", "target": "H3", "tool": "H8"}),
+        ),
+        (
+            "feature.mirror",
+            json!({"name": "H10", "source": "H9", "normal": [0, 0, 1], "point": [0, 0, 5.0 * s]}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "N8", "op": "subtract", "target": "N7", "tool": "H10"}),
+        ),
+    ]);
     if let Some(op) = op {
         steps.push((
             "feature.mirror",
@@ -120,25 +169,33 @@ fn built(steps: &[(&str, Value)], feature: &str) -> Result<(f64, f64), String> {
 }
 
 #[test]
-fn the_designs_shell_is_refused_as_too_far_through_the_commands() {
+fn the_designs_shell_and_its_mirror_image_through_the_commands() {
+    let mut wrong = Vec::new();
     for s in [1e-3, 1.0, 1e3, 1e6] {
-        let why = match built(&steps(s, None), "N8") {
-            Ok(made) => panic!("s={s:e}: the shell was built: {made:?}"),
-            Err(why) => why,
+        let shell = built(&steps(s, None), "N8");
+        let mut volumes = Vec::new();
+        for op in ["union", "subtract", "intersect"] {
+            let got = built(&steps(s, Some(op)), "N10");
+            println!("114519 s={s:e} {op}: {got:?}");
+            match got {
+                Ok((volume, _)) => volumes.push(volume),
+                Err(why) => wrong.push(format!("s={s:e} {op}: {why}")),
+            }
+        }
+        println!("114519 s={s:e} shell: {shell:?}");
+        let (Ok((a, area)), [union, difference, common]) = (shell, volumes.as_slice()) else {
+            wrong.push(format!("s={s:e}: the shell or a boolean not built"));
+            continue;
         };
-        println!("114519 s={s:e} shell: {why}");
-        assert!(why.starts_with("feature.shell: "), "s={s:e}: {why}");
-        assert!(why.contains("is too far"), "s={s:e}: {why}");
-        let fits: f64 = why
-            .split_once("what fits is below ")
-            .and_then(|(_, rest)| rest.split_once(" mm"))
-            .and_then(|(number, _)| number.parse().ok())
-            .unwrap_or_else(|| panic!("s={s:e}: no size that fits in: {why}"));
-        assert!(
-            fits > 0.5 * s && fits < 1.25 * s,
-            "s={s:e}: {fits} fits: {why}"
-        );
-        let union = built(&steps(s, Some("union")), "N10");
-        assert!(union.is_err(), "s={s:e}: {union:?}");
+        let allowed = 1e-6 * s * area;
+        for (name, off) in [
+            ("union + common - 2 shell", union + common - 2.0 * a),
+            ("difference - (shell - common)", difference - (a - common)),
+        ] {
+            if off.is_nan() || off.abs() > allowed {
+                wrong.push(format!("s={s:e}: {name} = {off:e}, allowed {allowed:e}"));
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

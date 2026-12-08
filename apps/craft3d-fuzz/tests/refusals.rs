@@ -43,6 +43,7 @@
 
 use craft3d_fuzz::runner::Applied;
 use craft3d_fuzz::{Deep, Design, Options, Report, Runner};
+use craft3d_math::Portable;
 use std::path::PathBuf;
 
 /// Replays `seed` as the nightly runs a design, and its report.
@@ -231,6 +232,31 @@ fn a_shell_open_at_a_ring_its_neighbours_meet_keeps_their_walls() {
     );
     let slack = 1e-6 * (shell["area"].as_f64().unwrap() + layer["area"].as_f64().unwrap());
     assert!((made - want).abs() <= slack, "{seed}: {made} is not {want}");
-    // Not the body that cut the walls (35 052.218).
-    assert!(made > 37_000.0, "{seed}: {made}");
+    // And its closed form: the rings are coaxial, so each section is discs
+    // of the tube about r = 15 and Pappus takes each lens at r = 15. The
+    // rings: four of radius 10, 15 apart (three lenses), less the hollow,
+    // the open third whole and the others' tubes of radius 7.5 (two
+    // lenses with the third; the first two touch along a circle). The
+    // balls, a lump of their own with nothing open: four of radius 10, 15
+    // apart, less four of radius 7.5 touching at points. 2438 more than
+    // the body that cut the walls (35 052.218).
+    let pi = std::f64::consts::PI;
+    let (ring, gap) = (15.0, 15.0);
+    let tube = |a: f64| 2.0 * pi * pi * ring * a * a;
+    let lens = |a: f64, b: f64| {
+        let area = a * a * ((gap * gap + a * a - b * b) / (2.0 * gap * a)).pacos()
+            + b * b * ((gap * gap + b * b - a * a) / (2.0 * gap * b)).pacos()
+            - 0.5 * ((a + b - gap) * (gap + a - b) * (gap - a + b) * (gap + a + b)).sqrt();
+        2.0 * pi * ring * area
+    };
+    let ball = |r: f64| 4.0 / 3.0 * pi * r * r * r;
+    let balls_lens = |r: f64| pi * (4.0 * r + gap) * (2.0 * r - gap) * (2.0 * r - gap) / 12.0;
+    let exact = (4.0 * tube(10.0) - 3.0 * lens(10.0, 10.0))
+        - (tube(10.0) + 3.0 * tube(7.5) - 2.0 * lens(10.0, 7.5))
+        + (4.0 * ball(10.0) - 3.0 * balls_lens(10.0))
+        - 4.0 * ball(7.5);
+    assert!(
+        (made - exact).abs() <= slack,
+        "{seed}: {made} is not {exact}"
+    );
 }
