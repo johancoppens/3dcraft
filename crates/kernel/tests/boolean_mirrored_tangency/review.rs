@@ -358,10 +358,10 @@ fn open_faces(body: &Body, s: f64) -> Vec<FaceId> {
         .collect()
 }
 
-/// The solid less its hollow at 1.25 less `k` tolerances (`super::walled`:
-/// the shell's right body, built without the shell, which refuses this
-/// solid above 1.00982 since 2026-12-08), turned by `turn`; why it was not
-/// built, in words.
+/// The solid less the old shell's hollow at 1.25 less `k` tolerances
+/// (`super::carried_out`: the body the shell made until 2026-12-08, as a
+/// solid; the shell refuses this solid above 1.00982 since), turned by
+/// `turn`; why it was not built, in words.
 fn shelled(s: f64, k: f64, mirrored: bool, seam: Seam, turn: &Transform) -> Result<Body, String> {
     let tol = tolerance(s);
     let local = solid(s, &tol, mirrored, seam);
@@ -370,7 +370,7 @@ fn shelled(s: f64, k: f64, mirrored: bool, seam: Seam, turn: &Transform) -> Resu
         return Err(format!("{} open faces", open.len()));
     }
     let t = 1.25 - k * 1e-6;
-    let made = super::walled(&local, s, t * s, mirrored, hint(mirrored, seam), &tol)?;
+    let made = super::carried_out(&local, s, t * s, mirrored, hint(mirrored, seam), &tol)?;
     Ok(made.transformed(turn).unwrap())
 }
 

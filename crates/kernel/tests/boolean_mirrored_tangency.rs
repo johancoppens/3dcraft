@@ -30,22 +30,24 @@
 //! at no angle) of a face that lies on the other body's face, is imprinted
 //! there from itself (`section::fold_edges`).
 //!
-//! Until 2026-12-08 the body was the design's shell, and a wrong one: its
-//! open cut face x = 2.5 meets the floor and the rod at concave edges, and
-//! the shell carried it the thickness past its plane, so the hollow took
-//! their walls along it (464.616 at 1.25 where 507.179 is right). The
-//! shell keeps its open faces in their planes now and refuses this solid
-//! above 1.00982 as too far (the offset's limit: the right body exists at
-//! 1.25; docs/design/face-operations.md › *A shell's opening carried past
-//! its plane*). The body the booleans are tested on is the right one,
-//! built without the shell (`walled`): the solid less its hollow, which is
-//! the ball less the notch grown down to the floor's copy z = 10 - t,
-//! united with the rod's hollow (the cylinder of radius 5 - t from
-//! x = -10 + t to 2.5) less the slab x = 2.5 - t .. 2.5 outside the ball
-//! (the wall behind the rod's end face, where that face is one). Its floor
-//! z = 10 - t and its rod r = 5 - t are those of the shell, so they come
-//! tangent at 1.25 whatever the opening does; the tests below measure
-//! where its edges lie on the seam, as they did of the shell's.
+//! Until 2026-12-08 this body was the design's shell, and as a shell a
+//! wrong one: its open cut face x = 2.5 meets the floor and the rod at
+//! concave edges, and the shell carried it the thickness past its plane;
+//! the floor's copy z = 10 - t then ran on to the seam, inside the rod's
+//! wall, which the hollow took (464.616 at 1.25 where 507.179 is right).
+//! The shell keeps its open faces in their planes now and refuses this
+//! solid above 1.00982 as too far (docs/design/face-operations.md › *A
+//! shell's opening carried past its plane*). The right body has no floor
+//! at the seam (the rod's wall is there), so no tangency to test (measured:
+//! no vertex within 0.01 of the seam). The booleans here are tested on the
+//! old body as a solid, built without the shell (`carried_out`): the
+//! solid less the ball grown by t with the notch moved (its cut face to
+//! x = 2.5 - t, its floor to z = 10 - t), then less the rod's hollow
+//! (r 5 - t, x = -10 + t .. 2.5 - t). In that order: united first, the two
+//! hollows touch along the seam and the union is refused as zero
+//! thickness; subtracted one after the other, the second leaves the wall
+//! between the floor and the rod thinning to nothing along the seam, the
+//! cusp these tests are about. At 1.0 it is the old shell's body to 3e-9.
 //!
 //! Held to, at scales 1e-3, 1, 1e3 and 1e6, as built and turned out of the
 //! axes: the deep check of every body built and the boolean's full check
@@ -148,11 +150,11 @@ fn open_faces(body: &Body, s: f64) -> Vec<FaceId> {
 }
 
 /// The design's solid `solid` (built where `mirrored` says, its rod's
-/// cylinder made with the hint `hint`) less its hollow at the thickness `t`
-/// (in model units), the shell's right body (see the module
-/// documentation), built of primitives and booleans in the solid's own
-/// frame and mirrored as it is.
-pub(crate) fn walled(
+/// cylinder made with the hint `hint`) less the old shell's hollow at the
+/// thickness `t` (in model units; see the module documentation): the ball
+/// grown by `t` less the notch moved, then the rod's hollow, each built in
+/// the solid's own frame and mirrored as it is.
+pub(crate) fn carried_out(
     solid: &Body,
     s: f64,
     t: f64,
@@ -160,68 +162,64 @@ pub(crate) fn walled(
     hint: Vec3,
     tol: &Tolerance,
 ) -> Result<Body, String> {
-    let (zb, zc) = if mirrored { (-7.5, -2.5) } else { (10.0, 12.5) };
-    let ball = || primitives::sphere(&at(5.0 * s, 10.0 * s, zc * s), 5.0 * s).unwrap();
-    // The notch grown into the floor's wall: below z = 10 built upright,
-    // above z = 0 built below the mirror.
-    let notch_z = if mirrored { zb * s } else { zb * s - t };
-    let notch =
-        primitives::block(&at(0.0, 5.0 * s, notch_z), 2.5 * s, 15.0 * s, 7.5 * s + t).unwrap();
+    let zc = if mirrored { -2.5 } else { 12.5 };
+    let ball = primitives::sphere(&at(5.0 * s, 10.0 * s, zc * s), 5.0 * s + t).unwrap();
+    // The notch moved: its cut face to x = 2.5 - t, its floor to
+    // z = 10 - t (built upright), or to z = t below the mirror.
+    let (low, high) = if mirrored {
+        (-20.0 * s, t)
+    } else {
+        (10.0 * s - t, 30.0 * s)
+    };
+    let notch = primitives::block(
+        &at(-10.0 * s, 5.0 * s, low),
+        12.5 * s - t,
+        20.0 * s,
+        high - low,
+    )
+    .unwrap();
     let axis = Frame::new(
-        Vec3::new(2.5 * s, 7.5 * s, zc * s),
+        Vec3::new(2.5 * s - t, 7.5 * s, zc * s),
         Vec3::new(-1.0, 0.0, 0.0),
         hint,
     )
     .unwrap();
-    let rod = primitives::cylinder(&axis, 5.0 * s - t, 12.5 * s - t).unwrap();
-    let slab = primitives::block(
-        &at(2.5 * s - t, 1.5 * s, (zc - 6.0) * s),
-        t,
-        12.0 * s,
-        12.0 * s,
-    )
-    .unwrap();
+    let rod = primitives::cylinder(&axis, 5.0 * s - t, 12.5 * s - 2.0 * t).unwrap();
     let cut = |a: &Body, b: &Body, kind: BooleanOp, what: &str| {
         boolean(a, b, kind, tol)
             .map(|made| made.body)
             .map_err(|e| format!("{what}: {e}"))
     };
-    let opened = cut(
-        &ball(),
-        &notch,
-        BooleanOp::Subtract,
-        "the ball less the notch",
-    )?;
-    let behind = cut(
-        &slab,
-        &ball(),
-        BooleanOp::Subtract,
-        "the slab outside the ball",
-    )?;
-    let rod = cut(&rod, &behind, BooleanOp::Subtract, "the rod's hollow")?;
-    let mut hollow = cut(&opened, &rod, BooleanOp::Union, "the hollow")?;
+    let mut hollows = [
+        cut(
+            &ball,
+            &notch,
+            BooleanOp::Subtract,
+            "the ball less the notch",
+        )?,
+        rod,
+    ];
     if mirrored {
         let mirror =
             Transform::mirror(Vec3::new(0.0, 0.0, 5.0 * s), Vec3::new(0.0, 0.0, 1.0)).unwrap();
-        hollow = hollow.transformed(&mirror).unwrap();
+        for hollow in &mut hollows {
+            *hollow = hollow.transformed(&mirror).unwrap();
+        }
     }
-    cut(
-        solid,
-        &hollow,
-        BooleanOp::Subtract,
-        "the solid less the hollow",
-    )
+    let [first, second] = hollows;
+    let less = cut(solid, &first, BooleanOp::Subtract, "less the ball's hollow")?;
+    cut(&less, &second, BooleanOp::Subtract, "less the rod's hollow")
 }
 
-/// The design's solid less its hollow at 1.25 less `k` tolerances (at
-/// scale 1; [`walled`]), turned by `turn`.
+/// The design's solid less the old shell's hollow at 1.25 less `k`
+/// tolerances (at scale 1; [`carried_out`]), turned by `turn`.
 fn shelled(s: f64, k: f64, mirrored: bool, turn: &Transform) -> Body {
     let tol = tolerance(s);
     let local = solid(s, &tol, mirrored);
     // The faces the design leaves open: the ball and the cut face.
     assert_eq!(open_faces(&local, s).len(), 2);
     let t = 1.25 - k * 1e-6;
-    walled(&local, s, t * s, mirrored, Vec3::new(0.0, 1.0, 0.0), &tol)
+    carried_out(&local, s, t * s, mirrored, Vec3::new(0.0, 1.0, 0.0), &tol)
         .unwrap_or_else(|e| panic!("scale {s:e}, k {k}, mirrored {mirrored}: {e}"))
         .transformed(turn)
         .unwrap()
