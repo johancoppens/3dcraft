@@ -25,7 +25,7 @@ mod common;
 use common::checked::{run, session};
 use craft3d_engine::Session;
 use craft3d_math::Portable;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::f64::consts::PI;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
