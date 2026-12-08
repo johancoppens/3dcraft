@@ -30,25 +30,31 @@ use craft3d_solve::{
 enum Ties {
     Shared,
     Chained,
+    /// Every corner held at its place by x and y (expressions of the
+    /// variables in a document), the circle by its radius: what
+    /// `sketch.polygon` makes of a polygon held about a written centre.
+    Placed,
 }
 
 /// A polygon of `n` sides about (3, -2), radius `r`, its first corner on
 /// +x, held: the centre by x and y, the radius of the circle through the
 /// corners. Entities and constraints in the order `sketch.polygon` makes
 /// them: centre, circle, corners, sides, the spoke to the first corner;
-/// the regular ties, the spoke level, the holds.
+/// the regular ties (or the corners' places), the spoke level, the holds.
+/// The sketch and the index of its radius constraint.
 fn polygon(n: usize, r: f64, ties: Ties) -> (Sketch, usize) {
     let mut s = Sketch::new();
     let (cx, cy) = (3.0, -2.0);
     let center = s.add_point(cx, cy);
     let circle = s.add_circle(center, r);
-    let corners: Vec<EntityId> = (0..n)
+    let places: Vec<(f64, f64)> = (0..n)
         .map(|k| {
             let a = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
             let (sin, cos) = a.psin_cos();
-            s.add_point(cx + r * cos, cy + r * sin)
+            (cx + r * cos, cy + r * sin)
         })
         .collect();
+    let corners: Vec<EntityId> = places.iter().map(|&(x, y)| s.add_point(x, y)).collect();
     let sides: Vec<EntityId> = (0..n)
         .map(|k| s.add_line(corners[k], corners[(k + 1) % n]))
         .collect();
@@ -82,8 +88,11 @@ fn polygon(n: usize, r: f64, ties: Ties) -> (Sketch, usize) {
                 s.add_constraint(C::PointOnCircle { point, circle });
             }
         }
+        Ties::Placed => {}
     }
-    s.add_constraint(C::Horizontal { line: spoke });
+    if ties != Ties::Placed {
+        s.add_constraint(C::Horizontal { line: spoke });
+    }
     s.add_constraint(C::CoordinateX {
         point: center,
         value: cx,
@@ -93,6 +102,12 @@ fn polygon(n: usize, r: f64, ties: Ties) -> (Sketch, usize) {
         value: cy,
     });
     let radius = s.add_constraint(C::Radius { circle, value: r });
+    if ties == Ties::Placed {
+        for (&point, &(x, y)) in corners.iter().zip(&places) {
+            s.add_constraint(C::CoordinateX { point, value: x });
+            s.add_constraint(C::CoordinateY { point, value: y });
+        }
+    }
     (s, radius)
 }
 
@@ -133,65 +148,87 @@ fn work(sketch: &Sketch) -> (Option<u64>, Option<Solution>) {
     (Some(high), Some(solution))
 }
 
-/// The sketch with the solution's coordinates and the radius held at ten
-/// times its value: a variable changed after the polygon was drawn.
-fn ten_times(sketch: &Sketch, solution: &Solution, radius: usize, r: f64) -> Sketch {
-    let mut next = Sketch {
+/// The sketch with the solution's coordinates and the values of a polygon
+/// ten times as large: a variable changed after the polygon was drawn.
+fn ten_times(solution: &Solution, n: usize, r: f64, ties: Ties) -> Sketch {
+    let (larger, _) = polygon(n, 10.0 * r, ties);
+    Sketch {
         entities: solution.entities.clone(),
-        constraints: sketch.constraints.clone(),
-        splines: sketch.splines.clone(),
+        constraints: larger.constraints,
+        splines: larger.splines,
         image_starts: Vec::new(),
-    };
-    next.constraints[radius] = match next.constraints[radius] {
-        C::Radius { circle, .. } => C::Radius {
-            circle,
-            value: 10.0 * r,
-        },
-        other => other,
-    };
-    next
+    }
+}
+
+fn name(ties: Ties) -> &'static str {
+    match ties {
+        Ties::Shared => "shared",
+        Ties::Chained => "chained",
+        Ties::Placed => "placed",
+    }
+}
+
+/// The work of drawing a held polygon of `n` sides and of its radius
+/// changed ten times, or `None` for one that does not solve within the
+/// default limit.
+fn draw_and_follow(n: usize, ties: Ties) -> (Option<u64>, Option<u64>) {
+    let r = 10.0;
+    let (sketch, _) = polygon(n, r, ties);
+    let (draw, solution) = work(&sketch);
+    let follow = solution.and_then(|solution| work(&ten_times(&solution, n, r, ties)).0);
+    println!(
+        "{} ties, {n} sides: draw {draw:?}, radius x10 {follow:?} (work)",
+        name(ties)
+    );
+    (draw, follow)
 }
 
 /// What drawing a held polygon and changing its radius ten times costs,
-/// by the number of sides: printed for the record, and the chained ties
-/// held to solve both at every count up to 1000 within the default limit,
-/// at a cost that grows no faster than the square of the sides (between
-/// 250 and 1000, at most 16 times, with room for the iterations).
+/// by the number of sides, for the record (`--ignored --nocapture`, many
+/// minutes in an optimised build for the large tied ones). Measured
+/// (2026-12-08, Check 48112090213), in multiply-adds, draw / radius x10:
+/// shared ties 100 sides 4.9e6 / 9.9e6, 250 sides 7.5e7 / 1.5e8; chained
+/// ties 100 sides 3.0e6 / 6.0e6, 250 sides 4.4e7 / 1.3e8, 500 sides 3.4e8
+/// / 1.0e9, 1000 sides 2.7e9 / more than the limit of 5e9. Both grow with
+/// the cube of the sides (eight times per doubling), and 1000 sides tied
+/// either way draw but do not follow their radius.
 #[test]
-fn a_held_polygon_of_many_sides_draws_and_follows_its_radius() {
-    let r = 10.0;
-    let mut chained = Vec::new();
+#[ignore = "a measurement of many minutes; its numbers are in the comment"]
+fn the_work_of_a_held_polygon_by_its_sides() {
     for n in [100, 250, 500, 1000] {
-        for ties in [Ties::Shared, Ties::Chained] {
-            // The shared ties at 500 and more take minutes to measure.
+        for ties in [Ties::Shared, Ties::Chained, Ties::Placed] {
+            // The shared ties at 500 and more take an hour to measure.
             if ties == Ties::Shared && n > 250 {
                 continue;
             }
-            let (sketch, radius) = polygon(n, r, ties);
-            let (draw, solution) = work(&sketch);
-            let follow = solution
-                .as_ref()
-                .map(|solution| work(&ten_times(&sketch, solution, radius, r)).0);
-            let name = match ties {
-                Ties::Shared => "shared",
-                Ties::Chained => "chained",
-            };
-            println!("{name} ties, {n} sides: draw {draw:?}, radius x10 {follow:?} (work)");
-            if ties == Ties::Chained {
-                let draw = draw.unwrap_or_else(|| panic!("{n} sides do not draw"));
-                let follow = follow
-                    .flatten()
-                    .unwrap_or_else(|| panic!("{n} sides do not follow their radius"));
-                chained.push((n, draw.max(follow)));
-            }
+            draw_and_follow(n, ties);
         }
     }
-    let at = |n: usize| chained.iter().find(|(m, _)| *m == n).map(|(_, w)| *w);
-    let (Some(small), Some(large)) = (at(250), at(1000)) else {
-        panic!("not measured: {chained:?}");
+}
+
+/// A held polygon placed outright, as `sketch.polygon` places one about a
+/// written centre, costs the solve in proportion to its sides: 1000 sides
+/// draw and follow ten times their radius with work to spare, at most
+/// thirty times what 100 sides cost (ten times as many sides, and room
+/// for more iterations). The polygon tied as a free one is (50 and 100
+/// sides, printed beside it) costs the cube of its sides.
+#[test]
+fn a_held_polygon_placed_outright_costs_in_proportion_to_its_sides() {
+    let limit = SolveOptions::new(Tolerance::default()).work_limit;
+    let (small_draw, small_follow) = draw_and_follow(100, Ties::Placed);
+    let (large_draw, large_follow) = draw_and_follow(1000, Ties::Placed);
+    let (Some(small_draw), Some(small_follow), Some(large_draw), Some(large_follow)) =
+        (small_draw, small_follow, large_draw, large_follow)
+    else {
+        panic!("a placed polygon does not solve");
     };
+    assert!(large_follow < limit / 10, "1000 sides cost {large_follow}");
     assert!(
-        large <= 32 * small,
-        "1000 sides cost {large}, 250 sides {small}: more than the square of the sides"
+        large_draw <= 30 * small_draw.max(1) && large_follow <= 30 * small_follow.max(1),
+        "1000 sides cost {large_draw} / {large_follow}, 100 sides {small_draw} / {small_follow}"
     );
+    for n in [50, 100] {
+        let (draw, follow) = draw_and_follow(n, Ties::Chained);
+        assert!(draw.is_some() && follow.is_some(), "{n} sides tied");
+    }
 }

@@ -48,7 +48,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.slot", "Sketch Slot", r#"{"sketch": id or name, "centers": [point id or [x, y], point id or [x, y]], "center": point id or [x, y], "length": number or expr, "angle": number or expr = 0, "width": number or expr, "construction": boolean = false}"#,
         "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables; a slot held by two written centres has its side points held outright at expressions of the centres and the width (so a second centre that passes the first turns it round). A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle; held by two written centres, only x and y of the centres and then of points[0] to points[3]). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
     spec!("sketch.polygon", "Sketch Polygon", r#"{"sketch": id or name, "center": point id or [x, y], "sides": integer, "radius": number or expr, "acrossFlats": number or expr, "angle": number or expr = 0, "construction": boolean = false}"#,
-        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
+        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables; about a written center, the corners are then held outright at expressions of the center, size and angle (x and y each), and the circle through them by its radius. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
 ];
 
 /// Most sides one `sketch.polygon` takes, as many as segments of one
@@ -454,6 +454,65 @@ struct Slot {
     sides: Option<[[Expr; 2]; 4]>,
 }
 
+/// Values written as text, as terms of a longer expression: a length or
+/// an angle whatever way it was written (a number written bare is in the
+/// document's unit, as a coordinate, a size or an angle is), so that terms
+/// written either way add up.
+struct Terms {
+    command: &'static str,
+    unit: &'static str,
+    angle_unit: &'static str,
+    values: craft3d_expr::Evaluation,
+}
+
+impl Terms {
+    fn new(session: &Session, command: &'static str) -> Result<Self, CommandError> {
+        let doc = session.document()?.history.current();
+        let table = doc
+            .variable_table()
+            .map_err(|e| CommandError::new(format!("{command}: {e}")))?;
+        Ok(Terms {
+            command,
+            unit: doc.units.length.symbol(),
+            angle_unit: match doc.units.angle {
+                craft3d_doc::AngleUnit::Degree => "deg",
+                craft3d_doc::AngleUnit::Radian => "rad",
+            },
+            values: table.evaluate(),
+        })
+    }
+
+    fn term(&self, source: &str, unit: &str) -> Result<String, CommandError> {
+        let quantity = self.values.evaluate(source).map_err(|e| {
+            CommandError::new(format!("{}: `{}`: {e}", self.command, shown(source)))
+        })?;
+        Ok(if quantity.dimension.is_dimensionless() {
+            format!("({source}) * 1 {unit}")
+        } else {
+            format!("({source})")
+        })
+    }
+
+    fn length(&self, source: &str) -> Result<String, CommandError> {
+        self.term(source, self.unit)
+    }
+
+    fn angle(&self, source: &str) -> Result<String, CommandError> {
+        self.term(source, self.angle_unit)
+    }
+
+    /// The coordinates of a held point, as length terms.
+    fn point(&self, held: &Held) -> Result<(String, String), CommandError> {
+        match (&held.x, &held.y) {
+            (Some(x), Some(y)) => Ok((self.length(x.source())?, self.length(y.source())?)),
+            _ => Err(CommandError::new(format!(
+                "{}: a held point is held in both coordinates",
+                self.command
+            ))),
+        }
+    }
+}
+
 /// The places of the four side points of a slot held by its two centres,
 /// as expressions of the centres and the width: each at half the width
 /// square to the way from the first centre to the second, `points[0]` and
@@ -476,38 +535,14 @@ fn slot_sides(
     let (PointArg::New(_, _, a), PointArg::New(_, _, b)) = (first, second) else {
         return Ok(None);
     };
-    let doc = session.document()?.history.current();
-    let unit = doc.units.length.symbol();
-    let table = doc
-        .variable_table()
-        .map_err(|e| CommandError::new(format!("sketch.slot: {e}")))?;
-    let values = table.evaluate();
-    // A term that is a length: a number written bare is in the document's
-    // unit, as a coordinate or a size is.
-    let length = |source: &str| -> Result<String, CommandError> {
-        let quantity = values
-            .evaluate(source)
-            .map_err(|e| CommandError::new(format!("sketch.slot: `{}`: {e}", shown(source))))?;
-        Ok(if quantity.dimension.is_dimensionless() {
-            format!("({source}) * 1 {unit}")
-        } else {
-            format!("({source})")
-        })
-    };
-    let coordinate = |held: &Option<Expr>| -> Result<String, CommandError> {
-        match held {
-            Some(expr) => length(expr.source()),
-            None => Err(CommandError::new(
-                "sketch.slot: a held centre is held in both coordinates",
-            )),
-        }
-    };
-    let (ax, ay) = (coordinate(&a.x)?, coordinate(&a.y)?);
-    let (bx, by) = (coordinate(&b.x)?, coordinate(&b.y)?);
+    let terms = Terms::new(session, "sketch.slot")?;
+    let unit = terms.unit;
+    let (ax, ay) = terms.point(a)?;
+    let (bx, by) = terms.point(b)?;
     let half = match &width.expr {
         None => format!("{} {unit}", number_expr(width.written / 2.0)),
         Some(expr) => {
-            let w = length(expr.source())?;
+            let w = terms.length(expr.source())?;
             format!("{w} / 2 * sqrt({w} / abs({w}))")
         }
     };
@@ -913,6 +948,83 @@ struct Polygon {
     held: bool,
     construction: bool,
     tolerance: f64,
+    /// For a held polygon about a written centre: its places as
+    /// expressions ([`polygon_places`]).
+    placed: Option<PolygonPlaced>,
+}
+
+/// A held polygon about a written centre, placed outright: the radius of
+/// the circle through its corners, each corner at `[x, y]` (the first at
+/// the angle, the next a whole turn over the number of sides further
+/// round), and the start of the line its angle is measured from, all as
+/// expressions of the centre, the size and the angle. Each corner then
+/// costs the solve two rows of its own, which no other row shares: a
+/// polygon of many sides follows its variables at a cost in proportion to
+/// its sides, where any tie of its corners to each other or to one circle
+/// costs the cube of them (the review of 2026-12-08, R1-4: a held polygon
+/// of 1000 sides drew and did not follow ten times its radius within the
+/// solver's work limit, measured in `crates/solve/tests/polygon_work.rs`);
+/// and its places do not depend on where the sketch was, so a size through
+/// 0 and back gives the polygon back (R1-3). A size of 0 or less is held
+/// by a radius (or a diameter across the flats) that cannot be negative.
+struct PolygonPlaced {
+    radius: Expr,
+    corners: Vec<[Expr; 2]>,
+    reference: [Expr; 2],
+}
+
+fn polygon_places(
+    session: &Session,
+    center: &PointArg,
+    sides: u32,
+    size: &Given,
+    across: bool,
+    angle: Option<&Given>,
+) -> Result<Option<PolygonPlaced>, CommandError> {
+    let PointArg::New(_, _, held) = center else {
+        return Ok(None);
+    };
+    let terms = Terms::new(session, "sketch.polygon")?;
+    let (cx, cy) = terms.point(held)?;
+    let size = match &size.expr {
+        Some(expr) => terms.length(expr.source())?,
+        None => format!("{} {}", number_expr(size.written), terms.unit),
+    };
+    let radius = if across {
+        format!("{size} / (2 * cos(180 deg / {sides}))")
+    } else {
+        size
+    };
+    let start = match angle {
+        None => None,
+        Some(given) => Some(match &given.expr {
+            Some(expr) => terms.angle(expr.source())?,
+            None => format!("{} {}", number_expr(given.written), terms.angle_unit),
+        }),
+    };
+    let mut corners = Vec::with_capacity(usize::try_from(sides).unwrap_or(0));
+    for k in 0..sides {
+        let turn = match &start {
+            None => format!("{k} * 360 deg / {sides}"),
+            Some(start) => format!("{start} + {k} * 360 deg / {sides}"),
+        };
+        corners.push([
+            Expr::new(format!("{cx} + {radius} * cos({turn})")),
+            Expr::new(format!("{cy} + {radius} * sin({turn})")),
+        ]);
+    }
+    let placed = PolygonPlaced {
+        reference: [Expr::new(format!("{cx} - {radius}")), Expr::new(cy)],
+        radius: Expr::new(radius),
+        corners,
+    };
+    // Expressions too long to keep (a centre written near its limit): the
+    // signed shape holds the polygon instead.
+    let fits = std::iter::once(&placed.radius)
+        .chain(placed.reference.iter())
+        .chain(placed.corners.iter().flatten())
+        .all(|e| e.source().len() <= craft3d_expr::MAX_SOURCE_LEN);
+    Ok(fits.then_some(placed))
 }
 
 struct PolygonMade {
@@ -976,6 +1088,59 @@ fn build_polygon(s: &mut Sketch, poly: &Polygon) -> Result<PolygonMade, SketchEr
     };
 
     let mut constraints = Vec::new();
+    if let Some(placed) = &poly.placed {
+        // Held about a written centre: every point placed outright
+        // (`polygon_places`); a tie of the shape would repeat the places.
+        pin(s, &poly.center, center, &mut constraints)?;
+        add(
+            s,
+            &mut constraints,
+            ConstraintKind::Radius {
+                curve: circle,
+                value: placed.radius.clone(),
+            },
+        )?;
+        if let Some(inner) = inscribed {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Diameter {
+                    curve: inner,
+                    value: poly.size.held(),
+                },
+            )?;
+        }
+        let mut held: Vec<(EntityId, &[Expr; 2])> =
+            points.iter().copied().zip(&placed.corners).collect();
+        if let Some((h, _)) = reference {
+            held.push((h, &placed.reference));
+        }
+        for (point, [x, y]) in held {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::X {
+                    point,
+                    value: x.clone(),
+                },
+            )?;
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Y {
+                    point,
+                    value: y.clone(),
+                },
+            )?;
+        }
+        return Ok(PolygonMade {
+            center,
+            points,
+            lines,
+            construction,
+            constraints,
+        });
+    }
     // Regular: each side as long as the next and turned from it by a
     // whole turn over the number of sides, counter-clockwise (`signed`),
     // side by side round the polygon but for the last two, which the
@@ -1147,6 +1312,11 @@ fn sketch_polygon(session: &mut Session, params: &Value) -> Run {
     if held {
         hold_at_numbers(&mut center);
     }
+    let placed = if held {
+        polygon_places(session, &center, sides, &size, across, angle.as_ref())?
+    } else {
+        None
+    };
     let polygon = Polygon {
         center,
         sides,
@@ -1156,6 +1326,7 @@ fn sketch_polygon(session: &mut Session, params: &Value) -> Run {
         held,
         construction,
         tolerance,
+        placed,
     };
     let before = failing(session)?;
     let made = change(session, COMMAND, "Add polygon", id, |s| {
