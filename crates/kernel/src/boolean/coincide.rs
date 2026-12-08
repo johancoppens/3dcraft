@@ -235,7 +235,22 @@ pub(super) fn coincide_within(
 /// march's grid of samples, are held to each other ([`coincide_within`]):
 /// a freeform surface against a plane it may stray from by more than
 /// `near` ([`held_to_plane`]), or against a cylinder, a cone, a sphere or
-/// a torus. Not two freeform surfaces, and not two analytic ones.
+/// a torus, or against a freeform surface unless the two are proven one
+/// surface from their nets ([`proven_one`]). Not two analytic ones.
+///
+/// **Why two freeform surfaces** (2026-12-08, the fourth review of the
+/// band's mend, its finding R4-1, `main`'s and 0.3.1's own wrong body):
+/// the third review's tube, its wall a quadratic spline on the cylinder
+/// r = 5 but for a ridge 0.003 high between two of the grid's lines,
+/// against a cylinder whose side is itself a spline of other knots on
+/// r = 5 was built as if the ridge were not there (24 wrong bodies of 48,
+/// 2.52 allowances off, every check clean) or said to leave nothing where
+/// 0.00349 is shared (12). Its samples, eight a span of each face, see
+/// the ridge. The copies whose confirmation cost minutes in the cost round
+/// (below: copies of an extruded spline face slid along it by a
+/// pattern's step) are proven one surface from their nets and are not
+/// held, and neither are a face against a part of itself or two faces of
+/// one surface of revolution.
 ///
 /// **Why the curved partners** (2026-12-07, the third review of the
 /// band's mend, its finding R3-1). Withdrawn from them with the freeform
@@ -256,7 +271,39 @@ pub(super) fn held_to_faces(a: &Surface, b: &Surface, near: f64) -> bool {
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => true,
         Surface::Plane(_) | Surface::Bezier(_) | Surface::Nurbs(_) => false,
     };
-    held_to_plane(a, b, near) || (is_freeform(a) && curved(b)) || (curved(a) && is_freeform(b))
+    held_to_plane(a, b, near)
+        || (is_freeform(a) && curved(b))
+        || (curved(a) && is_freeform(b))
+        || (is_freeform(a) && is_freeform(b) && !proven_one(a, b, near))
+}
+
+/// Whether two freeform surfaces are proven one surface from their nets
+/// (`craft3d_geom::swept::one_surface_exactly`: one net, one surface of
+/// revolution, one extrusion slid along itself), to within an eighth of
+/// `near`; two Bézier patches when their nets are one.
+fn proven_one(a: &Surface, b: &Surface, near: f64) -> bool {
+    match (a, b) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => {
+            craft3d_geom::swept::one_surface_exactly(a, b).is_some_and(|bound| bound <= near / 8.0)
+        }
+        (Surface::Bezier(a), Surface::Bezier(b)) => {
+            let (pa, pb) = (a.control_points(), b.control_points());
+            let largest = pa
+                .iter()
+                .chain(pb.iter())
+                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+                .fold(0.0_f64, f64::max);
+            let bound = craft3d_geom::swept::EXACT * largest;
+            (a.degree_u(), a.degree_v()) == (b.degree_u(), b.degree_v())
+                && pa.len() == pb.len()
+                && bound <= near / 8.0
+                && pa
+                    .iter()
+                    .zip(pb.iter())
+                    .all(|(p, q)| p.distance(*q) <= bound)
+        }
+        _ => false,
+    }
 }
 
 /// Whether the pair `a`, `b` is a freeform surface and a plane over

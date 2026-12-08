@@ -443,6 +443,194 @@ fn same_revolution(a: &Revolution, b: &Revolution) -> Option<bool> {
         .then_some(same_way)
 }
 
+/// Whether two spline surfaces are proven one surface from their nets
+/// alone, and to within what distance (2026-12-08; the user: a boolean,
+/// which holds two spline faces taken as one surface from its grid of
+/// samples to each other sample by sample unless this proves them one):
+///
+/// - **one net**: the same degrees and knots, the weights in one
+///   proportion, every control point of one within the bound of the
+///   other's (a face against a part of itself);
+/// - **one surface of revolution**: [`same_surface`] of the two
+///   [`Revolution`]s;
+/// - **one extrusion**: each net of degree 1 with two control points one
+///   way, the step from the first to the second the same at every control
+///   point (a profile slid along a direction, as the kernel's extrusion
+///   makes it), the two steps along one direction, the profiles (the
+///   first rows) of one degree, knots and weights in proportion, and one
+///   profile the other's slid along that direction by one amount at every
+///   control point (copies of an extruded face moved along it).
+///
+/// `Some(bound)`: every point of either surface lies on the other's
+/// surface (extended as its construction extends it: the whole turn, the
+/// whole line of the slide) to within `bound`, [`EXACT`] times the nets'
+/// largest coordinate. `None`: not proven, which is not a disproof.
+pub fn one_surface_exactly(a: &NurbsSurface, b: &NurbsSurface) -> Option<f64> {
+    let largest = a
+        .control_points()
+        .iter()
+        .chain(b.control_points())
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0_f64, f64::max);
+    let bound = EXACT * largest;
+    if !(bound.is_finite() && bound > 0.0) {
+        return None;
+    }
+    if one_net(a, b, bound) {
+        return Some(bound);
+    }
+    if let (Some(Swept::Revolution(ra)), Some(Swept::Revolution(rb))) = (swept(a), swept(b))
+        && same_surface(
+            &Swept::Revolution(ra.clone()),
+            &Swept::Revolution(rb.clone()),
+        )
+        .is_some()
+    {
+        return Some(bound.max(ra.bound).max(rb.bound));
+    }
+    one_extrusion(a, b, bound).then_some(bound)
+}
+
+/// Whether two lists of knots are one, to [`EXACT`] of their span.
+fn same_knots(a: &[f64], b: &[f64]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let span = a
+        .iter()
+        .chain(b)
+        .fold(0.0_f64, |m, k| m.max(k.abs()))
+        .max(1.0);
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= EXACT * span)
+}
+
+/// Whether `b`'s weights are `a`'s in one proportion, to [`EXACT`].
+fn weights_in_proportion(a: &[f64], b: &[f64]) -> bool {
+    let (Some(&wa), Some(&wb)) = (a.first(), b.first()) else {
+        return false;
+    };
+    let ratio = wb / wa;
+    a.len() == b.len()
+        && ratio.is_finite()
+        && ratio > 0.0
+        && a.iter()
+            .zip(b)
+            .all(|(&x, &y)| (y - ratio * x).abs() <= EXACT * y.abs())
+}
+
+/// One net, to `bound` ([`one_surface_exactly`]).
+fn one_net(a: &NurbsSurface, b: &NurbsSurface, bound: f64) -> bool {
+    a.degrees() == b.degrees()
+        && a.counts() == b.counts()
+        && same_knots(a.knots_u(), b.knots_u())
+        && same_knots(a.knots_v(), b.knots_v())
+        && weights_in_proportion(a.weights(), b.weights())
+        && a.control_points().len() == b.control_points().len()
+        && a.control_points()
+            .iter()
+            .zip(b.control_points())
+            .all(|(p, q)| p.distance(*q) <= bound)
+}
+
+/// A net that is a profile slid along a direction: degree 1 with two
+/// control points along `u` (`true`) or `v` (`false`), the step from the
+/// first to the second the same at every control point and the weights the
+/// same; the step, the profile's control points and weights, degree and
+/// knots.
+struct Slide {
+    step: Vec3,
+    profile: Vec<Vec3>,
+    weights: Vec<f64>,
+    degree: usize,
+    knots: Vec<f64>,
+}
+
+fn slide(s: &NurbsSurface, bound: f64) -> Option<Slide> {
+    let (du, dv) = s.degrees();
+    let (nu, nv) = s.counts();
+    let points = s.control_points();
+    let weights = s.weights();
+    // The two rows, as (index of the first, index of the second) for each
+    // control point of the profile, with the profile's degree and knots.
+    let (pairs, degree, knots): (Vec<(usize, usize)>, usize, &[f64]) = if du == 1 && nu == 2 {
+        ((0..nv).map(|j| (j, nv + j)).collect(), dv, s.knots_v())
+    } else if dv == 1 && nv == 2 {
+        (
+            (0..nu).map(|i| (2 * i, 2 * i + 1)).collect(),
+            du,
+            s.knots_u(),
+        )
+    } else {
+        return None;
+    };
+    let &(f0, s0) = pairs.first()?;
+    let step = *points.get(s0)? - *points.get(f0)?;
+    if !(step.length() > 1e6 * bound) {
+        return None;
+    }
+    let mut profile = Vec::with_capacity(pairs.len());
+    let mut profile_weights = Vec::with_capacity(pairs.len());
+    for &(first, second) in &pairs {
+        let (p, q) = (*points.get(first)?, *points.get(second)?);
+        let (w, x) = (*weights.get(first)?, *weights.get(second)?);
+        if (q - p - step).length() > bound || (x - w).abs() > EXACT * w.abs() {
+            return None;
+        }
+        profile.push(p);
+        profile_weights.push(w);
+    }
+    Some(Slide {
+        step,
+        profile,
+        weights: profile_weights,
+        degree,
+        knots: knots.to_vec(),
+    })
+}
+
+/// One extrusion, to `bound` ([`one_surface_exactly`]).
+fn one_extrusion(a: &NurbsSurface, b: &NurbsSurface, bound: f64) -> bool {
+    let (Some(sa), Some(sb)) = (slide(a, bound), slide(b, bound)) else {
+        return false;
+    };
+    let Some(along) = sa.step.normalized() else {
+        return false;
+    };
+    let reach = sa
+        .profile
+        .iter()
+        .chain(&sb.profile)
+        .map(|p| p.length())
+        .fold(0.0_f64, f64::max)
+        + sa.step.length()
+        + sb.step.length();
+    let Some(other) = sb.step.normalized() else {
+        return false;
+    };
+    if !(along.cross(other).length() * reach <= bound) {
+        return false;
+    }
+    if sa.degree != sb.degree
+        || !same_knots(&sa.knots, &sb.knots)
+        || !weights_in_proportion(&sa.weights, &sb.weights)
+        || sa.profile.len() != sb.profile.len()
+    {
+        return false;
+    }
+    let (Some(&a0), Some(&b0)) = (sa.profile.first(), sb.profile.first()) else {
+        return false;
+    };
+    let shift = b0 - a0;
+    // Slid along the direction only.
+    if !((shift - along * shift.dot(along)).length() <= bound) {
+        return false;
+    }
+    sa.profile
+        .iter()
+        .zip(&sb.profile)
+        .all(|(&p, &q)| (q - p - shift).length() <= bound)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -774,5 +962,75 @@ mod tests {
         )
         .unwrap();
         assert!(swept(&cubic).is_none());
+    }
+
+    /// [`one_surface_exactly`]: one net, a copy turned about its axis (a
+    /// revolution), a copy of an extrusion slid along it, proven; the same
+    /// net nudged by a hundred bounds, an extrusion slid across, a
+    /// revolution on another axis, not.
+    #[test]
+    fn nets_proven_one_surface_and_not() {
+        let (profile, degree, knots) = horn_half();
+        let s = turned(
+            &Frame::WORLD,
+            &profile,
+            degree,
+            knots.clone(),
+            0.0,
+            FRAC_PI_2,
+        );
+        assert!(one_surface_exactly(&s, &s.clone()).is_some());
+        let about = Transform::rotation_about(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 0.4).unwrap();
+        assert!(one_surface_exactly(&s, &s.transformed(&about).unwrap()).is_some());
+        let tilted = Transform::rotation_about(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.4).unwrap();
+        assert!(one_surface_exactly(&s, &s.transformed(&tilted).unwrap()).is_none());
+        let mut nudged = s.control_points().to_vec();
+        nudged[3].z += 1e-10;
+        let nudged = NurbsSurface::new(
+            2,
+            degree,
+            s.knots_u().to_vec(),
+            knots.clone(),
+            s.counts().0,
+            s.counts().1,
+            nudged,
+            s.weights().to_vec(),
+        )
+        .unwrap();
+        assert!(one_surface_exactly(&s, &nudged).is_none());
+        // An extrusion: a cubic profile in the plane z = 0 slid up by 3.
+        for k in [1e-3, 1.0, 1e3] {
+            let profile = [
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(3.0, -1.0, 0.0),
+                Vec3::new(4.0, 1.0, 0.0),
+                Vec3::new(6.0, 0.5, 0.0),
+            ];
+            let up = Vec3::new(0.0, 0.0, 3.0 * k);
+            let wall = |by: Vec3| {
+                let mut points = Vec::new();
+                for p in profile {
+                    points.push(p * k + by);
+                    points.push(p * k + by + up);
+                }
+                NurbsSurface::new(
+                    3,
+                    1,
+                    vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+                    vec![0.0, 0.0, 1.0, 1.0],
+                    5,
+                    2,
+                    points,
+                    vec![1.0; 10],
+                )
+                .unwrap()
+            };
+            let a = wall(Vec3::ZERO);
+            assert!(one_surface_exactly(&a, &wall(Vec3::new(0.0, 0.0, 1.7 * k))).is_some());
+            assert!(one_surface_exactly(&a, &wall(Vec3::new(0.0, 0.0, -2.5 * k))).is_some());
+            assert!(one_surface_exactly(&a, &wall(Vec3::new(1e-6 * k, 0.0, 1.7 * k))).is_none());
+            assert!(one_surface_exactly(&a, &wall(Vec3::new(0.0, 0.3 * k, 0.0))).is_none());
+        }
     }
 }
