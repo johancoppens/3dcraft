@@ -93,7 +93,7 @@ fn integral(w: &Spl, g: &dyn Fn([f64; 2], [f64; 2]) -> f64) -> f64 {
     let mut total = 0.0;
     for s in 2..n {
         let (a, b) = (w.knots[s], w.knots[s + 1]);
-        if !(b > a) {
+        if b <= a {
             continue;
         }
         let m = 256;
