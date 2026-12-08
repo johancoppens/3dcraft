@@ -97,10 +97,21 @@
 //! since `f = g / (ρ + r)`; the ninth review's trough, R9-5); where no
 //! bound is had, its rings alone decide, as before (owed: the cap of a
 //! span is no use along a curve whose points lie on knot lines as readily
-//! as between them). **A tacnode** (`tacnode.rs`)
-//! makes the smallest disc that parts its arms; its model (the arms, across
-//! which `f` changes sign) no polynomial bound here reaches, so it is
-//! capped ([`Marcher::cap_limit`]).
+//! as between them). **A tacnode** (`tacnode.rs`) makes the smallest disc
+//! that parts its arms, as before: its model (the arms, across which `f`
+//! changes sign) no polynomial bound here reaches, and the cap of its span
+//! changed what two random designs answered where a fillet lies tangent
+//! along a face (owed).
+//!
+//! **The band, not the slack.** The bound of a touch along a curve holds
+//! `f` within half the tolerance of the side it keeps, not within the
+//! rings' quarter: two faces that pass through each other by less than
+//! half the tolerance are a touch to the kernel (from half to twice it,
+//! the edge of tolerance), and a plane that rises off a lofted skin's
+//! ruling at a sine of 3e-6 (the wing's spar on its skin) lies within that
+//! along the whole ruling while it leaves the quarter a third of the way
+//! along it, where the disc, cut there, was refused as a touch along a
+//! curve.
 
 use super::{DISC_MODEL, Marcher, Stationary};
 use crate::intersect::field::{Field, flat_spline};
@@ -454,22 +465,6 @@ impl Marcher {
         }
     }
 
-    /// The cap alone (no bound): the distance from the point to the edge
-    /// of the span of the chart it lies in, and from its foot to the edge
-    /// of the span of a spline field, or of a flat one; unlimited between
-    /// analytic surfaces. For the discs of a tacnode, whose model no
-    /// polynomial bound reaches.
-    pub(super) fn cap_limit(&self, s: &Stationary) -> f64 {
-        let field_cap = self.field_cap(s);
-        let form_cap = self.form(s).map_or(f64::INFINITY, |(_, cap)| cap);
-        let own = match spans_of(&self.chart.surface) {
-            Spans::Analytic => f64::INFINITY,
-            Spans::Unknown => 0.0,
-            Spans::Of(spans) => own_cap(&spans, s),
-        };
-        own.min(field_cap).min(form_cap)
-    }
-
     /// The widest a disc of a touch that keeps to one side (`one_sided`)
     /// may be, in units of length: out to the nearest piece of a span
     /// (halved up to [`SIGN_DEPTH`] times) on which `f` may pass `slack` to the
@@ -498,6 +493,8 @@ impl Marcher {
         if c.periodic_u || c.periodic_v || !spans.iter().all(|sp| sp.patch.is_polynomial()) {
             return f64::INFINITY;
         }
+        // (Within half the tolerance: a touch to the kernel; see the module.)
+        let slack = slack.max(0.5 * self.tol.linear);
         let threshold = match &form {
             Form::Linear { .. } => slack,
             Form::Squares { r2, .. } => slack * r2.max(0.0).sqrt(),
