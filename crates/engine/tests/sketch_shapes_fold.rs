@@ -533,6 +533,119 @@ fn a_held_polygon_of_a_thousand_sides_follows_its_radius() {
     }
 }
 
+// ------------------------------------------- the words of values that fail
+
+/// What a person reads when a value takes a held shape where it cannot be
+/// drawn: the answer of `variable.set`, `document.check` and the sketch's
+/// own error (what the features panel shows). Printed for the record
+/// (`--nocapture`); the failures name the variable to change.
+#[track_caller]
+fn words(s: &mut Session, name: &str, value: f64, what: &str) -> String {
+    let answer = run(
+        s,
+        "variable.set",
+        json!({"name": name, "expr": format!("{value} mm")}),
+    );
+    let check = run(s, "document.check", json!({}));
+    let document = run(s, "document.inspect", json!({}));
+    let sketch = document["features"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["name"] == "S"))
+        .cloned()
+        .unwrap_or_default();
+    println!(
+        "WORDS {what}, {name} = {value}: sketch {} {}\n  variable.set failed: {}\n  document.check: {}",
+        sketch["status"], sketch["error"], answer["failed"], check["problems"]
+    );
+    sketch["error"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn values_that_cannot_be_drawn_fail_naming_their_variable() {
+    let mut s = session();
+    new_document(&mut s, 1.0, false);
+    // At creation, the command's own words.
+    let refused = |s: &mut Session, id: &str, params: serde_json::Value| -> String {
+        let message = common::error(s, id, params);
+        println!("WORDS at creation, {id}: {message}");
+        message
+    };
+    let message = refused(
+        &mut s,
+        "sketch.slot",
+        json!({"sketch": "S", "centers": [[0, 0], [10, 0]], "width": 0}),
+    );
+    assert!(message.contains("`width` must be more than"), "{message}");
+    let message = refused(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "center": [0, 0], "size": [40, 20], "radius": 12}),
+    );
+    assert!(
+        message.contains("less than half its shorter side"),
+        "{message}"
+    );
+    let message = refused(
+        &mut s,
+        "sketch.polygon",
+        json!({"sketch": "S", "center": [0, 0], "sides": 5, "radius": 0}),
+    );
+    assert!(message.contains("`radius` must be more than"), "{message}");
+
+    // After a variable change: the sketch fails naming the variable.
+    set(&mut s, "w", 6.0);
+    set(&mut s, "rr", 3.0);
+    set(&mut s, "pr", 10.0);
+    set(&mut s, "L", 20.0);
+    for (id, params) in [
+        (
+            "sketch.slot",
+            json!({"sketch": "S", "centers": [["0 mm", "0 mm"], ["20 mm", "0 mm"]], "width": "w"}),
+        ),
+        (
+            "sketch.rect",
+            json!({"sketch": "S", "center": ["0 mm", "40 mm"], "size": ["40 mm", "20 mm"], "radius": "rr"}),
+        ),
+        (
+            "sketch.polygon",
+            json!({"sketch": "S", "center": ["0 mm", "80 mm"], "sides": 5, "radius": "pr"}),
+        ),
+        (
+            "sketch.slot",
+            json!({"sketch": "S", "center": ["0 mm", "120 mm"], "length": "L", "angle": "30 deg", "width": "w"}),
+        ),
+    ] {
+        let made = run(&mut s, id, params);
+        assert_eq!(made["status"], "ok", "{made}");
+    }
+    for (name, bad, good, words_wanted) in [
+        ("w", -6.0, 6.0, ["`w`", "cannot be negative"]),
+        ("rr", -3.0, 3.0, ["`rr`", "cannot be negative"]),
+        ("rr", 12.0, 3.0, ["`rr`", "the radius of"]),
+        ("pr", -10.0, 10.0, ["`pr`", "cannot be negative"]),
+        ("L", -20.0, 20.0, ["`L`", "cannot be negative"]),
+    ] {
+        let error = words(&mut s, name, bad, "four held shapes");
+        for wanted in words_wanted {
+            assert!(error.contains(wanted), "{name} = {bad}: {error}");
+        }
+        assert!(
+            !error.contains("sqrt") && !error.contains("division"),
+            "{name} = {bad}: {error}"
+        );
+        words(&mut s, name, good, "four held shapes, back");
+    }
+    // Values of 0: a shape of no size, which the sketch draws and no
+    // extrusion takes; printed.
+    for (name, good) in [("w", 6.0), ("rr", 3.0), ("pr", 10.0), ("L", 20.0)] {
+        words(&mut s, name, 0.0, "four held shapes");
+        words(&mut s, name, good, "four held shapes, back");
+    }
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    assert_eq!(inspected["status"], "ok", "{inspected}");
+    assert_eq!(inspected["dof"], 0, "{inspected}");
+}
+
 // ------------------------------------------------- words of the same review
 
 /// An arc's end given by the id of a point that its `x` and `y` hold is

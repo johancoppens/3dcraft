@@ -521,11 +521,14 @@ impl Terms {
 /// before: a second centre that passes the first turns the slot round
 /// (the review of 2026-12-08, R1-2: a solve from the slot as it was cannot
 /// turn it a half turn in one step, and a slot that has been turned by
-/// small steps could not be turned back by a large one). Centres at one
-/// place (a length of no direction) and a width of 0 or less have no
-/// value (a division by 0, the root of -1), so the sketch fails and
-/// nothing is stored. `None` when a centre is given by id, whose place is
-/// the solve's: the signed shape holds such a slot.
+/// small steps could not be turned back by a large one). The width is
+/// held as well by the diameter of a construction circle about the first
+/// centre (`pin_slot`), which cannot be negative: a width below 0 fails
+/// the sketch in the words of that hold, naming the width's expression,
+/// and nothing is stored; a width of 0, or centres at one place, draws a
+/// slot of no area, which no extrusion takes. `None` when a centre is
+/// given by id, whose place is the solve's: the signed shape holds such a
+/// slot.
 fn slot_sides(
     session: &Session,
     first: &PointArg,
@@ -541,17 +544,16 @@ fn slot_sides(
     let (bx, by) = terms.point(b)?;
     let half = match &width.expr {
         None => format!("{} {unit}", number_expr(width.written / 2.0)),
-        Some(expr) => {
-            let w = terms.length(expr.source())?;
-            format!("{w} / 2 * sqrt({w} / abs({w}))")
-        }
+        Some(expr) => format!("{} / 2", terms.length(expr.source())?),
     };
-    let (dx, dy) = (format!("({bx} - {ax})"), format!("({by} - {ay})"));
-    let across = format!("hypot({dx}, {dy})");
-    // Half the width along the right normal of the way from A to B.
+    // The way from A to B as an angle: atan2 has a value for any two
+    // centres, so the words of a slot that cannot be are those of its
+    // width's hold (`pin_slot`), not of a division.
+    let way = format!("atan2({by} - {ay}, {bx} - {ax})");
+    // Half the width along the right normal of that way.
     let (ox, oy) = (
-        format!("{half} * {dy} / {across}"),
-        format!("{half} * {dx} / {across}"),
+        format!("{half} * sin({way})"),
+        format!("{half} * cos({way})"),
     );
     let at = |x: String, y: String| [Expr::new(x), Expr::new(y)];
     let sides = [
@@ -580,19 +582,32 @@ struct SlotMade {
 }
 
 /// Holds a slot by its two written centres and its four side points at
-/// their places ([`slot_sides`]).
+/// their places ([`slot_sides`]), and its width by the diameter of the
+/// construction circle `width` about the first centre: a hold of its own
+/// (the circle's radius is nothing else's), which refuses a width below 0
+/// in its own words.
+#[allow(clippy::too_many_arguments)]
 fn pin_slot(
     s: &mut Sketch,
     slot: &Slot,
     centers: (EntityId, EntityId),
     points: [EntityId; 4],
     sides: &[[Expr; 2]; 4],
+    width: EntityId,
     out: &mut Vec<ConstraintId>,
 ) -> Result<(), SketchError> {
     if let SlotAt::Ends(first, second) = &slot.at {
         pin(s, first, centers.0, out)?;
         pin(s, second, centers.1, out)?;
     }
+    add(
+        s,
+        out,
+        ConstraintKind::Diameter {
+            curve: width,
+            value: slot.width.held(),
+        },
+    )?;
     for (point, [x, y]) in points.into_iter().zip(sides) {
         add(
             s,
@@ -693,7 +708,17 @@ fn build_slot(s: &mut Sketch, slot: &Slot) -> Result<SlotMade, SketchError> {
     if let Some(sides) = &slot.sides {
         // Held by its two written centres: every point placed outright
         // (`slot_sides`); a shape constraint would repeat the places.
-        pin_slot(s, slot, (c1, c2), [p1, p2, p3, p4], sides, &mut constraints)?;
+        let width = s.add_circle(c1, r, true)?;
+        construction.push(width);
+        pin_slot(
+            s,
+            slot,
+            (c1, c2),
+            [p1, p2, p3, p4],
+            sides,
+            width,
+            &mut constraints,
+        )?;
         return Ok(SlotMade {
             points: vec![p1, p2, p3, p4],
             centers: vec![c1, c2],

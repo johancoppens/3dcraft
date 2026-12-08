@@ -1128,6 +1128,51 @@ fn place_map(map: &solve::ImageMap) -> PlaceMap {
 }
 
 /// A solver error in the document's own ids.
+/// What a dimension holds, for the words of a sketch that fails on it: "c28
+/// holds the radius of e18 at `rr`, now 12 mm". A variable taken where the
+/// sketch cannot follow it (a radius past half a side, a size below 0) is
+/// then named where the failure is read (`document.check`, the features
+/// panel), not only the constraint's id (the review of the sketch shapes,
+/// 2026-12-08). `None` for a constraint without a value, or one that is
+/// not in the sketch.
+fn held_at(
+    doc: &Document,
+    variables: &Evaluation,
+    sketch: &Sketch,
+    id: ConstraintId,
+) -> Option<String> {
+    let constraint = sketch.constraint(id).ok()?;
+    let expr = constraint.kind.value()?;
+    let what = match &constraint.kind {
+        ConstraintKind::Radius { curve, .. } => format!("the radius of {curve}"),
+        ConstraintKind::Diameter { curve, .. } => format!("the diameter of {curve}"),
+        ConstraintKind::Distance { a, b: None, .. } => format!("the length of {a}"),
+        ConstraintKind::Distance { a, b: Some(b), .. } => format!("the distance from {a} to {b}"),
+        ConstraintKind::X { point, .. } => format!("the x of {point}"),
+        ConstraintKind::Y { point, .. } => format!("the y of {point}"),
+        ConstraintKind::Angle { a, b, .. } => format!("the angle from {a} to {b}"),
+        _ => return None,
+    };
+    let source: String = expr.source().chars().take(80).collect();
+    let more = if expr.source().chars().count() > 80 {
+        "…"
+    } else {
+        ""
+    };
+    let now = match &constraint.kind {
+        ConstraintKind::Angle { .. } => angle(doc, variables, "", expr)
+            .ok()
+            .map(|v| format!("{} deg", v.to_degrees())),
+        _ => length(doc, variables, "", expr)
+            .ok()
+            .map(|v| format!("{v} {}", doc.units.length.symbol())),
+    };
+    Some(match now {
+        Some(now) => format!("{id} holds {what} at `{source}{more}`, now {now}"),
+        None => format!("{id} holds {what} at `{source}{more}`"),
+    })
+}
+
 fn explain(error: &solve::SolveError, problem: &Problem) -> String {
     use solve::{Site, SolveError as E};
     let constraint = |i: usize| match problem.constraints.get(i) {
@@ -1859,7 +1904,18 @@ pub(crate) fn solve_sketch(
     };
     let solution = match solve::solve(&problem.input, &solve::SolveOptions::new(tolerance)) {
         Ok(solution) => solution,
-        Err(error) => return unsolved(explain(&error, &problem)),
+        Err(error) => {
+            let mut reason = explain(&error, &problem);
+            if let solve::SolveError::InvalidValue { constraint, .. } = &error
+                && let Some(words) = problem
+                    .constraints
+                    .get(*constraint)
+                    .and_then(|id| held_at(doc, variables, sketch, *id))
+            {
+                reason = format!("{reason}. {words}");
+            }
+            return unsolved(reason);
+        }
     };
     // A solution the sketch was not carried to all the way may lie on
     // another root than the one it was on (folded over), and which one it
@@ -2011,6 +2067,20 @@ pub(crate) fn solve_sketch(
         .map(|((curve, point), _)| format!("{point} (an end of {curve})"))
         .collect();
     let (curves, unfitted) = fitted_curves(sketch, &fitted, &points);
+    // What the blamed dimensions hold, in the words of their expressions:
+    // a variable taken where the sketch cannot follow is named so.
+    let held_words = |ids: &[ConstraintId]| -> String {
+        let said: Vec<String> = ids
+            .iter()
+            .take(3)
+            .filter_map(|id| held_at(doc, variables, sketch, *id))
+            .collect();
+        if said.is_empty() {
+            String::new()
+        } else {
+            format!(". {}", said.join("; "))
+        }
+    };
     let status = match conflicting.as_slice() {
         [] if !moved_ends.is_empty() => Status::Failed(format!(
             "the constraints move {} away from where the formulas put it; a point a formula curve ends on is placed by the curve: take those constraints off it, or tie it to the other curve with a coincident constraint",
@@ -2029,15 +2099,18 @@ pub(crate) fn solve_sketch(
         [] => Status::Ok,
         [one] => Status::Failed(match undefined(one) {
             Some(reason) => format!(
-                "constraint {one} has no meaning where the constraints before it put the sketch: {reason}; change or delete it (sketch.edit with a new value, or sketch.delete)"
+                "constraint {one} has no meaning where the constraints before it put the sketch: {reason}; change or delete it (sketch.edit with a new value, or sketch.delete){}",
+                held_words(&[*one])
             ),
             None => format!(
-                "constraint {one} conflicts with the constraints before it; change or delete it (sketch.edit with a new value, or sketch.delete)"
+                "constraint {one} conflicts with the constraints before it; change or delete it (sketch.edit with a new value, or sketch.delete){}",
+                held_words(&[*one])
             ),
         }),
         many => Status::Failed(format!(
-            "constraints {} conflict with the constraints before them; change or delete them (sketch.edit with a new value, or sketch.delete)",
-            list(many)
+            "constraints {} conflict with the constraints before them; change or delete them (sketch.edit with a new value, or sketch.delete){}",
+            list(many),
+            held_words(many)
         )),
     };
     let status = match (status, carry_failed) {
