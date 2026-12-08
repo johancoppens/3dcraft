@@ -3654,8 +3654,9 @@ const OTHER_TRIES: usize = 3;
 /// [`OTHER_TRIES`] builds are made.
 ///
 /// And where the tools refused an end after other edges of the blend were
-/// built in place, and none of this builds, every edge is given to the
-/// tools, as before there was a routed class (since 2026-12-08: an edge
+/// built in place, and none of this builds, the routed edges that end in
+/// a vertex of that edge are given to the tools, and then every edge, as
+/// before there was a routed class (since 2026-12-08: an edge
 /// that now builds in place, its cut found further back, leaves the tools
 /// another body than one that was refused there and went to the tools
 /// itself; random design 20799064's step 5).
@@ -3676,15 +3677,49 @@ fn other_ends(
     ) {
         return Some(made);
     }
-    let by_the_tools = matches!(
-        failure.error,
-        BlendError::Refused {
-            reason: Reason::EndsBadly,
-            ..
-        }
-    );
-    if !by_the_tools || routed.is_empty() {
+    let BlendError::Refused {
+        edge: Some(named),
+        reason: Reason::EndsBadly,
+        ..
+    } = failure.error
+    else {
         return None;
+    };
+    if routed.is_empty() {
+        return None;
+    }
+    // First the routed edges that end where the edge the tools could not
+    // end does (what they built in place changed that corner), then all.
+    let ends = |edge: EdgeId| body.edge(edge).map(|data| [data.start, data.end]);
+    let beside: Vec<usize> = routed
+        .iter()
+        .copied()
+        .filter(|i| {
+            let theirs = requests.get(*i).and_then(|request| ends(request.edge));
+            match (theirs, ends(named)) {
+                (Some(theirs), Some(own)) => theirs.iter().any(|vertex| own.contains(vertex)),
+                _ => false,
+            }
+        })
+        .collect();
+    if !beside.is_empty() && beside.len() < routed.len() {
+        let routing: Vec<usize> = routed
+            .iter()
+            .copied()
+            .filter(|i| !beside.contains(i))
+            .collect();
+        if let Ok(made) = construct_routed(
+            body,
+            uses,
+            at,
+            requests,
+            plans.to_vec(),
+            &routing,
+            tolerance,
+            snap,
+        ) {
+            return Some(made);
+        }
     }
     construct_routed(
         body,
