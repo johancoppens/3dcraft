@@ -984,9 +984,10 @@ struct Polygon {
 /// round), and the start of the line its angle is measured from, all as
 /// expressions of the centre, the size and the angle. Each corner then
 /// costs the solve two rows of its own, which no other row shares: a
-/// polygon of many sides follows its variables at a cost in proportion to
-/// its sides, where any tie of its corners to each other or to one circle
-/// costs the cube of them (the review of 2026-12-08, R1-4: a held polygon
+/// polygon of many sides follows its variables at a cost of the square of
+/// its sides, far below the solver's limit (1000 sides 8.1e6 units at ten
+/// times their radius), where any tie of its corners to each other or to
+/// one circle costs the cube of them (the review of 2026-12-08, R1-4: a held polygon
 /// of 1000 sides drew and did not follow ten times its radius within the
 /// solver's work limit, measured in `crates/solve/tests/polygon_work.rs`);
 /// and its places do not depend on where the sketch was, so a size through
