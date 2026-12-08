@@ -46,7 +46,7 @@ use serde_json::{Map, Value, json};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.slot", "Sketch Slot", r#"{"sketch": id or name, "centers": [point id or [x, y], point id or [x, y]], "center": point id or [x, y], "length": number or expr, "angle": number or expr = 0, "width": number or expr, "construction": boolean = false}"#,
-        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables. A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
+        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables; a slot held by two written centres has its side points held outright at expressions of the centres and the width (so a second centre that passes the first turns it round). A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle; held by two written centres, only x and y of the centres and then of points[0] to points[3]). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
     spec!("sketch.polygon", "Sketch Polygon", r#"{"sketch": id or name, "center": point id or [x, y], "sides": integer, "radius": number or expr, "acrossFlats": number or expr, "angle": number or expr = 0, "construction": boolean = false}"#,
         "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
 ];
@@ -447,6 +447,91 @@ struct Slot {
     held: bool,
     construction: bool,
     tolerance: f64,
+    /// For a held slot whose centres are both written (not given by id):
+    /// the places of its four side points, `[x, y]` each in the order of
+    /// `points`, as expressions of the centres and the width
+    /// ([`slot_sides`]).
+    sides: Option<[[Expr; 2]; 4]>,
+}
+
+/// The places of the four side points of a slot held by its two centres,
+/// as expressions of the centres and the width: each at half the width
+/// square to the way from the first centre to the second, `points[0]` and
+/// `points[1]` on its right. The slot is then placed outright by its
+/// values, as a fresh solve would place it, whatever the sketch was
+/// before: a second centre that passes the first turns the slot round
+/// (the review of 2026-12-08, R1-2: a solve from the slot as it was cannot
+/// turn it a half turn in one step, and a slot that has been turned by
+/// small steps could not be turned back by a large one). Centres at one
+/// place (a length of no direction) and a width of 0 or less have no
+/// value (a division by 0, the root of -1), so the sketch fails and
+/// nothing is stored. `None` when a centre is given by id, whose place is
+/// the solve's: the signed shape holds such a slot.
+fn slot_sides(
+    session: &Session,
+    first: &PointArg,
+    second: &PointArg,
+    width: &Given,
+) -> Result<Option<[[Expr; 2]; 4]>, CommandError> {
+    let (PointArg::New(_, _, a), PointArg::New(_, _, b)) = (first, second) else {
+        return Ok(None);
+    };
+    let doc = session.document()?.history.current();
+    let unit = doc.units.length.symbol();
+    let table = doc
+        .variable_table()
+        .map_err(|e| CommandError::new(format!("sketch.slot: {e}")))?;
+    let values = table.evaluate();
+    // A term that is a length: a number written bare is in the document's
+    // unit, as a coordinate or a size is.
+    let length = |source: &str| -> Result<String, CommandError> {
+        let quantity = values
+            .evaluate(source)
+            .map_err(|e| CommandError::new(format!("sketch.slot: `{}`: {e}", shown(source))))?;
+        Ok(if quantity.dimension.is_dimensionless() {
+            format!("({source}) * 1 {unit}")
+        } else {
+            format!("({source})")
+        })
+    };
+    let coordinate = |held: &Option<Expr>| -> Result<String, CommandError> {
+        match held {
+            Some(expr) => length(expr.source()),
+            None => Err(CommandError::new(
+                "sketch.slot: a held centre is held in both coordinates",
+            )),
+        }
+    };
+    let (ax, ay) = (coordinate(&a.x)?, coordinate(&a.y)?);
+    let (bx, by) = (coordinate(&b.x)?, coordinate(&b.y)?);
+    let half = match &width.expr {
+        None => format!("{} {unit}", number_expr(width.written / 2.0)),
+        Some(expr) => {
+            let w = length(expr.source())?;
+            format!("{w} / 2 * sqrt({w} / abs({w}))")
+        }
+    };
+    let (dx, dy) = (format!("({bx} - {ax})"), format!("({by} - {ay})"));
+    let across = format!("hypot({dx}, {dy})");
+    // Half the width along the right normal of the way from A to B.
+    let (ox, oy) = (
+        format!("{half} * {dy} / {across}"),
+        format!("{half} * {dx} / {across}"),
+    );
+    let at = |x: String, y: String| [Expr::new(x), Expr::new(y)];
+    let sides = [
+        at(format!("{ax} + {ox}"), format!("{ay} - {oy}")),
+        at(format!("{bx} + {ox}"), format!("{by} - {oy}")),
+        at(format!("{bx} - {ox}"), format!("{by} + {oy}")),
+        at(format!("{ax} - {ox}"), format!("{ay} + {oy}")),
+    ];
+    // Expressions too long to keep (each written one near its limit): the
+    // signed shape holds the slot instead.
+    let fits = sides
+        .iter()
+        .flatten()
+        .all(|e| e.source().len() <= craft3d_expr::MAX_SOURCE_LEN);
+    Ok(fits.then_some(sides))
 }
 
 struct SlotMade {
@@ -457,6 +542,41 @@ struct SlotMade {
     center: Option<EntityId>,
     construction: Vec<EntityId>,
     constraints: Vec<ConstraintId>,
+}
+
+/// Holds a slot by its two written centres and its four side points at
+/// their places ([`slot_sides`]).
+fn pin_slot(
+    s: &mut Sketch,
+    slot: &Slot,
+    centers: (EntityId, EntityId),
+    points: [EntityId; 4],
+    sides: &[[Expr; 2]; 4],
+    out: &mut Vec<ConstraintId>,
+) -> Result<(), SketchError> {
+    if let SlotAt::Ends(first, second) = &slot.at {
+        pin(s, first, centers.0, out)?;
+        pin(s, second, centers.1, out)?;
+    }
+    for (point, [x, y]) in points.into_iter().zip(sides) {
+        add(
+            s,
+            out,
+            ConstraintKind::X {
+                point,
+                value: x.clone(),
+            },
+        )?;
+        add(
+            s,
+            out,
+            ConstraintKind::Y {
+                point,
+                value: y.clone(),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn build_slot(s: &mut Sketch, slot: &Slot) -> Result<SlotMade, SketchError> {
@@ -535,6 +655,20 @@ fn build_slot(s: &mut Sketch, slot: &Slot) -> Result<SlotMade, SketchError> {
     construction.extend([chord1, chord2]);
 
     let mut constraints = Vec::new();
+    if let Some(sides) = &slot.sides {
+        // Held by its two written centres: every point placed outright
+        // (`slot_sides`); a shape constraint would repeat the places.
+        pin_slot(s, slot, (c1, c2), [p1, p2, p3, p4], sides, &mut constraints)?;
+        return Ok(SlotMade {
+            points: vec![p1, p2, p3, p4],
+            centers: vec![c1, c2],
+            lines: vec![line1, line2],
+            arcs: vec![arc1, arc2],
+            center: None,
+            construction,
+            constraints,
+        });
+    }
     // Its shape: the first side tangent to both ends where it meets them,
     // the chords of the ends square to the centre line, turned the way
     // that puts the first side on the right of the way from the first
@@ -740,12 +874,17 @@ fn sketch_slot(session: &mut Session, params: &Value) -> Run {
             SlotAt::Middle { center, .. } => hold_at_numbers(center),
         }
     }
+    let sides = match (&at, held) {
+        (SlotAt::Ends(first, second), true) => slot_sides(session, first, second, &width)?,
+        _ => None,
+    };
     let slot = Slot {
         at,
         width,
         held,
         construction,
         tolerance,
+        sides,
     };
     let before = failing(session)?;
     let made = change(session, COMMAND, "Add slot", id, |s| build_slot(s, &slot))?;
