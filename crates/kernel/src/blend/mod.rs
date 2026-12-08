@@ -3654,9 +3654,9 @@ const OTHER_TRIES: usize = 3;
 /// [`OTHER_TRIES`] builds are made.
 ///
 /// And where the tools refused an end after other edges of the blend were
-/// built in place, and none of this builds, the routed edges that end in
-/// a vertex of that edge are given to the tools, and then every edge, as
-/// before there was a routed class (since 2026-12-08: an edge
+/// built in place, and none of this builds, each routed edge in turn is
+/// given to the tools (four at most), and then every edge, as before
+/// there was a routed class (since 2026-12-08: an edge
 /// that now builds in place, its cut found further back, leaves the tools
 /// another body than one that was refused there and went to the tools
 /// itself; random design 20799064's step 5).
@@ -3678,7 +3678,7 @@ fn other_ends(
         return Some(made);
     }
     let BlendError::Refused {
-        edge: Some(named),
+        edge: Some(_),
         reason: Reason::EndsBadly,
         ..
     } = failure.error
@@ -3688,27 +3688,22 @@ fn other_ends(
     if routed.is_empty() {
         return None;
     }
-    // First the routed edges that end where the edge the tools could not
-    // end does (what they built in place changed that corner), then all.
-    let ends = |edge: EdgeId| body.edge(edge).map(|data| [data.start, data.end]);
-    let beside: Vec<usize> = routed
+    // Each routed edge in turn given to the tools (what it built in place
+    // may be what changed the corner the tool ends in: an edge whose cut
+    // is found behind its middle now builds in place, where it was refused
+    // there and went to the tools itself), four at most, then all of them;
+    // and from each of those routings the edges at an end it refuses given
+    // to the other construction, as from the first.
+    let mut routings: Vec<Vec<usize>> = routed
         .iter()
-        .copied()
-        .filter(|i| {
-            let theirs = requests.get(*i).and_then(|request| ends(request.edge));
-            match (theirs, ends(named)) {
-                (Some(theirs), Some(own)) => theirs.iter().any(|vertex| own.contains(vertex)),
-                _ => false,
-            }
-        })
+        .take(OTHER_TRIES + 1)
+        .map(|skip| routed.iter().copied().filter(|i| i != skip).collect())
         .collect();
-    if !beside.is_empty() && beside.len() < routed.len() {
-        let routing: Vec<usize> = routed
-            .iter()
-            .copied()
-            .filter(|i| !beside.contains(i))
-            .collect();
-        if let Ok(made) = construct_routed(
+    if routed.len() > 1 {
+        routings.push(Vec::new());
+    }
+    for routing in routings {
+        match construct_routed(
             body,
             uses,
             at,
@@ -3718,20 +3713,17 @@ fn other_ends(
             tolerance,
             snap,
         ) {
-            return Some(made);
+            Ok(made) => return Some(made),
+            Err(next) => {
+                if let Some(made) = by_turns(
+                    body, uses, at, requests, plans, &routing, &next, tolerance, snap,
+                ) {
+                    return Some(made);
+                }
+            }
         }
     }
-    construct_routed(
-        body,
-        uses,
-        at,
-        requests,
-        plans.to_vec(),
-        &[],
-        tolerance,
-        snap,
-    )
-    .ok()
+    None
 }
 
 /// [`other_ends`], the edges at the refused end given to the other
