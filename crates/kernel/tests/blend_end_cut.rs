@@ -4,10 +4,19 @@
 //! cut in: a wall the edge runs into (a rod, a cone, a ball, a ring, a
 //! spline wall standing on the edge's two faces), an inside corner (the
 //! same wall level with one of the two faces), an end face a concave edge
-//! runs out through (a ball's, a rod's). Until 2026-12-07 refused as
-//! "does not end cleanly"; built in place since (`blend::other_ends`). A
-//! rim that ends in the flat wall of a block is refused still (an arc's
-//! face in place is a spline), and held to that.
+//! runs out through (a ball's, a rod's). Not every one of these was
+//! refused before: measured on `main` b7b4699fe (2026-12-08, the review
+//! of `check/blend-end`), the edge that runs into a rod, a cone and a
+//! spline wall, the inside corner at a rod level with a face and the
+//! concave edge out through a ball's end faces were refused as "does not
+//! end cleanly" until 2026-12-07 (90 of the 150 cases) and are built in
+//! place since (`blend::other_ends`: the tools' refusal, at a corner one
+//! of whose faces has more than one loop); the ball as a wall, the ring,
+//! the spline wall level with a face and the concave edge out through a
+//! rod's end faces `main` built already in place (60 cases): those are
+//! ends that must not break. A rim that ends in the flat wall of a block
+//! is refused still (an arc's face in place is a spline), and held to
+//! that.
 //!
 //! **The oracle is another construction of the same solid**, which owes
 //! nothing to how a blend ends: the edge blended on the body it belongs
@@ -608,12 +617,16 @@ fn simpson(a: f64, b: f64, n: usize, f: &dyn Fn(f64) -> f64) -> f64 {
     sum * h / 3.0
 }
 
+/// How far along x the slab's material lies in front of a wall, on the
+/// line through `(y, z)`.
+type Reach = dyn Fn(f64, f64) -> f64;
+
 /// The volume `blend` takes off the slab's front edge (along x at y = 0,
 /// z = 3) up to a wall, unscaled: the integral over the blend's section
 /// (the corner between the edge and a fillet's arc, a chamfer's triangle)
 /// of `reach(y, z)`, how far along x from the slab's start its material
 /// lies in front of the wall on the line through `(y, z)`.
-fn taken(blend: Blend, reach: &dyn Fn(f64, f64) -> f64) -> f64 {
+fn taken(blend: Blend, reach: &Reach) -> f64 {
     // The section's column at `y`, from its lower end `from` up to the top.
     let column = |y: f64, from: f64| simpson(from, 3.0, 200, &|z| reach(y, z));
     let triangle = |first: f64, second: f64| {
@@ -659,7 +672,7 @@ fn what_an_end_in_a_rod_or_a_cone_takes_is_the_closed_form() {
                 let in_front = |rho: f64, y: f64| 9.0 - (rho * rho - (y - 0.8) * (y - 0.8)).sqrt();
                 let rod_reach = |y: f64, _z: f64| in_front(2.5, y);
                 let cone_reach = |y: f64, z: f64| in_front(3.5 * (1.0 - (z + 1.0) / 12.0), y);
-                let cases: [(&str, Body, &dyn Fn(f64, f64) -> f64); 2] = [
+                let cases: [(&str, Body, &Reach); 2] = [
                     ("a rod", rod(f, k, [9.0, 0.8, -1.0], 2.5, 7.0), &rod_reach),
                     (
                         "a cone",
