@@ -1787,6 +1787,29 @@ fn crossing(
     )
 }
 
+thread_local! {
+    /// Whether the cut at an end may be looked for behind the edge's
+    /// middle ([`walked_in`]): only within [`walking`].
+    static WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `build`, with the cut at an end of an edge built in place looked for
+/// behind the edge's middle too where the usual search finds none
+/// ([`walked_in`]). The caller builds without it first
+/// (`super::construct`), so that what is built without it stays as it
+/// is, bit for bit. Not to be nested.
+pub(super) fn walking<T>(build: impl FnOnce() -> T) -> T {
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            WALK.with(|walk| walk.set(false));
+        }
+    }
+    WALK.with(|walk| walk.set(true));
+    let _off = Off;
+    build()
+}
+
 /// The crossing of the line `v` of the blend surface with the third
 /// face's surface that lies nearest the end, found going in from `outer`
 /// (past the end, where the whole section lies beyond the third face) in
@@ -2652,7 +2675,8 @@ fn blend_open(
         // plane, a cylinder, a cone or a sphere, a cut further back than
         // the edge's middle is found too: the first crossing, by counting
         // (`walked_in`).
-        let straight = matches!(solvers.as_slice(), [only] if only.moved.is_some());
+        let straight = WALK.with(std::cell::Cell::get)
+            && matches!(solvers.as_slice(), [only] if only.moved.is_some());
         let counted = matches!(
             third.surface,
             Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)

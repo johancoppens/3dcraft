@@ -3334,12 +3334,50 @@ fn construct(
         Ok(made) => return Ok(made),
         Err(failure) => failure,
     };
-    match other_ends(
+    if let Some(made) = other_ends(
         body, uses, at, requests, &plans, routed, &first, tolerance, snap,
     ) {
-        Some(made) => Ok(made),
-        None => Err(first),
+        return Ok(made);
     }
+    // Last, where edges are routed in place: the same with the cut at an
+    // end looked for behind the edge's middle too (`rolling::walking`,
+    // since 2026-12-08). Only behind all of the above, so that what was
+    // built before is built as it was, bit for bit, and the walk adds
+    // what it builds. What it refuses is said only where it is a size too
+    // large for the faces at the end, which is true of it; otherwise the
+    // first refusal stands.
+    if routed.is_empty() {
+        return Err(first);
+    }
+    let second = match rolling::walking(|| {
+        construct_routed(
+            body,
+            uses,
+            at,
+            requests,
+            plans.clone(),
+            routed,
+            tolerance,
+            snap,
+        )
+    }) {
+        Ok(made) => return Ok(made),
+        Err(failure) => failure,
+    };
+    if let Some(made) = rolling::walking(|| {
+        other_ends(
+            body, uses, at, requests, &plans, routed, &second, tolerance, snap,
+        )
+    }) {
+        return Ok(made);
+    }
+    Err(match second.error {
+        BlendError::Refused {
+            reason: Reason::FreeTooLargeBack,
+            ..
+        } => second,
+        _ => first,
+    })
 }
 
 /// Builds `plans` (one per request): those `routed` in place
@@ -3652,14 +3690,6 @@ const OTHER_TRIES: usize = 3;
 ///
 /// A request changes construction once at most, and at most
 /// [`OTHER_TRIES`] builds are made.
-///
-/// And where the tools refused an end after other edges of the blend were
-/// built in place, and none of this builds, each routed edge in turn is
-/// given to the tools (four at most), and then every edge, as before
-/// there was a routed class (since 2026-12-08: an edge
-/// that now builds in place, its cut found further back, leaves the tools
-/// another body than one that was refused there and went to the tools
-/// itself; random design 20799064's step 5).
 #[allow(clippy::too_many_arguments)]
 fn other_ends(
     body: &Body,
@@ -3672,58 +3702,9 @@ fn other_ends(
     tolerance: &Tolerance,
     snap: Option<Snap>,
 ) -> Option<Blended> {
-    if let Some(made) = by_turns(
+    by_turns(
         body, uses, at, requests, plans, routed, failure, tolerance, snap,
-    ) {
-        return Some(made);
-    }
-    let BlendError::Refused {
-        edge: Some(_),
-        reason: Reason::EndsBadly,
-        ..
-    } = failure.error
-    else {
-        return None;
-    };
-    if routed.is_empty() {
-        return None;
-    }
-    // Each routed edge in turn given to the tools (what it built in place
-    // may be what changed the corner the tool ends in: an edge whose cut
-    // is found behind its middle now builds in place, where it was refused
-    // there and went to the tools itself), four at most, then all of them;
-    // and from each of those routings the edges at an end it refuses given
-    // to the other construction, as from the first.
-    let mut routings: Vec<Vec<usize>> = routed
-        .iter()
-        .take(OTHER_TRIES + 1)
-        .map(|skip| routed.iter().copied().filter(|i| i != skip).collect())
-        .collect();
-    if routed.len() > 1 {
-        routings.push(Vec::new());
-    }
-    for routing in routings {
-        match construct_routed(
-            body,
-            uses,
-            at,
-            requests,
-            plans.to_vec(),
-            &routing,
-            tolerance,
-            snap,
-        ) {
-            Ok(made) => return Some(made),
-            Err(next) => {
-                if let Some(made) = by_turns(
-                    body, uses, at, requests, plans, &routing, &next, tolerance, snap,
-                ) {
-                    return Some(made);
-                }
-            }
-        }
-    }
-    None
+    )
 }
 
 /// [`other_ends`], the edges at the refused end given to the other
