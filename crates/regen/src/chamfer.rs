@@ -67,24 +67,35 @@ fn explain(
                 // those tried, one builds), nor any larger (one may fit that
                 // takes away whatever was in the way).
                 Shown::Builds => {
-                    if craft3d_kernel::fits_shown(largest) < distance {
-                        format!(
-                            "{parameter}: too large for {}: the {} {unit} asked does not fit along the face {}, nor the distances tried from {below} {unit} up to it; the largest found to fit is just below {below} {unit}",
-                            role(edge),
-                            craft3d_kernel::short_number(distance),
-                            face_name(face),
-                        )
+                    let tried = if craft3d_kernel::fits_shown(largest) < distance {
+                        format!(", nor the distances tried from {below} {unit} up to it")
                     } else {
-                        // What fits lies within the six digits shown of the
-                        // distance asked (the fillet's words say why).
-                        format!(
-                            "{parameter}: too large for {}: the {} {unit} asked does not fit along the face {}: the room ends at this distance itself, to the six digits shown, and one smaller by no more than a thousand times the document's tolerance was built; the largest found to fit is just below {below} {unit}",
-                            role(edge),
-                            craft3d_kernel::short_number(distance),
-                            face_name(face),
-                        )
-                    }
+                        String::new()
+                    };
+                    format!(
+                        "{parameter}: too large for {}: the {} {unit} asked does not fit along the face {}{tried}; the largest found to fit is just below {below} {unit}",
+                        role(edge),
+                        craft3d_kernel::short_number(distance),
+                        face_name(face),
+                    )
                 }
+                // The room ends within the six digits shown of the
+                // distance asked: the distance that was built is said (the
+                // fillet's words say why).
+                Shown::Hair => format!(
+                    "{parameter}: too large for {}: the {} {unit} asked is a hair too large along the face {}: {} {unit} was built",
+                    role(edge),
+                    craft3d_kernel::short_number(distance),
+                    face_name(face),
+                    craft3d_kernel::differing(largest, distance),
+                ),
+                // An end of the edge is not built at the distance asked,
+                // and a smaller one was tried and builds.
+                Shown::Smaller => format!(
+                    "{}: the chamfer does not end cleanly at this distance ({} {unit} was tried and builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another chamfered edge; give a smaller distance, or chamfer the edges it continues in as well, or leave this one out",
+                    role(edge),
+                    craft3d_kernel::short_number(largest),
+                ),
                 Shown::Itself => format!(
                     "{parameter}: too large for {}: the largest distance that fits along the face {} is {} {unit}",
                     role(edge),

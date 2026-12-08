@@ -228,13 +228,6 @@ pub(crate) enum Reason {
     /// faces leave no room is not shown by it.
     PastAxis,
     EndsBadly,
-    /// [`Reason::EndsBadly`] at the size asked where the search for what
-    /// fits built a smaller size ([`fit`], 2026-12-08, the review's F1 of
-    /// `check/blend-end`): an end of this edge is built up to some size
-    /// (in place, behind the tools' refusal: [`other_ends`]), which is not
-    /// said as a largest size, the end's refusal being no evidence of how
-    /// much room the faces leave; the words say that a smaller size builds.
-    EndsBadlySmaller,
     Reaches,
     LostNeighbour,
     InPieces,
@@ -440,9 +433,6 @@ impl Reason {
             Reason::EndsBadly => {
                 "the chamfer does not end cleanly: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another chamfered edge; chamfer the edges it continues in as well, or leave this one out"
             }
-            Reason::EndsBadlySmaller => {
-                "the chamfer does not end cleanly at this distance: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another chamfered edge; a smaller distance builds (one was tried and built): give a smaller distance, or chamfer the edges it continues in as well, or leave this one out"
-            }
             Reason::Reaches => {
                 "the chamfer reaches a face that is neither next to the edge nor at one of its ends: the distance is too large, or two chamfers meet in the middle of a face"
             }
@@ -627,9 +617,6 @@ impl Reason {
             }
             Reason::EndsBadly => {
                 "the fillet does not end cleanly: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; fillet the edges it continues in as well, or leave this one out"
-            }
-            Reason::EndsBadlySmaller => {
-                "the fillet does not end cleanly at this radius: at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; a smaller radius builds (one was tried and built): give a smaller radius, or fillet the edges it continues in as well, or leave this one out"
             }
             Reason::Reaches => {
                 "the fillet reaches a face that is neither next to the edge nor at one of its ends: the radius is too large, or two fillets meet in the middle of a face"

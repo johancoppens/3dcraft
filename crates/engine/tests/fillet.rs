@@ -679,16 +679,32 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
                 )),
                 "{k} {r}: {reason}"
             );
+            if r == 3.0 {
+                // At the limit itself "the largest found to fit is just
+                // below 3 mm" of the 3 mm asked read as a contradiction:
+                // since 2026-12-08 the radius that was built is said (an
+                // expectation changed: the words, as the chamfer's test
+                // says).
+                assert!(
+                    reason.contains(&format!(
+                        " asked is a hair too large beside the face {wall}: "
+                    )),
+                    "{k} {r}: {reason}"
+                );
+                let said = reason.rsplit(": ").next().unwrap();
+                let built: f64 = said.strip_suffix(" mm was built").unwrap().parse().unwrap();
+                assert!(built < 3.0 * k && built > 2.997 * k, "{k} {r}: {reason}");
+                continue;
+            }
             assert!(
                 reason.contains(&format!(" asked does not fit beside the face {wall}")),
                 "{k} {r}: {reason}"
             );
-            assert_eq!(
+            assert!(
                 reason.contains(&format!(
                     ", nor the radii tried from {} mm up to it",
                     3.0 * k
                 )),
-                r != 3.0,
                 "{k} {r}: {reason}"
             );
             assert!(

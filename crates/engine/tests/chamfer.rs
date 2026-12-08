@@ -568,16 +568,35 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
                 )),
                 "{k} {d}: {reason}"
             );
+            if d == 3.0 {
+                // At the limit itself (the cut line through the corner of
+                // the wall, by the closed form) "the largest found to fit
+                // is just below 3 mm" of the 3 mm asked read as a
+                // contradiction: since 2026-12-08 the distance that was
+                // built is said, with the digits it takes to differ (an
+                // expectation changed: the words; the distance said is
+                // held to lie below the limit by less than a thousandth of
+                // it).
+                assert!(
+                    reason.contains(&format!(
+                        " asked is a hair too large along the face {wall}: "
+                    )),
+                    "{k} {d}: {reason}"
+                );
+                let said = reason.rsplit(": ").next().unwrap();
+                let built: f64 = said.strip_suffix(" mm was built").unwrap().parse().unwrap();
+                assert!(built < 3.0 * k && built > 2.997 * k, "{k} {d}: {reason}");
+                continue;
+            }
             assert!(
                 reason.contains(&format!(" asked does not fit along the face {wall}")),
                 "{k} {d}: {reason}"
             );
-            assert_eq!(
+            assert!(
                 reason.contains(&format!(
                     ", nor the distances tried from {} mm up to it",
                     3.0 * k
                 )),
-                d != 3.0,
                 "{k} {d}: {reason}"
             );
             assert!(
@@ -1297,8 +1316,10 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
                 assert!(reason.contains(words), "{seed}: {reason}");
                 if words.contains("at this distance") {
+                    // A quarter of the distance asked is the first the
+                    // search tries, and builds.
                     assert!(
-                        reason.contains("a smaller distance builds"),
+                        reason.contains(&format!("({} mm was tried and builds)", smaller / 4.0)),
                         "{seed}: {reason}"
                     );
                 }

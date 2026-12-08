@@ -69,27 +69,49 @@ fn explain(
             shown: Shown::Builds,
         } => {
             let below = craft3d_kernel::fits_number(largest);
-            if craft3d_kernel::fits_shown(largest) < radius {
-                format!(
-                    "radius: too large for {}: the {} {unit} asked does not fit beside the face {}, nor the radii tried from {below} {unit} up to it; the largest found to fit is just below {below} {unit}",
-                    role(edge),
-                    craft3d_kernel::short_number(radius),
-                    face_name(face),
-                )
+            let tried = if craft3d_kernel::fits_shown(largest) < radius {
+                format!(", nor the radii tried from {below} {unit} up to it")
             } else {
-                // What fits lies within the six digits shown of the radius
-                // asked: "just below" that same number would read as a
-                // contradiction (the review's F4 of `check/blend-end`,
-                // 2026-12-08). The search builds within a thousand
-                // tolerances below where the room ends (`blend::fit`).
-                format!(
-                    "radius: too large for {}: the {} {unit} asked does not fit beside the face {}: the room ends at this radius itself, to the six digits shown, and one smaller by no more than a thousand times the document's tolerance was built; the largest found to fit is just below {below} {unit}",
-                    role(edge),
-                    craft3d_kernel::short_number(radius),
-                    face_name(face),
-                )
-            }
+                String::new()
+            };
+            format!(
+                "radius: too large for {}: the {} {unit} asked does not fit beside the face {}{tried}; the largest found to fit is just below {below} {unit}",
+                role(edge),
+                craft3d_kernel::short_number(radius),
+                face_name(face),
+            )
         }
+        // The room ends within the six digits shown of the radius asked:
+        // the radius that was built is said, with the digits it takes to
+        // differ (the review's F4 of `check/blend-end`, 2026-12-08; until
+        // then "the largest found to fit is just below" the radius asked).
+        KernelError::FilletTooLarge {
+            edge,
+            face,
+            radius,
+            largest,
+            shown: Shown::Hair,
+        } => format!(
+            "radius: too large for {}: the {} {unit} asked is a hair too large beside the face {}: {} {unit} was built",
+            role(edge),
+            craft3d_kernel::short_number(radius),
+            face_name(face),
+            craft3d_kernel::differing(largest, radius),
+        ),
+        // An end of the edge is not built at the radius asked, and a
+        // smaller one was tried and builds: not a largest radius (the
+        // review's F1, 2026-12-08; until then the words of an end no
+        // radius builds).
+        KernelError::FilletTooLarge {
+            edge,
+            largest,
+            shown: Shown::Smaller,
+            ..
+        } => format!(
+            "{}: the fillet does not end cleanly at this radius ({} {unit} was tried and builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; give a smaller radius, or fillet the edges it continues in as well, or leave this one out",
+            role(edge),
+            craft3d_kernel::short_number(largest),
+        ),
         // It builds, and every radius between it and the one asked is past
         // the rim's axis (worked out).
         KernelError::FilletTooLarge {
