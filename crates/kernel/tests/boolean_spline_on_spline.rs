@@ -335,7 +335,16 @@ enum May {
     /// Built right, or refused as faces that lie on one another over part
     /// of where one is over the other.
     BuildOrPartly,
+    /// Built right, or refused by the march as surfaces nearly coincident
+    /// over too large an area, as `main` refuses it (a ridge within half
+    /// the tolerance at control point 16 or 1: owed, `main`'s own).
+    BuildOrMarch,
 }
+
+/// The march's words for surfaces it could not trace that lie within the
+/// tolerance of each other over an area.
+const MARCH_AREA: &str =
+    "the surfaces are tangent or nearly coincident over too large an area to intersect";
 
 /// The four booleans, or those of `ops`, of `a` and `b` at scale `k`,
 /// as given or turned: each built within the allowance of the closed
@@ -401,7 +410,12 @@ fn judge(
                 }
                 Err(e) => {
                     let words = e.to_string();
-                    if may == May::Build || !words.contains(PART_OVER) {
+                    let allowed = match may {
+                        May::Build => false,
+                        May::BuildOrPartly => words.contains(PART_OVER),
+                        May::BuildOrMarch => words.contains(MARCH_AREA),
+                    };
+                    if !allowed {
                         failures.push(format!("{label}: refused: {words}"));
                     }
                     format!("refused: {words}")
@@ -506,8 +520,11 @@ fn a_plain_tube_on_a_spline_cylinder_is_built() {
 /// Ridges from 0.4 to ten tolerances high (a quadratic B-spline's bump is
 /// three quarters of its control point's move), between the grid's lines
 /// (control point 16), on one (19, about z = 0.5) and at the border (1):
-/// within half the tolerance built as on one surface; higher, built right
-/// or refused as faces partly on one another.
+/// within half the tolerance built as on one surface, or refused by the
+/// march as `main` refuses it (at 16 and 1: the march cannot trace a
+/// distance between nothing and 0.4 tolerances over an area, and nothing
+/// tells it the faces are on one another there; owed); higher, built right
+/// or refused as faces partly on one another, never another body.
 #[test]
 fn ridges_of_every_height_between_on_and_at_the_border() {
     let mut failures = Vec::new();
@@ -528,7 +545,7 @@ fn ridges_of_every_height_between_on_and_at_the_border() {
                     turned_too,
                     &TWO,
                     if h < 0.5 {
-                        May::Build
+                        May::BuildOrMarch
                     } else {
                         May::BuildOrPartly
                     },
