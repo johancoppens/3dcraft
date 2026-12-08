@@ -83,7 +83,7 @@ fn explain(
                 // 2026-12-08). The search builds within a thousand
                 // tolerances below where the room ends (`blend::fit`).
                 format!(
-                    "radius: too large for {}, by a little: the {} {unit} asked does not fit beside the face {}, where the room ends at about this radius; one a little smaller was built (smaller by no more than a thousand times the document's tolerance)",
+                    "radius: too large for {}: the {} {unit} asked does not fit beside the face {}: the room ends at this radius itself, to the six digits shown, and one smaller by no more than a thousand times the document's tolerance was built; the largest found to fit is just below {below} {unit}",
                     role(edge),
                     craft3d_kernel::short_number(radius),
                     face_name(face),

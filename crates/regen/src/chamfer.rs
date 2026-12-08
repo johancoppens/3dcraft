@@ -78,7 +78,7 @@ fn explain(
                         // What fits lies within the six digits shown of the
                         // distance asked (the fillet's words say why).
                         format!(
-                            "{parameter}: too large for {}, by a little: the {} {unit} asked does not fit along the face {}, where the room ends at about this distance; one a little smaller was built (smaller by no more than a thousand times the document's tolerance)",
+                            "{parameter}: too large for {}: the {} {unit} asked does not fit along the face {}: the room ends at this distance itself, to the six digits shown, and one smaller by no more than a thousand times the document's tolerance was built; the largest found to fit is just below {below} {unit}",
                             role(edge),
                             craft3d_kernel::short_number(distance),
                             face_name(face),
