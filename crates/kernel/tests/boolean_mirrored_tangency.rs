@@ -365,3 +365,45 @@ fn on_the_seam_the_two_cusps_touch() {
     .unwrap();
     assert!(checked.violations.is_empty(), "{:?}", checked.violations);
 }
+
+/// `shell::carried_out_for_tests`, the construction that cut kept walls,
+/// is the operand of the tests above and nothing else: no source of the
+/// workspace but `crates/kernel/src/shell.rs`, which defines it, names it
+/// (the tests may; docs/design/face-operations.md › *Debt*).
+#[test]
+fn the_old_construction_is_named_by_no_source() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<std::path::PathBuf> = entries.map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for group in ["crates", "apps"] {
+        for member in std::fs::read_dir(root.join(group)).unwrap() {
+            sources(&member.unwrap().path().join("src"), &mut files);
+        }
+    }
+    sources(&root.join("xtask/src"), &mut files);
+    assert!(files.len() > 100, "{} sources", files.len());
+    let defined = root.join("crates/kernel/src/shell.rs");
+    let naming: Vec<_> = files
+        .iter()
+        .filter(|f| **f != defined)
+        .filter(|f| {
+            std::fs::read_to_string(f)
+                .unwrap()
+                .contains("carried_out_for_tests")
+        })
+        .collect();
+    assert!(naming.is_empty(), "named outside the tests: {naming:?}");
+}

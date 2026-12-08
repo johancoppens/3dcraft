@@ -576,16 +576,12 @@ fn shell_held(
     )
 }
 
-/// The body [`shell`] built until 2026-12-08: every open face without a
-/// blend along it carried outward by the thickness whatever lies in front
-/// of it, and no check that the hollow cut a wall that stays. Where an open
-/// face meets a face that keeps a wall at a concave edge, or another part
-/// of the body lies within the thickness in front of one, it is a wrong
-/// shell: that wall is cut (docs/design/face-operations.md › *A shell's
-/// opening carried past its plane*). Kept only for tests of other
-/// operations written on such a body as a solid (the booleans at random
-/// design 114519's tangency, `crates/kernel/tests/boolean_mirrored_tangency.rs`):
-/// never for modelling.
+/// The construction that cut kept walls (the open faces carried outward,
+/// no look for a cut wall), kept only as the operand of three boolean tests
+/// (`crates/kernel/tests/boolean_mirrored_tangency.rs`), never a shell; no
+/// source but this file may name it (held by that file's
+/// `the_old_construction_is_named_by_no_source`; docs/design/face-operations.md
+/// › *A shell's opening carried past its plane*, *Debt*).
 #[doc(hidden)]
 pub fn carried_out_for_tests(
     body: &Body,
