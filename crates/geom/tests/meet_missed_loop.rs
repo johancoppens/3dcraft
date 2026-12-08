@@ -474,6 +474,22 @@ fn a_closed_curve_of_any_size_and_depth_is_traced() {
     none_missed("any size and depth, against a plane", &verdicts);
 }
 
+/// A bowl whose lowest point lies 5 tolerances under the plane (a minimum
+/// on the far side: no side is kept, the disc is the model's alone), a dip
+/// 19 tolerances through beside the circle the bowl crosses the plane in,
+/// at three scales.
+#[test]
+fn a_closed_curve_beside_a_bowl_through_the_plane_is_traced() {
+    let mut verdicts = Vec::new();
+    for k in [1e-3, 1.0, 1e3] {
+        for r in [0.15, 0.3] {
+            let roof = Roof::new(1e-3, 1e-3, -5e-6, (r, 0.0125), 0.025, 19.0, Other::Plane);
+            verdicts.extend(ask(&format!("bowl through by 5 t at={r}"), &roof, k));
+        }
+    }
+    none_missed("a bowl through the plane", &verdicts);
+}
+
 /// How far the reach goes: the bowl's bottom 1e3 to 1e6 tolerances (1e-3
 /// to 1) over the plane, the dip still 19 tolerances through it, at three
 /// scales.

@@ -161,9 +161,16 @@ fn plain(roof: &Roof) -> f64 {
 /// `∫∫ max(0, h − δ)` over [-1, 1]²: the saddle's by [`above`], the dip's
 /// change to it over its support by a grid of 600 by 600.
 fn shared(roof: &Roof, delta: f64) -> f64 {
-    // (A bowl or a trough over the plate: all of it over.)
+    // (A bowl or a trough over the plate: all of it over; a bowl whose
+    // lowest point is under the plate's bottom, `δ > 0`, less what lies
+    // under it in the ellipse `a (x² + ay y²) < δ`, `π δ² / (2 a √ay)`.)
     let base = if roof.ay >= 0.0 {
-        plain(roof) - 4.0 * delta
+        let under = if roof.ay > 0.0 && delta > 0.0 {
+            std::f64::consts::PI * delta * delta / (2.0 * roof.a * roof.ay.sqrt())
+        } else {
+            0.0
+        };
+        plain(roof) - 4.0 * delta + under
     } else {
         above(roof.a, -delta)
     };
@@ -524,9 +531,9 @@ fn dips_beside_the_cross_of_a_saddle_on_its_plane() {
 /// every boolean of it judged as the families judge theirs (the families'
 /// full breadth is ignored, a probe, for its time): the saddle 0.9
 /// tolerances over the plate and on it, the bowl 5 and 1e6 tolerances clear
-/// of the plate, 100 over the rod, 1e4 over the ball. (The trough's
-/// booleans take some twenty seconds each and are the probe's alone; its
-/// meetings are in `meet_missed_loop.rs`.)
+/// of the plate and 5 under it (its lowest point under the plate's bottom,
+/// where no side is kept), 100 over the rod, 1e4 over the ball. (The
+/// trough is sampled by `a_trough_sampled`.)
 #[test]
 fn every_family_sampled() {
     let mut tally = Tally::default();
@@ -547,6 +554,14 @@ fn every_family_sampled() {
             Roof::dipped_on(1e-3, 1.0, -5.0, 0.0875, 0.0125),
             -5.0,
             1e-3,
+            true,
+            Other::Plate,
+        ),
+        (
+            "bowl 5 t through",
+            Roof::dipped_on(1e-3, 1.0, 5.0, 0.3, 0.0125),
+            5.0,
+            1.0,
             true,
             Other::Plate,
         ),
@@ -579,6 +594,27 @@ fn every_family_sampled() {
         tally.ask_against(what, roof, d, (greville(i), greville(j)), k, turned, other);
     }
     tally.holds("every family sampled");
+}
+
+/// One trough boolean in the gate: the trough `1e-3 x²` on the plate's
+/// bottom along `x = 0`, the dip 0.2 from the line (the cheapest of the
+/// family that is built, some twenty seconds in release; nearer the line
+/// it takes a minute or more, `a_dip_beside_a_trough_touching_the_plate`).
+#[test]
+fn a_trough_sampled() {
+    let mut tally = Tally::default();
+    let roof = Roof::dipped_on(1e-3, 0.0, 0.0, 0.2, 0.0125);
+    if let Some((i, j, _)) = roof.dip {
+        tally.ask(
+            "trough a=1e-3, dip at=(0.2,0.0125)",
+            roof,
+            0.0,
+            (greville(i), greville(j)),
+            1.0,
+            false,
+        );
+    }
+    tally.holds("a trough sampled");
 }
 
 /// The roof's height has its closed form: the spline as evaluated.

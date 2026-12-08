@@ -2782,7 +2782,7 @@ impl Marcher {
         }
         if s.flat {
             return Err(GeomError::Unsupported(
-                "surfaces that touch along a curve, or with more than second-order contact, without a closed form",
+                "surfaces that touch along a curve, or with more than second-order contact, without a closed form: the two faces touch along a line here, or very flatly at a point; moved apart, or into each other by more than the tolerance, they can be met",
             ));
         }
         // Where the surfaces are a little apart at a crossing (within the
