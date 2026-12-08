@@ -505,6 +505,20 @@ fn numeric(
     } else {
         (a, b)
     };
+    // A flat face stored as a spline (STEP planes written as B-splines,
+    // ruled faces) is not walked against a spline that bends: one span,
+    // the whole face, it would hold the disc about a stationary point to
+    // nothing narrower than the face, and the other's features between the
+    // disc's samples would be missed; against it the other is bound as
+    // against a plane (`march/proven.rs`; the eighth review's R9-1).
+    let (walked, other) = if matches!(other, Surface::Bezier(_) | Surface::Nurbs(_))
+        && super::field::flat_spline(walked).is_some()
+        && super::field::flat_spline(other).is_none()
+    {
+        (other, walked)
+    } else {
+        (walked, other)
+    };
     // A ball far larger than the box is not walked where the other
     // surface is a cone: its points come back rounded at the size of its
     // centre and radius (a chart of radius 2e4 places a point to 4e-12,

@@ -40,27 +40,43 @@
 //!
 //! **The cap** (a rational spline face; a cone, a torus or another spline
 //! as the other surface; a ball far larger than the part, whose distance
-//! is taken without loss and whose `ρ²` would not be): the disc no wider
-//! than the span the point lies in, by the speeds there. This is no proof.
-//! It holds the disc to the pieces the face is made of, which a feature of
-//! a spline is no smaller than in its own parameters; what lies between the
-//! rings within one span is still unseen (owed: `docs/design/booleans.md` ›
-//! *A closed curve inside a disc*).
-
+//! is taken without loss and whose `ρ²` would not be: no meaning is lost
+//! by its form, but its coefficients would be rounded at the size of its
+//! centre): the disc no nearer the edge of the span the point lies in than
+//! the point is, by the speeds there, nor nearer the edge of the span of a
+//! spline field its foot lies in. This is no proof. It holds the disc to
+//! the pieces the faces are made of, which a feature of a spline is no
+//! smaller than in its own parameters; what lies between the rings within
+//! one span is still unseen (owed: `docs/design/booleans.md` › *A closed
+//! curve inside a disc*). A flat face stored as a spline is not walked
+//! against one that bends (`meet.rs` › `numeric`), and against it the bound
+//! is the plane's, as far as the foot of the point lies inside it.
 //!
-//! **Pieces, and the sign.** A span is asked whole first; one that fails
-//! is halved (de Casteljau, across its longer side by the speeds) and its
-//! halves asked, down to [`DEPTH`] halvings, since a hull bounds a piece
-//! the more tightly the smaller it is (a single bicubic dome is one span,
-//! and only its pieces near the point keep the Hessian's model). Where the
-//! point is an extremum (a minimum over the other surface or touching it,
-//! or a maximum under it), a piece also passes whose coefficients all have
-//! that side's sign beyond their rounding: `f` keeps its sign there, so no
-//! zero of it lies in the piece, which is all the disc claims of it. The
-//! disc is cut back to the nearest piece that fails both.
+//! **Pieces.** A span is asked whole first; one that fails is halved (de
+//! Casteljau, across its longer side by the speeds) and its halves asked,
+//! down to [`DEPTH`] halvings, since a hull bounds a piece the more
+//! tightly the smaller it is (a single bicubic dome is one span, and only
+//! its pieces near the point keep the Hessian's model). The model is proven
+//! over the rectangle out to the nearest piece that fails, and to the
+//! nearest line of knots across which the gradient may jump (a knot of the
+//! degree's multiplicity or more).
+//!
+//! **The sign, beyond that rectangle.** About an extremum (a minimum over
+//! the other surface or touching it, a maximum under it; the side the
+//! Hessian's, and the place's own where that lies beyond the tolerance),
+//! the disc may reach past the rectangle over pieces whose coefficients
+//! all keep that side's sign beyond their rounding: `f` has no zero there,
+//! which is all the disc claims of them. Beyond the rectangle the sign is
+//! asked of every piece, whether or not its second derivatives keep the
+//! model: a piece that keeps it, fenced off from the point by pieces that
+//! do not, is not joined to it by the model (the ninth review's island, a
+//! second bowl of the roof's own curvature through the plane beyond a
+//! fence that keeps clear of it). The disc is cut back to the nearest piece
+//! past the rectangle that does not keep the sign, or to the rectangle
+//! where the point is no extremum.
 
 use super::{DISC_MODEL, Marcher, Stationary};
-use crate::intersect::field::Field;
+use crate::intersect::field::{Field, flat_spline};
 use crate::{BezierSpan, RationalBezierPatch, Surface};
 use craft3d_math::{Portable, Vec3};
 use std::sync::Arc;
@@ -155,11 +171,13 @@ impl Poly {
 impl Marcher {
     /// The widest a disc about the stationary point `s` may be, in units
     /// of length: by the bound where the chart is a polynomial spline and
-    /// the field a plane, a cylinder or a ball, by the span the point lies
-    /// in for any other spline, and unlimited on an analytic surface (no
-    /// feature of it is smaller than it). Zero where no span can be had.
+    /// the field a plane (or a flat spline), a cylinder or a ball; by the
+    /// span the point lies in, of the chart and of a spline field, where no
+    /// bound is had; unlimited between analytic surfaces (no feature of
+    /// them is smaller than they are). Zero where no span can be had.
     pub(super) fn disc_limit(&self, s: &Stationary) -> f64 {
         let c = &self.chart;
+        let field_cap = self.field_cap(s);
         let spans: Arc<Vec<BezierSpan>> = match &c.surface {
             Surface::Nurbs(n) => match n.bezier_spans_shared() {
                 Ok(spans) => spans,
@@ -170,46 +188,26 @@ impl Marcher {
                 v: (0.0, 1.0),
                 patch: RationalBezierPatch::from_bezier(b),
             }]),
-            _ => return f64::INFINITY,
+            _ => return field_cap,
         };
-        let form = match &self.field {
-            Field::Plane { origin, normal } => Some(Form::Linear {
-                normal: *normal,
-                offset: normal.dot(*origin),
-            }),
-            Field::Cylinder { frame, radius } => {
-                let (x, y, _) = frame.local(s.e.p);
-                Some(Form::Squares {
-                    center: frame.origin(),
-                    axes: vec![frame.x(), frame.y()],
-                    r2: radius * radius,
-                    factor: 2.0 * x.phypot(y),
-                })
-            }
-            Field::Sphere {
-                center,
-                radius,
-                lossless,
-                ..
-            } if !*lossless => Some(Form::Squares {
-                center: *center,
-                axes: vec![Vec3::X, Vec3::Y, Vec3::Z],
-                r2: radius * radius,
-                factor: 2.0 * (s.e.p - *center).length(),
-            }),
-            _ => None,
+        let (form, form_cap) = match self.form(s) {
+            Some((form, cap)) => (Some(form), cap),
+            None => (None, f64::INFINITY),
         };
         let proven = form.filter(|_| {
             !c.periodic_u && !c.periodic_v && spans.iter().all(|sp| sp.patch.is_polynomial())
         });
         let Some(form) = proven else {
-            // The cap: the span the point lies in.
-            return spans
+            // The cap: the distance to the edge of the span the point lies
+            // in, of the chart and of a spline field.
+            let own = spans
                 .iter()
                 .find(|sp| sp.u.0 <= s.u && s.u <= sp.u.1 && sp.v.0 <= s.v && s.v <= sp.v.1)
                 .map_or(0.0, |sp| {
-                    ((sp.u.1 - sp.u.0) * s.lu).min((sp.v.1 - sp.v.0) * s.lv)
+                    ((s.u - sp.u.0).min(sp.u.1 - s.u) * s.lu)
+                        .min((s.v - sp.v.0).min(sp.v.1 - s.v) * s.lv)
                 });
+            return own.min(field_cap);
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
         // (times its factor), and its weaker eigenvalue.
@@ -229,50 +227,246 @@ impl Marcher {
         if budget.is_nan() || budget <= 0.0 {
             return 0.0;
         }
-        // The sign `f` keeps about an extremum.
-        let side = (h.0 * h.2 - h.1 * h.1 > 0.0).then_some(if h.0 > 0.0 { 1.0 } else { -1.0 });
         let reach = |poly: &Poly| {
             let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
             (gap(s.u, poly.u) * s.lu).max(gap(s.v, poly.v) * s.lv)
         };
-        let mut limit = f64::INFINITY;
-        for sp in spans.iter() {
-            let Some(poly) = poly_of(sp, &form) else {
-                limit = limit.min(reach(&Poly {
+        let far = |poly: &Poly| {
+            let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
+            (most(s.u, poly.u) * s.lu).max(most(s.v, poly.v) * s.lv)
+        };
+        let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
+        // The rectangle over which the Hessian's model is proven: out to
+        // the nearest piece (halved up to `DEPTH` times) whose second
+        // derivatives stray, and to the nearest line of knots across which
+        // the gradient may jump (multiplicity of the degree or more).
+        let mut hessian = self.c0_reach(s);
+        for (sp, poly) in spans.iter().zip(&pieces) {
+            let Some(poly) = poly else {
+                let whole = Poly {
                     du: 0,
                     dv: 0,
                     c: Vec::new(),
                     u: sp.u,
                     v: sp.v,
-                }));
+                };
+                hessian = hessian.min(reach(&whole));
                 continue;
             };
-            let mut todo = vec![(poly, 0_u32)];
+            let mut todo = vec![(poly.clone(), 0_u32)];
             while let Some((piece, depth)) = todo.pop() {
-                let far = reach(&piece);
-                if far >= limit {
+                let near = reach(&piece);
+                if near >= hessian {
                     continue;
                 }
-                let holds = second_deviation(&piece, h).is_some_and(|d| d <= budget)
-                    || side.is_some_and(|sd| keeps_sign(&piece, sd));
-                if holds {
+                if second_deviation(&piece, h).is_some_and(|d| d <= budget) {
                     continue;
                 }
                 if depth >= DEPTH {
-                    limit = far;
+                    hessian = near;
                     continue;
                 }
-                let along_u = (piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv;
-                match piece.halves(along_u) {
+                match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
+                {
                     Some((a, b)) => {
                         todo.push((a, depth + 1));
                         todo.push((b, depth + 1));
                     }
-                    None => limit = far,
+                    None => hessian = near,
                 }
             }
         }
+        // Inside that rectangle `∇f` is `H x` within less than `λ |x|`: the
+        // one critical point lies within `r0 = |∇f(p)| / ((1 − DISC_MODEL)
+        // λ)` of the point the search for it stopped at, which is next to
+        // nothing where Newton converged; a disc not well wider than that
+        // is not made.
+        let (ma, sa) = (
+            0.5 * (ha + hc),
+            (0.25 * (ha - hc) * (ha - hc) + hb * hb).sqrt(),
+        );
+        let r0 = s.g.0.phypot(s.g.1) / ((1.0 - DISC_MODEL) * (ma.abs() - sa).abs());
+        // About an extremum (its side the Hessian's, and the place's own
+        // where that is beyond the tolerance), beyond that rectangle a
+        // piece must keep the sign: `f` then has no zero there, which is
+        // all the disc claims of it. (A piece that passes the Hessian's
+        // test beyond a piece that fails it is not joined to the point by
+        // the model: the eighth review's island.)
+        let det = h.0 * h.2 - h.1 * h.1;
+        let side = (det > 0.0)
+            .then_some(if h.0 > 0.0 { 1.0 } else { -1.0 })
+            .filter(|side: &f64| !(s.e.f.abs() > self.tol.linear && s.e.f * side < 0.0));
+        let mut limit = hessian;
+        if let Some(side) = side {
+            limit = f64::INFINITY;
+            for poly in pieces.iter().flatten() {
+                let mut todo = vec![(poly.clone(), 0_u32)];
+                while let Some((piece, depth)) = todo.pop() {
+                    let near = reach(&piece);
+                    if near >= limit || far(&piece) < hessian {
+                        continue;
+                    }
+                    if keeps_sign(&piece, side) {
+                        continue;
+                    }
+                    if depth >= DEPTH {
+                        limit = near.max(hessian);
+                        continue;
+                    }
+                    match piece
+                        .halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
+                    {
+                        Some((a, b)) => {
+                            todo.push((a, depth + 1));
+                            todo.push((b, depth + 1));
+                        }
+                        None => limit = near.max(hessian),
+                    }
+                }
+            }
+            // (A span whose polynomial could not be had fails.)
+            for (sp, poly) in spans.iter().zip(&pieces) {
+                if poly.is_none() {
+                    let whole = Poly {
+                        du: 0,
+                        dv: 0,
+                        c: Vec::new(),
+                        u: sp.u,
+                        v: sp.v,
+                    };
+                    limit = limit.min(reach(&whole).max(hessian));
+                }
+            }
+        }
+        let limit = limit.min(form_cap);
+        if r0.is_nan() || 4.0 * r0 > limit {
+            return 0.0;
+        }
         limit
+    }
+
+    /// What the bound is taken of, with how far the disc may reach where
+    /// the form holds only so far: against a plane, a cylinder or a ball
+    /// (not one far larger than the part, whose distance is taken without
+    /// loss), and against a flat spline (every control point on one plane:
+    /// a plane where its foot lies inside it), as far as the foot of the
+    /// point lies from the flat spline's border.
+    fn form(&self, s: &Stationary) -> Option<(Form, f64)> {
+        match &self.field {
+            Field::Plane { origin, normal } => Some((
+                Form::Linear {
+                    normal: *normal,
+                    offset: normal.dot(*origin),
+                },
+                f64::INFINITY,
+            )),
+            Field::Cylinder { frame, radius } => {
+                let (x, y, _) = frame.local(s.e.p);
+                Some((
+                    Form::Squares {
+                        center: frame.origin(),
+                        axes: vec![frame.x(), frame.y()],
+                        r2: radius * radius,
+                        factor: 2.0 * x.phypot(y),
+                    },
+                    f64::INFINITY,
+                ))
+            }
+            Field::Sphere {
+                center,
+                radius,
+                lossless,
+                ..
+            } if !*lossless => Some((
+                Form::Squares {
+                    center: *center,
+                    axes: vec![Vec3::X, Vec3::Y, Vec3::Z],
+                    r2: radius * radius,
+                    factor: 2.0 * (s.e.p - *center).length(),
+                },
+                f64::INFINITY,
+            )),
+            Field::Free(projector) => {
+                let (origin, normal) = flat_spline(projector.surface())?;
+                let (fu, fv, _) = projector.foot(s.e.p);
+                let surface = projector.surface();
+                let ((u0, u1), (v0, v1)) = surface.domain();
+                let (_, su, sv) = surface.derivatives(fu, fv);
+                let inside = ((fu - u0).min(u1 - fu) * su.length())
+                    .min((fv - v0).min(v1 - fv) * sv.length());
+                Some((
+                    Form::Linear {
+                        normal,
+                        offset: normal.dot(origin),
+                    },
+                    inside.max(0.0),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// The cap a spline field sets (the distance from the foot of the point
+    /// to the edge of its span there, by its speeds), where it is no flat
+    /// spline; unlimited for any other field.
+    fn field_cap(&self, s: &Stationary) -> f64 {
+        let Field::Free(projector) = &self.field else {
+            return f64::INFINITY;
+        };
+        let surface = projector.surface();
+        if flat_spline(surface).is_some() {
+            return f64::INFINITY;
+        }
+        let spans: Arc<Vec<BezierSpan>> = match surface {
+            Surface::Nurbs(n) => match n.bezier_spans_shared() {
+                Ok(spans) => spans,
+                Err(_) => return 0.0,
+            },
+            Surface::Bezier(b) => Arc::new(vec![BezierSpan {
+                u: (0.0, 1.0),
+                v: (0.0, 1.0),
+                patch: RationalBezierPatch::from_bezier(b),
+            }]),
+            _ => return f64::INFINITY,
+        };
+        let (fu, fv, _) = projector.foot(s.e.p);
+        let (_, su, sv) = surface.derivatives(fu, fv);
+        spans
+            .iter()
+            .find(|sp| sp.u.0 <= fu && fu <= sp.u.1 && sp.v.0 <= fv && fv <= sp.v.1)
+            .map_or(0.0, |sp| {
+                ((fu - sp.u.0).min(sp.u.1 - fu) * su.length())
+                    .min((fv - sp.v.0).min(sp.v.1 - fv) * sv.length())
+            })
+    }
+
+    /// How far the nearest line of knots of the chart lies at which its
+    /// derivatives may jump (a knot of multiplicity of the degree or
+    /// more): the gradient of `f` is not continuous across it.
+    fn c0_reach(&self, s: &Stationary) -> f64 {
+        let Surface::Nurbs(n) = &self.chart.surface else {
+            return f64::INFINITY;
+        };
+        let (p, q) = n.degrees();
+        let jumps = |knots: &[f64], degree: usize, at: f64, speed: f64| {
+            let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
+                return f64::INFINITY;
+            };
+            let mut nearest = f64::INFINITY;
+            let mut k = 0;
+            while k < knots.len() {
+                let Some(&x) = knots.get(k) else { break };
+                let count = knots
+                    .get(k..)
+                    .map_or(0, |rest| rest.iter().take_while(|y| **y == x).count());
+                if x > lo && x < hi && count >= degree.max(1) {
+                    nearest = nearest.min((x - at).abs() * speed);
+                }
+                k += count.max(1);
+            }
+            nearest
+        };
+        jumps(n.knots_u(), p, s.u, s.lu).min(jumps(n.knots_v(), q, s.v, s.lv))
     }
 }
 
