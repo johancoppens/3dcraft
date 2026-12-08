@@ -4305,11 +4305,27 @@ pub fn tangent_chain(
 /// The edges `edge` goes straight on into, one at each of its ends at
 /// most, each with its two faces: as a chain is followed
 /// ([`tangent_chain`]), the one other edge at the vertex that leaves it
-/// straight on and is not a smooth one. What a refusal of an edge that
-/// goes on into an edge that is not selected ([`crate::GOES_ON_INTO`])
-/// names.
-pub fn goes_on_into(body: &Body, edge: EdgeId) -> Vec<(EdgeId, [FaceId; 2])> {
-    continuations(body, &edge_uses(body), &vertex_edges(body), edge)
+/// straight on and is not a smooth one. The first of the two faces is the
+/// one that takes the place of `first` along it, as a chain has it (the
+/// face both edges have where that is `first`, and otherwise the other
+/// one), so a chamfer of it measured from that face goes on as this
+/// edge's does. What a refusal of an edge that goes on into an edge that
+/// is not selected ([`crate::GOES_ON_INTO`]) names.
+pub fn goes_on_into(body: &Body, edge: EdgeId, first: FaceId) -> Vec<(EdgeId, [FaceId; 2])> {
+    let uses = edge_uses(body);
+    let own = faces_of(&uses, edge);
+    continuations(body, &uses, &vertex_edges(body), edge)
+        .into_iter()
+        .map(|(next, [a, b])| {
+            let shared = |face: FaceId| own.is_some_and(|own| own.contains(&face));
+            let leads = match (shared(a), shared(b)) {
+                (true, false) => a == first,
+                (false, true) => b != first,
+                _ => b != first,
+            };
+            (next, if leads { [a, b] } else { [b, a] })
+        })
+        .collect()
 }
 
 /// [`goes_on_into`], with the body's uses at hand.

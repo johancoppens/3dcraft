@@ -170,14 +170,24 @@ fn explain(
         KernelError::Chamfer { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
             // An edge that goes on smoothly into edges that are not
-            // selected: those edges, named by their faces.
+            // selected: those edges, each by its own name (two faces may
+            // have more edges between them than this one) and by the
+            // faces it lies between, first the one that goes on as this
+            // edge's first face.
             if let Some(edge) = edge
                 && reason.contains(craft3d_kernel::GOES_ON_INTO)
+                && let Some(pick) = reference(edge)
             {
-                let into: Vec<String> = kernel::goes_on_into(body, edge)
+                let into: Vec<String> = kernel::goes_on_into(body, edge, pick.first)
                     .into_iter()
                     .filter(|(next, _)| reference(*next).is_none())
-                    .map(|(_, [a, b])| format!("between {} and {}", face_name(a), face_name(b)))
+                    .map(|(next, [a, b])| {
+                        let between = format!("between {} and {}", face_name(a), face_name(b));
+                        match names.edge_name(next.0 as usize) {
+                            Some(own) => format!("{own} ({between})"),
+                            None => between,
+                        }
+                    })
                     .collect();
                 let named = match into.as_slice() {
                     [one] => Some(format!("the edge {one}, which is not selected")),

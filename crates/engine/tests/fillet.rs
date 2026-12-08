@@ -568,7 +568,7 @@ fn a_chain_of_lines_and_arcs_is_picked_by_one_of_its_edges() {
         // the words).
         assert!(
             reason.contains(
-                "): the fillet cannot stop where this edge goes on smoothly into the edges between "
+                "): the fillet cannot stop where this edge goes on smoothly into the edges "
             ),
             "{reason}"
         );
@@ -578,31 +578,23 @@ fn a_chain_of_lines_and_arcs_is_picked_by_one_of_its_edges() {
             ),
             "{reason}"
         );
-        // Each is named by its two faces. Selecting what a refusal names,
-        // refusal by refusal (the arcs go on in the rim's other straight
-        // edge), ends in the fillet the chain gives.
+        // Each is named, by its own name and by its two faces. Selecting
+        // what a refusal names, refusal by refusal (the arcs go on in the
+        // rim's other straight edge), ends in the fillet the chain gives.
+        assert_eq!(named_edges(&reason).len(), 2, "{reason}");
         let mut edges = vec![pair.clone()];
         let mut reason = reason;
         let mut rounds = 0;
         loop {
             rounds += 1;
             assert!(rounds <= 4, "{reason}");
-            let named = reason
-                .split("goes on smoothly into the edge")
-                .nth(1)
-                .unwrap()
-                .trim_start_matches('s')
-                .trim_start()
-                .split(", which ")
-                .next()
-                .unwrap()
-                .to_string();
-            for part in named.split(" and between ") {
-                let (a, b) = part
-                    .trim_start_matches("between ")
-                    .split_once(" and ")
-                    .unwrap();
-                edges.push(json!([a, b]));
+            let named = named_edges(&reason);
+            assert!(!named.is_empty(), "{reason}");
+            for (own, faces) in named {
+                edges.push(match own {
+                    Some(edge) => json!(edge),
+                    None => json!(faces),
+                });
             }
             let result = run(
                 &mut s,

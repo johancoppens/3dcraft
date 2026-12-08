@@ -412,11 +412,60 @@ fn a_chain_of_lines_and_arcs_is_picked_by_one_of_its_edges() {
             json!({"feature": "Rim", "chain": false}),
         );
         assert!(reason.starts_with("edges.0 (between "), "{reason}");
-        assert!(reason.contains("does not end cleanly"), "{reason}");
+        // The straight edge goes on into the rim's arcs at both its ends,
+        // and the refusal names them (since 2026-12-08; until then "the
+        // chamfer does not end cleanly: at one end of the edge it would
+        // stop in a face of its own, because …", the tools' words for
+        // several causes, of which this was one: an expectation changed,
+        // the words).
         assert!(
-            reason.contains("chamfer the edges it continues in as well"),
+            reason.contains(
+                "): the chamfer cannot stop where this edge goes on smoothly into the edges "
+            ),
             "{reason}"
         );
+        assert!(
+            reason.ends_with(
+                ", which are not selected: chamfer the edges it continues in as well (chain selects them), or leave this one out"
+            ),
+            "{reason}"
+        );
+        // Each is named, by its own name and by its two faces, the top
+        // first: the face the first distance goes on along. Selecting
+        // what a refusal names, with that face, refusal by refusal, ends
+        // in the chamfer the chain gives.
+        assert_eq!(named_edges(&reason).len(), 2, "{reason}");
+        let mut edges = vec![json!([top, wall])];
+        let mut reason = reason;
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds <= 4, "{reason}");
+            let named = named_edges(&reason);
+            assert!(!named.is_empty(), "{reason}");
+            for (own, faces) in named {
+                assert_eq!(faces[0], *top, "{reason}");
+                edges.push(match own {
+                    Some(edge) => json!([edge, faces[0]]),
+                    None => json!(faces),
+                });
+            }
+            let result = run(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Rim", "chain": false, "edges": edges}),
+            );
+            if result["status"] == "ok" {
+                break;
+            }
+            reason = result["error"].as_str().unwrap().to_string();
+            assert!(
+                reason.contains("cannot stop where this edge goes on smoothly into the edge"),
+                "{reason}"
+            );
+        }
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        assert_solid(&mut s, "Rim", whole - removed, None, k);
     }
 }
 

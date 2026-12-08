@@ -16,6 +16,41 @@ use craft3d_engine::Session;
 use craft3d_math::Portable;
 use serde_json::{Value, json};
 
+/// The edges a refusal names as those its edge goes on in smoothly, in
+/// the order it names them: each with its own name, where it has one, and
+/// the two faces it lies between ("… goes on smoothly into the edge E
+/// (between P and Q), which is not selected", or "the edges E (between P
+/// and Q) and G (between R and S), which are not selected"; without a
+/// name of its own, "the edge between P and Q").
+pub fn named_edges(reason: &str) -> Vec<(Option<String>, [String; 2])> {
+    let Some(rest) = reason.split("goes on smoothly into the edge").nth(1) else {
+        return Vec::new();
+    };
+    let list = rest.split(", which ").next().unwrap_or("");
+    let words: Vec<&str> = list.split_whitespace().collect();
+    let mut found = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        let own = match *word {
+            "(between" => i
+                .checked_sub(1)
+                .and_then(|before| words.get(before))
+                .map(|name| name.to_string()),
+            "between" => None,
+            _ => continue,
+        };
+        let (Some(a), Some(b)) = (words.get(i + 1), words.get(i + 3)) else {
+            continue;
+        };
+        // (The bracket of an edge named closes after its second face.)
+        let b = match own {
+            Some(_) => b.strip_suffix(')').unwrap_or(b),
+            None => b,
+        };
+        found.push((own, [a.to_string(), b.to_string()]));
+    }
+    found
+}
+
 pub const SCALES: [f64; 3] = [1e-3, 1.0, 1e6];
 
 // Faces of a block: 0 bottom, 1 top, 2 front (-y), 3 back (+y), 4 left
