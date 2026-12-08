@@ -498,6 +498,41 @@ fn a_held_polygon_comes_back_whole() {
     }
 }
 
+/// A polygon of 1000 sides held about a written centre follows its radius
+/// ten times larger and a tenth (R1-4: tied, it drew and then exceeded the
+/// solver's work limit at ten times its radius).
+#[test]
+fn a_held_polygon_of_a_thousand_sides_follows_its_radius() {
+    let mut s = session();
+    new_document(&mut s, 1.0, false);
+    set(&mut s, "pr", 10.0);
+    let made = run(
+        &mut s,
+        "sketch.polygon",
+        json!({"sketch": "S", "center": ["3 mm", "-2 mm"], "sides": 1000, "radius": "pr"}),
+    );
+    assert_eq!(made["status"], "ok", "{}", made["error"]);
+    assert_eq!(made["dof"], 0);
+    let first = made["points"][0].as_str().unwrap().to_string();
+    for r in [100.0, 1.0, 10.0] {
+        set(&mut s, "pr", r);
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        assert_eq!(inspected["status"], "ok", "{}", inspected["error"]);
+        assert_eq!(inspected["dof"], 0);
+        let point = inspected["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == first.as_str())
+            .unwrap();
+        let (x, y) = (point["x"].as_f64().unwrap(), point["y"].as_f64().unwrap());
+        assert!(
+            (x - (3.0 + r)).abs() <= 1e-9 * r && (y + 2.0).abs() <= 1e-9 * r,
+            "radius {r}: the first corner at ({x}, {y})"
+        );
+    }
+}
+
 // ------------------------------------------------- words of the same review
 
 /// An arc's end given by the id of a point that its `x` and `y` hold is
