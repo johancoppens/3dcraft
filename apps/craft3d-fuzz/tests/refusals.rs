@@ -40,7 +40,12 @@
 //! the same body made another way: the layer `feature.thicken` makes
 //! inside every face but the open one, before the shell takes the solid.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use craft3d_fuzz::runner::Applied;
 use craft3d_fuzz::{Deep, Design, Options, Report, Runner};
