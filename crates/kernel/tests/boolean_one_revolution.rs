@@ -166,9 +166,9 @@ const QUICK: f64 = 60.0;
 /// The most work a case may ask for: two hundred million units of the
 /// ledger, the same on every run and machine (the time above is not). The
 /// march these cases took before asked from 220 million (the sixths) to
-/// ten billion (the quarters); the dearest horn boolean of the kernel's
-/// tests asked 42 million (2026-12-08), and the test prints its own
-/// dearest case.
+/// ten billion (the quarters); the dearest case here asks 41.8 million
+/// (Check 47980471518), so the bound leaves nearly five times that, and
+/// the test prints its dearest case.
 const WORK: u64 = 200_000_000;
 
 /// What a boolean is held to.
