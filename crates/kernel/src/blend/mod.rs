@@ -283,6 +283,13 @@ pub(crate) enum Reason {
     FreePastEnd,
     FreeApproximation,
     FreeTooLarge,
+    /// [`Reason::FreeTooLarge`] of an edge whose cut at an end lies
+    /// further back than the edge's middle (found going in from the end,
+    /// `rolling::walked_in`, 2026-12-08): in the same words. Apart so that
+    /// the edge is given to the tools as it was while such a cut was not
+    /// found ([`other_ends`]): what the tools build of it they build
+    /// still, and where they do not either, this is what is said.
+    FreeTooLargeBack,
     /// An edge built in place whose end is no longer a corner of three
     /// faces once an earlier edge of the same blend is built, though it
     /// was one in the body given (`rolling::blend_items`, 2026-12-08;
@@ -512,7 +519,7 @@ impl Reason {
             Reason::FreeApproximation => {
                 "the chamfer face along this edge could not be approximated within the tolerance"
             }
-            Reason::FreeTooLarge => {
+            Reason::FreeTooLarge | Reason::FreeTooLargeBack => {
                 "the chamfer reaches past an edge at the end of the edge: the distance is too large for that face"
             }
             Reason::FreeCornerTaken => {
@@ -704,7 +711,7 @@ impl Reason {
             Reason::FreeApproximation => {
                 "the fillet face along this edge could not be approximated within the tolerance"
             }
-            Reason::FreeTooLarge => {
+            Reason::FreeTooLarge | Reason::FreeTooLargeBack => {
                 "the fillet reaches past an edge at the end of the edge: the radius is too large for that face"
             }
             Reason::FreeCornerTaken => {
@@ -3645,8 +3652,57 @@ const OTHER_TRIES: usize = 3;
 ///
 /// A request changes construction once at most, and at most
 /// [`OTHER_TRIES`] builds are made.
+///
+/// And where the tools refused an end after other edges of the blend were
+/// built in place, and none of this builds, every edge is given to the
+/// tools, as before there was a routed class (since 2026-12-08: an edge
+/// that now builds in place, its cut found further back, leaves the tools
+/// another body than one that was refused there and went to the tools
+/// itself; random design 20799064's step 5).
 #[allow(clippy::too_many_arguments)]
 fn other_ends(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: &[Plan],
+    routed: &[usize],
+    failure: &Failure,
+    tolerance: &Tolerance,
+    snap: Option<Snap>,
+) -> Option<Blended> {
+    if let Some(made) = by_turns(
+        body, uses, at, requests, plans, routed, failure, tolerance, snap,
+    ) {
+        return Some(made);
+    }
+    let by_the_tools = matches!(
+        failure.error,
+        BlendError::Refused {
+            reason: Reason::EndsBadly,
+            ..
+        }
+    );
+    if !by_the_tools || routed.is_empty() {
+        return None;
+    }
+    construct_routed(
+        body,
+        uses,
+        at,
+        requests,
+        plans.to_vec(),
+        &[],
+        tolerance,
+        snap,
+    )
+    .ok()
+}
+
+/// [`other_ends`], the edges at the refused end given to the other
+/// construction, a refusal at a time.
+#[allow(clippy::too_many_arguments)]
+fn by_turns(
     body: &Body,
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
@@ -3688,6 +3744,7 @@ fn other_ends(
             | Reason::FreePastEnd
             | Reason::FreeCornerTaken
             | Reason::FreeEndWide
+            | Reason::FreeTooLargeBack
                 if now.contains(&index) =>
             {
                 vec![index]

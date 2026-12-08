@@ -2641,6 +2641,18 @@ fn blend_open(
         .ok_or_else(|| refuse(edge, Some(end.third), Reason::FreeEnd))?;
         cuts.push(Some(chain::OneEnd::Cut { end: *end, cut, at }));
     }
+    // Whether a cut lies further back than the edge's middle: found going
+    // in from the end (`walked_in`), where the usual search does not look.
+    let back = cuts.iter().enumerate().any(|(index, cut)| match cut {
+        Some(chain::OneEnd::Cut { at: [a, b], .. }) => {
+            if index == 0 {
+                a.max(*b) > 0.5
+            } else {
+                a.min(*b) < 0.5
+            }
+        }
+        _ => false,
+    });
     let params: Vec<f64> = all.iter().map(|x| x.0).collect();
     let sections: Vec<Section> = all.iter().map(|x| x.1).collect();
     // A radius that varies: the face may not turn back on itself.
@@ -2698,7 +2710,20 @@ fn blend_open(
     }
     let one_ends = <[chain::OneEnd; 2]>::try_from(one_ends).map_err(|_| lost())?;
     let (blend_face, second_border) =
-        chain::splice_one(body, one, surface, outward_hint, one_ends, tolerance)?;
+        chain::splice_one(body, one, surface, outward_hint, one_ends, tolerance).map_err(
+            |error| match error {
+                BlendError::Refused {
+                    edge,
+                    face,
+                    reason: Reason::FreeTooLarge,
+                } if back => BlendError::Refused {
+                    edge,
+                    face,
+                    reason: Reason::FreeTooLargeBack,
+                },
+                other => other,
+            },
+        )?;
     // Short of the edge's end, what is left of the edge beyond the tip
     // goes on as an edge of both faces, as it was.
     for (index, tip) in tips.iter().enumerate() {
