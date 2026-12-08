@@ -3321,6 +3321,8 @@ fn construct(
     tolerance: &Tolerance,
     snap: Option<Snap>,
 ) -> Result<Blended, Failure> {
+    // (Forgets what an earlier build asked for.)
+    let _ = rolling::walk_wanted();
     let first = match construct_routed(
         body,
         uses,
@@ -3357,7 +3359,9 @@ fn construct(
             ..
         }
     );
-    if !of_an_end {
+    // Only where a build above found no cut at an end the walk could be
+    // asked for: elsewhere it would build the same again.
+    if !(rolling::walk_wanted() && of_an_end) {
         return Err(first);
     }
     // (With no edge routed in place the first build is the tools' alone,

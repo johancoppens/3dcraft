@@ -1793,6 +1793,20 @@ thread_local! {
     static WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Whether a build since the last [`walk_wanted`] found no cut at an
+    /// end where the walk could have been asked.
+    static WANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether, since it was last asked, a blend built without the walk
+/// found no cut at an end where the walk is the first crossing by
+/// counting ([`blend_open`]): building again within [`walking`] may find
+/// it. Asking forgets.
+pub(super) fn walk_wanted() -> bool {
+    WANTED.with(|wanted| wanted.replace(false))
+}
+
 /// `build`, with the cut at an end of an edge built in place looked for
 /// behind the edge's middle too where the usual search finds none
 /// ([`walked_in`]). The caller builds without it first
@@ -2675,13 +2689,13 @@ fn blend_open(
         // plane, a cylinder, a cone or a sphere, a cut further back than
         // the edge's middle is found too: the first crossing, by counting
         // (`walked_in`).
-        let straight = WALK.with(std::cell::Cell::get)
-            && matches!(solvers.as_slice(), [only] if only.moved.is_some());
+        let straight = matches!(solvers.as_slice(), [only] if only.moved.is_some());
         let counted = matches!(
             third.surface,
             Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
         );
-        let (cut, at) = end_cut(
+        let walk = straight && counted && WALK.with(std::cell::Cell::get);
+        let found = end_cut(
             &surface,
             third,
             index == 1,
@@ -2689,9 +2703,14 @@ fn blend_open(
             size / length,
             limit,
             scale,
-            straight && counted,
-        )
-        .ok_or_else(|| refuse(edge, Some(end.third), Reason::FreeEnd))?;
+            walk,
+        );
+        // No cut, where the walk could be asked and was not: the caller
+        // may build again with it ([`walk_wanted`]).
+        if found.is_none() && straight && counted && !walk {
+            WANTED.with(|wanted| wanted.set(true));
+        }
+        let (cut, at) = found.ok_or_else(|| refuse(edge, Some(end.third), Reason::FreeEnd))?;
         cuts.push(Some(chain::OneEnd::Cut { end: *end, cut, at }));
     }
     // Whether a cut lies further back than the edge's middle: found going
