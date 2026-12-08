@@ -463,8 +463,8 @@ fn hostile_numbers_are_errors() {
         ([0.0, 0.0], [0.0, 1.0], 1.0, 1.0),
         ([1e300, 0.0], [0.0, 1.0], 0.0, TAU),
     ] {
-        let made = revolve_feature(&profiles, &Frame::WORLD, point, direction, from, to, &tol);
-        assert!(made.is_err() || made.is_ok(), "no panic");
+        // The test is that it returns at all.
+        let _ = revolve_feature(&profiles, &Frame::WORLD, point, direction, from, to, &tol);
     }
     assert!(revolve_feature(&[], &Frame::WORLD, [0.0, 0.0], [0.0, 1.0], 0.0, TAU, &tol).is_err());
 }

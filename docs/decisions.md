@@ -1,12 +1,27 @@
 # Decisions
 
-> **Last updated:** 2026-12-01
+> **Last updated:** 2026-12-08
 
 This is the record of the decisions taken while 3DCraft was built, written at the time and kept as it was. "The developer" is the project's maintainer; "an agent" and "the coordinator" are the AI agents that built it (the coordinator plans the others' work and merges it). A decision made by an agent "for the developer to overturn" (some of them overnight, while nobody could be asked) stood unless it was overturned, and a later entry says so where it was; dates are when a decision was taken, ids of runs and commits are the workshop's evidence of the day. From outside the project, an open decision is raised in an issue.
 
 Decisions that shape the project, newest first, each with its reason. An agent that needs something listed under *Open decisions* asks the developer; it does not pick silently. When one is settled, move it up with the date.
 
 ## Taken
+
+### 2026-12-08: A full turn of a revolve that meets itself in a point of the axis is refused by the revolve, unless it is a tool whose result leaves that point out (decided by the developer)
+
+A full turn brings a profile that touches the axis at a point round to meet itself there: a circle that touches the axis, or a corner of the profile on the axis where no line of the profile runs along it (two arcs that meet there, a triangle on its tip, an arc or a spline that ends there). The body touches itself in that point, zero thickness, which 2026-10-18 refuses. Measured on the revolve head of the day: the circle drawn as one curve was refused by the kernel in words about its surface; drawn as two arcs, and the other forms, it was built, the deep check seeing it only for the two arcs, and a later operation that kept the point refused it as zero thickness, blaming that operation. Asked whether the revolve itself should refuse it with what can be done, and not refuse it where the revolve is a tool and the point falls outside the target (no saved document of the 4 503 counted has such a revolve), the developer answered yes.
+
+- **The revolve refuses such a full turn itself**, saying where (the curves and the point) and what to do: turn it through less than a full turn, move the curve or the corner clear of the axis by more than the tolerance, run the profile along the axis there (a corner), or make the revolve the tool of a cut or an intersection whose target leaves the point out, or of a join whose target holds it. A profile cannot be put a hair across the axis instead: a profile that crosses the axis is refused.
+- **As the tool of a boolean that takes it** (the first feature after it that takes its body: a union, a subtraction or an intersection that does not keep its tool), it is built, and the boolean refuses it where its result would keep the point: a cut or an intersection whose target holds the point, a join whose target does not hold it inside, and wherever the point lies on the target's surface (that result may be sound, the tip of a needle, or pinched; what would tell them apart is owed). A revolve that such a point makes the target of a boolean, or that something else takes first, is refused at the revolve.
+- The single circle that touches the axis is now cut there for a full turn as for a partial one (the body its two-arc drawing gives), so it is built as such a tool. The kernel's own `revolve` still refuses it for its other callers (the blends' ring tools, sheet metal), which take no such point.
+
+### 2026-12-08: The faces a curve sweeps in pieces on one surface answer to its side name (decided by the developer; option A of the revolve review)
+
+A revolve makes some curves' faces in pieces that lie on one surface: a full turn of a spline, or of an arc whose circle reaches the axis, in two halves; a circle that touches the axis, or an arc that reaches it between its ends, cut there in two halves. The first piece kept the plain name (`F2:side(e2)`), the others were `F2:piece(1)/F2:side(e2)`, and a reference resolved to the entities of exactly its name, so `side(e2)` changed what it covered without a word as the circle went clear of the axis, touched it and went clear again (the review of 2026-12-08). Of two options, the developer chose A: every piece answers to the plain name as well, following names.md's rule that a face cut in pieces shares its name where the pieces lie on one surface.
+
+- **Every further piece of a face on one surface also answers to the first piece's name** (an alias; its own `piece(k)/` name stays), and so does every further piece of an edge cut so: the half rims of a curve cut at the axis to `startEdge(e…)` and `endEdge(e…)`, the half circles a vertex sweeps in a full turn made in halves to `lateralEdge(…)`. A colour, a fillet or any reference by the plain name takes the whole face or the whole edge; one by `piece(k)/` takes that piece alone. A fillet or a chamfer given an edge's own name takes every edge that answers to it.
+- **What it changes in saved documents** (of the 4 503 counted, 28 references in 16 documents): a colour on the side of such a revolve now covers the whole face where it covered its first half; a fillet by such a side, whose chain carried it round both halves already, takes them at once. No format change: names are derived.
 
 ### 2026-12-01: The cap on an entity's own tolerance is 10 000 times the linear tolerance by default, and files saved before keep theirs (decided by the developer; amends 2026-10-18)
 
