@@ -744,7 +744,11 @@ fn a_circle_that_touches_the_axis_turns_through_part_of_a_turn() {
         let bytes = std::fs::read(dir.join(&path)).unwrap();
         assert!(stl_closed_and_manifold(&bytes), "{degrees} deg: {exported}");
     }
-    // A full turn: the halves would meet at the touch from either side.
+    // A full turn: the halves meet at the touch from either side, and the
+    // revolve says so itself, with what to do (the developer's decision of
+    // 2026-12-08; it refused in the kernel's words for the circle before:
+    // "e2 cannot be revolved about this axis: the circle touches the
+    // axis, ...").
     run(
         &mut s,
         "feature.edit",
@@ -753,7 +757,7 @@ fn a_circle_that_touches_the_axis_turns_through_part_of_a_turn() {
     assert_failed(
         &mut s,
         &[
-            "sketch `Profile`: e2 cannot be revolved about this axis: the circle touches the axis, where the surface it sweeps would pinch into a point; keep it clear of the axis",
+            "sketch `Profile`: a full turn brings the profile round to meet itself on the axis (e2 touches the axis at (0, 0, 0)), so the body would touch itself there (zero thickness); turn it through less than a full turn, or move e2 clear of the axis by more than the tolerance",
         ],
     );
     run(
