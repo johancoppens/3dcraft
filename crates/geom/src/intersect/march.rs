@@ -2875,19 +2875,26 @@ impl Marcher {
             if least_side == 0 && seen > 0 && 2 * most >= seen {
                 // No wider than a bound proves `f` keeps to that side within
                 // the slack, where one is had (`proven.rs`): the rings are
-                // no proof (the ninth review's trough, R9-5).
+                // no proof (the ninth review's trough, R9-5). Beyond the
+                // limit the next radius of the same halving under it is
+                // sampled again, so that a disc within the limit is the one
+                // taken without it.
                 let side = if below > above { -1.0 } else { 1.0 };
-                let radius = (0.9 * radius).min(self.one_sided_limit(s, side, slack));
-                if !(radius >= 0.9 * least) {
-                    return None;
+                let limit = self.one_sided_limit(s, side, slack);
+                let limit = if limit.is_nan() { 0.0 } else { limit };
+                if 0.9 * radius <= limit {
+                    return Some(Disc {
+                        u: s.u,
+                        v: s.v,
+                        lu: s.lu,
+                        lv: s.lv,
+                        radius: 0.9 * radius,
+                    });
                 }
-                return Some(Disc {
-                    u: s.u,
-                    v: s.v,
-                    lu: s.lu,
-                    lv: s.lv,
-                    radius,
-                });
+                while radius.is_finite() && radius >= least && 0.9 * radius > limit {
+                    radius *= 0.5;
+                }
+                continue 'radius;
             }
             radius *= 0.5;
         }
@@ -2920,13 +2927,22 @@ impl Marcher {
             return None;
         }
         let c = &self.chart;
+        let least = 8.0 * finest;
         // No wider than a bound proves the model holds, or than the piece
         // of the walked surface the point lies in where none does
-        // (`proven.rs`): the samples below are no proof.
-        let widest = (0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv))
-            .min(self.disc_limit(s, touching));
-        let least = 8.0 * finest;
-        let mut radius = widest;
+        // (`proven.rs`): the samples below are no proof. The radii are the
+        // ones tried without the bound (a quarter of the chart, halved),
+        // those beyond the limit passed over unsampled: where the disc the
+        // samples take lies within the limit it is the same disc to the
+        // bit, and only a disc the bound cuts changes (a limit taken as the
+        // first radius moved every disc after it, and the corpus's tangent
+        // pairs, near `MAX_CELLS` already, with them).
+        let limit = self.disc_limit(s, touching);
+        let limit = if limit.is_nan() { 0.0 } else { limit };
+        let mut radius = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
+        while radius.is_finite() && radius >= least && radius > limit {
+            radius *= 0.5;
+        }
         'radius: while radius.is_finite() && radius >= least {
             for (ring, count) in [(1.0, 16_u32), (0.5, 8)] {
                 for k in 0..count {
