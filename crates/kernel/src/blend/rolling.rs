@@ -1752,6 +1752,7 @@ fn crossing(
     inner: f64,
     outer: f64,
     scale: f64,
+    walk: Option<f64>,
 ) -> Option<f64> {
     // `inner` is a few radii before the end: the nearest place behind
     // the third face's surface from there inwards, halfway at most (from
@@ -1765,7 +1766,9 @@ fn crossing(
             break (start, from);
         }
         if (from - middle).abs() <= 1e-12 {
-            return None;
+            // No place behind the third face's surface from `inner` to the
+            // middle: the cut lies further back than that, or nowhere.
+            return walk.and_then(|step| walked_in(surface, third, v, outer, step, scale));
         }
         // Halfway to the middle each time.
         let next = from + (middle - from) * 0.5;
@@ -1782,6 +1785,59 @@ fn crossing(
         outer,
         scale,
     )
+}
+
+/// The crossing of the line `v` of the blend surface with the third
+/// face's surface that lies nearest the end, found going in from `outer`
+/// (past the end, where the whole section lies beyond the third face) in
+/// steps of `step` to the edge's other end at most: the first step that
+/// lies behind the third face's surface brackets it. For the caller that
+/// asks for it ([`blend_open`]: a blend surface whose lines along the
+/// edge are straight, a third face that is a plane, a cylinder, a cone or
+/// a sphere) this is the first crossing by counting, not by sampling: a
+/// straight line meets such a surface twice at most, so going in from a
+/// point beyond it the first change of sign met is the first crossing,
+/// and where a step passes over two crossings there is none left to
+/// find (`None`), never a second one farther in. What it finds is still
+/// a point of a curve that [`cut_curve`] proves on both surfaces.
+fn walked_in(
+    surface: &NurbsSurface,
+    third: Side<'_>,
+    v: f64,
+    outer: f64,
+    step: f64,
+    scale: f64,
+) -> Option<f64> {
+    if !(step.is_finite() && step > 0.0) {
+        return None;
+    }
+    // Towards the edge's other end: `s = 0` from past its end, `s = 1`
+    // from before its start.
+    let (direction, other) = if outer > 0.5 { (-1.0, 0.0) } else { (1.0, 1.0) };
+    let from = surface.eval(outer, v);
+    let (beyond, mut near) = third.signed(from, third.surface.project(from).ok()?)?;
+    if !(beyond > 0.0) {
+        return None;
+    }
+    let mut last = outer;
+    for _ in 0..MAX_SAMPLES {
+        let s = last + direction * step;
+        if (s - other) * direction > 0.0 {
+            return None;
+        }
+        let (g, at) = third.signed(surface.eval(s, v), near)?;
+        if g < 0.0 {
+            return sign_change(
+                |x: f64| third.signed(surface.eval(x, v), at).map(|r| r.0),
+                s,
+                last,
+                scale,
+            );
+        }
+        near = at;
+        last = s;
+    }
+    None
 }
 
 /// Where `g` goes from below zero (at `inner`) to above (at `outer`), by
@@ -1824,11 +1880,26 @@ fn cut_curve(
     limit: f64,
     scale: f64,
 ) -> Option<(NurbsCurve, [f64; 2])> {
+    cut_curve_from(surface, third, inner, outer, limit, scale, None)
+}
+
+/// [`cut_curve`]; with `walk` (a step in `s`), a line on which no start
+/// behind the third face is found between `inner` and the middle has its
+/// crossing looked for from `outer` inwards ([`walked_in`]).
+fn cut_curve_from(
+    surface: &NurbsSurface,
+    third: Side<'_>,
+    inner: f64,
+    outer: f64,
+    limit: f64,
+    scale: f64,
+    walk: Option<f64>,
+) -> Option<(NurbsCurve, [f64; 2])> {
     let mut vs: Vec<f64> = (0..=8).map(|k| f64::from(k) / 8.0).collect();
     for _ in 0..12 {
         let ss: Vec<f64> = vs
             .iter()
-            .map(|v| crossing(surface, third, *v, inner, outer, scale))
+            .map(|v| crossing(surface, third, *v, inner, outer, scale, walk))
             .collect::<Option<Vec<_>>>()?;
         let points: Vec<Vec3> = vs
             .iter()
@@ -1840,7 +1911,7 @@ fn cut_curve(
         for pair in vs.windows(2) {
             let [a, b] = pair else { continue };
             let v = 0.5 * (a + b);
-            let s = crossing(surface, third, v, inner, outer, scale)?;
+            let s = crossing(surface, third, v, inner, outer, scale, walk)?;
             if !(curve.eval(v).distance(surface.eval(s, v)) <= limit) {
                 added.push(v);
             }
@@ -2547,6 +2618,16 @@ fn blend_open(
             continue;
         };
         let past = *reach.get(index).ok_or_else(lost)?;
+        // Where the lines of the surface along the edge are straight (one
+        // piece, the section moved along the edge) and the third face a
+        // plane, a cylinder, a cone or a sphere, a cut further back than
+        // the edge's middle is found too: the first crossing, by counting
+        // (`walked_in`).
+        let straight = matches!(solvers.as_slice(), [only] if only.moved.is_some());
+        let counted = matches!(
+            third.surface,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+        );
         let (cut, at) = end_cut(
             &surface,
             third,
@@ -2555,6 +2636,7 @@ fn blend_open(
             size / length,
             limit,
             scale,
+            straight && counted,
         )
         .ok_or_else(|| refuse(edge, Some(end.third), Reason::FreeEnd))?;
         cuts.push(Some(chain::OneEnd::Cut { end: *end, cut, at }));
@@ -3499,7 +3581,12 @@ fn march_out(
 /// reaches `past` beyond it: from a few sizes before the end (where the
 /// face is still behind the third face's surface near the corner; from
 /// further in, a curved third face may be nearer on its other side).
-/// `relative` is the blend's size over the edge's length.
+/// `relative` is the blend's size over the edge's length. With `walk`, a
+/// cut that lies further back than the edge's middle is looked for from
+/// past the end inwards, in steps of an eighth of the size
+/// ([`walked_in`], since 2026-12-08: until then such a cut was not found,
+/// and the blend refused as not ending cleanly).
+#[allow(clippy::too_many_arguments)]
 fn end_cut(
     surface: &NurbsSurface,
     third: Side<'_>,
@@ -3508,6 +3595,7 @@ fn end_cut(
     relative: f64,
     limit: f64,
     scale: f64,
+    walk: bool,
 ) -> Option<(NurbsCurve, [f64; 2])> {
     let back = (4.0 * relative).min(0.5);
     let (inner, outer) = if last {
@@ -3515,7 +3603,8 @@ fn end_cut(
     } else {
         (back, -past)
     };
-    cut_curve(surface, third, inner, outer, limit, scale)
+    let step = walk.then_some(relative / 8.0);
+    cut_curve_from(surface, third, inner, outer, limit, scale, step)
 }
 
 /// Which way is out of the blend face, at the sample nearest the middle

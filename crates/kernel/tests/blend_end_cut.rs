@@ -707,6 +707,86 @@ fn what_an_end_in_a_rod_or_a_cone_takes_is_the_closed_form() {
     }
 }
 
+/// A wall that comes back along the edge: a rod, and a ball, of radius 6
+/// about (5, 5.5), which a shorter slab's front edge enters at x = 2.6
+/// while the blend's border on the top, one unit in, meets it at x = 1.03.
+/// The cut reaches back 60 % of what is left of the edge, past its
+/// middle, where the cut was not looked for until 2026-12-08 (`rolling` ›
+/// `walked_in`): refused as "does not end cleanly" by `main` and by the
+/// routing of 2026-12-07 alike. Held to the edge blended first and the
+/// wall joined after (`holds`), and to the closed form ([`taken`]: the
+/// wall is entered at x = 5 - sqrt(36 - (y - 5.5)^2), for the ball less
+/// (z - 3)^2 under the root). The third face a cylinder and a sphere:
+/// the surfaces a straight line meets twice at most, for which the walk
+/// in from the end is asked.
+#[test]
+fn a_cut_that_reaches_back_past_the_middle_of_the_edge_is_found() {
+    for blend in [
+        Blend::Round(1.0),
+        Blend::Cut(1.0, 0.6),
+        Blend::Slant(1.0, 30.0),
+    ] {
+        let kind = match blend {
+            Blend::Round(_) => "cylinder",
+            Blend::Cut(..) | Blend::Slant(..) => "plane",
+        };
+        for k in SCALES {
+            for (turned, f) in frames(k).iter().enumerate() {
+                let tol = tolerance(k);
+                let a = block(f, k, [0.0, 0.0, 0.0], [7.0, 4.0, 3.0]);
+                let entered = |under: f64| 5.0 - under.sqrt();
+                let rod_reach = |y: f64, _z: f64| entered(36.0 - (y - 5.5) * (y - 5.5));
+                let ball_reach =
+                    |y: f64, z: f64| entered(36.0 - (y - 5.5) * (y - 5.5) - (z - 3.0) * (z - 3.0));
+                let cases: [(&str, Body, &Reach); 2] = [
+                    (
+                        "a rod that comes back",
+                        rod(f, k, [5.0, 5.5, -1.0], 6.0, 7.0),
+                        &rod_reach,
+                    ),
+                    (
+                        "a ball that comes back",
+                        ball(f, k, [5.0, 5.5, 3.0], 6.0),
+                        &ball_reach,
+                    ),
+                ];
+                let near = |body: &Body| vec![edge_near(body, point(f, k, [1.0, 0.0, 3.0]))];
+                for (name, c, reach) in cases {
+                    let what = format!("{name}, {blend:?}, scale {k}, frame {turned}");
+                    holds(
+                        &what,
+                        f,
+                        k,
+                        (&a, &c, BooleanOp::Union),
+                        &near,
+                        blend,
+                        kind,
+                        ([0.3, -0.6, 1.4], [3.4, 2.6, 2.2]),
+                    );
+                    let joined = boolean(&a, &c, BooleanOp::Union, &tol).unwrap().body;
+                    let made = match blended(&joined, &near(&joined), blend, f, k) {
+                        Ok(made) => made,
+                        Err(error) => panic!("{what}: {error}"),
+                    };
+                    let (before, after) = (mass(&joined), mass(&made.body));
+                    let expected = before.volume - taken(blend, reach) * k * k * k;
+                    let off = (after.volume - expected).abs();
+                    eprintln!(
+                        "{what}: the closed form off by {:.2e} of the bound ({:.2e} relative)",
+                        off / (2.0 * tol.linear * before.area),
+                        off / expected
+                    );
+                    assert!(
+                        off <= 2.0 * tol.linear * before.area,
+                        "{what}: volume {} against {expected}",
+                        after.volume
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The inside edge of the L, through (5, 2, 2).
 fn inside(f: &Frame, k: f64) -> impl Fn(&Body) -> Vec<EdgeId> + '_ {
     move |body: &Body| vec![edge_near(body, point(f, k, [5.0, 2.0, 2.0]))]
