@@ -2609,6 +2609,28 @@ pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
     !craft3d_geom::pole::poles(a).is_empty() && !craft3d_geom::pole::poles(b).is_empty()
 }
 
+/// Whether both faces pinch to a point and at least one of them pinches
+/// in a cusp (`craft3d_geom::pole::cusp`: it leaves its pole along one
+/// line, as the halves of a circle that touches the axis do): the kind of
+/// face 3DCraft's revolve makes since 2026-12-07 and `main` refused to
+/// make. Such a pair is held to a bound of its own ([`POLE_PAIR_WORK`]) and
+/// left to the section by the helpers.
+///
+/// **The invariant.** Where neither face of a pair has a cusp, the pair is
+/// met as `main` meets it, with no bound of its own and met ahead by the
+/// helpers, to the bit and to the unit; but where the two are proven one
+/// surface of revolution ([`one_surface`]) or a plane through the axis
+/// meets such a face only at its pole ([`pole_touch`]), which `main`
+/// marches for minutes and refuses. Held by
+/// `boolean_pole_pairs.rs` › `domes_tilted_as_main_builds_them` (the units
+/// `main` prints) and the probe beside it. Until 2026-12-08 every pair of
+/// faces that both pinch was held to a bound, which refused domes and
+/// itself tilted a degree or two that `main` builds (135 million units, the
+/// review's round seven).
+pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
+    both_poles(a, b) && (craft3d_geom::pole::has_cusp(a) || craft3d_geom::pole::has_cusp(b))
+}
+
 /// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
 /// two faces which both have a pole ([`both_poles`]) may ask for: ten
 /// million units. What it stands on (release, docs/design/booleans.md ›
@@ -3135,11 +3157,11 @@ fn section_with(
             };
             let (met, by_samples) = if let Some(same_normal) = one {
                 (SurfaceMeeting::Coincident { same_normal }, false)
-            } else if both_poles(&oa.surface, &ob.surface) {
-                // Two faces that each pinch to a point: held to
-                // [`POLE_PAIR_WORK`], and refused in their own words where
-                // they reach it, whatever was found (a search cut short is
-                // not believed). (Two freeform faces: never held to each
+            } else if cusp_pair(&oa.surface, &ob.surface) {
+                // Two faces that each pinch to a point, one of them in a cusp
+                // ([`cusp_pair`]): held to [`POLE_PAIR_WORK`], and refused
+                // in their own words where they reach it, whatever was found
+                // (a search cut short is not believed). (Two freeform faces: never held to each
                 // other sample by sample below, `held_to_faces`.)
                 let start = craft3d_geom::allowance::asked();
                 let met = craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, meet);
@@ -3869,12 +3891,11 @@ impl Ahead {
                         && (is_freeform(&pair.oa.surface) || is_freeform(&pair.ob.surface))
                         // (Faces on one surface are not met: `one_surface`.)
                         && one_surface(&pair.oa.surface, &pair.ob.surface, tol).is_none()
-                        // (Nor two faces that both have a pole, which the
-                        // section meets under a bound of their own: cut
-                        // short there, a pair met ahead is kept nowhere and
-                        // met again; such pairs that are answered are cheap,
-                        // `POLE_PAIR_WORK`.)
-                        && !both_poles(&pair.oa.surface, &pair.ob.surface)
+                        // (Nor two faces that both have a pole, one of them in
+                        // a cusp, which the section meets under a bound of
+                        // their own: cut short there, a pair met ahead is
+                        // kept nowhere and met again, `cusp_pair`.)
+                        && !cusp_pair(&pair.oa.surface, &pair.ob.surface)
                     {
                         // Kept on the shelf; the section takes it from
                         // there, and its question is the one counted

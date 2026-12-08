@@ -318,3 +318,152 @@ fn fine_profiles_with_poles_probe() {
         dearest.0, dearest.1
     );
 }
+
+/// The review's dome (round seven): a cubic of 8 spans from the axis at
+/// height `h` out to (`r`, 0) along a quarter of an ellipse, the base and
+/// the axis, turned half a turn about world z: its curved face pinches to a
+/// point at the top, smoothly (no cusp: its meridians leave the pole at an
+/// angle to the axis).
+fn dome(r: f64, h: f64, tol: &Tolerance) -> Body {
+    use craft3d_math::Portable;
+    let curves = [
+        spline_on(1, 8, &|g| {
+            let (s, c) = (g * PI / 2.0).psin_cos();
+            [r * s, h * c]
+        }),
+        SketchCurve {
+            id: 2,
+            curve: Curve2::Line {
+                start: [r, 0.0],
+                end: [0.0, 0.0],
+            },
+        },
+        SketchCurve {
+            id: 3,
+            curve: Curve2::Line {
+                start: [0.0, 0.0],
+                end: [0.0, h],
+            },
+        },
+    ];
+    turned_half(&curves, tol)
+}
+
+/// The dome `(r, h)` and itself tilted `degrees` about the x axis through
+/// the centre of its base, joined and met: what the union gave, its work,
+/// the dearest pole pair's meet in it, its seconds, and the boolean
+/// identity V(A u B) + V(A n B) - 2 V(A), over V(A).
+fn tilted_domes(r: f64, h: f64, degrees: f64) -> (String, u64, u64, f64, f64) {
+    let tol = Tolerance::new(1e-6, 1e-9).unwrap();
+    let a = dome(r, h, &tol);
+    let b = a
+        .transformed(
+            &Transform::rotation_about(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), degrees * PI / 180.0)
+                .unwrap(),
+        )
+        .unwrap();
+    let va = craft3d_topo::mass_properties(&a).unwrap().volume;
+    let _ = craft3d_kernel::work::take_dearest_pole_pair();
+    let started = Instant::now();
+    let before = craft3d_geom::allowance::asked();
+    let made = boolean(&a, &b, BooleanOp::Union, &tol);
+    let units = craft3d_geom::allowance::asked() - before;
+    let pole_pair = craft3d_kernel::work::take_dearest_pole_pair();
+    let seconds = started.elapsed().as_secs_f64();
+    let (said, union) = match &made {
+        Ok(m) if check(&m.body, &tol).is_empty() => (
+            "built".to_string(),
+            craft3d_topo::mass_properties(&m.body).map_or(f64::NAN, |p| p.volume),
+        ),
+        Ok(_) => ("built with defects".to_string(), f64::NAN),
+        Err(e) => (format!("refused: {e}"), f64::NAN),
+    };
+    let common = boolean(&a, &b, BooleanOp::Intersect, &tol)
+        .ok()
+        .and_then(|m| craft3d_topo::mass_properties(&m.body).ok())
+        .map_or(f64::NAN, |m| m.volume);
+    (
+        said,
+        units,
+        pole_pair,
+        seconds,
+        (union + common - 2.0 * va) / va,
+    )
+}
+
+/// Where neither face of a pair pinches in a cusp, the pair is met as
+/// `main` meets it, to the bit and to the unit (`section.rs` ›
+/// `cusp_pair`): the review's dome joined with itself tilted a few degrees
+/// (two faces with a pole crossing at a shallow angle near it, which a bound
+/// on every such pair refused on 2026-12-08 where `main` builds them), each
+/// built, right by the boolean identity, and asking for the very work
+/// `main` asks (`main` 573ed8b9, Check 48151046905 and 48151052859, release:
+/// the flat dome (5, 2) at 4° 14 915 901 units and at 3° 26 778 594, the
+/// dome (5, 3) at 4° 50 050 527). The sweep it is taken from:
+/// [`domes_tilted_probe`].
+#[test]
+fn domes_tilted_as_main_builds_them() {
+    let mut failures = Vec::new();
+    for (r, h, degrees, main) in [
+        (5.0, 2.0, 4.0, 14_915_901_u64),
+        (5.0, 2.0, 3.0, 26_778_594),
+        (5.0, 3.0, 4.0, 50_050_527),
+    ] {
+        let (said, units, pole_pair, seconds, identity) = tilted_domes(r, h, degrees);
+        let what = format!("dome ({r}, {h}) tilted {degrees}");
+        println!(
+            "{what}: {said}, {units} units (main {main}), the pole pair {pole_pair}, {seconds:.2} s, identity {identity:.2e}"
+        );
+        if said != "built" {
+            failures.push(format!("{what}: {said}"));
+        }
+        if units != main {
+            failures.push(format!("{what}: {units} units, where main asks {main}"));
+        }
+        if !(identity.abs() < 1e-9) {
+            failures.push(format!("{what}: the identity is off by {identity:e}"));
+        }
+        if pole_pair != 0 {
+            failures.push(format!(
+                "{what}: held as a pair with a cusp ({pole_pair} units)"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The sweep [`domes_tilted_as_main_builds_them`] is taken from, by hand
+/// (`--ignored --nocapture`, release; the same lines on `main`, with no
+/// pole pair counted, are to be the same to the unit): the flat dome
+/// (5, 2) and the dome (5, 3) joined with themselves tilted 0.5° to 10°.
+/// Measured 2026-12-08 on `main` 573ed8b9 (Checks 48151046905,
+/// 48151052859; seconds cold, one thread, the Strix), the union's work:
+///
+/// | tilt | flat (5, 2) | (5, 3) |
+/// |---|---|---|
+/// | 0.5° | refused (*"an imprinted face could not be divided"*), 162 M, 24 s | 210 M, 31 s |
+/// | 1° | 135 M, 19 s | 119 M, 17 s |
+/// | 2° | 101 M, 14 s | refused (*"zero thickness"*), 113 M |
+/// | 2.5° | 48.9 M, 7.2 s | refused (*"zero thickness"*), 96.5 M |
+/// | 3° | 26.8 M, 4.2 s | 113 M, 16 s |
+/// | 4° | 14.9 M, 2.5 s | 50.1 M, 7.2 s |
+/// | 5° | 10.7 M, 1.7 s | 20.7 M, 3.7 s |
+/// | 6° | 6.9 M, 1.1 s | 11.5 M, 2.0 s |
+/// | 10° | 2.6 M, 0.35 s | 3.4 M, 0.5 s |
+///
+/// Every union built is right by the identity (to 3e-10). The work grows
+/// as the crossing near the pole flattens, with no tilt below which
+/// nothing builds: no bound on such pairs refuses only what cannot be
+/// built.
+#[test]
+#[ignore = "the dome sweep, by hand: --ignored --nocapture"]
+fn domes_tilted_probe() {
+    for (r, h) in [(5.0, 2.0), (5.0, 3.0)] {
+        for degrees in [0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 10.0] {
+            let (said, units, pole_pair, seconds, identity) = tilted_domes(r, h, degrees);
+            println!(
+                "DOMES ({r}, {h}) tilt {degrees}: {said}, {units} units, the pole pair {pole_pair}, {seconds:.2} s, identity {identity:.2e}"
+            );
+        }
+    }
+}
