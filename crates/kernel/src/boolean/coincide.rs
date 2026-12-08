@@ -1966,7 +1966,7 @@ mod thin_review {
         assert_eq!((us.len(), vs.len()), (257, 257));
         assert!(!too_finely_divided(&patch(64)));
         // 200 x 200 spans: two a span, 401 x 401, still past the most.
-        assert!(401 * 401 > MOST);
+        const { assert!(401 * 401 > MOST) };
         assert!(sample_stations(&patch(200)).is_none());
         assert!(too_finely_divided(&patch(200)));
     }
