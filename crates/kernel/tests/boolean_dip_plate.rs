@@ -364,7 +364,9 @@ impl Tally {
                 "{what} k={k} {} {name}",
                 if turned { "turned" } else { "given" }
             );
-            let result = match boolean(x, y, op, &tol) {
+            let (result, units) = craft3d_geom::allowance::measured(|| boolean(x, y, op, &tol));
+            println!("DP {label}: work {units} units");
+            let result = match result {
                 Err(e) => {
                     let words = e.to_string();
                     let words = words.split(" (face").next().unwrap_or(&words).to_string();
@@ -495,23 +497,88 @@ fn dips(a: f64, d: f64, radii: &[f64]) {
 }
 
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn dips_beside_a_weak_saddle_1e_3() {
     dips(1e-3, -0.9, &[0.08, 0.12, 0.16, 0.2, 0.3]);
 }
 
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn dips_beside_a_weak_saddle_3e_3() {
     dips(3e-3, -0.9, &[0.05, 0.08, 0.11, 0.2]);
 }
 
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn dips_beside_a_weak_saddle_1e_2() {
     dips(1e-2, -0.9, &[0.03, 0.05, 0.07, 0.12]);
 }
 
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn dips_beside_the_cross_of_a_saddle_on_its_plane() {
     dips(1e-3, 0.0, &[0.08, 0.15]);
+}
+
+/// One case of every family, each scale and both placings among them,
+/// every boolean of it judged as the families judge theirs (the families'
+/// full breadth is ignored, a probe, for its time): the saddle 0.9
+/// tolerances over the plate and on it, the bowl 5 and 1e6 tolerances clear
+/// of the plate, 100 over the rod, 1e4 over the ball. (The trough's
+/// booleans take some twenty seconds each and are the probe's alone; its
+/// meetings are in `meet_missed_loop.rs`.)
+#[test]
+fn every_family_sampled() {
+    let mut tally = Tally::default();
+    let saddle = Roof::dipped(1e-3, -0.9, 0.12, 0.0125);
+    let on_plane = Roof::dipped(1e-3, 0.0, 0.08, 0.0125);
+    for (what, roof, d, k, turned, other) in [
+        ("saddle 0.9 t over", saddle, -0.9, 1.0, true, Other::Plate),
+        (
+            "saddle on the plate",
+            on_plane,
+            0.0,
+            1e3,
+            false,
+            Other::Plate,
+        ),
+        (
+            "bowl 5 t clear",
+            Roof::dipped_on(1e-3, 1.0, -5.0, 0.0875, 0.0125),
+            -5.0,
+            1e-3,
+            true,
+            Other::Plate,
+        ),
+        (
+            "bowl 1e6 t clear",
+            Roof::dipped_on(1e-3, 1.0, -1e6, 0.3, 0.0125),
+            -1e6,
+            1.0,
+            false,
+            Other::Plate,
+        ),
+        (
+            "bowl 100 t over the rod",
+            Roof::dipped_on(1e-3, 1.0, -100.0, 0.0875, 0.0125),
+            -100.0,
+            1e3,
+            true,
+            Other::Rod,
+        ),
+        (
+            "bowl 1e4 t over the ball",
+            Roof::dipped_on(1e-3, 1.0, -1e4, 0.3, 0.0125),
+            -1e4,
+            1e-3,
+            false,
+            Other::Ball,
+        ),
+    ] {
+        let Some((i, j, _)) = roof.dip else { continue };
+        tally.ask_against(what, roof, d, (greville(i), greville(j)), k, turned, other);
+    }
+    tally.holds("every family sampled");
 }
 
 /// The roof's height has its closed form: the spline as evaluated.
@@ -536,6 +603,7 @@ fn the_roof_is_its_closed_form() {
 /// line: three scales, given and turned (the ninth review's R9-5: the
 /// march's discs of a touch along a line, `one_sided`, covered the dip).
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_trough_touching_the_plate() {
     let mut tally = Tally::default();
     for k in [1e-3, 1.0, 1e3] {
@@ -562,6 +630,7 @@ fn a_dip_beside_a_trough_touching_the_plate() {
 /// the dip 2e-5 under the plate's level beside it (through the rod where
 /// it falls away less than that): judged by the witnesses and the checks.
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_trough_on_a_rod_and_a_ball() {
     for (other, what) in [
         (Other::Rod, "dips beside a trough on a rod"),
@@ -618,6 +687,7 @@ fn bowls(clear: &[f64], scales: &[f64], other: Other, what: &str) {
 }
 
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_bowl_clear_of_the_plate() {
     bowls(
         &[5.0, 100.0],
@@ -630,6 +700,7 @@ fn a_dip_beside_a_bowl_clear_of_the_plate() {
 /// How far the reach goes: the bowl's bottom 1e3 to 1e6 tolerances (a
 /// thousandth to a unit) over the plate, the dip still through it.
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_bowl_far_over_the_plate() {
     bowls(
         &[1e3, 1e4, 1e5, 1e6],
@@ -642,6 +713,7 @@ fn a_dip_beside_a_bowl_far_over_the_plate() {
 /// The same over a rod (a cylinder of radius 5 along x): the march's
 /// disc there is only capped (no bound is had against a cylinder).
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_bowl_over_a_rod() {
     bowls(
         &[5.0, 100.0, 1e4, 1e6],
@@ -654,6 +726,7 @@ fn a_dip_beside_a_bowl_over_a_rod() {
 /// The same over a ball of radius 5 (the disc bound by the squared
 /// distance to its centre).
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_bowl_over_a_ball() {
     bowls(
         &[5.0, 100.0, 1e4, 1e6],

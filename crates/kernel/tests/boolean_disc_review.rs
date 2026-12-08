@@ -509,6 +509,7 @@ fn r9b_island() {
 /// `1e-3 x²` on the plate's bottom along x = 0, a dip 20 t through it
 /// 0.05 to 0.2 from the line; and the same trough over the flat spline.
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn r9b_one_sided() {
     let mut tally = Tally::default();
     for other in [Other::Plate, Other::FlatBelow(1)] {

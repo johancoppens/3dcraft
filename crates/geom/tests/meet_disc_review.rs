@@ -519,6 +519,7 @@ fn both(what: &str, spec: &Spec, other: Other) {
 /// t); uneven knots; three dips at once; a dip on a double knot; a dip at
 /// the old disc's rim.
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn r9_bound() {
     missed_since();
     let plane = Other::Plane { d: 0.0 };
@@ -667,6 +668,7 @@ fn r9_island() {
 /// or measured against (degree 8), and a plane under the same roof made
 /// rational; the saddle on a cylinder and under a walked flat spline.
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn r9_cap() {
     missed_since();
     let others = [
@@ -726,6 +728,7 @@ fn r9_cap() {
 /// on the plane (touching along x = 0), a dip 20 t through it 0.05 to 0.35
 /// from the line.
 #[test]
+#[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn r9_one_sided() {
     missed_since();
     for (p, n) in [(2, 80), (3, 40)] {
