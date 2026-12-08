@@ -237,6 +237,7 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
         (false, 30.0),
         (true, 0.25),
         (true, 2.999),
+        (true, 3.0),
         (true, 3.001),
         (true, 17.07),
         (true, 17.08),
@@ -246,23 +247,21 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
         let tol = tolerance(k);
         let (body, rim, wall) = ramp_pocket(k, &tol);
         for (round, s) in sizes {
-            let size = if round {
-                Size::Radius(s * k)
-            } else {
-                Size::Chamfer(ChamferSize::Distances {
-                    first: s * k,
-                    second: s * k,
-                })
-            };
-            let what = format!("scale {k}, {size:?}");
-            let request = Request {
+            // The request of a size in model units.
+            let asked = |value: f64| Request {
                 edge: rim,
                 first: None,
-                size,
+                size: if round {
+                    Size::Radius(value)
+                } else {
+                    Size::Chamfer(ChamferSize::Distances {
+                        first: value,
+                        second: value,
+                    })
+                },
             };
-            let made = blend(&body, &[request], &tol, None);
-            if s < 3.0 {
-                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            // What is built is the closed form, for a size `s` times `k`.
+            let held = |made: &Blended, s: f64, what: &str| {
                 assert_eq!(check(&made.body, &tol), [], "{what}");
                 let gone = if round {
                     10.0 * s * s * (1.0 - PI / 4.0) - 2.0 * s * s * s * (5.0 / 6.0 - PI / 4.0)
@@ -275,6 +274,13 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
                     (volume - expected).abs() <= 1e-9 * expected,
                     "{what}: volume {volume} against {expected}"
                 );
+            };
+            let request = asked(s * k);
+            let what = format!("scale {k}, {:?}", request.size);
+            let made = blend(&body, &[request], &tol, None);
+            if s < 3.0 {
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                held(&made, s, &what);
                 continue;
             }
             match made {
@@ -282,18 +288,74 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
                     edge,
                     face,
                     largest,
+                    shown,
                     ..
                 }) => {
                     assert_eq!((edge, face), (rim, wall), "{what}");
-                    assert!(
-                        (largest - 3.0 * k).abs() <= tol.linear,
-                        "{what}: the largest that fits is {largest}"
-                    );
+                    if s == 3.0 {
+                        // At the limit itself, which six digits do not
+                        // tell from the size asked, a size just below it
+                        // is given that builds as the number it is, and
+                        // that the border comes to the wall's corners
+                        // there (since 2026-12-08; until then the limit,
+                        // "just below" which it fits: an expectation
+                        // changed with the meaning of the number). That
+                        // size is built here and is the closed form.
+                        assert_eq!(shown, crate::Shown::HairCorner, "{what}");
+                        assert!(
+                            largest < 3.0 * k && largest > 3.0 * k - 2048.0 * tol.linear,
+                            "{what}: {largest} is said to fit"
+                        );
+                        assert_eq!(crate::cut_below(largest, 9), largest, "{what}: {largest}");
+                        let made = blend(&body, &[asked(largest)], &tol, None)
+                            .unwrap_or_else(|e| panic!("{what}: at {largest}: {e:?}"));
+                        held(&made, largest / k, &format!("{what} at {largest}"));
+                        // And the limit is held to one tolerance as it was:
+                        // a few tolerances past it the refusal gives it.
+                        let past = 3.0 * k + 64.0 * tol.linear;
+                        match blend(&body, &[asked(past)], &tol, None) {
+                            Err(BlendError::TooLarge {
+                                edge,
+                                face,
+                                largest,
+                                shown: crate::Shown::Builds,
+                                ..
+                            }) => {
+                                assert_eq!((edge, face), (rim, wall), "{what} at {past}");
+                                assert!(
+                                    (largest - 3.0 * k).abs() <= tol.linear,
+                                    "{what} at {past}: the largest that fits is {largest}"
+                                );
+                            }
+                            other => panic!("{what} at {past}: {:?}", other.map(|_| "built")),
+                        }
+                    } else {
+                        assert_eq!(shown, crate::Shown::Builds, "{what}");
+                        assert!(
+                            (largest - 3.0 * k).abs() <= tol.linear,
+                            "{what}: the largest that fits is {largest}"
+                        );
+                    }
                 }
                 Err(other) => panic!("{what}: {other:?}"),
                 Ok(_) => panic!("{what}: built"),
             }
         }
+    }
+}
+
+/// The refusal of a blend too wide for the face at an end of its edge
+/// speaks of that face in the words a message puts the face's name into
+/// ([`crate::FACE_AT_END`]).
+#[test]
+fn the_too_wide_refusal_speaks_of_its_face_where_the_name_goes() {
+    for kind in [Kind::Fillet, Kind::Chamfer] {
+        let text = Reason::FreeEndWide.text(kind);
+        assert!(text.contains(crate::FACE_AT_END), "{text}");
+        assert!(
+            text.contains(": that face is narrower there than"),
+            "{text}"
+        );
     }
 }
 

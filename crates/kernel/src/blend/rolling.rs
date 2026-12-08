@@ -1752,6 +1752,7 @@ fn crossing(
     inner: f64,
     outer: f64,
     scale: f64,
+    walk: Option<f64>,
 ) -> Option<f64> {
     // `inner` is a few radii before the end: the nearest place behind
     // the third face's surface from there inwards, halfway at most (from
@@ -1765,7 +1766,9 @@ fn crossing(
             break (start, from);
         }
         if (from - middle).abs() <= 1e-12 {
-            return None;
+            // No place behind the third face's surface from `inner` to the
+            // middle: the cut lies further back than that, or nowhere.
+            return walk.and_then(|step| walked_in(surface, third, v, outer, step, scale));
         }
         // Halfway to the middle each time.
         let next = from + (middle - from) * 0.5;
@@ -1782,6 +1785,96 @@ fn crossing(
         outer,
         scale,
     )
+}
+
+thread_local! {
+    /// Whether the cut at an end may be looked for behind the edge's
+    /// middle ([`walked_in`]): only within [`walking`].
+    static WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// Whether a build since the last [`walk_wanted`] found no cut at an
+    /// end where the walk could have been asked.
+    static WANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether, since it was last asked, a blend built without the walk
+/// found no cut at an end where the walk is the first crossing by
+/// counting ([`blend_open`]): building again within [`walking`] may find
+/// it. Asking forgets.
+pub(super) fn walk_wanted() -> bool {
+    WANTED.with(|wanted| wanted.replace(false))
+}
+
+/// `build`, with the cut at an end of an edge built in place looked for
+/// behind the edge's middle too where the usual search finds none
+/// ([`walked_in`]). The caller builds without it first
+/// (`super::construct`), so that what is built without it stays as it
+/// is, bit for bit. Not to be nested.
+pub(super) fn walking<T>(build: impl FnOnce() -> T) -> T {
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            WALK.with(|walk| walk.set(false));
+        }
+    }
+    WALK.with(|walk| walk.set(true));
+    let _off = Off;
+    build()
+}
+
+/// The crossing of the line `v` of the blend surface with the third
+/// face's surface that lies nearest the end, found going in from `outer`
+/// (past the end, where the whole section lies beyond the third face) in
+/// steps of `step` to the edge's other end at most: the first step that
+/// lies behind the third face's surface brackets it. For the caller that
+/// asks for it ([`blend_open`]: a blend surface whose lines along the
+/// edge are straight, a third face that is a plane, a cylinder, a cone or
+/// a sphere) this is the first crossing by counting, not by sampling: a
+/// straight line meets such a surface twice at most, so going in from a
+/// point beyond it the first change of sign met is the first crossing,
+/// and where a step passes over two crossings there is none left to
+/// find (`None`), never a second one farther in. What it finds is still
+/// a point of a curve that [`cut_curve`] proves on both surfaces.
+fn walked_in(
+    surface: &NurbsSurface,
+    third: Side<'_>,
+    v: f64,
+    outer: f64,
+    step: f64,
+    scale: f64,
+) -> Option<f64> {
+    if !(step.is_finite() && step > 0.0) {
+        return None;
+    }
+    // Towards the edge's other end: `s = 0` from past its end, `s = 1`
+    // from before its start.
+    let (direction, other) = if outer > 0.5 { (-1.0, 0.0) } else { (1.0, 1.0) };
+    let from = surface.eval(outer, v);
+    let (beyond, mut near) = third.signed(from, third.surface.project(from).ok()?)?;
+    if !(beyond > 0.0) {
+        return None;
+    }
+    let mut last = outer;
+    for _ in 0..MAX_SAMPLES {
+        let s = last + direction * step;
+        if (s - other) * direction > 0.0 {
+            return None;
+        }
+        let (g, at) = third.signed(surface.eval(s, v), near)?;
+        if g < 0.0 {
+            return sign_change(
+                |x: f64| third.signed(surface.eval(x, v), at).map(|r| r.0),
+                s,
+                last,
+                scale,
+            );
+        }
+        near = at;
+        last = s;
+    }
+    None
 }
 
 /// Where `g` goes from below zero (at `inner`) to above (at `outer`), by
@@ -1824,11 +1917,26 @@ fn cut_curve(
     limit: f64,
     scale: f64,
 ) -> Option<(NurbsCurve, [f64; 2])> {
+    cut_curve_from(surface, third, inner, outer, limit, scale, None)
+}
+
+/// [`cut_curve`]; with `walk` (a step in `s`), a line on which no start
+/// behind the third face is found between `inner` and the middle has its
+/// crossing looked for from `outer` inwards ([`walked_in`]).
+fn cut_curve_from(
+    surface: &NurbsSurface,
+    third: Side<'_>,
+    inner: f64,
+    outer: f64,
+    limit: f64,
+    scale: f64,
+    walk: Option<f64>,
+) -> Option<(NurbsCurve, [f64; 2])> {
     let mut vs: Vec<f64> = (0..=8).map(|k| f64::from(k) / 8.0).collect();
     for _ in 0..12 {
         let ss: Vec<f64> = vs
             .iter()
-            .map(|v| crossing(surface, third, *v, inner, outer, scale))
+            .map(|v| crossing(surface, third, *v, inner, outer, scale, walk))
             .collect::<Option<Vec<_>>>()?;
         let points: Vec<Vec3> = vs
             .iter()
@@ -1840,7 +1948,7 @@ fn cut_curve(
         for pair in vs.windows(2) {
             let [a, b] = pair else { continue };
             let v = 0.5 * (a + b);
-            let s = crossing(surface, third, v, inner, outer, scale)?;
+            let s = crossing(surface, third, v, inner, outer, scale, walk)?;
             if !(curve.eval(v).distance(surface.eval(s, v)) <= limit) {
                 added.push(v);
             }
@@ -2107,6 +2215,7 @@ fn blend_one(
             }
         }
     }
+    let walked = std::cell::Cell::new(false);
     let built = blend_open(
         body,
         one,
@@ -2120,7 +2229,34 @@ fn blend_one(
         &crossings,
         (middle, seed),
         tolerance,
+        &walked,
     );
+    // A cut found behind the edge's middle (`walked_in`): what the blend
+    // is refused with after it is said as it was while such a cut was not
+    // found (no cut that ends it, so that the routing gives the edge to
+    // the tools as before: `super::other_ends`), but a size too large for
+    // the faces at the end, in its own words. The walk adds what it
+    // builds, and changes no other answer.
+    let built = match built {
+        Err(BlendError::Refused { edge, face, reason }) if walked.get() => {
+            // (With a face, as the cut not found named one: a refusal of
+            // an end without a face is `end_at`'s, of a corner that is not
+            // one of three faces.)
+            let beside = one.pieces.first().map(|piece| {
+                let [first, _] = piece.faces;
+                first
+            });
+            Err(BlendError::Refused {
+                edge,
+                face: face.or(beside),
+                reason: match reason {
+                    Reason::FreeTooLarge | Reason::FreeTooLargeBack => Reason::FreeTooLargeBack,
+                    _ => Reason::FreeEnd,
+                },
+            })
+        }
+        other => other,
+    };
     // A fillet of one radius whose sections across the edge run back
     // along it (refused by `folds` as `Fold::Along` before anything was
     // spliced, so `body` is as it was): built along the balls' own path,
@@ -2214,6 +2350,7 @@ fn blend_open(
     crossings: &[cross::Crossing],
     (centre, seed): (f64, Section),
     tolerance: &Tolerance,
+    walked: &std::cell::Cell<bool>,
 ) -> Result<FaceId, BlendError> {
     let tol = tolerance.linear;
     let piece = one.pieces.first().ok_or_else(lost)?;
@@ -2449,7 +2586,7 @@ fn blend_open(
                     tolerance,
                 ),
                 Stop::Lost { .. } => unsolvable(),
-                Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEnd),
+                Stop::TooFar => refuse(edge, Some(end_data.third), Reason::FreeEndWide),
             })?;
         tagged.extend(more.into_iter().map(|(s, x)| (s, piece, x)));
         if let Some(slot) = reach.get_mut(index) {
@@ -2547,7 +2684,18 @@ fn blend_open(
             continue;
         };
         let past = *reach.get(index).ok_or_else(lost)?;
-        let (cut, at) = end_cut(
+        // Where the lines of the surface along the edge are straight (one
+        // piece, the section moved along the edge) and the third face a
+        // plane, a cylinder, a cone or a sphere, a cut further back than
+        // the edge's middle is found too: the first crossing, by counting
+        // (`walked_in`).
+        let straight = matches!(solvers.as_slice(), [only] if only.moved.is_some());
+        let counted = matches!(
+            third.surface,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+        );
+        let walk = straight && counted && WALK.with(std::cell::Cell::get);
+        let found = end_cut(
             &surface,
             third,
             index == 1,
@@ -2555,10 +2703,29 @@ fn blend_open(
             size / length,
             limit,
             scale,
-        )
-        .ok_or_else(|| refuse(edge, Some(end.third), Reason::FreeEnd))?;
+            walk,
+        );
+        // No cut, where the walk could be asked and was not: the caller
+        // may build again with it ([`walk_wanted`]).
+        if found.is_none() && straight && counted && !walk {
+            WANTED.with(|wanted| wanted.set(true));
+        }
+        let (cut, at) = found.ok_or_else(|| refuse(edge, Some(end.third), Reason::FreeEnd))?;
         cuts.push(Some(chain::OneEnd::Cut { end: *end, cut, at }));
     }
+    // Whether a cut lies further back than the edge's middle: found going
+    // in from the end (`walked_in`), where the usual search does not look.
+    let back = cuts.iter().enumerate().any(|(index, cut)| match cut {
+        Some(chain::OneEnd::Cut { at: [a, b], .. }) => {
+            if index == 0 {
+                a.max(*b) > 0.5
+            } else {
+                a.min(*b) < 0.5
+            }
+        }
+        _ => false,
+    });
+    walked.set(back);
     let params: Vec<f64> = all.iter().map(|x| x.0).collect();
     let sections: Vec<Section> = all.iter().map(|x| x.1).collect();
     // A radius that varies: the face may not turn back on itself.
@@ -2616,7 +2783,20 @@ fn blend_open(
     }
     let one_ends = <[chain::OneEnd; 2]>::try_from(one_ends).map_err(|_| lost())?;
     let (blend_face, second_border) =
-        chain::splice_one(body, one, surface, outward_hint, one_ends, tolerance)?;
+        chain::splice_one(body, one, surface, outward_hint, one_ends, tolerance).map_err(
+            |error| match error {
+                BlendError::Refused {
+                    edge,
+                    face,
+                    reason: Reason::FreeTooLarge,
+                } if back => BlendError::Refused {
+                    edge,
+                    face,
+                    reason: Reason::FreeTooLargeBack,
+                },
+                other => other,
+            },
+        )?;
     // Short of the edge's end, what is left of the edge beyond the tip
     // goes on as an edge of both faces, as it was.
     for (index, tip) in tips.iter().enumerate() {
@@ -3499,7 +3679,12 @@ fn march_out(
 /// reaches `past` beyond it: from a few sizes before the end (where the
 /// face is still behind the third face's surface near the corner; from
 /// further in, a curved third face may be nearer on its other side).
-/// `relative` is the blend's size over the edge's length.
+/// `relative` is the blend's size over the edge's length. With `walk`, a
+/// cut that lies further back than the edge's middle is looked for from
+/// past the end inwards, in steps of an eighth of the size
+/// ([`walked_in`], since 2026-12-08: until then such a cut was not found,
+/// and the blend refused as not ending cleanly).
+#[allow(clippy::too_many_arguments)]
 fn end_cut(
     surface: &NurbsSurface,
     third: Side<'_>,
@@ -3508,6 +3693,7 @@ fn end_cut(
     relative: f64,
     limit: f64,
     scale: f64,
+    walk: bool,
 ) -> Option<(NurbsCurve, [f64; 2])> {
     let back = (4.0 * relative).min(0.5);
     let (inner, outer) = if last {
@@ -3515,7 +3701,8 @@ fn end_cut(
     } else {
         (back, -past)
     };
-    cut_curve(surface, third, inner, outer, limit, scale)
+    let step = walk.then_some(relative / 8.0);
+    cut_curve_from(surface, third, inner, outer, limit, scale, step)
 }
 
 /// Which way is out of the blend face, at the sample nearest the middle
@@ -5543,6 +5730,39 @@ fn unsound(
     })
 }
 
+/// `error`, the refusal of the edge of `piece` built on its own, said as
+/// what it is where it is the refusal of an end that is not a corner of
+/// three faces ([`Reason::FreeEnd`] without a face, [`end_at`]'s) though
+/// both ends of the edge are such corners in `body`, the body given, and
+/// an earlier chain of this blend has been built (`built`): the earlier
+/// blend has taken the corner ([`Reason::FreeCornerTaken`]).
+fn corner_taken(
+    body: &Body,
+    piece: &chain::Piece,
+    built: &[bool],
+    error: BlendError,
+) -> BlendError {
+    let BlendError::Refused {
+        edge: Some(edge),
+        face: None,
+        reason: Reason::FreeEnd,
+    } = error
+    else {
+        return error;
+    };
+    let given = || -> Option<()> {
+        let data = body.edge(piece.edge)?;
+        end_at(body, piece.edge, piece.faces, data.start, BEND).ok()?;
+        end_at(body, piece.edge, piece.faces, data.end, BEND).ok()?;
+        Some(())
+    };
+    if built.iter().any(|done| *done) && edge == piece.edge && given().is_some() {
+        refuse(edge, None, Reason::FreeCornerTaken)
+    } else {
+        refuse(edge, None, Reason::FreeEnd)
+    }
+}
+
 /// Refused where a piece of `chain` is a fillet whose radius varies along
 /// its edge: such a fillet is built along an edge on its own.
 fn alone(chain: &chain::Chain, items: &[Item]) -> Result<(), BlendError> {
@@ -5602,7 +5822,8 @@ fn blend_items(
         }
         if let ([piece], []) = (found.pieces.as_slice(), found.joints.as_slice()) {
             // Held to `no_loop_behind` inside, on its fitted surface.
-            let face = blend_one(&mut out, found, items, tolerance)?;
+            let face = blend_one(&mut out, found, items, tolerance)
+                .map_err(|error| corner_taken(body, piece, &built, error))?;
             blends.push((face, piece.item));
         } else {
             let made = chain::build(&mut out, found, items, tolerance)?;

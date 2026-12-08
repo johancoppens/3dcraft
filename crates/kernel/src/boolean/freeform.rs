@@ -4153,6 +4153,11 @@ impl PatchTree {
         self.diagonal
     }
 
+    /// The surface the tree indexes.
+    pub(super) fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
     /// The unit normal `∂u × ∂v` of the surface at the nearest point
     /// `near` of `p`; at a pole, the one of the meridian that leaves it
     /// nearest to the direction of `p`, which is the one that tells the

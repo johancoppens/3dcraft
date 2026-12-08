@@ -562,22 +562,48 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
             // What the builds showed (until 2026-11-25 "the cut line …
             // leaves that face; the largest distance that fits there is
             // below 3 mm"); at 3 itself, the distance asked alone.
+            let begins =
+                format!("size.distance: too large for edges.0 (between {top} and {wall}): ");
+            if d == 3.0 {
+                // At the limit itself (the cut line through the corners of
+                // the wall, by the closed form) "the largest found to fit
+                // is just below 3 mm" of the 3 mm asked read as a
+                // contradiction: since 2026-12-08 the words say why 3
+                // does not fit and a distance just below it that does (an
+                // expectation changed: the words). That distance, as it
+                // is said, is built here and held to the closed form: it
+                // lies within a thousandth of the limit, below it.
+                let asked = 3.0 * k;
+                assert!(
+                    reason.starts_with(&format!(
+                        "{begins}{asked} mm is just too large along the face {wall} (at exactly {asked} mm the chamfer's border would pass through a corner of that face); "
+                    )),
+                    "{k} {d}: {reason}"
+                );
+                let said = reason.rsplit("; ").next().unwrap();
+                let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
+                assert!(fits < 3.0 * k && fits > 2.997 * k, "{k} {d}: {reason}");
+                built(
+                    &mut s,
+                    "feature.edit",
+                    json!({"feature": "Bevel", "distance": fits}),
+                );
+                assert_solid(&mut s, "Bevel", 5595.0 - gone(fits / k), None, k);
+                continue;
+            }
             assert!(
-                reason.starts_with(&format!(
-                    "size.distance: too large for edges.0 (between {top} and {wall}): the "
-                )),
+                reason.starts_with(&format!("{begins}the ")),
                 "{k} {d}: {reason}"
             );
             assert!(
                 reason.contains(&format!(" asked does not fit along the face {wall}")),
                 "{k} {d}: {reason}"
             );
-            assert_eq!(
+            assert!(
                 reason.contains(&format!(
                     ", nor the distances tried from {} mm up to it",
                     3.0 * k
                 )),
-                d != 3.0,
                 "{k} {d}: {reason}"
             );
             assert!(
@@ -1180,13 +1206,27 @@ fn saved_and_reopened_the_bodies_are_the_same() {
 /// either side), which takes the whole chamfer face off the tool from a
 /// distance of 0.00207 and 1.3976 on: there is no chamfer face, and the
 /// distance is too large (`ramp_pocket` is the family, reduced). Now:
-/// 109228 is refused as a chamfer face in pieces that no smaller distance
-/// tried builds either (the edge's other end, against the cone, is
-/// refused at every distance as not ending cleanly; until 2026-12-03 it
-/// said *"the distance is too large for what is near the edge"*, which
-/// sent the user to a smaller distance that does not build: an
-/// expectation changed, docs/design/blends.md › *No smaller size said to
-/// fit where none builds*); 117254 as too large,
+/// 109228 is refused as a chamfer face in pieces, the distance too large
+/// for what is near the edge, and a smaller distance builds: the edge's
+/// other end runs into the cone, which until 2026-12-07 was refused at
+/// every distance as not ending cleanly, so that from 2026-12-03 the
+/// refusal said *"no smaller distance tried builds either"*. Since
+/// 2026-12-07 that end is built, cut in the cone's surface
+/// (docs/design/blends.md › *An edge one construction cannot end, built
+/// by the other*): of the distances the search tries, a quarter at a
+/// time, 0.00125 is refused still and 0.0003125 builds, so the words
+/// that none builds would be untrue and are not said (an expectation
+/// changed: the kernel's `blend_end_cut.rs` holds a straight edge's end
+/// in a cone to a closed form that owes nothing to any blend, the joined
+/// body's volume less an integral over the chamfer's section, and to the
+/// same edge blended before the cone is joined; the body built here
+/// passes the deep check; no closed form is worked out for this design
+/// itself). Since the cut at an end is found also behind the edge's
+/// middle (2026-12-08, `rolling` › `walked_in`) that end builds up to
+/// 0.000919 mm, and the refusal at 0.005 says so: too large, the largest
+/// found to fit just below 0.000919095 mm (an expectation changed again:
+/// 0.0009 builds and passes the deep check here, 0.00125 is refused).
+/// 117254 as too large,
 /// with the largest that fits, which builds. The steps are the fuzzer's
 /// shrunk designs (the build server's fuzz run 44825476736), with ids as
 /// they ran; the last step names its features, `{N5}`, and those are
@@ -1205,11 +1245,15 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 {"command": "feature.boolean", "params": {"keepTool": false, "name": "N5", "op": "subtract", "target": "N3", "tool": "N2"}},
                 {"command": "feature.chamfer", "params": {"chain": false, "distance": 0.005, "edges": [["{N5}:copy(0)/{N3}:face(1)", "{N5}:copy(1)/{N2}:cut(2)"]], "name": "N7"}}
             ]),
-            "edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the chamfer face came out in pieces or not at all, and no smaller distance tried builds either",
-            // Smaller, it is refused for its other end.
-            (0.001, Some("the chamfer does not end cleanly")),
-            // The distance whose search's smaller sizes are shown refused.
-            Some(0.005),
+            "size.distance: too large for edges.0 (between {N5}:copy(0)/{N3}:face(1) and {N5}:copy(1)/{N2}:cut(2)): the 0.005 mm asked does not fit along the face {N5}:copy(1)/{N2}:cut(2), nor the distances tried from 0.000919095 mm up to it; the largest found to fit is just below 0.000919095 mm",
+            // What it says fits is built (since 2026-12-08, the cut at the
+            // end in the cone found also where it lies behind the edge's
+            // middle: until then 0.001 was refused for that end and the
+            // refusal at 0.005 named no size).
+            (0.0009, None::<&str>),
+            // The distance asked, and the first of the search's smaller
+            // sizes that builds: those before it are refused.
+            Some((0.005, 0.0003125)),
         ),
         (
             "117254",
@@ -1280,20 +1324,29 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                 let reason = result["error"].as_str().unwrap();
                 assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
                 assert!(reason.contains(words), "{seed}: {reason}");
+                if words.contains("at this distance") {
+                    // A quarter of the distance asked is the first the
+                    // search tries, and builds.
+                    assert!(
+                        reason.contains(&format!("({} mm builds)", smaller / 4.0)),
+                        "{seed}: {reason}"
+                    );
+                }
             }
         }
-        // The smaller distances the search for what fits tried before it
-        // said that none builds: a quarter of the size asked at a time,
-        // down to max(64 tolerances / size, 1/1024) of it (the kernel's
-        // `blend/fit.rs` › `explain`; it says so only where it tried at
-        // least one). There are some, and each, asked for, is refused.
-        if let Some(asked) = searched {
+        // The smaller distances the search for what fits tries: a quarter
+        // of the size asked at a time, down to max(64 tolerances / size,
+        // 1/1024) of it (the kernel's `blend/fit.rs` › `explain`), until
+        // one builds. The refusal does not say that none builds: one of
+        // them does. Each before it, asked for, is refused; that one,
+        // asked for, is built and passes the deep check.
+        if let Some((asked, builds)) = searched {
             let floor = f64::max(64.0 * tolerance / asked, 1.0 / 1024.0);
             let tried: Vec<f64> = std::iter::successors(Some(0.25), |scale| Some(scale * 0.25))
                 .take_while(|&scale| scale >= floor)
                 .map(|scale| asked * scale)
                 .collect();
-            assert!(!tried.is_empty(), "{seed}: no smaller distance tried");
+            assert!(tried.contains(&builds), "{seed}: {builds} is not tried");
             for distance in tried {
                 let result = s
                     .execute(
@@ -1301,10 +1354,107 @@ fn a_chamfer_never_loses_track_of_an_entity() {
                         &json!({"feature": name, "distance": distance}),
                     )
                     .unwrap();
+                if distance == builds {
+                    assert_eq!(result["status"], "ok", "{seed} at {distance}: {result}");
+                    let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+                    assert_eq!(check["ok"], true, "{seed} at {distance}: {check}");
+                    break;
+                }
                 assert_eq!(result["status"], "failed", "{seed} at {distance}: {result}");
                 let reason = result["error"].as_str().unwrap();
                 assert!(!reason.contains(craft3d_engine::BUG), "{seed}: {reason}");
             }
         }
     }
+}
+
+/// Random design 20798935, step 4 (the third review of `check/blend-end`,
+/// fix 5): four shelled rods in a ring, a turned rectangle's ring taken
+/// out of them by intersection, and an edge of what is left chamfered by
+/// 2.5 and 5. The chamfer's end is not built at those distances, and the
+/// search for what fits builds it at a quarter of both. The refusal said
+/// *"(0.625 mm builds)"*, the first distance alone, and with 0.625 typed
+/// into `distance` and `second` left at 5 the chamfer is refused: the
+/// search makes every size of the feature smaller together, so no one
+/// number is that build. Both distances are said now, and asked for as
+/// they are said they build.
+#[test]
+fn two_distances_that_build_made_smaller_together_are_both_said() {
+    let mut s = Session::new(Workspace::unrestricted());
+    s.execute("file.new", &json!({"units": "mm", "tolerance": 1e-6}))
+        .unwrap();
+    let steps = json!([
+        {"command": "feature.cylinder", "params": {"angle": "0 deg", "axis": [0.0, 0.0, -1.0], "height": 15.0, "name": "N0", "position": [-7.5, 2.5, 5.0], "radius": 5.0}},
+        {"command": "feature.pattern", "params": {"angle": "90 deg", "axis": [0.0, 0.0, 1.0], "count": 4, "name": "N1", "point": [0.0, 7.5, 2.5], "source": "N0"}},
+        {"command": "feature.shell", "params": {"name": "N2", "open": [], "source": "N1", "thickness": 0.625}},
+        {"command": "sketch.create", "params": {"name": "S3", "offset": 2.5, "plane": "yz"}},
+        {"command": "sketch.polyline", "params": {"closed": true, "points": [[5.0, -7.5], [10.0, -7.5], [10.0, 2.5], [5.0, 2.5]], "sketch": "S3"}},
+        {"command": "feature.revolve", "params": {"angle": "360 deg", "axis": "y", "intersect": "N2", "name": "N3", "sketch": "S3"}}
+    ]);
+    for step in steps.as_array().unwrap() {
+        let id = step["command"].as_str().unwrap();
+        let result = s.execute(id, &step["params"]).unwrap();
+        if result.get("status").is_some() {
+            assert_eq!(result["status"], "ok", "{step}: {result}");
+        }
+    }
+    // The features by name, as the fuzzer's runner fills them in.
+    let features = inspect(&mut s)["features"].clone();
+    let fill = |text: &str| {
+        let mut text = text.to_string();
+        for f in features.as_array().unwrap() {
+            let (name, id) = (f["name"].as_str().unwrap(), f["id"].as_str().unwrap());
+            text = text.replace(&format!("{{{name}}}"), id);
+        }
+        text
+    };
+    let edge = [
+        fill("{N3}:copy(1)/{Revolve1}:side(e5)"),
+        fill("{N3}:copy(1)/{Revolve1}:side(e8)"),
+    ];
+    let result = s
+        .execute(
+            "feature.chamfer",
+            &json!({"chain": false, "distance": 2.5, "second": 5.0, "name": "N4",
+                    "edges": [edge]}),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "failed", "{result}");
+    let reason = result["error"].as_str().unwrap();
+    assert!(
+        reason.starts_with(&format!(
+            "edges.0 (between {} and {}): the chamfer does not end cleanly at these distances (with distances of ",
+            edge[0], edge[1]
+        )),
+        "{reason}"
+    );
+    let said = reason.split("(with distances of ").nth(1).unwrap();
+    let (first, rest) = said.split_once(" mm and ").unwrap();
+    let (second, rest) = rest.split_once(" mm it builds): ").unwrap();
+    assert!(
+        rest.ends_with(
+            "; give smaller distances, or chamfer the edges it continues in as well, or leave this one out"
+        ),
+        "{reason}"
+    );
+    let (first, second): (f64, f64) = (first.parse().unwrap(), second.parse().unwrap());
+    // Both smaller, by the same factor.
+    assert!(
+        first > 0.0 && first < 2.5 && second == 2.0 * first,
+        "{reason}"
+    );
+    let result = s
+        .execute(
+            "feature.edit",
+            &json!({"feature": "N4", "distance": first, "second": second}),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "ok", "at {first} and {second}: {result}");
+    let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+    assert_eq!(check["ok"], true, "at {first} and {second}: {check}");
+    assert_eq!(
+        check["problems"],
+        json!([]),
+        "at {first} and {second}: {check}"
+    );
 }

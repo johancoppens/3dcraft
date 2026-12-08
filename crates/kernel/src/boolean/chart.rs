@@ -1072,6 +1072,13 @@ impl Chart {
     }
 }
 
+/// The loops of a face drawn once, for many points of it to be wound
+/// about (2026-12-07, the cost of the confirmation of faces taken as one
+/// surface: docs/design/booleans.md › *What the confirmation costs*).
+#[path = "chart_drawn.rs"]
+mod drawn;
+pub(super) use drawn::Drawn;
+
 #[cfg(test)]
 mod tests {
     use super::*;

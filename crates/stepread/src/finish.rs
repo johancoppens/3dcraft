@@ -693,7 +693,20 @@ pub(crate) fn finish_described(
     // negative one; a shell the other way round is turned over (a cavity
     // the file gives as a plain closed shell).
     if kind == BodyKind::Solid {
+        // Measured within the import's work (`IMPORT_WORK`): where it
+        // runs out during the measure, a shell's volume is an error and
+        // the shell would be left as it is, the body then refused at its
+        // edges in words that blame them (the review's R2-4, 2026-12-08).
+        // So it is refused here, naming the measure; where the work ran
+        // out before it, the stage that spent it is named further on, as
+        // before.
+        let spent_before = craft3d_geom::allowance::exhausted();
         let volumes = craft3d_topo::shell_volumes(&finisher.body);
+        if !spent_before
+            && let Some(e) = over_budget(&name, "measuring its shells to turn them outward", None)
+        {
+            return Err(e);
+        }
         for (shell, (measured, cavity)) in volumes.iter().zip(&cavities).enumerate() {
             if let Ok(measured) = measured
                 && measured.volume.abs() > measured.bound

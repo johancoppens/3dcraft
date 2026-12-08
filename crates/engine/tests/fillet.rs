@@ -673,22 +673,48 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
             // What the builds showed (until 2026-11-25 "with a radius of …
             // the line … leaves that face; the largest radius that fits
             // there is below 3 mm"); at 3 itself, the radius asked alone.
+            let begins = format!("radius: too large for edges.0 (between {top} and {wall}): ");
+            if r == 3.0 {
+                // At the limit itself "the largest found to fit is just
+                // below 3 mm" of the 3 mm asked read as a contradiction:
+                // since 2026-12-08 the words say why 3 does not fit (the
+                // fillet's border on the wall, 3 high, would come to the
+                // wall's far corners) and a radius just below it that
+                // does (an expectation changed: the words, as the
+                // chamfer's test says). That radius, as it is said, is
+                // built here and held to the closed form: it lies within
+                // a thousandth of the limit, below it.
+                let asked = 3.0 * k;
+                assert!(
+                    reason.starts_with(&format!(
+                        "{begins}{asked} mm is just too large beside the face {wall} (at exactly {asked} mm the fillet's border would pass through a corner of that face); "
+                    )),
+                    "{k} {r}: {reason}"
+                );
+                let said = reason.rsplit("; ").next().unwrap();
+                let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
+                assert!(fits < 3.0 * k && fits > 2.997 * k, "{k} {r}: {reason}");
+                built(
+                    &mut s,
+                    "feature.edit",
+                    json!({"feature": "Round", "radius": fits}),
+                );
+                assert_solid(&mut s, "Round", 5595.0 - gone(fits / k), None, k);
+                continue;
+            }
             assert!(
-                reason.starts_with(&format!(
-                    "radius: too large for edges.0 (between {top} and {wall}): the "
-                )),
+                reason.starts_with(&format!("{begins}the ")),
                 "{k} {r}: {reason}"
             );
             assert!(
                 reason.contains(&format!(" asked does not fit beside the face {wall}")),
                 "{k} {r}: {reason}"
             );
-            assert_eq!(
+            assert!(
                 reason.contains(&format!(
                     ", nor the radii tried from {} mm up to it",
                     3.0 * k
                 )),
-                r != 3.0,
                 "{k} {r}: {reason}"
             );
             assert!(
@@ -700,6 +726,89 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
             );
         }
     }
+}
+
+/// Random design 20851321 (scale 1e-3; the second review of
+/// `check/blend-end`, fix 1): a rectangle 0.01 by 0.005 turned three
+/// quarters round the y axis, and the long edge of one of its two flat
+/// ends rounded by 0.005, the end's own height (with a short edge of the
+/// other end), so the fillet's border on the end would run through the
+/// end's far corners. It is refused as just
+/// too large, with a radius just below that fits; **that radius, asked for
+/// as it is said, builds**. It did not while the number was the radius
+/// the search had built rounded to the nearest: *"0.00499994 mm was
+/// built"* of a build at 0.004999936, and at 0.00499994 the fillet was
+/// refused. The number is cut towards zero now and built before it is
+/// said (the kernel's `fit::said_below`).
+#[test]
+fn a_radius_said_to_fit_just_below_the_one_asked_builds_as_said() {
+    let mut s = Session::new(Workspace::unrestricted());
+    s.execute("file.new", &json!({"units": "mm", "tolerance": 1e-9}))
+        .unwrap();
+    for (command, params) in [
+        (
+            "sketch.create",
+            json!({"name": "S0", "offset": 0.0, "plane": "xy"}),
+        ),
+        (
+            "sketch.polyline",
+            json!({"closed": true, "sketch": "S0",
+                   "points": [[0.005, -0.0025], [0.015, -0.0025], [0.015, 0.0025], [0.005, 0.0025]]}),
+        ),
+        (
+            "feature.revolve",
+            json!({"angle": "270 deg", "axis": "y", "name": "N0", "sketch": "S0"}),
+        ),
+    ] {
+        let result = s.execute(command, &params).unwrap();
+        if result.get("status").is_some() {
+            assert_eq!(result["status"], "ok", "{command}: {result}");
+        }
+    }
+    // The revolved body's feature by its id, as the fuzzer's runner fills
+    // it in.
+    let features = inspect(&mut s)["features"].clone();
+    let id = features
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "N0")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (side, end) = (
+        format!("{id}:side(e7)"),
+        format!("{id}:endCap(e5,e6,e7,e8)"),
+    );
+    let result = s
+        .execute(
+            "feature.fillet",
+            &json!({"chain": false, "name": "N1", "radius": 0.005,
+                    "edges": [[side, end],
+                              [format!("{id}:side(e8)"), format!("{id}:startCap(e5,e6,e7,e8)")]]}),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "failed", "{result}");
+    let reason = result["error"].as_str().unwrap();
+    assert!(
+        reason.starts_with(&format!(
+            "radius: too large for edges.0 (between {side} and {end}): 0.005 mm is just too large beside the face {end} (at exactly 0.005 mm the fillet's border would pass through a corner of that face); "
+        )),
+        "{reason}"
+    );
+    let said = reason.rsplit("; ").next().unwrap();
+    let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
+    assert!(fits < 0.005 && fits > 0.004995, "{reason}");
+    // As it is said: the number of the message, nothing rounded.
+    assert_eq!(format!("{fits} mm fits"), said, "{reason}");
+    let result = s
+        .execute("feature.edit", &json!({"feature": "N1", "radius": fits}))
+        .unwrap();
+    assert_eq!(result["status"], "ok", "at {fits}: {result}");
+    let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+    assert_eq!(check["ok"], true, "at {fits}: {check}");
+    assert_eq!(check["problems"], json!([]), "at {fits}: {check}");
 }
 
 #[test]

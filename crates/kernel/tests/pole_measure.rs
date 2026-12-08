@@ -72,6 +72,7 @@ fn blade(thickness: f64) -> [[f64; 2]; 4] {
 fn measured(body: &Body, k: f64, want: f64, within: f64, what: &str) -> (f64, f64) {
     let tolerance = Tolerance::new(1e-7 * k, 1e-9).unwrap();
     assert_eq!(check(body, &tolerance), [], "{what}");
+    measured_as_main(body, what);
     let (mass, bound) = mass_bound(body).unwrap_or_else(|e| panic!("{what}: {e}"));
     let off = (mass.volume - want).abs();
     assert!(
@@ -224,6 +225,7 @@ fn a_tip_on_surfaces_that_run_on_past_its_rails_measures_as_its_closed_form() {
                 let what = format!("{name}, its surfaces continued by {by:?}, at {k}");
                 let (body, want) =
                     on_continued_surfaces(&frame, k, corners, (*foot, *length, *fullness), by);
+                measured_as_main(&body, &what);
                 let (mass, bound) = mass_bound(&body).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let off = (mass.volume - want).abs();
                 assert!(
@@ -1277,4 +1279,19 @@ fn a_tip_measured_again_with_the_search_s_feet_gives_one_answer_from_both_functi
         assert!(again > 0, "{foot:?}: no face measured again now");
         assert_eq!(both, alone, "{foot:?}");
     }
+}
+
+/// The measure reads `body` as it did before the shared foot, to the bit
+/// (2026-12-07, docs/design/topology.md › *The measure's foot*): the
+/// earlier probe of the measure's boundary nodes on main found nodes that
+/// are not their feet in this file's bodies (borders, poles, loose edges
+/// within their tolerance), and the shared foot replaces none of them.
+/// Main's reading is `topo::measured_as_before`, the projection's point
+/// wherever it lies; the file's own pins and closed forms hold the values.
+#[track_caller]
+fn measured_as_main(body: &Body, what: &str) {
+    let bits = |m: craft3d_topo::MassProperties| (m.area.to_bits(), m.volume.to_bits());
+    let now = craft3d_topo::mass_properties(body).map(bits);
+    let then = craft3d_topo::measured_as_before(|| craft3d_topo::mass_properties(body)).map(bits);
+    assert_eq!(now, then, "{what}: the shared foot moved the measure");
 }

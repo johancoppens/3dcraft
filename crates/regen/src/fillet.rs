@@ -81,6 +81,60 @@ fn explain(
                 face_name(face),
             )
         }
+        // The room ends within the six digits shown of the radius asked:
+        // a radius just below it is said that builds as the number shown
+        // (the kernel built it as that number: `Shown::Hair`), and where a
+        // corner of the face is what the border comes to, that (the
+        // reviews of `check/blend-end`, 2026-12-08; until then "the
+        // largest found to fit is just below" the radius asked).
+        KernelError::FilletTooLarge {
+            edge,
+            face,
+            radius,
+            largest,
+            shown: shown @ (Shown::Hair | Shown::HairCorner),
+        } => {
+            let asked = craft3d_kernel::short_number(radius);
+            let why = if shown == Shown::HairCorner {
+                format!(
+                    " (at exactly {asked} {unit} the fillet's border would pass through a corner of that face)"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "radius: too large for {}: {asked} {unit} is just too large beside the face {}{why}; {largest} {unit} fits",
+                role(edge),
+                face_name(face),
+            )
+        }
+        // An end of the edge is not built at the radius asked, and a
+        // smaller one builds: not a largest radius (the
+        // review's F1, 2026-12-08; until then the words of an end no
+        // radius builds).
+        KernelError::FilletTooLarge {
+            edge,
+            largest,
+            shown: Shown::Smaller,
+            ..
+        } => format!(
+            "{}: the fillet does not end cleanly at this radius ({largest} {unit} builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; give a smaller radius, or fillet the edges it continues in as well, or leave this one out",
+            role(edge),
+        ),
+        // The same where no one number gives the build that was made: a
+        // radius that fades, built with the radius and the radius each
+        // fade ends at made smaller together (the third review's fix 5).
+        KernelError::FilletTooLarge {
+            edge,
+            radius,
+            largest,
+            shown: Shown::SmallerTogether,
+            ..
+        } => format!(
+            "{}: the fillet does not end cleanly at this radius (it builds with the radius, and the radius each fade ends at, {} times as large): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another filleted edge; give a smaller radius, or fillet the edges it continues in as well, or leave this one out",
+            role(edge),
+            largest / radius,
+        ),
         // It builds, and every radius between it and the one asked is past
         // the rim's axis (worked out).
         KernelError::FilletTooLarge {
@@ -130,6 +184,16 @@ fn explain(
         KernelError::Fillet { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
             match face {
+                // A reason that speaks of its face inside the sentence
+                // has the name there.
+                Some(face) if reason.contains(craft3d_kernel::FACE_AT_END) => format!(
+                    "{at}: {}",
+                    reason.replacen(
+                        craft3d_kernel::FACE_AT_END,
+                        &format!("the face {} at one end of this edge", face_name(face)),
+                        1
+                    )
+                ),
                 Some(face) => format!("{at}: {reason} (the face {})", face_name(face)),
                 None => format!("{at}: {reason}"),
             }

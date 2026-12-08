@@ -113,6 +113,30 @@ pub enum Shown {
     /// bound on what fits: a ball apart from those sections is not looked
     /// for, and a size that builds may be well below it.
     Across,
+    /// Not a largest size: an end of the edge is not built at the size
+    /// asked (the blend would stop in a face of its own there), and
+    /// `largest` is a smaller size that was tried and builds (the first
+    /// the search for what fits built: a quarter, a sixteenth, … of the
+    /// size asked), the feature's one number: asked for alone, it is that
+    /// build. Sizes between may build too.
+    Smaller,
+    /// As [`Shown::Smaller`] where no one number of the feature gives the
+    /// build (a chamfer by two different distances, a radius that
+    /// varies): every size of the feature was made smaller by the same
+    /// factor, which is `largest` over the size asked (the first distance
+    /// and what it was made). `largest` asked for alone, the other sizes
+    /// as they were, is another blend, which may be refused.
+    SmallerTogether,
+    /// As [`Shown::Builds`] where the room ends within the six digits
+    /// shown of the size asked: `largest` is a size just below it that
+    /// builds, the very number a message shows (a size that was built a
+    /// few tolerances below where the room ends, cut towards zero to the
+    /// digits it takes to read apart from the size asked, and built again
+    /// as cut: [`cut_below`]).
+    Hair,
+    /// As [`Shown::Hair`], where what the blend's border comes to at the
+    /// size asked is a corner (a vertex) of the face.
+    HairCorner,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -792,6 +816,48 @@ impl fmt::Display for KernelError {
             }
             KernelError::ChamferTooLarge {
                 edge,
+                largest,
+                shown: Shown::Smaller,
+                ..
+            } => write!(
+                f,
+                "the chamfer of edge {} does not end cleanly at this distance ({largest} builds)",
+                edge.0,
+            ),
+            KernelError::ChamferTooLarge {
+                edge,
+                distance,
+                largest,
+                shown: Shown::SmallerTogether,
+                ..
+            } => write!(
+                f,
+                "the chamfer of edge {} does not end cleanly at these distances (with each {} \
+                 times as large it builds)",
+                edge.0,
+                largest / distance
+            ),
+            KernelError::ChamferTooLarge {
+                edge,
+                face,
+                distance,
+                largest,
+                shown: shown @ (Shown::Hair | Shown::HairCorner),
+            } => write!(
+                f,
+                "the chamfer of edge {} is just too large for face {}: {} does not fit{}; {} fits",
+                edge.0,
+                face.0,
+                short(*distance),
+                if *shown == Shown::HairCorner {
+                    " (at it the chamfer's border would pass through a corner of the face)"
+                } else {
+                    ""
+                },
+                largest
+            ),
+            KernelError::ChamferTooLarge {
+                edge,
                 face,
                 largest,
                 shown: Shown::Itself,
@@ -856,6 +922,48 @@ impl fmt::Display for KernelError {
                 edge.0,
                 face.0,
                 fits_number(*largest)
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                largest,
+                shown: Shown::Smaller,
+                ..
+            } => write!(
+                f,
+                "the fillet of edge {} does not end cleanly at this radius ({largest} builds)",
+                edge.0,
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                radius,
+                largest,
+                shown: Shown::SmallerTogether,
+                ..
+            } => write!(
+                f,
+                "the fillet of edge {} does not end cleanly at these radii (with each {} times \
+                 as large it builds)",
+                edge.0,
+                largest / radius
+            ),
+            KernelError::FilletTooLarge {
+                edge,
+                face,
+                radius,
+                largest,
+                shown: shown @ (Shown::Hair | Shown::HairCorner),
+            } => write!(
+                f,
+                "the fillet of edge {} is just too large for face {}: {} does not fit{}; {} fits",
+                edge.0,
+                face.0,
+                short(*radius),
+                if *shown == Shown::HairCorner {
+                    " (at it the fillet's border would pass through a corner of the face)"
+                } else {
+                    ""
+                },
+                largest
             ),
             KernelError::FilletTooLarge {
                 edge,
@@ -1083,6 +1191,61 @@ pub fn fits_shown(largest: f64) -> f64 {
     six_digits(largest, false)
 }
 
+/// `value` cut towards zero to `digits` significant digits (one to
+/// seventeen), as the decimal number of those digits: what [`fits_shown`]
+/// does at six digits, at any number of them and without its rule for the
+/// last bits' noise, so what comes out is never beyond `value`. For a
+/// size that built just below the size asked ([`Shown::Hair`]): cut to the
+/// digits it takes to read apart from the size asked, it lies on the side
+/// away from that size. Not finite or zero: the value itself.
+pub fn cut_below(value: f64, digits: usize) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    let places = digits.clamp(1, 17) - 1;
+    let size = value.abs();
+    let text = format!("{size:.places$e}");
+    let Ok(nearest) = text.parse::<f64>() else {
+        return value;
+    };
+    if nearest <= size {
+        return nearest.copysign(value);
+    }
+    // Rounded up: one unit of the last digit less, from the digits as a
+    // whole number (below 1e17, so exact in a `u64`).
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return value;
+    };
+    let whole: Option<u64> = mantissa.replace('.', "").parse().ok();
+    let power: Option<i64> = exponent.parse().ok();
+    let (Some(whole), Some(power), Ok(shift)) = (whole, power, i64::try_from(places)) else {
+        return value;
+    };
+    // Rounded up to a power of ten (0.99999996 to 1.00000): the number
+    // below is all nines, one digit further on (0.999999).
+    let carried = u32::try_from(places)
+        .ok()
+        .and_then(|places| 10_u64.checked_pow(places))
+        == Some(whole);
+    let lower = if carried {
+        format!(
+            "{}e{}",
+            whole.saturating_mul(10).saturating_sub(1),
+            power.saturating_sub(shift).saturating_sub(1)
+        )
+    } else {
+        format!(
+            "{}e{}",
+            whole.saturating_sub(1),
+            power.saturating_sub(shift)
+        )
+    };
+    match lower.parse::<f64>() {
+        Ok(cut) if cut <= size => cut.copysign(value),
+        _ => value,
+    }
+}
+
 /// The most a value comes to, for reading: six significant digits, taken
 /// away from zero so what is shown is at least the value (0.793841 for
 /// 0.7938403), as [`fits_shown`] cuts towards zero; noise of the last
@@ -1157,6 +1320,15 @@ fn scale_by_ten(value: f64, power: i32) -> f64 {
 pub fn fits_number(largest: f64) -> String {
     fits_shown(largest).to_string()
 }
+
+/// The words in which a blend's refusal speaks of the face it carries
+/// where it names that face inside its sentence
+/// ([`KernelError::Fillet`], [`KernelError::Chamfer`]: "the fillet is too
+/// wide for the face at one end of this edge: that face is narrower
+/// …"). A message that has the face's name puts it there, "the face F at
+/// one end of this edge", instead of after the sentence, where "(the face
+/// F)" reads as part of what was said last.
+pub const FACE_AT_END: &str = "the face at one end of this edge";
 
 /// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.
 pub const UNSEARCHED: &str =

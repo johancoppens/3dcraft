@@ -1282,6 +1282,7 @@ fn compute(
                     relative,
                     limit,
                     scale,
+                    false,
                 )
                 .ok_or_else(|| {
                     refuse(

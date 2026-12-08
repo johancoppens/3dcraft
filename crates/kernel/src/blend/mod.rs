@@ -51,7 +51,12 @@
 //!   refused as too large.
 //! - In every other case the end of the tool would be left in the result
 //!   as a face nobody asked for, which the check at the end finds and
-//!   refuses.
+//!   refuses. A straight edge is then built in place ([`other_ends`],
+//!   since 2026-12-07), where the blend is cut in the surface of the face
+//!   at the vertex whatever that surface is (a wall that is a cylinder, a
+//!   cone, a ball, a ring or a spline face; an inside corner, where the
+//!   face is continued); what that does not build either, and an arc,
+//!   keeps the tools' refusal.
 //!
 //! **Corners of chamfers.** Where three chamfered edges of one kind (all
 //! convex or all concave) meet in a vertex with nothing else, the corner
@@ -278,6 +283,28 @@ pub(crate) enum Reason {
     FreePastEnd,
     FreeApproximation,
     FreeTooLarge,
+    /// [`Reason::FreeTooLarge`] of an edge whose cut at an end lies
+    /// further back than the edge's middle (found going in from the end,
+    /// `rolling::walked_in`, 2026-12-08): in the same words. Apart so that
+    /// the edge is given to the tools as it was while such a cut was not
+    /// found ([`other_ends`]): what the tools build of it they build
+    /// still, and where they do not either, this is what is said.
+    FreeTooLargeBack,
+    /// An edge built in place whose end is no longer a corner of three
+    /// faces once an earlier edge of the same blend is built, though it
+    /// was one in the body given (`rolling::blend_items`, 2026-12-08;
+    /// until then said as [`Reason::FreeEnd`], whose words, a corner of
+    /// exactly three faces, were not true of the body the user sees): the
+    /// earlier blend has taken the corner. The search for what fits reads
+    /// it as no room (every edge of the size is made smaller together).
+    FreeCornerTaken,
+    /// The blend's sections, followed past an end of the edge as far as
+    /// they may be (eight sizes, over the sine at which the edge meets
+    /// the face there), never lie wholly beyond the face at that end
+    /// (`rolling::march_out`, 2026-12-08; until then said as
+    /// [`Reason::FreeEnd`]). A smaller size may mend it; not evidence of
+    /// how much room the faces leave.
+    FreeEndWide,
     FreeMeet,
     FreeMixed,
     FreeJoint,
@@ -492,8 +519,14 @@ impl Reason {
             Reason::FreeApproximation => {
                 "the chamfer face along this edge could not be approximated within the tolerance"
             }
-            Reason::FreeTooLarge => {
+            Reason::FreeTooLarge | Reason::FreeTooLargeBack => {
                 "the chamfer reaches past an edge at the end of the edge: the distance is too large for that face"
+            }
+            Reason::FreeCornerTaken => {
+                "another edge of this feature has taken the corner this edge ends in (the faces that met there no longer do): at this distance the two do not fit side by side there; a smaller distance may fit"
+            }
+            Reason::FreeEndWide => {
+                "the chamfer is too wide for the face at one end of this edge: that face is narrower there than the chamfer is wide; a smaller distance may fit"
             }
             Reason::FreeMeet => {
                 "chamfers of freeform edges that meet in a vertex are not built yet: chamfer them one by one, or leave one out"
@@ -678,8 +711,14 @@ impl Reason {
             Reason::FreeApproximation => {
                 "the fillet face along this edge could not be approximated within the tolerance"
             }
-            Reason::FreeTooLarge => {
+            Reason::FreeTooLarge | Reason::FreeTooLargeBack => {
                 "the fillet reaches past an edge at the end of the edge: the radius is too large for that face"
+            }
+            Reason::FreeCornerTaken => {
+                "another edge of this feature has taken the corner this edge ends in (the faces that met there no longer do): at this radius the two do not fit side by side there; a smaller radius may fit"
+            }
+            Reason::FreeEndWide => {
+                "the fillet is too wide for the face at one end of this edge: that face is narrower there than the fillet is wide; a smaller radius may fit"
             }
             Reason::FreeMeet => {
                 "fillets of freeform edges that meet in a vertex are not built yet: fillet them one by one, or leave one out"
@@ -3264,12 +3303,117 @@ fn in_place(
         .collect()
 }
 
+/// Builds `plans` (one per request) with the routing `routed`
+/// ([`construct_routed`]); where that is refused because one construction
+/// cannot end an edge, with the edges there given to the other
+/// ([`other_ends`], since 2026-12-07), and where that does not build
+/// either, the first refusal. The search for what fits ([`fit`]) builds
+/// through it, so a size it says builds, or says none builds, is what the
+/// feature builds at that size.
+#[allow(clippy::too_many_arguments)]
+fn construct(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: Vec<Plan>,
+    routed: &[usize],
+    tolerance: &Tolerance,
+    snap: Option<Snap>,
+) -> Result<Blended, Failure> {
+    // (Forgets what an earlier build asked for.)
+    let _ = rolling::walk_wanted();
+    let first = match construct_routed(
+        body,
+        uses,
+        at,
+        requests,
+        plans.clone(),
+        routed,
+        tolerance,
+        snap,
+    ) {
+        Ok(made) => return Ok(made),
+        Err(failure) => failure,
+    };
+    if let Some(made) = other_ends(
+        body, uses, at, requests, &plans, routed, &first, tolerance, snap,
+    ) {
+        return Ok(made);
+    }
+    // Last, behind the refusal of an end: the same with the cut at an end
+    // looked for behind the edge's middle too (`rolling::walking`, since
+    // 2026-12-08). Only behind all of the above, so that what was built
+    // before is built as it was, bit for bit, and the walk adds what it
+    // builds. What it refuses is said only where it is a size too large
+    // for the faces at the end, which is true of it; otherwise the first
+    // refusal stands.
+    let of_an_end = matches!(
+        first.error,
+        BlendError::Refused {
+            reason: Reason::EndsBadly
+                | Reason::FreeEnd
+                | Reason::FreePastEnd
+                | Reason::FreeCornerTaken
+                | Reason::FreeEndWide,
+            ..
+        }
+    );
+    // Only where a build above found no cut at an end the walk could be
+    // asked for: elsewhere it would build the same again.
+    if !(rolling::walk_wanted() && of_an_end) {
+        return Err(first);
+    }
+    // (With no edge routed in place the first build is the tools' alone,
+    // the same with the walk.)
+    let second = if routed.is_empty() {
+        None
+    } else {
+        match rolling::walking(|| {
+            construct_routed(
+                body,
+                uses,
+                at,
+                requests,
+                plans.clone(),
+                routed,
+                tolerance,
+                snap,
+            )
+        }) {
+            Ok(made) => return Ok(made),
+            Err(failure) => Some(failure),
+        }
+    };
+    let from = second.as_ref().unwrap_or(&first);
+    if let Some(made) = rolling::walking(|| {
+        other_ends(
+            body, uses, at, requests, &plans, routed, from, tolerance, snap,
+        )
+    }) {
+        return Ok(made);
+    }
+    Err(match second {
+        Some(
+            failure @ Failure {
+                error:
+                    BlendError::Refused {
+                        reason: Reason::FreeTooLargeBack,
+                        ..
+                    },
+                ..
+            },
+        ) => failure,
+        _ => first,
+    })
+}
+
 /// Builds `plans` (one per request): those `routed` in place
 /// ([`in_place`]) first, the others by the tools on the body that leaves;
 /// the sources carried back. With `snap`, the booleans that cut the tools
 /// in snap ([`blend`]).
 #[allow(clippy::too_many_arguments)]
-fn construct(
+fn construct_routed(
     body: &Body,
     uses: &[Vec<Use>],
     at: &[Vec<EdgeId>],
@@ -3500,7 +3644,7 @@ fn blend_inner(
         return Err(error);
     }
     let routed = in_place(body, &uses, &at, edges, &plans);
-    match construct(
+    let first = match construct(
         body,
         &uses,
         &at,
@@ -3510,26 +3654,206 @@ fn blend_inner(
         tolerance,
         snap,
     ) {
-        Ok(made) => Ok(made),
-        // No search for what fits behind the second try of a blend
-        // (`snap`), nor behind the try at the radius on the axis
-        // (`on_axis`, the one caller without `retry`), which reads only
-        // whether it builds: until 2026-12-04 that try was followed by a
-        // whole search whose answer nobody read.
-        Err(failure) if !retry => Err(failure.error),
-        Err(failure) => {
-            // Within the tolerance of the axis: what is said follows from
-            // the radius on the axis when that builds, not from a search
-            // of smaller multiples (it lands below half of it: the sizes
-            // between are spindles).
-            if retry && let Some(error) = on_axis(body, edges, &plans, tolerance, nested, true) {
-                return Err(error);
+        Ok(made) => return Ok(made),
+        Err(failure) => failure,
+    };
+    // No search for what fits behind the second try of a blend
+    // (`snap`), nor behind the try at the radius on the axis
+    // (`on_axis`, the one caller without `retry`), which reads only
+    // whether it builds: until 2026-12-04 that try was followed by a
+    // whole search whose answer nobody read.
+    if !retry {
+        return Err(first.error);
+    }
+    // Within the tolerance of the axis: what is said follows from
+    // the radius on the axis when that builds, not from a search
+    // of smaller multiples (it lands below half of it: the sizes
+    // between are spindles).
+    if let Some(error) = on_axis(body, edges, &plans, tolerance, nested, true) {
+        return Err(error);
+    }
+    Err(fit::explain(
+        body, &uses, &at, edges, &plans, &routed, first, tolerance,
+    ))
+}
+
+/// Most builds [`other_ends`] makes behind one refusal.
+const OTHER_TRIES: usize = 3;
+
+/// The requests built with the edges at a refused end given to the other
+/// construction, where [`construct_routed`] with the routing `routed` was
+/// refused (`failure`) because one construction cannot end an edge; `None` where
+/// the refusal is not of that kind, names no requested edge, or the other
+/// construction does not build it either (the first refusal then stands,
+/// word for word). It runs only behind a refusal: what the first routing
+/// builds is not touched.
+///
+/// - **The tools leave the end of a tool in the body**
+///   ([`Reason::EndsBadly`]: at the vertex not every edge turns like the
+///   blended one and the third face is not a plane the tool can be cut in,
+///   or the tool's square end did not become part of the face it lies
+///   in). The edge named, with every requested edge the tools build that
+///   shares a vertex with it, in turn (an edge that meets it: [`mixed`]
+///   gathers the edges of a freeform one so), is built in place: there the
+///   blend is followed past the vertex along the edge and its two faces
+///   continued and cut where it crosses the third face's surface, whatever
+///   that surface is (`rolling`, *Where it ends*). The strip is what the
+///   tool would be, kept on the edge's side of the third face's surface:
+///   the solid the boolean makes of a body blended before the third
+///   face's body was united with it or cut out of it. **Straight edges
+///   only** (every edge gathered a straight one between planes or along a
+///   cylinder): their faces in place are the exact cylinder or plane
+///   (`rolling::exact`). An arc's would be a spline within the tolerance
+///   of its torus or cone, which costs every later step on the body (a
+///   plane cut 30 s, a shell 29 s, a later fillet's refusal 59 s in the
+///   random designs 20837226, 20839221 and 20801577, measured
+///   2026-12-07): an arc stays refused until the construction in place
+///   sweeps exact faces about an axis too.
+/// - **The construction in place refuses a routed edge at an end**
+///   ([`Reason::FreeEnd`], [`Reason::FreePastEnd`], [`Reason::FreeCornerTaken`],
+///   [`Reason::FreeEndWide`]: it finds no cut in the
+///   third face, or the corner is no longer one of three faces once an
+///   earlier edge of the blend is built): that edge is built by the tools,
+///   as every such edge was before it was routed ([`in_place`]).
+///
+/// A request changes construction once at most, and at most
+/// [`OTHER_TRIES`] builds are made.
+#[allow(clippy::too_many_arguments)]
+fn other_ends(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: &[Plan],
+    routed: &[usize],
+    failure: &Failure,
+    tolerance: &Tolerance,
+    snap: Option<Snap>,
+) -> Option<Blended> {
+    by_turns(
+        body, uses, at, requests, plans, routed, failure, tolerance, snap,
+    )
+}
+
+/// [`other_ends`], the edges at the refused end given to the other
+/// construction, a refusal at a time.
+#[allow(clippy::too_many_arguments)]
+fn by_turns(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    requests: &[Request],
+    plans: &[Plan],
+    routed: &[usize],
+    failure: &Failure,
+    tolerance: &Tolerance,
+    snap: Option<Snap>,
+) -> Option<Blended> {
+    let mut now: BTreeSet<usize> = routed.iter().copied().collect();
+    let mut moved: BTreeSet<usize> = BTreeSet::new();
+    let mut named = match &failure.error {
+        BlendError::Refused {
+            edge: Some(edge),
+            reason,
+            ..
+        } => (*edge, *reason),
+        _ => return None,
+    };
+    for _ in 0..OTHER_TRIES {
+        let (edge, reason) = named;
+        let index = requests.iter().position(|r| r.edge == edge)?;
+        let group: Vec<usize> = match reason {
+            Reason::EndsBadly if !now.contains(&index) => {
+                let group = touching(body, requests, index, &now);
+                // Straight edges only: an arc's face in place is a spline.
+                let straight = |i: &usize| {
+                    plans
+                        .get(*i)
+                        .is_some_and(|plan| matches!(plan.path, Path::Line { .. }))
+                };
+                if !group.iter().all(straight) {
+                    return None;
+                }
+                group
             }
-            Err(fit::explain(
-                body, &uses, &at, edges, &plans, &routed, failure, tolerance,
-            ))
+            Reason::FreeEnd
+            | Reason::FreePastEnd
+            | Reason::FreeCornerTaken
+            | Reason::FreeEndWide
+            | Reason::FreeTooLargeBack
+                if now.contains(&index) =>
+            {
+                vec![index]
+            }
+            _ => return None,
+        };
+        if group.iter().any(|i| moved.contains(i)) {
+            return None;
+        }
+        for i in group {
+            if !now.remove(&i) {
+                now.insert(i);
+            }
+            moved.insert(i);
+        }
+        let routing: Vec<usize> = now.iter().copied().collect();
+        match construct_routed(
+            body,
+            uses,
+            at,
+            requests,
+            plans.to_vec(),
+            &routing,
+            tolerance,
+            snap,
+        ) {
+            Ok(made) => return Some(made),
+            Err(Failure {
+                error:
+                    BlendError::Refused {
+                        edge: Some(edge),
+                        reason,
+                        ..
+                    },
+                ..
+            }) => named = (edge, reason),
+            Err(_) => return None,
         }
     }
+    None
+}
+
+/// The request `index` and every request not in `routed` that shares a
+/// vertex with it, in turn: the edges one construction has to build
+/// together (a chain, edges that meet), in ascending order.
+fn touching(
+    body: &Body,
+    requests: &[Request],
+    index: usize,
+    routed: &BTreeSet<usize>,
+) -> Vec<usize> {
+    let mut group = BTreeSet::from([index]);
+    for _ in 0..=requests.len() {
+        let touched: BTreeSet<VertexId> = group
+            .iter()
+            .filter_map(|i| body.edge(requests.get(*i)?.edge))
+            .flat_map(|e| [e.start, e.end])
+            .collect();
+        let more: Vec<usize> = (0..requests.len())
+            .filter(|i| !group.contains(i) && !routed.contains(i))
+            .filter(|i| {
+                requests
+                    .get(*i)
+                    .and_then(|r| body.edge(r.edge))
+                    .is_some_and(|e| touched.contains(&e.start) || touched.contains(&e.end))
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        group.extend(more);
+    }
+    group.into_iter().collect()
 }
 
 /// What fits along a rim whose ball's centre lies past its axis (by
