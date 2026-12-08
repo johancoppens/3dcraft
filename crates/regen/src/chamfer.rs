@@ -80,19 +80,29 @@ fn explain(
                     )
                 }
                 // The room ends within the six digits shown of the
-                // distance asked: the distance that was built is said (the
-                // fillet's words say why).
-                Shown::Hair => format!(
-                    "{parameter}: too large for {}: the {} {unit} asked is a hair too large along the face {}: {} {unit} was built",
-                    role(edge),
-                    craft3d_kernel::short_number(distance),
-                    face_name(face),
-                    craft3d_kernel::differing(largest, distance),
-                ),
+                // distance asked: a distance just below it is said that
+                // builds as the number shown, and the face's corner where
+                // that is what the border comes to (the fillet's words
+                // say why).
+                Shown::Hair | Shown::HairCorner => {
+                    let asked = craft3d_kernel::short_number(distance);
+                    let why = if shown == Shown::HairCorner {
+                        format!(
+                            " (at exactly {asked} {unit} the chamfer's border would pass through a corner of that face)"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{parameter}: too large for {}: {asked} {unit} is just too large along the face {}{why}; {largest} {unit} fits",
+                        role(edge),
+                        face_name(face),
+                    )
+                }
                 // An end of the edge is not built at the distance asked,
-                // and a smaller one was tried and builds.
+                // and a smaller one builds.
                 Shown::Smaller => format!(
-                    "{}: the chamfer does not end cleanly at this distance ({} {unit} was tried and builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another chamfered edge; give a smaller distance, or chamfer the edges it continues in as well, or leave this one out",
+                    "{}: the chamfer does not end cleanly at this distance ({} {unit} builds): at one end of the edge it would stop in a face of its own, because the faces there are neither all convex or all concave like the edge, nor square to it, nor does the edge go on in another chamfered edge; give a smaller distance, or chamfer the edges it continues in as well, or leave this one out",
                     role(edge),
                     craft3d_kernel::short_number(largest),
                 ),

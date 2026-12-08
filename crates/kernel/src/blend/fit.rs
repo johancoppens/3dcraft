@@ -126,6 +126,9 @@ struct Event {
     /// The size it is in the words of the blend (a fillet's radius, a
     /// chamfer's distance along the face).
     size: f64,
+    /// Whether what the border reaches there is a corner (a vertex) of
+    /// the face.
+    corner: bool,
 }
 
 /// Whether a smaller size could mend what a build failed with.
@@ -411,6 +414,68 @@ fn too_large(plan: &Plan, side: usize, largest: f64) -> BlendError {
     }
 }
 
+/// The one number of a feature of `size` that the words say on `side`,
+/// where there is one a person can change alone to get the blend built
+/// with every size of it scaled alike (as a search builds them): a
+/// fillet's radius, a chamfer's distance where both are the same, the
+/// distance of a distance and an angle on the first face. Two different
+/// distances scale together and no one number says that; nor does a
+/// radius that varies.
+fn asked_alone(size: Size, side: usize) -> Option<f64> {
+    let alone = match size {
+        Size::Radius(radius) => radius,
+        Size::Chamfer(ChamferSize::Distances { first, second }) if first == second => first,
+        Size::Chamfer(ChamferSize::DistanceAngle { distance, .. }) if side == 0 => distance,
+        Size::Law(_) | Size::Chamfer(_) => return None,
+    };
+    (alone.is_finite() && alone > 0.0).then_some(alone)
+}
+
+/// How many cuts of a size that built [`said_below`] builds at most.
+const CUTS: usize = 4;
+
+/// A size just below `base`, the size asked, to say as one that fits,
+/// where the blend built at `at` times it: the size built cut towards
+/// zero ([`crate::cut_below`]) to six digits, or to as many more (nine at
+/// most) as it takes for the blend to build at the very number said,
+/// which is built here (the scale found that gives that number bit for
+/// bit, so the build is the one a person gets who asks for it). Cut
+/// towards zero, the number lies below the size built, away from the
+/// size asked: random design 20851321, a fillet of 0.005 built at
+/// 0.004999936, said "0.00499994 was built" while the number was rounded
+/// to the nearest, and at 0.00499994 it is refused (the second review of
+/// `check/blend-end`, fix 1). Where no cut builds, or the search has no
+/// builds left, the size that was built with all its digits; `None`
+/// where even that reads as the size asked.
+fn said_below(search: &mut Search<'_>, base: f64, at: f64) -> Option<f64> {
+    let built = base * at;
+    if !(built.is_finite() && built > 0.0 && built < base) {
+        return None;
+    }
+    let asked = crate::short_number(base);
+    for digits in 6..6 + CUTS {
+        let shown = crate::cut_below(built, digits);
+        if !(shown > 0.0 && shown <= built) || crate::short_number(shown) == asked {
+            continue;
+        }
+        // The scale at which the size asked comes to the number shown,
+        // exactly: the quotient, or the number next to it either way.
+        let scale = shown / base;
+        let Some(scale) = [scale, scale.next_down(), scale.next_up()]
+            .into_iter()
+            .find(|scale| base * scale == shown)
+        else {
+            continue;
+        };
+        match search.attempt(scale) {
+            Outcome::Built => return Some(shown),
+            Outcome::Failed(_) => {}
+            Outcome::Spent => break,
+        }
+    }
+    (crate::short_number(built) != asked).then_some(built)
+}
+
 /// How far across the edge of `plan` a point is, along the face on
 /// `side`: for a straight edge measured along the face square to it, for
 /// a circular one in the plane through the axis.
@@ -529,6 +594,7 @@ fn events(
                     plan: index,
                     side,
                     size: at * distance,
+                    corner: false,
                 });
             }
         }
@@ -542,7 +608,7 @@ fn events(
             }
             let per = per(plan, side);
             let unit = tol / distance;
-            let mut push = |reach: f64| {
+            let mut push = |reach: f64, corner: bool| {
                 if reach.is_finite() && reach > tol {
                     found.push(Event {
                         scale: reach / distance,
@@ -550,6 +616,7 @@ fn events(
                         plan: index,
                         side,
                         size: reach * per,
+                        corner,
                     });
                 }
             };
@@ -564,18 +631,22 @@ fn events(
                     corners.insert(data.start);
                     corners.insert(data.end);
                 }
-                reaches.extend(nearest(body, plan, side, other));
+                reaches.extend(
+                    nearest(body, plan, side, other)
+                        .into_iter()
+                        .map(|reach| (reach, false)),
+                );
             }
             for vertex in corners {
                 if ends.contains(&vertex) {
                     continue;
                 }
                 if let Some(v) = body.vertex(vertex) {
-                    reaches.push(across(body, plan, side, v.point));
+                    reaches.push((across(body, plan, side, v.point), true));
                 }
             }
-            for &reach in &reaches {
-                push(reach);
+            for &(reach, corner) in &reaches {
+                push(reach, corner);
                 // Less what another blend takes of the face.
                 for (other, there) in plans.iter().enumerate() {
                     if other == index {
@@ -585,9 +656,9 @@ fn events(
                         continue;
                     };
                     if group.contains(&other) {
-                        push(reach * (distance / (distance + taken)));
+                        push(reach * (distance / (distance + taken)), false);
                     } else {
-                        push(reach - taken);
+                        push(reach - taken, false);
                     }
                 }
             }
@@ -604,7 +675,7 @@ fn events(
                 };
                 let inward = -into.dot(radial);
                 if inward > 1e-9 && into.dot(axis).abs() < 1.0 {
-                    push(radius / inward);
+                    push(radius / inward, false);
                 }
                 // Where a fillet's torus comes to reach its own axis (the
                 // ball's centre as near to the axis as its radius) is no
@@ -624,7 +695,7 @@ fn events(
                         // reaches its axis there, the centre off it.
                         let centre = radius + ball.dot(radial) * (at / round);
                         if centre > tol && centre - at <= 1.5 * tol {
-                            push(at / per);
+                            push(at / per, false);
                         }
                     }
                 }
@@ -830,8 +901,13 @@ fn searched(
                     let mut found = too_large(plan, event.side, event.size);
                     // Where the room ends within the six digits shown of
                     // the size asked, "just below" that same number says
-                    // nothing: the size that was built is said instead
-                    // ([`crate::Shown::Hair`], the review's F4).
+                    // nothing: a size just below it that builds is said
+                    // instead ([`crate::Shown::Hair`], the review's F4),
+                    // one that was built as the number said
+                    // ([`said_below`]; the second review's fix 1). Not
+                    // where no one number of the feature gives that build
+                    // ([`asked_alone`]): there the words stay as they
+                    // were.
                     if let BlendError::TooLarge {
                         size,
                         largest,
@@ -839,9 +915,19 @@ fn searched(
                         ..
                     } = &mut found
                         && crate::fits_shown(*largest) >= *size
+                        && let Some(base) = requests
+                            .get(event.plan)
+                            .and_then(|request| asked_alone(request.size, event.side))
+                        // The number the words give as asked is that one.
+                        && (base - *size).abs() <= 1e-9 * *size
+                        && let Some(fits) = said_below(&mut search, base, at)
                     {
-                        *largest = at * *size;
-                        *shown = crate::Shown::Hair;
+                        *largest = fits;
+                        *shown = if event.corner {
+                            crate::Shown::HairCorner
+                        } else {
+                            crate::Shown::Hair
+                        };
                     }
                     let proof = Proof {
                         bound: event.scale,
@@ -1010,6 +1096,38 @@ fn bisect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A size cut towards zero to a number of digits is the decimal number
+    /// of those digits at or below it, never above (rounded to the
+    /// nearest, 0.004999936 read 0.00499994, a size that was not built).
+    #[test]
+    fn a_size_is_cut_towards_zero_to_its_digits() {
+        assert_eq!(crate::cut_below(0.004_999_936, 6).to_string(), "0.00499993");
+        assert_eq!(
+            crate::cut_below(0.004_999_936, 7).to_string(),
+            "0.004999936"
+        );
+        assert_eq!(crate::cut_below(2.999_836, 6).to_string(), "2.99983");
+        assert_eq!(crate::cut_below(2.999_83, 6).to_string(), "2.99983");
+        assert_eq!(crate::cut_below(2999.999_999_9, 6).to_string(), "2999.99");
+        assert_eq!(crate::cut_below(0.999_999_96, 6).to_string(), "0.999999");
+        assert_eq!(crate::cut_below(1.0, 6).to_string(), "1");
+        assert_eq!(crate::cut_below(100_000.4, 6).to_string(), "100000");
+        assert_eq!(crate::cut_below(-2.999_836, 6).to_string(), "-2.99983");
+        assert_eq!(crate::cut_below(0.0, 6).to_string(), "0");
+        assert!(crate::cut_below(f64::NAN, 6).is_nan());
+        let mut value = 1.234_567_891_234_5e-7;
+        for _ in 0..40 {
+            for digits in 0..20 {
+                let cut = crate::cut_below(value, digits);
+                assert!(cut <= value && cut > 0.4 * value, "{value} {digits}: {cut}");
+                if digits >= 6 {
+                    assert!(value - cut <= value * 1.0e-5, "{value} {digits}: {cut}");
+                }
+            }
+            value *= 7.3;
+        }
+    }
 
     /// A resolution below what a float can halve (a document tolerance
     /// of 1e-300) ends the bisection when the middle rounds to an end,

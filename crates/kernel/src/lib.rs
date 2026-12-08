@@ -120,9 +120,15 @@ pub enum Shown {
     /// size asked). Sizes between may build too.
     Smaller,
     /// As [`Shown::Builds`] where the room ends within the six digits
-    /// shown of the size asked: `largest` is the size that was built, a
-    /// few tolerances below where the room ends.
+    /// shown of the size asked: `largest` is a size just below it that
+    /// builds, the very number a message shows (a size that was built a
+    /// few tolerances below where the room ends, cut towards zero to the
+    /// digits it takes to read apart from the size asked, and built again
+    /// as cut: [`cut_below`]).
     Hair,
+    /// As [`Shown::Hair`], where what the blend's border comes to at the
+    /// size asked is a corner (a vertex) of the face.
+    HairCorner,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -776,8 +782,7 @@ impl fmt::Display for KernelError {
                 ..
             } => write!(
                 f,
-                "the chamfer of edge {} does not end cleanly at this distance ({} was tried and \
-                 builds)",
+                "the chamfer of edge {} does not end cleanly at this distance ({} builds)",
                 edge.0,
                 short(*largest)
             ),
@@ -786,15 +791,19 @@ impl fmt::Display for KernelError {
                 face,
                 distance,
                 largest,
-                shown: Shown::Hair,
+                shown: shown @ (Shown::Hair | Shown::HairCorner),
             } => write!(
                 f,
-                "the chamfer of edge {} is a hair too large for face {}: the {} asked does not \
-                 fit, {} was built",
+                "the chamfer of edge {} is just too large for face {}: {} does not fit{}; {} fits",
                 edge.0,
                 face.0,
                 short(*distance),
-                differing(*largest, *distance)
+                if *shown == Shown::HairCorner {
+                    " (at it the chamfer's border would pass through a corner of the face)"
+                } else {
+                    ""
+                },
+                largest
             ),
             KernelError::ChamferTooLarge {
                 edge,
@@ -870,8 +879,7 @@ impl fmt::Display for KernelError {
                 ..
             } => write!(
                 f,
-                "the fillet of edge {} does not end cleanly at this radius ({} was tried and \
-                 builds)",
+                "the fillet of edge {} does not end cleanly at this radius ({} builds)",
                 edge.0,
                 short(*largest)
             ),
@@ -880,15 +888,19 @@ impl fmt::Display for KernelError {
                 face,
                 radius,
                 largest,
-                shown: Shown::Hair,
+                shown: shown @ (Shown::Hair | Shown::HairCorner),
             } => write!(
                 f,
-                "the fillet of edge {} is a hair too large for face {}: the {} asked does not \
-                 fit, {} was built",
+                "the fillet of edge {} is just too large for face {}: {} does not fit{}; {} fits",
                 edge.0,
                 face.0,
                 short(*radius),
-                differing(*largest, *radius)
+                if *shown == Shown::HairCorner {
+                    " (at it the fillet's border would pass through a corner of the face)"
+                } else {
+                    ""
+                },
+                largest
             ),
             KernelError::FilletTooLarge {
                 edge,
@@ -1089,17 +1101,59 @@ pub fn fits_shown(largest: f64) -> f64 {
     six_digits(largest, false)
 }
 
-/// `built`, a size that was built just below `asked`, with as many
-/// digits as it takes to differ from `asked` (six at least, sixteen at
-/// most), for a message that says both.
-pub fn differing(built: f64, asked: f64) -> String {
-    for digits in 5..16_usize {
-        let (a, b) = (format!("{built:.digits$e}"), format!("{asked:.digits$e}"));
-        if a != b {
-            return a.parse::<f64>().unwrap_or(built).to_string();
-        }
+/// `value` cut towards zero to `digits` significant digits (one to
+/// seventeen), as the decimal number of those digits: what [`fits_shown`]
+/// does at six digits, at any number of them and without its rule for the
+/// last bits' noise, so what comes out is never beyond `value`. For a
+/// size that built just below the size asked ([`Shown::Hair`]): cut to the
+/// digits it takes to read apart from the size asked, it lies on the side
+/// away from that size. Not finite or zero: the value itself.
+pub fn cut_below(value: f64, digits: usize) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
     }
-    built.to_string()
+    let places = digits.clamp(1, 17) - 1;
+    let size = value.abs();
+    let text = format!("{size:.places$e}");
+    let Ok(nearest) = text.parse::<f64>() else {
+        return value;
+    };
+    if nearest <= size {
+        return nearest.copysign(value);
+    }
+    // Rounded up: one unit of the last digit less, from the digits as a
+    // whole number (below 1e17, so exact in a `u64`).
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return value;
+    };
+    let whole: Option<u64> = mantissa.replace('.', "").parse().ok();
+    let power: Option<i64> = exponent.parse().ok();
+    let (Some(whole), Some(power), Ok(shift)) = (whole, power, i64::try_from(places)) else {
+        return value;
+    };
+    // Rounded up to a power of ten (0.99999996 to 1.00000): the number
+    // below is all nines, one digit further on (0.999999).
+    let carried = u32::try_from(places)
+        .ok()
+        .and_then(|places| 10_u64.checked_pow(places))
+        == Some(whole);
+    let lower = if carried {
+        format!(
+            "{}e{}",
+            whole.saturating_mul(10).saturating_sub(1),
+            power.saturating_sub(shift).saturating_sub(1)
+        )
+    } else {
+        format!(
+            "{}e{}",
+            whole.saturating_sub(1),
+            power.saturating_sub(shift)
+        )
+    };
+    match lower.parse::<f64>() {
+        Ok(cut) if cut <= size => cut.copysign(value),
+        _ => value,
+    }
 }
 
 /// The most a value comes to, for reading: six significant digits, taken

@@ -673,29 +673,39 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
             // What the builds showed (until 2026-11-25 "with a radius of …
             // the line … leaves that face; the largest radius that fits
             // there is below 3 mm"); at 3 itself, the radius asked alone.
-            assert!(
-                reason.starts_with(&format!(
-                    "radius: too large for edges.0 (between {top} and {wall}): the "
-                )),
-                "{k} {r}: {reason}"
-            );
+            let begins = format!("radius: too large for edges.0 (between {top} and {wall}): ");
             if r == 3.0 {
                 // At the limit itself "the largest found to fit is just
                 // below 3 mm" of the 3 mm asked read as a contradiction:
-                // since 2026-12-08 the radius that was built is said (an
-                // expectation changed: the words, as the chamfer's test
-                // says).
+                // since 2026-12-08 the words say why 3 does not fit (the
+                // fillet's border on the wall, 3 high, would come to the
+                // wall's far corners) and a radius just below it that
+                // does (an expectation changed: the words, as the
+                // chamfer's test says). That radius, as it is said, is
+                // built here and held to the closed form: it lies within
+                // a thousandth of the limit, below it.
+                let asked = 3.0 * k;
                 assert!(
-                    reason.contains(&format!(
-                        " asked is a hair too large beside the face {wall}: "
+                    reason.starts_with(&format!(
+                        "{begins}{asked} mm is just too large beside the face {wall} (at exactly {asked} mm the fillet's border would pass through a corner of that face); "
                     )),
                     "{k} {r}: {reason}"
                 );
-                let said = reason.rsplit(": ").next().unwrap();
-                let built: f64 = said.strip_suffix(" mm was built").unwrap().parse().unwrap();
-                assert!(built < 3.0 * k && built > 2.997 * k, "{k} {r}: {reason}");
+                let said = reason.rsplit("; ").next().unwrap();
+                let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
+                assert!(fits < 3.0 * k && fits > 2.997 * k, "{k} {r}: {reason}");
+                built(
+                    &mut s,
+                    "feature.edit",
+                    json!({"feature": "Round", "radius": fits}),
+                );
+                assert_solid(&mut s, "Round", 5595.0 - gone(fits / k), None, k);
                 continue;
             }
+            assert!(
+                reason.starts_with(&format!("{begins}the ")),
+                "{k} {r}: {reason}"
+            );
             assert!(
                 reason.contains(&format!(" asked does not fit beside the face {wall}")),
                 "{k} {r}: {reason}"
