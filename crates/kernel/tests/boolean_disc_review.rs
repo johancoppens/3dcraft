@@ -312,7 +312,9 @@ fn ask(tally: &mut Tally, what: &str, roof: &Roof, other: Other, at: (f64, f64),
             if turned { "turned" } else { "given" }
         );
         let started = std::time::Instant::now();
-        let result = match boolean(x, y, op, &tol) {
+        let (result, units) = craft3d_geom::allowance::measured(|| boolean(x, y, op, &tol));
+        eprintln!("R9BWORK {label}: {units} units");
+        let result = match result {
             Err(e) => {
                 let words = e.to_string();
                 let words = words.split(" (face").next().unwrap_or(&words).to_string();

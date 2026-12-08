@@ -391,8 +391,10 @@ fn ask(what: &str, spec: &Spec, other: Other, turned: bool) {
     let label = format!("{what} {}", if turned { "turned" } else { "given" });
     eprintln!("R9CASE {label}");
     let started = std::time::Instant::now();
-    let got = meet_surfaces(&roof, &face, &within, &tol);
+    let (got, units) =
+        craft3d_geom::allowance::measured(|| meet_surfaces(&roof, &face, &within, &tol));
     let took = started.elapsed().as_secs_f64();
+    eprintln!("R9WORK {label}: {units} units");
     // The truth on the grid of the roof's parameters, at scale 1.
     let truth = spec.build(1.0, &deltas);
     let mut fs = vec![0.0; (GRID + 1) * (GRID + 1)];
