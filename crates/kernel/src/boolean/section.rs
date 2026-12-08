@@ -2252,8 +2252,18 @@ pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
 }
 
 /// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
-/// two faces which both have a pole ([`both_poles`]) may ask for:
-/// MEASURED-BELOW.
+/// two faces which both have a pole ([`both_poles`]) may ask for: fifty
+/// million units, some five seconds of a march in release. Measured on
+/// 2026-12-08 (release, docs/design/booleans.md › *Two faces that both
+/// have a pole*): the dearest such pair in 4 000 random designs asked
+/// 0.70 million (apart from one that asked 3.9 billion over 87 s and was
+/// refused), in the kernel's tests of revolutions, poles and rings 0.72
+/// million, in the boolean corpus, the engine's tests that revolve, the
+/// benchmark's models and the guide's and examples' documents less than
+/// one million; two copies of a horn sector turned about another axis
+/// asked 437 million over 43 s before they were refused (random design
+/// 20809961). The bound is seventy times the dearest pair measured, and a
+/// ninth of that.
 pub(super) const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are

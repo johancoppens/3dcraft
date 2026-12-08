@@ -216,7 +216,7 @@ fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
                         Expect::Empty => assert_empty(&result, &what),
                     }
                 }));
-                result
+                result.ok()
             };
             // Abutting quarters: the half sector; a pattern of three
             // quarters, three quarters of a turn; of four, the whole turn,
@@ -245,7 +245,7 @@ fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
                 BooleanOp::Subtract,
                 Expect::Sector(FRAC_PI_2),
             );
-            if let Ok(half) = &half {
+            if let Some(half) = &half {
                 let third = turned(&quarter, &s, PI);
                 let three = case(
                     "three quarters",
@@ -254,7 +254,7 @@ fn sectors_of_one_horn_torus_overlap_abut_nest_and_touch_at_the_pole() {
                     union,
                     Expect::Sector(1.5 * PI),
                 );
-                if let Ok(three) = &three {
+                if let Some(three) = &three {
                     let fourth = turned(&quarter, &s, 1.5 * PI);
                     case("four quarters", three, &fourth, union, Expect::Touch);
                 }
