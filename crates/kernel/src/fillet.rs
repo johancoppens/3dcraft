@@ -21,7 +21,7 @@ use craft3d_math::Tolerance;
 use craft3d_topo::{Body, EdgeId, FaceId, VertexId};
 
 pub use crate::blend::law::{Fade, FadeFault, RadiusLaw};
-pub use crate::blend::tangent_chain;
+pub use crate::blend::{goes_on_into, tangent_chain};
 
 /// Most edges one fillet takes.
 pub const MAX_FILLET_EDGES: usize = blend::MAX_EDGES;

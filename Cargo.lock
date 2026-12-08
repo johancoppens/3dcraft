@@ -558,6 +558,7 @@ version = "0.3.1"
 dependencies = [
  "craft3d-engine",
  "craft3d-geom",
+ "craft3d-math",
  "serde_json",
 ]
 

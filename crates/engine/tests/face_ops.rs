@@ -904,6 +904,35 @@ fn ell(session: &mut Session, k: f64) {
     );
 }
 
+/// `Ell` open at the face at its step: the short arm's side y = 4, which
+/// meets the long arm's side x = 4 at a concave edge (2026-12-08). The wall
+/// behind x = 4 stays 1 thick down to the opening's plane, and ends there.
+/// The hollow's section is 8 x 3 + 2 x 5 = 34: 64 x 6 - 34 x 4 = 248; the
+/// area 524 is the skin's 368 less the 20 of the open face's 36 that the
+/// hollow opens, the hollow's walls 26 x 4, the wall's end 1 x 4 in the
+/// opening's plane, and the hollow's floor and ceiling 2 x 34. Until then
+/// the hollow ran 1 past that plane and cut the wall open: 244.
+#[test]
+fn an_l_open_at_its_step_keeps_the_wall_beside_it() {
+    for k in SCALES {
+        let mut s = session();
+        new_document(&mut s, k);
+        ell(&mut s, k);
+        built(
+            &mut s,
+            "feature.shell",
+            json!({"source": "Ell", "thickness": k, "open": ["F2:side(e9)"], "name": "Step"}),
+        );
+        let step = assert_solid(&mut s, "Step", 248.0, Some(524.0), k);
+        let names = names_of(&step);
+        // The wall's end is the hollow's face behind the open face; the
+        // wall's face beside the opening is whole.
+        for name in ["F3:copy(1)/F2:side(e9)", "F3:copy(0)/F2:side(e10)"] {
+            assert!(names.contains(&name.to_string()), "{name} in {names:?}");
+        }
+    }
+}
+
 #[test]
 fn an_l_shaped_prism_and_a_rounded_box() {
     for k in SCALES {
@@ -1295,12 +1324,16 @@ fn a_shell_fails_by_name_when_its_open_face_goes_and_is_repaired() {
     let hollow = body(&mut s, "Hollow");
     assert_eq!(hollow["valid"], true, "{hollow}");
     // The hollow: the block less 0.5 all round (9 x 9 x 4), less the
-    // pocket with its walls moved out by 0.5 (5 x 5 from 2.5 up), less
-    // the slab of 4 x 4 x 0.5 between the floor and where the floor
-    // moved out to, which is the pocket's and not the block's. Behind
-    // the floor the hollow is wider than the opening; its ceiling there
-    // is a ring of the floor moved out.
-    let inner = 81.0 * 4.0 - 25.0 * 2.0 - 16.0 * 0.5;
+    // pocket with its walls moved out by 0.5 (5 x 5, from the floor at
+    // z = 2 up to 4.5). Behind the floor the hollow is wider than the opening;
+    // its ceiling there is a ring of the floor's copy in the floor's
+    // plane, and the pocket's walls stand 0.5 thick on it. (Until
+    // 2026-12-08 the floor was carried out to 2.5, the hollow took the
+    // walls' foot, a ring of 5 x 5 less 4 x 4 by 0.5, and opened into the
+    // pocket through it: 81 * 4 - 25 * 2 - 16 * 0.5 was held here, a
+    // wrong body; docs/design/face-operations.md, *A shell's opening
+    // carried past its plane*.)
+    let inner = 81.0 * 4.0 - 25.0 * 2.5;
     let solid = 500.0 - 16.0 * 3.0;
     assert_close(&hollow["volume"], solid - inner, "volume");
     assert!(names_of(&hollow).contains(&"F5:copy(1,1)/F2:face(0)".to_string()));

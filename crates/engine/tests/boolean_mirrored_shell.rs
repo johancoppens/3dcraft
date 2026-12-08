@@ -1,20 +1,36 @@
-//! Random design 114519 through its commands: a shell whose hollow's floor
-//! comes tangent to its hollowed rod, mirrored in the plane through the
-//! rod's axis and combined with its mirror image (docs/design/booleans.md ›
-//! *Two operands' edges placed apart on one tangency line*; the kernel's
-//! reconstruction, at more thicknesses and turned, is
-//! `crates/kernel/tests/boolean_mirrored_tangency.rs`).
+//! Random design 114519 through its commands: the design's shell (its
+//! right body, below) and its mirror image in the plane through the rod's
+//! axis, combined (docs/design/booleans.md › *Two operands' edges placed
+//! apart on one tangency line*).
 //!
 //! On `main` until 2026-11-25 the union, the difference and the common
-//! part were refused as *"boolean produced an invalid body"* at every
-//! scale: each floor's edge lies on the other's rod face, a little off the
-//! tangency, and nothing divided that face there. Held to here, at scales
+//! part of the old shell and its mirror image were refused as *"boolean
+//! produced an invalid body"* at every scale: each floor's edge lay on the
+//! other's rod face, a little off the tangency, and nothing divided that
+//! face there.
+//!
+//! Until 2026-12-08 the operand was the design's shell, and a wrong one:
+//! its open cut face meets the floor and the rod at concave edges, and
+//! the shell carried it the thickness past its plane, taking their walls.
+//! The shell keeps its open faces in their planes now and refuses this
+//! solid above 1.00982 as too far (the offset's limit,
+//! docs/design/face-operations.md › *A shell's opening carried past its
+//! plane*), so the operand is the shell's right body made by the commands
+//! without the shell: the solid less its hollow, the ball less the notch
+//! grown to the floor's copy, united with the rod's hollow (radius
+//! 5 - t, from the end's copy to x = 2.5) less the slab x = 2.5 - t .. 2.5
+//! outside the ball, built below the mirror and mirrored as the solid is.
+//! On the right body the floor's copy stops 0.31 to 0.33 short of the seam
+//! (the rod's wall is there), so the tangency band is not here any more:
+//! the kernel's `crates/kernel/tests/boolean_mirrored_tangency.rs` keeps
+//! it, on the old construction as a solid. What this test holds, at scales
 //! 1e-3, 1, 1e3 and 1e6 (the document's tolerance a millionth of the
-//! scale): each of the three built and through the deep check, and the
-//! identities of sets between them and the shell (the mirror image has
-//! the shell's volume): `V(A ∪ B) + V(A ∩ B) = 2 V(A)` and
-//! `V(A \ B) = V(A) − V(A ∩ B)`, within the tolerance times the shell's
-//! area.
+//! scale): the right shell and its mirror image through the commands, the
+//! union, the difference and the common part each built and through the
+//! deep check, and the identities of sets between them and the shell (the
+//! mirror image has the shell's volume): `V(A ∪ B) + V(A ∩ B) = 2 V(A)`
+//! and `V(A \ B) = V(A) − V(A ∩ B)`, within the tolerance times the
+//! shell's area.
 
 #![allow(
     clippy::unwrap_used,
@@ -27,8 +43,9 @@
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
 
-/// The design at scale `s`, up to the shell, and the boolean `op` of the
-/// shell's mirror image with the shell where `op` is given.
+/// The design at scale `s`, up to its operand (the shell's right body,
+/// `N8`), and the boolean `op` of the operand's mirror image with it
+/// where `op` is given.
 fn steps(s: f64, op: Option<&str>) -> Vec<(&'static str, Value)> {
     let mut steps = vec![
         ("file.new", json!({"units": "mm", "tolerance": 1e-6 * s})),
@@ -64,11 +81,56 @@ fn steps(s: f64, op: Option<&str>) -> Vec<(&'static str, Value)> {
             "feature.mirror",
             json!({"name": "N7", "source": "N6", "normal": [0, 0, 1], "point": [0, 0, 5.0 * s], "keep": true}),
         ),
-        (
-            "feature.shell",
-            json!({"name": "N8", "source": "N7", "thickness": 1.25 * s, "open": ["F7:copy(0)/F6:copy(1,1)/F1:face(5)", "F7:copy(0)/F6:copy(1)/F2:face(0)"]}),
-        ),
     ];
+    // The shell's right body at t (see the module documentation): its
+    // hollow built below the mirror and mirrored as the solid is.
+    let t = 1.25 * s;
+    steps.extend([
+        (
+            "feature.sphere",
+            json!({"name": "H1", "position": [5.0 * s, 10.0 * s, -2.5 * s], "radius": 5.0 * s}),
+        ),
+        (
+            "feature.block",
+            json!({"name": "H2", "position": [0, 5.0 * s, -7.5 * s], "size": [2.5 * s, 15.0 * s, 7.5 * s + t]}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H3", "op": "subtract", "target": "H1", "tool": "H2"}),
+        ),
+        (
+            "feature.cylinder",
+            json!({"name": "H4", "position": [2.5 * s, 7.5 * s, -2.5 * s], "axis": [-1, 0, 0], "radius": 5.0 * s - t, "height": 12.5 * s - t}),
+        ),
+        (
+            "feature.block",
+            json!({"name": "H5", "position": [2.5 * s - t, 1.5 * s, -8.5 * s], "size": [t, 12.0 * s, 12.0 * s]}),
+        ),
+        (
+            "feature.sphere",
+            json!({"name": "H6", "position": [5.0 * s, 10.0 * s, -2.5 * s], "radius": 5.0 * s}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H7", "op": "subtract", "target": "H5", "tool": "H6"}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H8", "op": "subtract", "target": "H4", "tool": "H7"}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "H9", "op": "union", "target": "H3", "tool": "H8"}),
+        ),
+        (
+            "feature.mirror",
+            json!({"name": "H10", "source": "H9", "normal": [0, 0, 1], "point": [0, 0, 5.0 * s]}),
+        ),
+        (
+            "feature.boolean",
+            json!({"name": "N8", "op": "subtract", "target": "N7", "tool": "H10"}),
+        ),
+    ]);
     if let Some(op) = op {
         steps.push((
             "feature.mirror",
