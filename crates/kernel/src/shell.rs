@@ -7,10 +7,13 @@
 //! cones and spheres about their axes, the edges between them found
 //! again), and every open face moved outward by the same amount, so that
 //! the hollow reaches through it and the opening is as wide as the
-//! hollow is there. The shell is the solid less that body
-//! ([`crate::boolean`]), which crosses the open faces squarely and
-//! touches nothing else. Without open faces the hollow lies inside the
-//! solid and the result has two shells: the skin and a cavity.
+//! hollow is there; or, where an open face meets a face that keeps a
+//! wall at a concave edge, every open face left in its plane (*An open
+//! face with a wall in front of it*, below). The shell is the solid less
+//! that body ([`crate::boolean`]), which crosses the open faces squarely
+//! (or, left in their planes, lies on them) and touches nothing else.
+//! Without open faces the hollow lies inside the solid and the result
+//! has two shells: the skin and a cavity.
 //!
 //! The offset is the local operation, so the hollow has, face for face,
 //! the faces of the solid: a face of the result is a piece of the skin
@@ -53,8 +56,9 @@
 //! plane. Otherwise the open faces are carried outward as before, and
 //! after the boolean no face that keeps a wall may be crossed by the
 //! hollow or gone from the skin: if one is, the shell is built once more
-//! with the open faces in their planes (the part across a narrow gap),
-//! and refused naming that face where that does not hold either. Until
+//! with the open faces in their planes (the part across a narrow gap);
+//! that build's refusal, if it is refused, is the answer, and where it
+//! cuts a wall too the shell is refused naming that face. Until
 //! 2026-12-08 the open faces were always carried outward and such a wall
 //! was cut with no error: a wrong body, not a convention
 //! (docs/design/face-operations.md).
@@ -726,11 +730,13 @@ fn shell_at(
         // Carried out of their planes, the open faces took material of a
         // wall (another part of the body lies within the thickness in
         // front of one): built once more with every open face in its
-        // plane, and refused in the first build's words where that does
-        // not hold either.
+        // plane. Where that is refused, its own refusal is the answer (a
+        // thickness too far, with what fits); where it cuts a wall too,
+        // the first build's words.
         Built::WallCut(refusal) if !in_plane => match built(&plan, true) {
             Ok(Built::Made(made)) => Ok(*made),
-            Ok(Built::WallCut(_)) | Err(_) => Err(refusal),
+            Ok(Built::WallCut(_)) => Err(refusal),
+            Err(error) => Err(error),
         },
         Built::WallCut(refusal) => Err(refusal),
     }

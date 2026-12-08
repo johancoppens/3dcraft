@@ -1324,8 +1324,8 @@ fn a_shell_fails_by_name_when_its_open_face_goes_and_is_repaired() {
     let hollow = body(&mut s, "Hollow");
     assert_eq!(hollow["valid"], true, "{hollow}");
     // The hollow: the block less 0.5 all round (9 x 9 x 4), less the
-    // pocket with its walls moved out by 0.5 (5 x 5 from the floor, 2
-    // up, to 4.5). Behind the floor the hollow is wider than the opening;
+    // pocket with its walls moved out by 0.5 (5 x 5, from the floor at
+    // z = 2 up to 4.5). Behind the floor the hollow is wider than the opening;
     // its ceiling there is a ring of the floor's copy in the floor's
     // plane, and the pocket's walls stand 0.5 thick on it. (Until
     // 2026-12-08 the floor was carried out to 2.5, the hollow took the
