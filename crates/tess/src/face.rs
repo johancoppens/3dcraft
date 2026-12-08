@@ -3101,6 +3101,14 @@ fn torus_region(
 /// span, when there is one. A loop that does not wind lies within the
 /// stretch between its least and its greatest value of the parameter, and
 /// so does every segment between its points.
+///
+/// A stretch may run past the end of the parameter's range and on round
+/// the circle, over the stretches that start before it: random design
+/// 307 (2026-12-08), a torus whose loop around a dent spans 351° of the
+/// tube from 183° on, with a small hole at 32° to 55°. No gap starts
+/// before that stretch ends a period on: counted from the end of the
+/// small hole, the seam went through the dent's loop, and the face could
+/// not be meshed.
 fn clear_of(holes: &[(usize, &Ring)], k: usize, low: f64, period: f64) -> Option<f64> {
     if !(period.is_finite() && period > 0.0) {
         return None;
@@ -3131,12 +3139,18 @@ fn clear_of(holes: &[(usize, &Ring)], k: usize, low: f64, period: f64) -> Option
         }
     }
     let first = runs.first().copied()?;
+    // How far the last run (the one that ends last) reaches round the
+    // circle into the first runs, a period on.
+    let wrapped = runs
+        .last()
+        .map_or(f64::NEG_INFINITY, |last| last.1 - period);
     let mut best: Option<(f64, f64)> = None;
     for (n, run) in runs.iter().enumerate() {
         let next = runs.get(n + 1).map_or(first.0 + period, |next| next.0);
-        let gap = next - run.1;
+        let from = run.1.max(wrapped);
+        let gap = next - from;
         if positive(gap) && best.is_none_or(|(g, _)| gap > g) {
-            best = Some((gap, run.1 + 0.5 * gap));
+            best = Some((gap, from + 0.5 * gap));
         }
     }
     best.map(|(_, middle)| low + middle.rem_euclid(period))
