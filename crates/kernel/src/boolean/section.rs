@@ -3465,29 +3465,25 @@ impl Ahead {
                         && (is_freeform(&pair.oa.surface) || is_freeform(&pair.ob.surface))
                         // (Faces on one surface are not met: `one_surface`.)
                         && one_surface(&pair.oa.surface, &pair.ob.surface, tol).is_none()
+                        // (Nor two faces that both have a pole, which the
+                        // section meets under a bound of their own: cut
+                        // short there, a pair met ahead is kept nowhere and
+                        // met again; such pairs that are answered are cheap,
+                        // `POLE_PAIR_WORK`.)
+                        && !both_poles(&pair.oa.surface, &pair.ob.surface)
                     {
                         // Kept on the shelf; the section takes it from
                         // there, and its question is the one counted
                         // (`craft3d_geom::intersect::march_work`).
                         // (As the section asks it first: `meet_once_then_again`.)
-                        let ask = || {
-                            let _ = craft3d_geom::intersect::ahead_of_the_asker(|| {
-                                meet_surfaces_once(
-                                    &pair.oa.surface,
-                                    &pair.ob.surface,
-                                    &pair.within,
-                                    tolerance,
-                                )
-                            });
-                        };
-                        // Two faces with a pole are held to what the
-                        // section allows them (`POLE_PAIR_WORK`): beyond
-                        // it nothing is kept, and the section refuses.
-                        if both_poles(&pair.oa.surface, &pair.ob.surface) {
-                            craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, ask);
-                        } else {
-                            ask();
-                        }
+                        let _ = craft3d_geom::intersect::ahead_of_the_asker(|| {
+                            meet_surfaces_once(
+                                &pair.oa.surface,
+                                &pair.ob.surface,
+                                &pair.within,
+                                tolerance,
+                            )
+                        });
                         self.warmed.fetch_add(1, Ordering::Relaxed);
                     }
                 })
