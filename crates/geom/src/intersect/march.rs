@@ -160,6 +160,7 @@
 
 use craft3d_math::Portable;
 mod proof;
+mod proven;
 mod sound;
 mod tacnode;
 
@@ -2909,7 +2910,11 @@ impl Marcher {
             return None;
         }
         let c = &self.chart;
-        let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
+        // No wider than a bound proves the model holds, or than the piece
+        // of the walked surface the point lies in where none does
+        // (`proven.rs`): the samples below are no proof.
+        let widest =
+            (0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv)).min(self.disc_limit(s));
         let least = 8.0 * finest;
         let mut radius = widest;
         'radius: while radius.is_finite() && radius >= least {
