@@ -1563,16 +1563,21 @@ fn two_distances_that_build_made_smaller_together_are_both_said() {
 ///   is in two pieces of one name): the pair was named twice, which is
 ///   refused as given twice.
 ///
-/// Now such an edge is named by its two faces alone, each pair once, with
-/// how many edges lie between them where that is more than the ones
-/// meant. Held: no own name in these three; no pair twice; and what each
-/// refusal names, added to `edges`, is accepted by the command, refusal
-/// by refusal (accepted: the feature may still fail for another end).
+/// Now, in the first two, such an edge is named by its two faces alone,
+/// with how many edges lie between them where that is more than the ones
+/// meant; in the third, where the two names have two edges between them
+/// and each has a name of its own the feature takes, each edge by that
+/// name. Held: those forms at the first refusal; an own name never with a
+/// number at its end nor holding a blend's face; nothing named twice; and
+/// what each refusal names, added to `edges`, is accepted by the command,
+/// refusal by refusal (accepted: the feature may still fail for another
+/// end).
 #[test]
 fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
     let cases = [
         (
             "20856243",
+            false,
             1e-3,
             json!([
                 {"command": "feature.cylinder", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "height": 2500.0, "name": "N0", "position": [7500.0, -2500.0, 10000.0], "radius": 5000.0}},
@@ -1582,6 +1587,7 @@ fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
         ),
         (
             "20836864",
+            false,
             1e-3,
             json!([
                 {"command": "sketch.create", "params": {"name": "S0", "offset": 0.0, "plane": "yz"}},
@@ -1594,6 +1600,7 @@ fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
         ),
         (
             "20822284",
+            true,
             1e-9,
             json!([
                 {"command": "feature.block", "params": {"angle": "0 deg", "axis": [0.0, 0.0, 1.0], "name": "N0", "position": [0.0075, 0.0, -0.0025], "size": [0.0175, 0.02, 0.0125]}},
@@ -1604,7 +1611,7 @@ fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
             ]),
         ),
     ];
-    for (seed, tolerance, steps) in cases {
+    for (seed, by_own_name, tolerance, steps) in cases {
         let mut s = Session::new(Workspace::unrestricted());
         s.execute("file.new", &json!({"units": "mm", "tolerance": tolerance}))
             .unwrap();
@@ -1649,16 +1656,41 @@ fn what_a_refusal_names_as_the_edge_it_goes_on_in_is_taken_as_a_selection() {
                 break;
             }
             named_at_all = true;
-            // No own name where the feature would not take it, and no
-            // pair twice.
+            // No own name where the feature would not take it, and
+            // nothing twice.
             for (i, (own, faces)) in named.iter().enumerate() {
-                assert!(own.is_none(), "{seed}, round {round}: {reason}");
-                for (_, others) in named.iter().skip(i + 1) {
-                    let same = (faces[0] == others[0] && faces[1] == others[1])
-                        || (faces[0] == others[1] && faces[1] == others[0]);
+                if round == 0 {
+                    assert_eq!(own.is_some(), by_own_name, "{seed}: {reason}");
+                }
+                for (other, others) in named.iter().skip(i + 1) {
+                    let same = match (own, other) {
+                        (Some(a), Some(b)) => a == b,
+                        (None, None) => {
+                            (faces[0] == others[0] && faces[1] == others[1])
+                                || (faces[0] == others[1] && faces[1] == others[0])
+                        }
+                        _ => false,
+                    };
                     assert!(!same, "{seed}, round {round}: {reason}");
                 }
-                edges.push(json!(faces));
+                match own {
+                    Some(own) => {
+                        assert!(
+                            own.ends_with(']')
+                                && !own.contains(":fillet(")
+                                && !own.contains(":chamfer("),
+                            "{seed}, round {round}: {reason}"
+                        );
+                        // A fillet takes an edge by its name alone; a
+                        // chamfer with the face its first distance is on.
+                        edges.push(if command == "feature.chamfer" {
+                            json!([own, faces[0]])
+                        } else {
+                            json!(own)
+                        });
+                    }
+                    None => edges.push(json!(faces)),
+                }
             }
             // Taken by the command: built, or failed as a feature, never
             // refused as a selection.
