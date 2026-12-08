@@ -29,7 +29,15 @@
 //! touches a plane of the body, where the cut keeps a lens a thousandth
 //! of a tolerance thick that the shell's check counts on. Each is built,
 //! its volume `main`'s bit for bit (and 20834195's that of three balls of
-//! radius 5, five apart, less three of radius 2.5: 1000 π / 3).
+//! radius 5, five apart, less three of radius 2.5: 1000 π / 3), but
+//! 20808679's: its open face, the ring of the third instance, meets the
+//! rings of the second and the fourth at concave edges, and until
+//! 2026-12-08 the shell carried it out by the thickness and cut the walls
+//! behind them there (35 052.218 where 37 490.566 is right: 2 438 of
+//! wall taken). Its open face stays in its plane now
+//! (docs/design/face-operations.md › *A shell's opening carried past its
+//! plane*), and its volume is held to the same body made another way: the
+//! layer `feature.thicken` makes inside every face but the open one.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -121,9 +129,8 @@ fn faces_whose_loop_ran_along_an_arc_and_back() {
 #[test]
 fn shells_whose_hollow_touches_itself_or_a_plane() {
     // The shell's group, its body's name, and its volume on `main`.
-    let shells: [(u64, usize, &str, f64); 3] = [
+    let shells: [(u64, usize, &str, f64); 2] = [
         (20806661, 6, "N6", 8.94822126266627e-9),
-        (20808679, 4, "N4", 35052.218054871075),
         (20834195, 5, "N5", 1047.1975511965986),
     ];
     for (seed, group, name, volume) in shells {
@@ -154,4 +161,76 @@ fn shells_whose_hollow_touches_itself_or_a_plane() {
             assert!((made - exact).abs() <= 1e-6 * area, "{made} is not {exact}");
         }
     }
+}
+
+/// 20808679 (see the module documentation): the shell, open at the third
+/// instance's ring, against the layer `feature.thicken` makes inside every
+/// other face of the same body, the solid less the same hollow made by
+/// another route (each within the tolerance over its area: the rings'
+/// meeting curves are fitted).
+#[test]
+fn a_shell_open_at_a_ring_its_neighbours_meet_keeps_their_walls() {
+    let seed = 20808679;
+    let mut runner = replayed(seed);
+    assert_eq!(refusal(&runner.report, 4), None, "{seed}, group 4");
+    let id = |name: &str| {
+        runner
+            .names()
+            .iter()
+            .find(|(_, n)| n.as_str() == name)
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| panic!("{seed}: no feature {name}"))
+    };
+    let open = format!("{}:copy(2)/{}:face(0)", id("N3"), id("N0"));
+    let inspect = runner
+        .query("document.inspect", &serde_json::json!({}))
+        .unwrap();
+    let bodies = inspect["bodies"].as_array().unwrap();
+    let body = |name: &str| {
+        bodies
+            .iter()
+            .find(|b| b["name"] == name)
+            .unwrap_or_else(|| panic!("{seed}: no body {name}"))
+            .clone()
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for name in body("N3")["faceNames"].as_array().unwrap() {
+        let name = name.as_str().unwrap().to_string();
+        if name != open && !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    assert!(
+        body("N3")["faceNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str() == Some(open.as_str())),
+        "{seed}: no face {open}"
+    );
+    let shell = body("N4");
+    runner
+        .query(
+            "feature.thicken",
+            &serde_json::json!({"name": "Layer", "faces": kept, "thickness": 2.5, "side": "inside"}),
+        )
+        .unwrap_or_else(|| panic!("{seed}: the layer was not made"));
+    let inspect = runner
+        .query("document.inspect", &serde_json::json!({}))
+        .unwrap();
+    let layer = inspect["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "Layer")
+        .unwrap()
+        .clone();
+    let (made, want) = (
+        shell["volume"].as_f64().unwrap(),
+        layer["volume"].as_f64().unwrap(),
+    );
+    let slack = 1e-6 * (shell["area"].as_f64().unwrap() + layer["area"].as_f64().unwrap());
+    assert!((made - want).abs() <= slack, "{seed}: {made} is not {want}");
+    // Not the body that cut the walls (35 052.218).
+    assert!(made > 37_000.0, "{seed}: {made}");
 }
