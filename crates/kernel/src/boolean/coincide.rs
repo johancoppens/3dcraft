@@ -284,6 +284,12 @@ fn feet(
     let mut feet = Vec::with_capacity(total);
     let mut possible = 0_usize;
     for &u in &us {
+        // A bound in force on the work reached (a pair of faces with a
+        // pole held to its own, the operation's): no evidence, and the
+        // holder of the bound refuses the pair whatever it gave.
+        if craft3d_geom::allowance::exhausted() {
+            return None;
+        }
         for &v in &vs {
             let p = own.surface.eval(u, v);
             if !(p.is_finite() && other_box.contains(p, Band::of(tol).apart())) {

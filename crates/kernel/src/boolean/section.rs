@@ -2718,6 +2718,13 @@ fn section_with(
                     Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {}
                     Err(error) => return Err(geometry(error, &named)),
                 }
+                // Past a bound in force on the work (the pair's own, for
+                // two faces that both have a pole; the operation's), nothing
+                // more is asked of the pair: whoever holds the bound refuses
+                // it, in its own words, whatever was found.
+                if craft3d_geom::allowance::asked_reached() {
+                    return Err(Stop::of(super::freeform::TOO_MUCH_WORK).at(&named));
+                }
                 // Surfaces that cannot be traced may be a plane through the
                 // axis of a face proven a surface of revolution, away from
                 // the face's turn, which meet only where the face is on the
