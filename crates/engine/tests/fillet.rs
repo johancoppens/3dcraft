@@ -560,11 +560,66 @@ fn a_chain_of_lines_and_arcs_is_picked_by_one_of_its_edges() {
             json!({"feature": "Rim", "chain": false}),
         );
         assert!(reason.starts_with("edges.0 (between "), "{reason}");
-        assert!(reason.contains("does not end cleanly"), "{reason}");
+        // The straight edge goes on into the rim's arcs at both its ends,
+        // and the refusal names them (since 2026-12-08; until then "the
+        // fillet does not end cleanly: at one end of the edge it would
+        // stop in a face of its own, because …", the tools' words for
+        // several causes, of which this was one: an expectation changed,
+        // the words).
         assert!(
-            reason.contains("fillet the edges it continues in as well"),
+            reason.contains(
+                "): the fillet cannot stop where this edge goes on smoothly into the edges between "
+            ),
             "{reason}"
         );
+        assert!(
+            reason.ends_with(
+                ", which are not selected: fillet the edges it continues in as well (chain selects them), or leave this one out"
+            ),
+            "{reason}"
+        );
+        // Each is named by its two faces. Selecting what a refusal names,
+        // refusal by refusal (the arcs go on in the rim's other straight
+        // edge), ends in the fillet the chain gives.
+        let mut edges = vec![pair.clone()];
+        let mut reason = reason;
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds <= 4, "{reason}");
+            let named = reason
+                .split("goes on smoothly into the edge")
+                .nth(1)
+                .unwrap()
+                .trim_start_matches('s')
+                .trim_start()
+                .split(", which ")
+                .next()
+                .unwrap()
+                .to_string();
+            for part in named.split(" and between ") {
+                let (a, b) = part
+                    .trim_start_matches("between ")
+                    .split_once(" and ")
+                    .unwrap();
+                edges.push(json!([a, b]));
+            }
+            let result = run(
+                &mut s,
+                "feature.edit",
+                json!({"feature": "Rim", "chain": false, "edges": edges}),
+            );
+            if result["status"] == "ok" {
+                break;
+            }
+            reason = result["error"].as_str().unwrap().to_string();
+            assert!(
+                reason.contains("cannot stop where this edge goes on smoothly into the edge"),
+                "{reason}"
+            );
+        }
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        assert_solid(&mut s, "Rim", whole - removed, Some(area), k);
     }
 }
 

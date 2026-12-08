@@ -27,6 +27,7 @@ const ROLES: Roles = Roles {
 fn explain(
     error: KernelError,
     fillet: &Fillet,
+    body: &Body,
     picked: &[Picked],
     names: &Names,
     unit: &str,
@@ -168,7 +169,7 @@ fn explain(
         }
         KernelError::BlendUnsearched { error } => format!(
             "{}; {}",
-            explain(*error, fillet, picked, names, unit),
+            explain(*error, fillet, body, picked, names, unit),
             craft3d_kernel::UNSEARCHED
         ),
         KernelError::FilletNearAxis {
@@ -183,6 +184,30 @@ fn explain(
         ),
         KernelError::Fillet { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
+            // An edge that goes on smoothly into edges that are not
+            // selected: those edges, named by their faces.
+            if let Some(edge) = edge
+                && reason.contains(craft3d_kernel::GOES_ON_INTO)
+            {
+                let into: Vec<String> = kernel::goes_on_into(body, edge)
+                    .into_iter()
+                    .filter(|(next, _)| reference(*next).is_none())
+                    .map(|(_, [a, b])| format!("between {} and {}", face_name(a), face_name(b)))
+                    .collect();
+                let named = match into.as_slice() {
+                    [one] => Some(format!("the edge {one}, which is not selected")),
+                    [one, other] => Some(format!(
+                        "the edges {one} and {other}, which are not selected"
+                    )),
+                    _ => None,
+                };
+                if let Some(named) = named {
+                    return format!(
+                        "{at}: {}",
+                        reason.replacen(craft3d_kernel::GOES_ON_INTO, &named, 1)
+                    );
+                }
+            }
             match face {
                 // A reason that speaks of its face inside the sentence
                 // has the name there.
@@ -597,7 +622,7 @@ pub(crate) fn build(
             KernelError::InvalidSize { value, .. } => format!(
                 "radius: a radius of {value} {unit} is too small to tell from the edge at this document's tolerance"
             ),
-            other => explain(other, fillet, &picked, names, unit),
+            other => explain(other, fillet, body, &picked, names, unit),
         })?;
         (made, Vec::new())
     } else {
@@ -636,7 +661,7 @@ pub(crate) fn build(
             KernelError::FilletFade { edge, fault } => {
                 fade_fault(fault, edge, fillet, &picked, &faded, unit)
             }
-            other => explain(other, fillet, &picked, names, unit),
+            other => explain(other, fillet, body, &picked, names, unit),
         })?;
         (made, faded)
     };

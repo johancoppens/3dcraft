@@ -14,9 +14,9 @@
 //! of whose faces has more than one loop); the ball as a wall, the ring,
 //! the spline wall level with a face and the concave edge out through a
 //! rod's end faces `main` built already in place (60 cases): those are
-//! ends that must not break. A rim that ends in the flat wall of a block
-//! is refused still (an arc's face in place is a spline), and held to
-//! that.
+//! ends that must not break. A rim (of a rod, of a cone) that ends in the
+//! flat wall of a block is built since 2026-12-08, its face the torus or
+//! the cone its section sweeps about the axis.
 //!
 //! **The oracle is another construction of the same solid**, which owes
 //! nothing to how a blend ends: the edge blended on the body it belongs
@@ -937,50 +937,127 @@ fn a_concave_edge_that_runs_out_through_a_round_end_face() {
     }
 }
 
-/// The rim of an upright rod of radius 4 and height 3 with a block
-/// joined to it that rises above its top and takes more than half of it:
-/// what is left of the rim (an arc of 151 degrees, or two arcs through the
-/// vertex of the rod's seam where the seam lies in it) ends at both ends
-/// in the block's flat wall, at a slant. **Refused still**, in the tools'
-/// words: the construction in place builds it (held against the rim
-/// blended first, as every case above, on 2026-12-07), but its face is a
-/// spline within the tolerance of the torus or the cone, not one of them
-/// (it sweeps exact faces along straight edges only), and a spline face
-/// costs every later step on the body; an arc is given to it once it
-/// sweeps exact faces about an axis. A regression test of that choice and
-/// of the words, not a proof.
+/// The rim of an upright rod of radius 4 and height 3, and the base rim
+/// of a cone of that radius 6 high, with a block joined that takes more
+/// than half of it: what is left of the rim (an arc of 151 degrees) ends
+/// at both ends in the block's flat wall, at a slant. **Built since
+/// 2026-12-08**, in place behind the tools' refusal, where what is left of
+/// the rim is one arc: its face is the torus (a fillet) or the cone (a
+/// chamfer) its section sweeps about the axis (`rolling::exact`, the
+/// rotation), not the spline within the tolerance of it that cost every
+/// later step on the body. Held against the rim blended first (a whole
+/// rim, the tools' since the first blend) and the block joined after
+/// ([`holds`]: the two are the same solid here, each circle of the blend
+/// crossing the wall's plane once at either end), and the rod's rim to a
+/// closed form that owes nothing to any blend: the joined body less the
+/// integral over the blend's section of the arc of the circle through
+/// each of its points that lies clear of the wall, `rho (pi - 2 asin(1 /
+/// rho))` ([`taken`], the section's `y` the distance in from the rod's
+/// side). Where the rod's seam lies in what is left, the rim is two arcs
+/// through the seam's vertex, a chain, which is refused still, in the
+/// tools' words (owed: the two are one rotation).
 #[test]
-fn a_rim_that_runs_into_a_flat_wall_is_refused_still() {
+fn a_rim_that_runs_into_a_flat_wall_ends_in_it() {
     for blend in [
         Blend::Round(1.0),
         Blend::Cut(0.8, 0.5),
         Blend::Slant(0.8, 30.0),
     ] {
+        let kind = match blend {
+            Blend::Round(_) => "torus",
+            Blend::Cut(..) | Blend::Slant(..) => "cone",
+        };
         for k in SCALES {
             for (turned, f) in frames(k).iter().enumerate() {
-                let a = rod(f, k, [0.0, 0.0, 0.0], 4.0, 3.0);
-                let walls = [
-                    block(f, k, [-8.0, -8.0, -1.0], [8.0, 1.0, 5.0]),
-                    block(f, k, [-8.0, -8.0, -1.0], [1.0, 8.0, 5.0]),
+                let tol = tolerance(k);
+                // The rim at `level`: of the rod's top, of the cone's base.
+                let rims: [(&str, Body, f64); 2] = [
+                    ("a rod's rim", rod(f, k, [0.0, 0.0, 0.0], 4.0, 3.0), 3.0),
+                    ("a cone's rim", spike(f, k, [0.0, 0.0, 0.0], 4.0, 6.0), 0.0),
                 ];
-                for c in walls {
-                    let joined = boolean(&a, &c, BooleanOp::Union, &tolerance(k))
-                        .unwrap()
-                        .body;
-                    let rim = edges_where(&joined, f, k, &|p: [f64; 3]| {
-                        (p[2] - 3.0).abs() <= 1e-6
-                            && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() <= 1e-6
-                    });
-                    assert!(!rim.is_empty());
-                    let what = format!("{blend:?}, scale {k}, frame {turned}");
-                    match blended(&joined, &rim, blend, f, k) {
-                        Ok(_) => panic!("{what}: built"),
-                        Err(error) => {
-                            let said = error.to_string();
-                            assert!(said.contains("does not end cleanly"), "{what}: {said}");
+                let mut built = 0;
+                for (name, a, level) in rims {
+                    // A wall across y = 1 and one across x = 1, with the
+                    // corner of the grid of points about one end of the rim.
+                    let walls = [
+                        (
+                            block(f, k, [-8.0, -8.0, -2.0], [8.0, 1.0, 5.0]),
+                            [3.2, 0.4, level - 1.2],
+                            [1.0, 1.4, 1.4],
+                        ),
+                        (
+                            block(f, k, [-8.0, -8.0, -2.0], [1.0, 8.0, 5.0]),
+                            [0.4, 3.2, level - 1.2],
+                            [1.4, 1.0, 1.4],
+                        ),
+                    ];
+                    for (wall, (c, about, size)) in walls.into_iter().enumerate() {
+                        let what =
+                            format!("{name}, wall {wall}, {blend:?}, scale {k}, frame {turned}");
+                        let on_rim = move |p: [f64; 3]| {
+                            (p[2] - level).abs() <= 1e-6
+                                && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() <= 1e-6
+                        };
+                        let pick = |body: &Body| edges_where(body, f, k, &on_rim);
+                        let joined = boolean(&a, &c, BooleanOp::Union, &tol).unwrap().body;
+                        let rim = pick(&joined);
+                        assert!(!rim.is_empty(), "{what}: no rim");
+                        if rim.len() > 1 {
+                            // Two arcs through the seam's vertex.
+                            match blended(&joined, &rim, blend, f, k) {
+                                Ok(_) => panic!("{what}: built"),
+                                Err(error) => {
+                                    let said = error.to_string();
+                                    assert!(
+                                        said.contains("does not end cleanly"),
+                                        "{what}: {said}"
+                                    );
+                                }
+                            }
+                            continue;
                         }
+                        built += 1;
+                        holds(
+                            &what,
+                            f,
+                            k,
+                            (&a, &c, BooleanOp::Union),
+                            &pick,
+                            blend,
+                            kind,
+                            (about, size),
+                        );
+                        if level != 3.0 {
+                            continue;
+                        }
+                        // The rod's rim: the closed form.
+                        let made = match blended(&joined, &rim, blend, f, k) {
+                            Ok(made) => made,
+                            Err(error) => panic!("{what}: {error}"),
+                        };
+                        let clear = |y: f64, _z: f64| {
+                            let rho = 4.0 - y;
+                            rho * (std::f64::consts::PI - 2.0 * (1.0 / rho).pasin())
+                        };
+                        let (before, after) = (mass(&joined), mass(&made.body));
+                        let expected = before.volume - taken(blend, &clear) * k * k * k;
+                        let off = (after.volume - expected).abs();
+                        eprintln!(
+                            "{what}: the closed form off by {:.2e} of the bound ({:.2e} relative)",
+                            off / (2.0 * tol.linear * before.area),
+                            off / expected
+                        );
+                        assert!(
+                            off <= 2.0 * tol.linear * before.area,
+                            "{what}: volume {} against {expected}",
+                            after.volume
+                        );
                     }
                 }
+                assert!(
+                    built >= 2,
+                    "{blend:?}, scale {k}, frame {turned}: {built} rims of one arc"
+                );
             }
         }
     }

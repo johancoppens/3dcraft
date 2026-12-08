@@ -547,7 +547,7 @@ impl Reason {
                 "two chamfers meet in a vertex whose third edge turns the other way (concave between convex chamfers, or convex between concave ones); that is not built yet: leave one of them out"
             }
             Reason::FreeGoesOn => {
-                "the chamfer does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; chamfer the edges it continues in as well (with chain), or leave this one out"
+                "the chamfer cannot stop where this edge goes on smoothly into an edge that is not selected: chamfer the edges it continues in as well (chain selects them), or leave this one out"
             }
             Reason::FreeCrossesItself => {
                 "the chamfer's cut line on a face beside this edge would cross or touch itself (where the edge comes back near itself, the cut lines from its two sides meet), so the chamfer would cross itself there: the distance is too large for that face"
@@ -739,7 +739,7 @@ impl Reason {
                 "two fillets meet in a vertex whose third edge turns the other way (concave between convex fillets, or convex between concave ones): the ball would have to roll over that edge from one fillet into the other, a patch of its own that is not built yet; leave one of them out"
             }
             Reason::FreeGoesOn => {
-                "the fillet does not end cleanly: it cannot stop where the edge goes on smoothly into the next edge; fillet the edges it continues in as well (with chain), or leave this one out"
+                "the fillet cannot stop where this edge goes on smoothly into an edge that is not selected: fillet the edges it continues in as well (chain selects them), or leave this one out"
             }
             Reason::FreeCrossesItself => {
                 "the line where the rolling ball touches a face beside this edge would cross or touch itself (where the edge comes back near itself, the lines from its two sides meet), so the fillet would cross itself there: the radius is too large for that face"
@@ -3527,7 +3527,9 @@ fn construct_routed(
             Some(Request { size, ..*request })
         })
         .collect();
-    let mut rolled = rolling::blend(body, &picked, tolerance)?;
+    // An arc among them (only ever one the tools refused at an end,
+    // `other_ends`) is built as the exact face of its rotation, or not.
+    let mut rolled = rolling::turning(|| rolling::blend(body, &picked, tolerance))?;
     // A chamfer face gets the frame the tools give it.
     let mut of_plan: Vec<Vec<usize>> = vec![Vec::new(); routed.len()];
     for (face, made) in rolled.faces.iter().enumerate() {
@@ -3657,6 +3659,31 @@ fn blend_inner(
         Ok(made) => return Ok(made),
         Err(failure) => failure,
     };
+    // An end of a tool left in the body where the edge goes on smoothly
+    // into an edge that is not asked for: said as that, the refusal the
+    // construction in place has for it ([`Reason::FreeGoesOn`]; until
+    // 2026-12-08 in the tools' words, which name it as one cause among
+    // several). No size mends it, and none is searched.
+    let first = match first {
+        Failure {
+            edge: failed,
+            error:
+                BlendError::Refused {
+                    edge: Some(edge),
+                    reason: Reason::EndsBadly,
+                    ..
+                },
+        } if continuations(body, &uses, &at, edge)
+            .iter()
+            .any(|(next, _)| !edges.iter().any(|request| request.edge == *next)) =>
+        {
+            Failure {
+                edge: failed,
+                error: refused(edge, Reason::FreeGoesOn),
+            }
+        }
+        other => other,
+    };
     // No search for what fits behind the second try of a blend
     // (`snap`), nor behind the try at the radius on the axis
     // (`on_axis`, the one caller without `retry`), which reads only
@@ -3700,15 +3727,16 @@ const OTHER_TRIES: usize = 3;
 ///   that surface is (`rolling`, *Where it ends*). The strip is what the
 ///   tool would be, kept on the edge's side of the third face's surface:
 ///   the solid the boolean makes of a body blended before the third
-///   face's body was united with it or cut out of it. **Straight edges
-///   only** (every edge gathered a straight one between planes or along a
-///   cylinder): their faces in place are the exact cylinder or plane
-///   (`rolling::exact`). An arc's would be a spline within the tolerance
-///   of its torus or cone, which costs every later step on the body (a
-///   plane cut 30 s, a shell 29 s, a later fillet's refusal 59 s in the
-///   random designs 20837226, 20839221 and 20801577, measured
-///   2026-12-07): an arc stays refused until the construction in place
-///   sweeps exact faces about an axis too.
+///   face's body was united with it or cut out of it. **Edges whose face
+///   in place is exact only** (`rolling::exact`): a straight one between
+///   planes or along a cylinder (a cylinder, a plane), and since
+///   2026-12-08 an arc between a plane, a cylinder and a cone (its
+///   section turned about the arc's axis: a torus, a cone;
+///   `rolling::turning`). As a spline within the tolerance of its torus or
+///   cone an arc's face cost every later step on the body (a plane cut
+///   30 s, a shell 29 s, a later fillet's refusal 59 s in the random
+///   designs 20837226, 20839221 and 20801577, measured 2026-12-07), so an
+///   arc is built with its exact face or not at all.
 /// - **The construction in place refuses a routed edge at an end**
 ///   ([`Reason::FreeEnd`], [`Reason::FreePastEnd`], [`Reason::FreeCornerTaken`],
 ///   [`Reason::FreeEndWide`]: it finds no cut in the
@@ -3765,13 +3793,29 @@ fn by_turns(
         let group: Vec<usize> = match reason {
             Reason::EndsBadly if !now.contains(&index) => {
                 let group = touching(body, requests, index, &now);
-                // Straight edges only: an arc's face in place is a spline.
-                let straight = |i: &usize| {
-                    plans
-                        .get(*i)
-                        .is_some_and(|plan| matches!(plan.path, Path::Line { .. }))
+                // Edges whose face in place is exact: a straight one, and
+                // an arc between a plane, a cylinder and a cone (its
+                // section turned about its axis: a torus, a cone). Any
+                // other arc's face would be a spline.
+                let exact = |i: &usize| {
+                    plans.get(*i).is_some_and(|plan| match plan.path {
+                        Path::Line { .. } => true,
+                        Path::Circle { arc, .. } => {
+                            arc.is_some()
+                                && plan.faces.iter().all(|face| {
+                                    body.face(*face).is_some_and(|f| {
+                                        matches!(
+                                            f.surface,
+                                            Surface::Plane(_)
+                                                | Surface::Cylinder(_)
+                                                | Surface::Cone(_)
+                                        )
+                                    })
+                                })
+                        }
+                    })
                 };
-                if !group.iter().all(straight) {
+                if !group.iter().all(exact) {
                     return None;
                 }
                 group
@@ -4256,6 +4300,55 @@ pub fn tangent_chain(
     first: FaceId,
 ) -> Result<Option<Vec<(EdgeId, FaceId)>>, KernelError> {
     chain_of(body, edge, first).map_err(crate::chamfer::said)
+}
+
+/// The edges `edge` goes straight on into, one at each of its ends at
+/// most, each with its two faces: as a chain is followed
+/// ([`tangent_chain`]), the one other edge at the vertex that leaves it
+/// straight on and is not a smooth one. What a refusal of an edge that
+/// goes on into an edge that is not selected ([`crate::GOES_ON_INTO`])
+/// names.
+pub fn goes_on_into(body: &Body, edge: EdgeId) -> Vec<(EdgeId, [FaceId; 2])> {
+    continuations(body, &edge_uses(body), &vertex_edges(body), edge)
+}
+
+/// [`goes_on_into`], with the body's uses at hand.
+fn continuations(
+    body: &Body,
+    uses: &[Vec<Use>],
+    at: &[Vec<EdgeId>],
+    edge: EdgeId,
+) -> Vec<(EdgeId, [FaceId; 2])> {
+    let Some(data) = body.edge(edge) else {
+        return Vec::new();
+    };
+    if data.start == data.end {
+        return Vec::new();
+    }
+    let (Ok(from), Ok(to)) = (
+        tangent(&data.curve, data.range.0),
+        tangent(&data.curve, data.range.1),
+    ) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(EdgeId, [FaceId; 2])> = Vec::new();
+    for (vertex, beyond) in [(data.start, -from), (data.end, to)] {
+        let Ok(there) = leaving(body, uses, at, vertex) else {
+            continue;
+        };
+        let next: Vec<&Leaving> = there
+            .iter()
+            .filter(|l| l.edge != edge && straight_on(beyond, l.direction))
+            .collect();
+        if let [next] = next.as_slice()
+            && next.turn != Turn::Smooth
+            && let Some(faces) = faces_of(uses, next.edge)
+            && !found.iter().any(|(known, _)| *known == next.edge)
+        {
+            found.push((next.edge, faces));
+        }
+    }
+    found
 }
 
 fn chain_of(

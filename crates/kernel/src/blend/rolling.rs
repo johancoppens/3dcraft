@@ -1799,6 +1799,34 @@ thread_local! {
     static WANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Whether an arc is built with the exact face of a rotation about
+    /// its axis ([`exact::Motion::Rotation`]), and only so: within
+    /// [`turning`].
+    static TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `build`, with every arc built as the exact face its section sweeps
+/// about the arc's axis (a torus, a cone), or refused where it is not
+/// that (its faces not a plane square to the axis, a cylinder or a cone
+/// about it; a radius that varies; faces that change along it): never as
+/// a fitted face, which costs every later step on the body. For the
+/// closed-form edges the tools refuse at an end (`super::construct_routed`,
+/// which builds no arc in place otherwise); an arc built in place beside
+/// a freeform edge, outside this, keeps its fitted face. Not to be
+/// nested.
+pub(super) fn turning<T>(build: impl FnOnce() -> T) -> T {
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            TURN.with(|turn| turn.set(false));
+        }
+    }
+    TURN.with(|turn| turn.set(true));
+    let _off = Off;
+    build()
+}
+
 /// Whether, since it was last asked, a blend built without the walk
 /// found no cut at an end where the walk is the first crossing by
 /// counting ([`blend_open`]): building again within [`walking`] may find
@@ -1822,6 +1850,18 @@ pub(super) fn walking<T>(build: impl FnOnce() -> T) -> T {
     WALK.with(|walk| walk.set(true));
     let _off = Off;
     build()
+}
+
+/// Within [`turning`], an arc that would be built with a fitted face (as
+/// a piece of a chain, where blends meet, as a whole ring): refused.
+fn turned_alone(body: &Body, edge: EdgeId) -> Result<(), BlendError> {
+    let arc = body
+        .edge(edge)
+        .is_some_and(|e| matches!(e.curve, Curve3::Circle(_)));
+    if arc && TURN.with(std::cell::Cell::get) {
+        return Err(refuse(edge, None, Reason::FreeSurface));
+    }
+    Ok(())
 }
 
 /// The crossing of the line `v` of the blend surface with the third
@@ -2064,6 +2104,9 @@ fn blend_one(
     if closed && !edges_at(body, data.start, edge).is_empty() {
         // A ring whose vertex other edges share (a seam through it).
         return Err(refuse(edge, None, Reason::FreeClosed));
+    }
+    if closed {
+        turned_alone(body, edge)?;
     }
     // A radius that varies along the edge: the law by the edge's length,
     // and the shape by its largest radius (what the steps, the scale and
@@ -2432,11 +2475,20 @@ fn blend_open(
     };
     // One piece: the sections may be the seed moved, where the radius is
     // the same all along.
+    let turns = TURN.with(std::cell::Cell::get);
     if let [only] = solvers.as_mut_slice()
         && law.is_none()
     {
-        let motion = exact::motion(&only.spine, only.sides);
+        let motion = exact::motion(&only.spine, only.sides, turns);
         only.moved = motion.and_then(|m| exact::Moved::new(m, &only.spine, seed, centre));
+    }
+    // Within `turning` an arc is the exact face of its rotation or it is
+    // not built.
+    if turns
+        && matches!(data.curve, Curve3::Circle(_))
+        && !matches!(solvers.as_slice(), [only] if only.moved.is_some())
+    {
+        return Err(unsolvable());
     }
     let length = edge_length(data);
     if !(length > 0.0) {
@@ -2636,7 +2688,11 @@ fn blend_open(
         let mut params: Vec<f64> = mine.iter().map(|x| x.0).collect();
         let mut sections: Vec<Section> = mine.iter().map(|x| x.1).collect();
         let surface = match solver.moved {
-            Some(_) => {
+            // Straight along the edge: through the first and the last
+            // section. Turned about an axis, the sections are exact and
+            // the surface through them is fitted as any other is (the
+            // exact one takes its place once the face is in the body).
+            Some(moved) if moved.straight() => {
                 let (Some(p0), Some(p1), Some(c0), Some(c1)) = (
                     params.first(),
                     params.last(),
@@ -2647,7 +2703,7 @@ fn blend_open(
                 };
                 surface_through(&[*p0, *p1], &[*c0, *c1]).ok_or(Unfitted::NotWithin)
             }
-            None => refine(solver, &mut params, &mut sections, limit, bend, false),
+            Some(_) | None => refine(solver, &mut params, &mut sections, limit, bend, false),
         };
         let surface = match surface {
             Ok(surface) => surface,
@@ -2689,7 +2745,10 @@ fn blend_open(
         // plane, a cylinder, a cone or a sphere, a cut further back than
         // the edge's middle is found too: the first crossing, by counting
         // (`walked_in`).
-        let straight = matches!(solvers.as_slice(), [only] if only.moved.is_some());
+        let straight = matches!(
+            solvers.as_slice(),
+            [only] if only.moved.is_some_and(|moved| moved.straight())
+        );
         let counted = matches!(
             third.surface,
             Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
@@ -2822,7 +2881,8 @@ fn blend_open(
     no_loop_behind(body, blend_face, convex, &data.curve, edge, tolerance)?;
     if let Some(motion) = motion {
         let surface = exact::swept(motion, &seed, shape).ok_or_else(unsolvable)?;
-        exact::make_exact(body, blend_face, surface, tolerance)?;
+        let turned = matches!(motion, exact::Motion::Rotation { .. });
+        exact::make_exact(body, blend_face, surface, turned, tolerance)?;
     }
     tangent_along(body, edge, &borders, blend_face, shape, law, tolerance)?;
     Ok(blend_face)
@@ -5826,6 +5886,9 @@ fn blend_items(
                 .map_err(|error| corner_taken(body, piece, &built, error))?;
             blends.push((face, piece.item));
         } else {
+            for piece in &found.pieces {
+                turned_alone(body, piece.edge)?;
+            }
             let made = chain::build(&mut out, found, items, tolerance)?;
             behind_all(body, &out, &made, items, first, tolerance)?;
             blends.extend(made);
@@ -5844,7 +5907,11 @@ fn blend_items(
     }
     if !with_meets.is_empty() {
         for index in &with_meets {
-            alone(chains.get(*index).ok_or_else(lost)?, items)?;
+            let chain = chains.get(*index).ok_or_else(lost)?;
+            for piece in &chain.pieces {
+                turned_alone(body, piece.edge)?;
+            }
+            alone(chain, items)?;
         }
         let made = chain::build_meets(&mut out, &chains, &with_meets, &meets, items, tolerance)?;
         let first = with_meets
