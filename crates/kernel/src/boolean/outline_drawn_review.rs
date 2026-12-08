@@ -610,11 +610,10 @@ fn drawn_dense_wall() {
 
 /// Walls whose height is a g + (1 - a) g^3 of the Greville abscissa
 /// (parameter speeds from a to 3 - 2a: ratios 4, 13 and 58): where drawn,
-/// the same windings; a = 0.5 and 0.2 drawn (with their stretches sized
-/// by the chart's bound near each, 3 984 and 10 544 discs where the
-/// surface's least pace everywhere took 10 240 and 24 576); a = 0.05 not
-/// drawn, its spline faces asked the long way (the fifth review, R5-1:
-/// docs/design/booleans.md › *What the confirmation costs* › *Owed*).
+/// the same windings; a = 0.5 and 0.2 drawn (10 240 and 24 576 discs);
+/// a = 0.05 not drawn (past 2^15 stretches), its spline faces asked the
+/// long way (the fifth review, R5-1: docs/design/booleans.md › *What the
+/// confirmation costs* › *Owed*).
 #[test]
 fn drawn_uneven() {
     let mut total = Tally::default();

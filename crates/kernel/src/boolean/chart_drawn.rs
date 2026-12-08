@@ -120,37 +120,15 @@ impl Chart {
             // (The chart's own bound: what `Chart::winding` cuts its
             // stretches by.)
             Chart::Plane(_) | Chart::Cone(_) => length,
-            // On a freeform surface drawn in its parameters (no pole),
-            // the chart's bound near the stretch where there is one, as
-            // `Chart::turn` takes it (`pace_over`): every point of the
-            // stretch is within `length` of its start, so its foot on the
-            // surface is within twice that and the start's own distance
-            // from the surface, `|f(q) − p| ≤ |f(q) − q| + |q − p|` and
-            // `|f(q) − q| ≤ |q − p| + d(p)`; over the pieces that reach
-            // there the parameters move at most `1 / σ` per unit of
-            // length (`PatchTree::sigma_near`, a lower bound on the
-            // Jacobian's least singular value there). A face whose
-            // parameter crawls somewhere is cut finely only near there,
-            // not all along by the surface's least `σ` (the fifth review
-            // of the band's mend, R5-1: walls whose pace varies 4 and 13
-            // times drew in 3 984 and 10 544 stretches, not 10 240 and
-            // 24 576). The wall whose pace varies 58 times is still not
-            // drawn: its surface's own chart is not made and its evened
-            // chart is not drawn either (not traced further; owed).
-            Chart::Patch {
-                tree,
-                speed,
-                layout: Layout::Open,
-                ..
-            } if tree.parameter_speed().is_some() => {
-                let local = tree
-                    .nearest(start)
-                    .and_then(|near| tree.sigma_near(start, 2.0 * length + near.distance));
-                match local {
-                    Some(sigma) if sigma > 0.0 => (1.0 / sigma).min(*speed) * length,
-                    _ => speed * length,
-                }
-            }
+            // (A freeform surface's stretches are cut by the chart's
+            // bound over the whole surface. Cut by its bound near each
+            // stretch, `PatchTree::sigma_near`, as `Chart::turn` takes it,
+            // a wall whose parameter's pace varies 13 times drew in 10 544
+            // stretches, not 24 576, but one whose pace varies 58 times
+            // was still not drawn, and a face that cannot be drawn spent
+            // up to 13 s on the searches before giving up, where the bound
+            // over the whole surface gives up at once: withdrawn, owed.
+            // The fifth review of the band's mend, R5-1, 2026-12-08.)
             Chart::Patch { speed, .. } => speed * length,
             Chart::Cylinder { frame, radius } => {
                 // |dw| = |w| |dz / radius + i dθ| ≤ |w| |dp| / min(radius,
