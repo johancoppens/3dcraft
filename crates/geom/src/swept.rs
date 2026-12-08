@@ -496,12 +496,15 @@ fn same_knots(a: &[f64], b: &[f64]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let span = a
-        .iter()
-        .chain(b)
-        .fold(0.0_f64, |m, k| m.max(k.abs()))
-        .max(1.0);
-    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= EXACT * span)
+    // To the knot vectors' span, not the knots' size (the review of
+    // spline-on-spline, R1-2: knots near 1e6 with spans of 1e-4 were
+    // matched to a hundredth of a span, nets 3.3e-3 apart proven one).
+    let spread = |k: &[f64]| match (k.first(), k.last()) {
+        (Some(first), Some(last)) => (last - first).abs(),
+        _ => 0.0,
+    };
+    let span = spread(a).max(spread(b));
+    span.is_finite() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= EXACT * span)
 }
 
 /// Whether `b`'s weights are `a`'s in one proportion, to [`EXACT`].
@@ -969,6 +972,58 @@ mod tests {
     /// net nudged by a hundred bounds, an extrusion slid across, a
     /// revolution on another axis, not.
     #[test]
+    /// The review of spline-on-spline (2026-12-08, R1-2): a zigzag profile
+    /// of 40 control points slid along z, its knots 1e6 + 1e-4 i, against
+    /// the same net with knot 19 moved 9e-7 (the surfaces part by 3.3e-3,
+    /// by brute force) was proven one surface: the knots were compared to
+    /// a trillionth of their size, a hundredth of a span here; now to a
+    /// trillionth of their span. The same net is one.
+    #[test]
+    fn knots_far_from_zero_are_compared_to_their_span() {
+        let net = |offset: f64, by: f64| {
+            let (n, h) = (40_usize, 1e-4);
+            let spans = n - 2;
+            let mut knots = vec![offset; 3];
+            for i in 1..spans {
+                let k = offset + h * i as f64;
+                knots.push(if i == 19 { k + by } else { k });
+            }
+            knots.extend([offset + h * spans as f64; 3]);
+            let mut points = Vec::new();
+            for i in 0..n {
+                let y = if i % 2 == 0 { 1.0 } else { -1.0 };
+                points.push(Vec3::new(0.1 * i as f64, y, 0.0));
+                points.push(Vec3::new(0.1 * i as f64, y, 1.0));
+            }
+            NurbsSurface::new(
+                2,
+                1,
+                knots,
+                vec![0.0, 0.0, 1.0, 1.0],
+                n,
+                2,
+                points,
+                vec![1.0; 2 * n],
+            )
+            .unwrap()
+        };
+        for offset in [0.0, 1e4, 1e6] {
+            let a = net(offset, 0.0);
+            assert!(
+                one_surface_exactly(&a, &net(offset, 0.0)).is_some(),
+                "{offset}"
+            );
+            assert!(
+                one_surface_exactly(&a, &net(offset, 9e-7)).is_none(),
+                "{offset}"
+            );
+            assert!(
+                one_surface_exactly(&a, &net(offset, 3e-7)).is_none(),
+                "{offset}"
+            );
+        }
+    }
+
     fn nets_proven_one_surface_and_not() {
         let (profile, degree, knots) = horn_half();
         let s = turned(

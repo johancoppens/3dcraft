@@ -107,8 +107,18 @@ const LEAST: usize = 32;
 /// Places along each piece of a face's boundary projected to find the
 /// parameters the face spans.
 const BORDER_PLACES: usize = 64;
-/// The most samples of one face; past this the face is not sampled.
+/// The most samples of one face; past this it is sampled more thinly
+/// ([`FLOOR_PER_SPAN`]), and past that not at all.
 const MOST: usize = 1 << 18;
+/// The fewest samples a span each way a face is thinned to where eight
+/// would pass [`MOST`]: a ridge three spans wide still has six samples
+/// across.
+const FLOOR_PER_SPAN: usize = 2;
+
+/// Why two faces the intersection took as one surface from a grid of
+/// samples, held to each other, are refused where one of them is too finely
+/// divided to be sampled ([`too_finely_divided`]).
+pub(super) const TOO_FINE: Reason = "two faces taken as lying on one another could not be compared point by point: a curved face among them is divided into so many spans that even two samples a span pass what one comparison may ask, so whether the faces part between the points looked at first is not known; the same face drawn with fewer spans (or split into smaller faces) may be joined, cut or intersected";
 
 /// The distances of one row of samples, `NaN` where a sample is not over
 /// the other face.
@@ -132,13 +142,15 @@ pub(super) fn coincide(
     fb: usize,
     tol: f64,
 ) -> Result<Coincidence, Stop> {
-    coincide_within(a, fa, b, fb, tol, Band::of(tol).placed())
+    coincide_within(a, fa, b, fb, tol, Band::of(tol).placed(), false)
 }
 
 /// [`coincide`] with a sample counted on the other face within `near` of
 /// it (a quarter of the tolerance for [`coincide`]; half of it where a
 /// pair the intersection of the surfaces took as one is held to its faces,
-/// `section.rs` › `section_with`).
+/// `section.rs` › `section_with`). `held`: the pair is held to its faces,
+/// and a face too finely divided to be sampled refuses it ([`TOO_FINE`])
+/// rather than answer no evidence, which would leave the grid's word.
 pub(super) fn coincide_within(
     a: &Solid,
     fa: usize,
@@ -146,6 +158,7 @@ pub(super) fn coincide_within(
     fb: usize,
     tol: f64,
     near: f64,
+    held: bool,
 ) -> Result<Coincidence, Stop> {
     let (oa, ob) = (a.outline(fa)?, b.outline(fb)?);
     if !(is_freeform(&oa.surface) || is_freeform(&ob.surface)) {
@@ -159,6 +172,13 @@ pub(super) fn coincide_within(
     for ((own, of_own), (other, of_other)) in [((a, fa), (b, fb)), ((b, fb), (a, fa))] {
         if !is_freeform(&own.outline(of_own)?.surface) {
             continue;
+        }
+        // Held to each other, a face that cannot be sampled is no
+        // evidence that the faces lie on one another (until 2026-12-08 the
+        // grid's word stood: a ridge on a spline face of a thousand spans
+        // was built wrong, the review of spline-on-spline, R1-1).
+        if held && too_finely_divided(own.outline(of_own)?) {
+            return Err(Stop::of(TOO_FINE));
         }
         let Some(found) = feet_within((own, of_own), (other, of_other), tol, near) else {
             return Ok(Coincidence::Unknown);
@@ -372,12 +392,18 @@ enum Found {
 /// within `lo..hi` in [`PER_SPAN`] pieces, and at least [`LEAST`] pieces
 /// in all.
 fn stations(breaks: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+    stations_per(breaks, lo, hi, PER_SPAN)
+}
+
+/// [`stations`] with `per_span` samples a span (at least [`LEAST`] pieces
+/// across).
+fn stations_per(breaks: &[f64], lo: f64, hi: f64, per_span: usize) -> Vec<f64> {
     let mut cuts: Vec<f64> = vec![lo];
     cuts.extend(breaks.iter().copied().filter(|&k| k > lo && k < hi));
     cuts.push(hi);
     cuts.dedup();
     let spans = cuts.len().saturating_sub(1).max(1);
-    let per = PER_SPAN.max(LEAST.div_ceil(spans));
+    let per = per_span.max(LEAST.div_ceil(spans));
     let mut out = Vec::new();
     for pair in cuts.windows(2) {
         let [a, b] = pair else { continue };
@@ -499,13 +525,8 @@ fn feet_within(
     ) else {
         return None;
     };
-    let ((ulo, uhi), (vlo, vhi)) = trimmed(own)?;
-    let us = stations(&knots(&own.surface, true), ulo, uhi);
-    let vs = stations(&knots(&own.surface, false), vlo, vhi);
+    let (us, vs) = sample_stations(own)?;
     let total = us.len().saturating_mul(vs.len());
-    if total > MOST {
-        return None;
-    }
     let mut feet = Vec::with_capacity(total);
     let mut possible = 0_usize;
     let mut far = Vec::new();
@@ -596,6 +617,33 @@ fn feet_within(
         far,
         near,
     })
+}
+
+/// Whether `own` has so many spans that even [`FLOOR_PER_SPAN`] samples a
+/// span each way pass [`MOST`]: it cannot be held to another face sample by
+/// sample ([`coincide_within`]).
+fn too_finely_divided(own: &Outline) -> bool {
+    trimmed(own).is_some() && sample_stations(own).is_none()
+}
+
+/// The stations of `own`'s samples each way over its trimmed parameters:
+/// eight a span, thinned to four and then to two where that many would
+/// pass [`MOST`] (2026-12-08: past it a face was not sampled at all, and
+/// two faces the grid took as one were left as one: the review of
+/// spline-on-spline, R1-1); `None` where even two a span pass it, or the
+/// face's parameters are not known.
+fn sample_stations(own: &Outline) -> Option<(Vec<f64>, Vec<f64>)> {
+    let ((ulo, uhi), (vlo, vhi)) = trimmed(own)?;
+    let (ku, kv) = (knots(&own.surface, true), knots(&own.surface, false));
+    [PER_SPAN, PER_SPAN / 2, FLOOR_PER_SPAN]
+        .into_iter()
+        .map(|per| {
+            (
+                stations_per(&ku, ulo, uhi, per),
+                stations_per(&kv, vlo, vhi, per),
+            )
+        })
+        .find(|(us, vs)| us.len().saturating_mul(vs.len()) <= MOST)
 }
 
 /// Whether one of the samples `far` of `face` of `solid` (further than
@@ -774,7 +822,7 @@ fn whole_patch_of(net: &NurbsSurface, loops: &[Vec<super::outline::Seg>]) -> boo
                 // The piece runs over the whole of its curve's domain.
                 let (d0, d1) = curve.domain();
                 let (r0, r1) = (seg.range.0.min(seg.range.1), seg.range.0.max(seg.range.1));
-                let slack = 1e-12 * (d1 - d0).abs().max(d0.abs()).max(d1.abs());
+                let slack = 1e-12 * (d1 - d0).abs();
                 let (knots, degree) = if b < 2 {
                     (net.knots_v(), degree_v)
                 } else {
@@ -954,7 +1002,15 @@ fn is_circle_row(
         }
         turned += (turn.abs() / (radius * radius)).patan2(cos);
     }
+    // The row turns the way the piece runs (counter-clockwise about the
+    // circle's normal from its range's start, the circle's own way) where
+    // it starts at the piece's start, the other way where it starts at its
+    // end: else it could be the other arc between the same ends (the review
+    // of spline-on-spline, R1-8). A whole circle has its ends together.
+    let whole = ends.0.distance(ends.1) <= bound;
+    let forward = (range.1 >= range.0) == (sense > 0.0);
     (turned - (range.1 - range.0).abs()).abs() <= 1e-9
+        && (whole || (same_way && forward) || (other_way && !forward))
 }
 
 /// Whether `knots` hold the degree's count of equal knots at each end.
@@ -1025,7 +1081,9 @@ fn is_row(
     if !(from > 0.0 && to > 0.0) {
         return false;
     }
-    let slack = 1e-12 * c0.abs().max(c1.abs()).max(to);
+    // (To the knot vector's span, not the knots' size: knots far from zero
+    // with short spans would be matched loosely, the review's R1-2.)
+    let slack = 1e-12 * to;
     for reversed in [false, true] {
         let knot = |i: usize| {
             if reversed {
@@ -1832,5 +1890,82 @@ mod whole_review {
     fn a_border_in_two_pieces_or_a_hair_off_is_not_shown_whole() {
         assert!(!whole_patch(&outline(loops(0.0, true, false))));
         assert!(!whole_patch(&outline(loops(1e-9, false, false))));
+    }
+}
+
+/// A face sampled eight a span each way while that stays within [`MOST`],
+/// thinned to four and then to two a span past it, and too finely divided
+/// past that (the review of spline-on-spline, R1-1: past [`MOST`] a face
+/// was not sampled at all, and the grid's word stood).
+#[cfg(test)]
+mod thin_review {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::super::outline::{Outline, Seg};
+    use super::{MOST, sample_stations, too_finely_divided};
+    use craft3d_geom::{Curve3, Line, NurbsSurface, Surface};
+    use craft3d_math::Vec3;
+
+    /// A flat bilinear patch over the unit square of `n` x `n` spans,
+    /// bounded by its four sides.
+    fn patch(n: usize) -> Outline {
+        let mut knots = vec![0.0, 0.0];
+        for i in 1..n {
+            knots.push(i as f64 / n as f64);
+        }
+        knots.extend([1.0, 1.0]);
+        let mut ctrl = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                ctrl.push(Vec3::new(i as f64 / n as f64, j as f64 / n as f64, 0.0));
+            }
+        }
+        let count = n + 1;
+        let net = NurbsSurface::new(
+            1,
+            1,
+            knots.clone(),
+            knots,
+            count,
+            count,
+            ctrl,
+            vec![1.0; count * count],
+        )
+        .unwrap();
+        let corners = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let sides = (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                Seg {
+                    curve: Curve3::Line(Line::through(a, b).unwrap()),
+                    range: (0.0, 1.0),
+                    a,
+                    b,
+                    reversed: false,
+                }
+            })
+            .collect();
+        Outline::new(Surface::Nurbs(net), false, vec![sides], 1e-6).unwrap()
+    }
+
+    #[test]
+    fn a_face_is_sampled_more_thinly_past_the_most_and_too_fine_past_the_floor() {
+        // 32 x 32 spans: eight a span, 257 x 257.
+        let (us, vs) = sample_stations(&patch(32)).unwrap();
+        assert_eq!((us.len(), vs.len()), (257, 257));
+        // 64 x 64 spans (an ordinary imported face): eight a span would be
+        // 513 x 513, past the most; four a span, 257 x 257.
+        let (us, vs) = sample_stations(&patch(64)).unwrap();
+        assert_eq!((us.len(), vs.len()), (257, 257));
+        assert!(!too_finely_divided(&patch(64)));
+        // 200 x 200 spans: two a span, 401 x 401, still past the most.
+        assert!(401 * 401 > MOST);
+        assert!(sample_stations(&patch(200)).is_none());
+        assert!(too_finely_divided(&patch(200)));
     }
 }

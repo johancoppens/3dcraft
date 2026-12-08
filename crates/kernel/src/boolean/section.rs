@@ -3171,7 +3171,9 @@ fn section_with(
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && held_to_faces(&oa.surface, &ob.surface, band.same())
             {
-                match coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))? {
+                match coincide_within(a, fa, b, fb, tol, band.same(), true)
+                    .map_err(|s| s.at(&named))?
+                {
                     Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
                     // (Within twice the tolerance where they part: the
                     // words of the edge of tolerance, with what to do.)

@@ -453,6 +453,13 @@ fn done(failures: &[String]) {
 fn tube_and_tool(m: Option<usize>, d: f64, k: f64) -> (Body, Body, Truth) {
     let plain = wall(uniform(72), &|_, _| 5.0, 0.0, 2.0);
     let w = m.map_or_else(|| plain.clone(), |m| inward(&plain, m, d));
+    tube_on_tool(&plain, &w, k)
+}
+
+/// The tube whose inner wall is `w` (on the cylinder r = 5 but where it is
+/// moved from `plain`) against the cylinder of [`tube_and_tool`].
+fn tube_on_tool(plain: &Spl, w: &Spl, k: f64) -> (Body, Body, Truth) {
+    let (plain, w) = (plain.clone(), w.clone());
     let side = cylinder_side();
     let tool = vec![
         line(1, [0.0, -1.0], [5.0, -1.0]),
@@ -492,6 +499,34 @@ fn the_reviewers_ridged_tube_on_a_spline_cylinder() {
             );
         }
     }
+    done(&failures);
+}
+
+/// The review of spline-on-spline (2026-12-08, R1-1): the tube's wall on
+/// a thousand spans, control points 186 to 190 moved 0.03 into the tool (a
+/// ridge 0.03 high between the grid's lines). Eight samples a span of
+/// such a face pass the most one comparison asks, and it was not sampled
+/// at all: the grid's word stood, the tube less the tool 245.053626123
+/// where 245.044226980 is true, and "the result is empty" where 0.0094 is
+/// shared (as on `main`). Sampled more thinly now (four a span), it is
+/// refused as faces partly on one another, or built right.
+#[test]
+fn a_ridge_on_a_wall_of_a_thousand_spans_is_held_too() {
+    let mut failures = Vec::new();
+    let plain = wall(uniform(1000), &|_, _| 5.0, 0.0, 2.0);
+    let w = (186..=190).fold(plain.clone(), |w, m| inward(&w, m, 0.03));
+    let (a, b, truth) = tube_on_tool(&plain, &w, 1.0);
+    judge(
+        "tube of 1000 spans, ridge 0.03 at control points 186-190",
+        &a,
+        &b,
+        truth,
+        1.0,
+        false,
+        &TWO,
+        May::BuildOrPartly,
+        &mut failures,
+    );
     done(&failures);
 }
 
