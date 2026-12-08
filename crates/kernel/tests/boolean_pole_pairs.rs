@@ -465,7 +465,7 @@ fn dome(r: f64, h: f64, tol: &Tolerance) -> Body {
 /// the centre of its base, joined and met: what the union gave, its work,
 /// the dearest pole pair's meet in it, its seconds, and the boolean
 /// identity V(A u B) + V(A n B) - 2 V(A), over V(A).
-fn tilted_domes(r: f64, h: f64, degrees: f64) -> (String, u64, u64, f64, f64) {
+fn tilted_domes(r: f64, h: f64, degrees: f64) -> (String, u64, u64, f64, f64, u64) {
     let tol = Tolerance::new(1e-6, 1e-9).unwrap();
     let a = dome(r, h, &tol);
     let b = a
@@ -500,6 +500,7 @@ fn tilted_domes(r: f64, h: f64, degrees: f64) -> (String, u64, u64, f64, f64) {
         pole_pair,
         seconds,
         (union + common - 2.0 * va) / va,
+        union.to_bits(),
     )
 }
 
@@ -508,29 +509,37 @@ fn tilted_domes(r: f64, h: f64, degrees: f64) -> (String, u64, u64, f64, f64) {
 /// `cusp_pair`): the review's dome joined with itself tilted a few degrees
 /// (two faces with a pole crossing at a shallow angle near it, which a bound
 /// on every such pair refused on 2026-12-08 where `main` builds them), each
-/// built, right by the boolean identity, and asking for the very work
-/// `main` asks (`main` 573ed8b9, Check 48151046905 and 48151052859, release:
-/// the flat dome (5, 2) at 4° 14 915 901 units and at 3° 26 778 594, the
-/// dome (5, 3) at 4° 50 050 527). The sweep it is taken from:
-/// [`domes_tilted_probe`].
+/// built, right by the boolean identity, the union's volume `main`'s to
+/// the bit, and asking for the work `main` asks less what the box chunks
+/// of spline pieces save every boolean (`outline.rs` › `chunk_boxes`,
+/// spline-on-spline). `main` 573ed8b9 (Checks 48151046905, 48151052859 and
+/// 48158544313, release): the flat dome (5, 2) at 4° 14 915 901 units and at
+/// 3° 26 778 594, the dome (5, 3) at 4° 50 050 527; with the box chunks
+/// (Check 48176432386) 4 199, 5 228 and 5 234 units fewer. The sweep it is
+/// taken from: [`domes_tilted_probe`].
 #[test]
 fn domes_tilted_as_main_builds_them() {
     let mut failures = Vec::new();
-    for (r, h, degrees, main) in [
-        (5.0, 2.0, 4.0, 14_915_901_u64),
-        (5.0, 2.0, 3.0, 26_778_594),
-        (5.0, 3.0, 4.0, 50_050_527),
+    for (r, h, degrees, main, volume) in [
+        (5.0, 2.0, 4.0, 14_911_702_u64, 0x404c_60f8_46a5_6cd5_u64),
+        (5.0, 2.0, 3.0, 26_773_366, 0x404b_bb02_c978_183e),
+        (5.0, 3.0, 4.0, 50_045_293, 0x4054_7e17_013c_f5b9),
     ] {
-        let (said, units, pole_pair, seconds, identity) = tilted_domes(r, h, degrees);
+        let (said, units, pole_pair, seconds, identity, bits) = tilted_domes(r, h, degrees);
         let what = format!("dome ({r}, {h}) tilted {degrees}");
         println!(
-            "{what}: {said}, {units} units (main {main}), the pole pair {pole_pair}, {seconds:.2} s, identity {identity:.2e}"
+            "{what}: {said}, {units} units (main with the box chunks {main}), volume bits {bits:016x} (main {volume:016x}), the pole pair {pole_pair}, {seconds:.2} s, identity {identity:.2e}"
         );
         if said != "built" {
             failures.push(format!("{what}: {said}"));
         }
         if units != main {
             failures.push(format!("{what}: {units} units, where main asks {main}"));
+        }
+        if bits != volume {
+            failures.push(format!(
+                "{what}: volume bits {bits:016x}, where main's are {volume:016x}"
+            ));
         }
         if identity.is_nan() || identity.abs() >= 1e-9 {
             failures.push(format!("{what}: the identity is off by {identity:e}"));
@@ -572,7 +581,7 @@ fn domes_tilted_as_main_builds_them() {
 fn domes_tilted_probe() {
     for (r, h) in [(5.0, 2.0), (5.0, 3.0)] {
         for degrees in [0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 10.0] {
-            let (said, units, pole_pair, seconds, identity) = tilted_domes(r, h, degrees);
+            let (said, units, pole_pair, seconds, identity, _) = tilted_domes(r, h, degrees);
             println!(
                 "DOMES ({r}, {h}) tilt {degrees}: {said}, {units} units, the pole pair {pole_pair}, {seconds:.2} s, identity {identity:.2e}"
             );
