@@ -2632,22 +2632,25 @@ pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
 }
 
 /// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
-/// two faces which both have a pole ([`both_poles`]) may ask for: ten
-/// million units. What it stands on (release, docs/design/booleans.md ›
-/// *Two faces that both have a pole*): the dearest such pair that was
-/// built asked 0.70 million in 4 000 random designs, 0.72 million in the
-/// kernel's tests of revolutions, poles and rings, less than one million in
-/// the boolean corpus, the engine's tests that revolve, the benchmark's
-/// models and the guide's and examples' documents, and 1.29 million among
-/// spline domes of 8 to 128 spans at a tolerance and at one a hundred times
-/// finer, at three scales (`boolean_pole_pairs.rs` ›
-/// `fine_profiles_with_poles_probe`): it does not grow with the spans (8
-/// spans 1.29 million, 128 spans 0.92) nor with a finer tolerance (1 %).
-/// The bound is about eight times that. Pairs that reach it are refused:
-/// copies of a horn sector turned about another axis asked 437 million over
-/// 43 s before 2026-12-08 (random design 20809961), 63 to 68 million and up
-/// to 32 s cold under the bound of 50 million it had until 2026-12-08.
-pub const POLE_PAIR_WORK: u64 = 10_000_000;
+/// two faces which both pinch to a point, one of them in a cusp
+/// ([`cusp_pair`]: the faces 3DCraft's revolve makes of a circle that
+/// touches the axis, a body `main` could not make), may ask for: fifty
+/// million units, counted in the pair's meet. What it stands on (release,
+/// the Strix, 2026-12-08; docs/design/booleans.md › *Two faces that both
+/// have a pole*): the design's horn sector joined with itself tilted about
+/// a line through its base is built at 3° to 10°, its meet asking 36.9
+/// million at 3° down to 20.8 million at 10° (`boolean_pole_pairs.rs` ›
+/// `horns_tilted_probe`); tilted 0.5° to 2.5° it is refused by the
+/// boolean's own limits after 450 million units and more (*"tangent or
+/// nearly coincident over too large an area"*, the operation's bound), and
+/// tilted about its pole at every angle. So the bound is a third over the
+/// dearest horn pair that builds: shallower crossings of such faces are
+/// refused at it, where they would be refused later or not built at all.
+/// A pair refused at the bound has asked up to some fifteen million units
+/// more by then (the march's step in flight). Pairs of faces with no cusp
+/// (domes, spheres, lemons, cones' tips) have no bound of their own, as on
+/// `main` ([`cusp_pair`]).
+pub const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
 /// not met.

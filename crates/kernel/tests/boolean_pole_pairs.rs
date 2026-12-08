@@ -225,17 +225,15 @@ fn joined(copies: &[Body], pair: (usize, usize), tol: &Tolerance) -> (String, u6
     (said, units, pole_pair, seconds)
 }
 
-/// Honest pairs of faces that both pinch to a point, with fine profiles:
-/// spline domes of 8 and 128 spans along the curve their copies meet in,
-/// at the tolerance of the scale and at one a hundred times finer, joined
-/// two and two as the sectors above are: every union built, and the dearest
-/// pair of faces with a pole in it under a fifth of the bound such a pair
-/// is held to (`boolean::POLE_PAIR_WORK`), so that a change that makes such
-/// pairs dearer fails here instead of refusing a sound design. The breadth
-/// it stands on: [`fine_profiles_with_poles_probe`].
+/// Pairs of faces that both pinch to a point with fine profiles, neither
+/// in a cusp: spline domes of 8 and 128 spans along the curve their copies
+/// meet in, at the tolerance of the scale and at one a hundred times finer,
+/// joined two and two as the sectors above are: every union built, and no
+/// pair held to the bound of a pair with a cusp (`section.rs` ›
+/// `cusp_pair`: they are met as `main` meets them). The breadth:
+/// [`fine_profiles_with_poles_probe`].
 #[test]
 fn fine_profiles_with_poles_joined_two_and_two() {
-    let most = craft3d_kernel::boolean::POLE_PAIR_WORK / 5;
     let mut failures = Vec::new();
     for spans in [8, 128] {
         for fine in [1.0, 0.01] {
@@ -247,20 +245,126 @@ fn fine_profiles_with_poles_joined_two_and_two() {
                 let what = format!("dome {spans} spans, tolerance x{fine}, {pair:?}");
                 let (said, units, pole_pair, seconds) = joined(&copies, pair, &tol);
                 println!(
-                    "{what}: {units} units, the dearest pole pair {pole_pair}, {seconds:.2} s, {said}"
+                    "{what}: {units} units, a pole pair held {pole_pair}, {seconds:.2} s, {said}"
                 );
                 if said != "built" {
                     failures.push(format!("{what}: {said}"));
                 }
-                if pole_pair == 0 || pole_pair >= most {
+                if pole_pair != 0 {
                     failures.push(format!(
-                        "{what}: the dearest pole pair asked {pole_pair} units, the most allowed here {most}"
+                        "{what}: held as a pair with a cusp ({pole_pair} units)"
                     ));
                 }
             }
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The design's horn sector (a circle about (5, 5) of radius 5 touching
+/// the axis, half a turn: its faces pinch in a cusp) joined with itself
+/// tilted about the x axis through `pivot`: what the union gave, its work,
+/// its pole pair's meet, its seconds, and the boolean identity.
+fn tilted_horns(degrees: f64, pivot: Vec3) -> (String, u64, u64, f64, f64) {
+    let tol = tolerance(1.0);
+    let a = horn(1.0);
+    let b = a
+        .transformed(
+            &Transform::rotation_about(pivot, Vec3::new(1.0, 0.0, 0.0), degrees * PI / 180.0)
+                .unwrap(),
+        )
+        .unwrap();
+    let va = craft3d_topo::mass_properties(&a).unwrap().volume;
+    let _ = craft3d_kernel::work::take_dearest_pole_pair();
+    let started = Instant::now();
+    let before = craft3d_geom::allowance::asked();
+    let made = boolean(&a, &b, BooleanOp::Union, &tol);
+    let units = craft3d_geom::allowance::asked() - before;
+    let pole_pair = craft3d_kernel::work::take_dearest_pole_pair();
+    let seconds = started.elapsed().as_secs_f64();
+    let (said, union) = match &made {
+        Ok(m) if check(&m.body, &tol).is_empty() => (
+            "built".to_string(),
+            craft3d_topo::mass_properties(&m.body).map_or(f64::NAN, |p| p.volume),
+        ),
+        Ok(_) => ("built with defects".to_string(), f64::NAN),
+        Err(e) => (format!("refused: {e}"), f64::NAN),
+    };
+    let common = boolean(&a, &b, BooleanOp::Intersect, &tol)
+        .ok()
+        .and_then(|m| craft3d_topo::mass_properties(&m.body).ok())
+        .map_or(f64::NAN, |m| m.volume);
+    (
+        said,
+        units,
+        pole_pair,
+        seconds,
+        (union + common - 2.0 * va) / va,
+    )
+}
+
+/// Two horn sectors whose faces pinch in a cusp, crossing near their poles
+/// at a shallow angle: the horn joined with itself tilted 10° and 6° about
+/// a line through its base, built and right, its pole pair's meet held to
+/// within twice what was measured (2026-12-08: 20.75 and 23.49 million
+/// units), so that a change that makes such pairs dearer fails here before
+/// the bound of fifty million refuses them; and tilted 1° about its pole
+/// (the poles together), refused at once in the words of a touch along a
+/// curve, never at the bound. The breadth: [`horns_tilted_probe`].
+#[test]
+fn horns_tilted_about_their_base_are_built_within_the_bound() {
+    let mut failures = Vec::new();
+    for (degrees, measured) in [(10.0, 20_752_022_u64), (6.0, 23_489_860)] {
+        let (said, units, pole_pair, seconds, identity) = tilted_horns(degrees, Vec3::ZERO);
+        let what = format!("horn tilted {degrees} about its base");
+        println!(
+            "{what}: {said}, {units} units, its pole pair {pole_pair} (measured {measured}), {seconds:.2} s, identity {identity:.2e}"
+        );
+        if said != "built" {
+            failures.push(format!("{what}: {said}"));
+        }
+        if identity.is_nan() || identity.abs() >= 1e-9 {
+            failures.push(format!("{what}: the identity is off by {identity:e}"));
+        }
+        if pole_pair == 0 || pole_pair > 2 * measured || 2 * pole_pair < measured {
+            failures.push(format!(
+                "{what}: its pole pair asked {pole_pair} units, measured {measured}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The horn sector joined with itself tilted 0.5° to 10°, about a line
+/// through its pole and about one through its base, by hand
+/// (`--ignored --nocapture`, release). Measured 2026-12-08 with the bound
+/// of a pair with a cusp lifted and the operation's held to 500 million
+/// (Check 48152851933, the Strix; seconds cold):
+///
+/// | tilt | about its base: the union | its pole pair's meet |
+/// |---|---|---|
+/// | 0.5° | refused at the operation's bound, 57 s | 677 M |
+/// | 1° / 2° / 2.5° | refused, *"tangent or nearly coincident over too large an area"*, 29 to 30 s | 483 / 465 / 454 M |
+/// | 3° | built, 10.9 s | 36.9 M |
+/// | 4° | built, 8.9 s | 29.3 M |
+/// | 5° | built, 8.0 s | 27.0 M |
+/// | 6° | built, 5.7 s | 23.5 M |
+/// | 10° | built, 4.7 s | 20.8 M |
+///
+/// About its pole (the poles together) every tilt is refused: at 0.5° as
+/// a touch along a curve (0.85 M), from 1° to 10° at the operation's bound
+/// after 50 to 70 s. Every union built is right by the identity (to 2e-11).
+#[test]
+#[ignore = "the horn sweep, by hand: --ignored --nocapture"]
+fn horns_tilted_probe() {
+    for pivot in [Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO] {
+        for degrees in [0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 10.0] {
+            let (said, units, pole_pair, seconds, identity) = tilted_horns(degrees, pivot);
+            println!(
+                "HORNS tilt {degrees} about {pivot:?}: {said}, {units} units, the pole pair {pole_pair}, {seconds:.2} s, identity {identity:.2e}"
+            );
+        }
+    }
 }
 
 /// The breadth [`fine_profiles_with_poles_joined_two_and_two`] stands on,
@@ -420,7 +524,7 @@ fn domes_tilted_as_main_builds_them() {
         if units != main {
             failures.push(format!("{what}: {units} units, where main asks {main}"));
         }
-        if !(identity.abs() < 1e-9) {
+        if identity.is_nan() || identity.abs() >= 1e-9 {
             failures.push(format!("{what}: the identity is off by {identity:e}"));
         }
         if pole_pair != 0 {
