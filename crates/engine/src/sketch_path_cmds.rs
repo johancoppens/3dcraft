@@ -49,7 +49,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[
     // params: `panic_hunt` reads every quoted word before a colon in the
     // params as a parameter of the command itself.
     spec!("sketch.path", "Sketch Path", r#"{"sketch": id or name, "start": point id or [x, y], "segments": [segment, ...], "closed": boolean = false, "construction": boolean = false}"#,
-        "Adds a chain of lines and arcs in one undo step. Each segment runs from where the one before it ended (the first from start) to its own end, and consecutive segments share that corner point. The start and a line's end may be an image point of a pattern (e5[last]), as sketch.line takes one; an arc may not end on one. A segment is {\"line\": end}, {\"arc\": end, \"center\": point id or [x, y], \"clockwise\": boolean = false}, {\"arc\": end, \"through\": [x, y]}, {\"arc\": end, \"radius\": number or expr, \"large\": boolean = false, \"clockwise\": boolean = false} or {\"arc\": end, \"tangent\": true}. Coordinates [x, y] (of an end, a center or a through point) are numbers or expressions in the document's variables (\"-width / 2\"), a point written with an expression held there by x and y constraints as sketch.polyline holds its corners; once one corner (the start or a segment's end) is written with an expression, every corner given as plain numbers is held at them too, so only a path of plain numbers alone is a free drawing for the solver to move. An end is a point id, coordinates, or the word \"start\" for the path's own start point, which closes the loop with that segment; closed adds a straight line back to the start instead, and with closed a last end given as coordinates at the start's place (within the document's tolerance) closes on the start as \"start\" does, with a warning that says so. An arc is given by its center (walked counter-clockwise unless clockwise), by a point it passes through, by its radius (the shorter way round unless large; counter-clockwise unless clockwise), or by tangent alone: it then leaves in the direction the segment before it arrives. A through point written with an expression becomes a point of its own, kept on the arc's circle (pointOn) and held at its expressions: the arc keeps the way round it was drawn with, so after a large change of the variables that point can lie on the circle beyond the arc's ends, and the arc no longer passes through it (draw it so that it stays between them, or give the arc a center); a radius written as an expression is held by a radius constraint. \"tangent\": true on any segment, a line too, also adds a tangent constraint between it and the segment before it; on the first segment that is the last one, in a path that ends at its start. Returns points (the corners in order, the start first), entities (one per segment, entities[i] from points[i] to points[i+1], then the closing line), centers (the centre point of each entity, null for a line), through (when an arc has one: per entity likewise, the point made for a through point written with expressions, else null) and constraints (the tangent constraints added, and those that hold a radius or a through point written as expressions). An arc given by its center whose end is farther than the document's tolerance from the circle about that center through its start (an end rounded to a few decimals): when the end is given as coordinates and is off by at most 1 % of the radius, it is put on that circle, in its direction from the centre, so the start and the segments before it stay where they are; the result then has snapped, one entry per such segment: {\"segment\": i, \"given\": [x, y], \"end\": [x, y], \"moved\": distance}. Otherwise (an end that is a point id or \"start\", or one farther off) it is drawn as given, and the result has warnings: one line per such segment (segments[i]: ...) with the distance, what the solver does (it moves the start, the end and the centre as little as it can until both ends are on one circle, and with them the segments that share those points, which can tilt a line before the arc) and where the end would have to be for the start to stay. When the start, the end and the centre are all held at expressions and are not on one circle, nothing written as an expression is moved: the path is stored as given, the sketch fails, and its error says why in the path's words (segments[i]: the two distances from the centre, and what to change: the centre, an end, or the arc given by through, radius or tangent instead of center). A segment's value is its end itself, with an arc's other keys beside it ({\"arc\": [x, y], \"center\": [x, y]}, not {\"arc\": {\"center\": ...}}). Example, a slot 10 between the centres of its ends and 6 wide, walked clockwise from its top left corner, each arc clockwise so that the ends bulge out (sketch.slot draws the same in one step): {\"sketch\": \"S\", \"start\": [40, 13], \"segments\": [{\"line\": [50, 13]}, {\"arc\": [50, 7], \"center\": [50, 10], \"clockwise\": true}, {\"line\": [40, 7]}, {\"arc\": \"start\", \"center\": [40, 10], \"clockwise\": true}]}", doc: true, sketch_path),
+        "Adds a chain of lines and arcs in one undo step. Each segment runs from where the one before it ended (the first from start) to its own end, and consecutive segments share that corner point. The start and a line's end may be an image point of a pattern (e5[last]), as sketch.line takes one; an arc may not end on one. A segment is {\"line\": end}, {\"arc\": end, \"center\": point id or [x, y], \"clockwise\": boolean = false}, {\"arc\": end, \"through\": [x, y]}, {\"arc\": end, \"radius\": number or expr, \"large\": boolean = false, \"clockwise\": boolean = false} or {\"arc\": end, \"tangent\": true}. Coordinates [x, y] (of an end, a center or a through point) are numbers or expressions in the document's variables (\"-width / 2\"), a point written with an expression held there by x and y constraints as sketch.polyline holds its corners; once one corner (the start or a segment's end) is written with an expression, every corner given as plain numbers is held at them too, so only a path of plain numbers alone is a free drawing for the solver to move. An end is a point id, coordinates, or the word \"start\" for the path's own start point, which closes the loop with that segment; closed adds a straight line back to the start instead, and with closed a last end given as coordinates at the start's place (within the document's tolerance) closes on the start as \"start\" does, with a warning that says so. An arc is given by its center (walked counter-clockwise unless clockwise), by a point it passes through, by its radius (the shorter way round unless large; counter-clockwise unless clockwise), or by tangent alone: it then leaves in the direction the segment before it arrives. A through point written with an expression becomes a point of its own, kept on the arc's circle (pointOn) and held at its expressions: the arc keeps the way round it was drawn with, so after a large change of the variables that point can lie on the circle beyond the arc's ends, and the arc no longer passes through it (draw it so that it stays between them, or give the arc a center); a radius written as an expression is held by a radius constraint. \"tangent\": true on any segment, a line too, also adds a tangent constraint between it and the segment before it; on the first segment that is the last one, in a path that ends at its start. Returns points (the corners in order, the start first), entities (one per segment, entities[i] from points[i] to points[i+1], then the closing line), centers (the centre point of each entity, null for a line), through (when an arc has one: per entity likewise, the point made for a through point written with expressions, else null) and constraints (the tangent constraints added, and those that hold a radius or a through point written as expressions). An arc given by its center whose end is farther than the document's tolerance from the circle about that center through its start (an end rounded to a few decimals): when the end is given as coordinates and is off by at most 1 % of the radius, it is put on that circle, in its direction from the centre, so the start and the segments before it stay where they are; the result then has snapped, one entry per such segment: {\"segment\": i, \"given\": [x, y], \"end\": [x, y], \"moved\": distance}. Otherwise (an end that is a point id or \"start\", or one farther off) it is drawn as given, and the result has warnings: one line per such segment (segments[i]: ...) with the distance, what the solver does (it moves those of the start, the end and the centre that are not held, at expressions or, given by id, by x and y or fixed constraints, as little as it can until both ends are on one circle, and with them the segments that share those points, which can tilt a line before the arc; the warning names which) and where the end would have to be for the start to stay. When the start, the end and the centre are all held at expressions and are not on one circle, nothing written as an expression is moved: the path is stored as given, the sketch fails, and its error says why in the path's words (segments[i]: the two distances from the centre, and what to change: the centre, an end, or the arc given by through, radius or tangent instead of center). A segment's value is its end itself, with an arc's other keys beside it ({\"arc\": [x, y], \"center\": [x, y]}, not {\"arc\": {\"center\": ...}}). Example, a slot 10 between the centres of its ends and 6 wide, walked clockwise from its top left corner, each arc clockwise so that the ends bulge out (sketch.slot draws the same in one step): {\"sketch\": \"S\", \"start\": [40, 13], \"segments\": [{\"line\": [50, 13]}, {\"arc\": [50, 7], \"center\": [50, 10], \"clockwise\": true}, {\"line\": [40, 7]}, {\"arc\": \"start\", \"center\": [40, 10], \"clockwise\": true}]}", doc: true, sketch_path),
 ];
 
 type Xy = (f64, f64);
@@ -611,8 +611,9 @@ fn snap(center: Xy, from: Xy, to: Xy, tolerance: f64) -> Option<Snap> {
 }
 
 /// Which of an arc's points are held at expressions (corners and centres
-/// written with them, or plain corners of a path whose corners are held):
-/// the solver cannot move those. A point id is not known to be held.
+/// written with them, or plain corners of a path whose corners are held,
+/// or points given by id that an `x` and a `y` or a `fixed` constraint
+/// holds): the solver cannot move those.
 #[derive(Clone, Copy, Default)]
 struct HeldPoints {
     start: bool,
@@ -626,10 +627,25 @@ impl HeldPoints {
     }
 }
 
-/// Whether a point the path takes is held at expressions it was written
-/// with.
-fn held_at(point: &PointArg) -> bool {
-    matches!(point, PointArg::New(_, _, held) if *held != Held::default())
+/// Whether a point the path takes is held: at expressions it was written
+/// with, or, given by id, by an `x` and a `y` constraint or a `fixed` one
+/// (the review of 2026-12-08, R1-6: such an end was said to be the one the
+/// solver moves).
+fn held_at(s: &Sketch, point: &PointArg) -> bool {
+    match point {
+        PointArg::New(_, _, held) => *held != Held::default(),
+        PointArg::Existing(id) => {
+            let on = |wanted: fn(&ConstraintKind, EntityId) -> bool| {
+                s.constraints.iter().any(|c| wanted(&c.kind, *id))
+            };
+            on(|kind, id| matches!(kind, ConstraintKind::Fixed { point } if *point == id))
+                || (on(|kind, id| matches!(kind, ConstraintKind::X { point, .. } if *point == id))
+                    && on(
+                        |kind, id| matches!(kind, ConstraintKind::Y { point, .. } if *point == id),
+                    ))
+        }
+        PointArg::Image(..) => false,
+    }
 }
 
 /// The warning for an arc about `center` from `from` that is given the
@@ -821,8 +837,8 @@ fn draw_segment(
         (Shape::Center { center, .. }, None) => {
             let held = HeldPoints {
                 start: from_held,
-                end: end_held(path, segment),
-                center: held_at(center),
+                end: end_held(s, path, segment),
+                center: held_at(s, center),
             };
             (
                 off_circle(center_at, from_at, end_at, tolerance, held),
@@ -892,7 +908,7 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
     let start = path.start.place(s)?;
     let start_at = point_of(s, path, &path.start, start)?;
     let mut at = (start, start_at);
-    let mut at_held = held_at(&path.start);
+    let mut at_held = held_at(s, &path.start);
     let mut built = Built {
         points: vec![start],
         entities: Vec::with_capacity(path.segments.len().saturating_add(1)),
@@ -966,7 +982,7 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
         built.centers.push(step.center);
         built.through.push(step.through);
         at = (step.end, step.end_at);
-        at_held = end_held(path, segment);
+        at_held = end_held(s, path, segment);
         before = Some(step.drawn);
     }
     if let (true, Some(last)) = (closes_on_start, last) {
@@ -1053,10 +1069,10 @@ fn hold_plain_corners(start: &mut PointArg, segments: &mut [Segment]) {
 
 /// Whether a segment's end is held at expressions: the path's start, for
 /// a segment that ends there.
-fn end_held(path: &Path, segment: &Segment) -> bool {
+fn end_held(s: &Sketch, path: &Path, segment: &Segment) -> bool {
     match &segment.end {
-        End::Start => held_at(&path.start),
-        End::Point(point) => held_at(point),
+        End::Start => held_at(s, &path.start),
+        End::Point(point) => held_at(s, point),
     }
 }
 

@@ -4,14 +4,26 @@
 //! turned, with rounded corners).
 //!
 //! A shape is made of ordinary points, lines, arcs and construction
-//! geometry, held by ordinary constraints: what keeps it that shape (a
-//! slot's sides tangent to its ends and the ends equal; a rectangle's
-//! sides at right angles; a polygon's corners on one circle and its sides
-//! equal), and, once any of its values is written as an expression, what
-//! holds its place, its sizes and its angle at their values. Each set was
-//! counted so that no constraint repeats another (no redundant row for the
-//! solver): the shape alone leaves the freedom of its own measures (a slot
-//! five: its two centres and its width), and the holds take exactly those.
+//! geometry, held by ordinary constraints: what keeps it that shape, and,
+//! once any of its values is written as an expression, what holds its
+//! place, its sizes and its angle at their values. Each set was counted so
+//! that no constraint repeats another (no redundant row for the solver):
+//! the shape alone leaves the freedom of its own measures (a slot five:
+//! its two centres and its width), and the holds take exactly those.
+//!
+//! What keeps a shape that shape is signed (`turn`): angles from one line
+//! to another, counter-clockwise, where tangency, parallels, right angles
+//! and equal lengths alone would leave a mirror solution beside the shape:
+//! a rectangle's sides each a quarter turn from the one before; a rounded
+//! corner's arc tangent to the side before it, its chord an eighth of a
+//! turn from that side; a slot's first side tangent to both ends, the
+//! chord of each end a quarter turn from the centre line, one each way; a
+//! polygon's sides each as long as the next and a whole turn over the
+//! number of sides from it. A value that passes through what cannot be
+//! drawn (a radius of half a side, a length of 0) then fails the sketch
+//! with nothing stored, rather than folding it over, and the shape comes
+//! back whole when the value does (the review of 2026-12-08, R1-1 to
+//! R1-3).
 //!
 //! An angle is measured from a horizontal construction line that ends at
 //! the shape's centre, coming from its left, as long as a line of the
@@ -34,9 +46,9 @@ use serde_json::{Map, Value, json};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.slot", "Sketch Slot", r#"{"sketch": id or name, "centers": [point id or [x, y], point id or [x, y]], "center": point id or [x, y], "length": number or expr, "angle": number or expr = 0, "width": number or expr, "construction": boolean = false}"#,
-        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's, an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (sides tangent to the ends, the ends equal) and the solver may move, turn and size it; once any value is an expression every value is held (a plain number at that number), so the slot is fully defined and follows the variables. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from) and constraints (the tangents and the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
+        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables. A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
     spec!("sketch.polygon", "Sketch Polygon", r#"{"sketch": id or name, "center": point id or [x, y], "sides": integer, "radius": number or expr, "acrossFlats": number or expr, "angle": number or expr = 0, "construction": boolean = false}"#,
-        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, measured from a side to the side opposite (twice the distance from the center to a side, the size of a nut's spanner), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (level when no angle is given) and the solver may move, turn and size it; once any value is an expression every value is held, so it is fully defined and follows the variables. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
+        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
 ];
 
 /// Most sides one `sketch.polygon` takes, as many as segments of one
@@ -310,6 +322,27 @@ fn add(
     Ok(())
 }
 
+/// The angle from line `a` to line `b`, counter-clockwise, each taken from
+/// its start to its end.
+///
+/// The shapes are held by such angles rather than by tangency, parallels
+/// and right angles, which leave which side a centre or a side is on
+/// free: those have a mirror solution next to the shape (a corner whose
+/// arc bites inward, a slot whose ends bulge in, a polygon folded over),
+/// which a solve reaches when a value passes through zero or through what
+/// cannot be (a radius of half a side or more), and every later solve
+/// then starts there. An angle is signed: the mirror is no solution of it,
+/// so a value that cannot be fails the sketch, nothing is stored, and the
+/// next solve starts from the shape as it was (the review of 2026-12-08,
+/// R1-1 to R1-3).
+fn turn(a: EntityId, b: EntityId, value: &str) -> ConstraintKind {
+    ConstraintKind::Angle {
+        a,
+        b,
+        value: Expr::new(value),
+    }
+}
+
 fn length_of(line: EntityId, value: Expr) -> ConstraintKind {
     ConstraintKind::Distance {
         a: line,
@@ -494,17 +527,27 @@ fn build_slot(s: &mut Sketch, slot: &Slot) -> Result<SlotMade, SketchError> {
         }
         _ => None,
     };
+    // The chord of each end, from the end of one side to the start of the
+    // other: square to the centre line, signed, so that each end bulges
+    // outward (`signed`).
+    let chord1 = s.add_line(p4, p1, true)?;
+    let chord2 = s.add_line(p2, p3, true)?;
+    construction.extend([chord1, chord2]);
 
     let mut constraints = Vec::new();
-    // Its shape: the sides tangent to the ends where they meet, the ends
-    // equal.
-    for (side, end) in [(line1, arc2), (line2, arc2), (line2, arc1), (line1, arc1)] {
+    // Its shape: the first side tangent to both ends where it meets them,
+    // the chords of the ends square to the centre line, turned the way
+    // that puts the first side on the right of the way from the first
+    // centre to the second, and the ends equal.
+    for end in [arc1, arc2] {
         add(
             s,
             &mut constraints,
-            ConstraintKind::Tangent { a: side, b: end },
+            ConstraintKind::Tangent { a: line1, b: end },
         )?;
     }
+    add(s, &mut constraints, turn(axis, chord1, "-90 deg"))?;
+    add(s, &mut constraints, turn(axis, chord2, "90 deg"))?;
     add(
         s,
         &mut constraints,
@@ -794,24 +837,32 @@ fn build_polygon(s: &mut Sketch, poly: &Polygon) -> Result<PolygonMade, SketchEr
     };
 
     let mut constraints = Vec::new();
-    // Regular: the corners on one circle, the sides equal.
-    for &point in &points {
+    // Regular: each side as long as the next and turned from it by a
+    // whole turn over the number of sides, counter-clockwise (`signed`),
+    // side by side round the polygon but for the last two, which the
+    // first ones close; then the circle through three corners. Each of
+    // these ties neighbours only, so the solve's work grows with the
+    // square of the sides, not their cube (a tie of every side to the
+    // first, or every corner to the circle, shares unknowns among them
+    // all).
+    let step = format!("360 deg / {}", poly.sides);
+    for pair in lines.windows(2).take(lines.len().saturating_sub(2)) {
+        if let &[this, next] = pair {
+            add(
+                s,
+                &mut constraints,
+                ConstraintKind::Equal { a: this, b: next },
+            )?;
+            add(s, &mut constraints, turn(this, next, &step))?;
+        }
+    }
+    for &point in points.iter().take(3) {
         add(
             s,
             &mut constraints,
             ConstraintKind::PointOn {
                 point,
                 curve: circle,
-            },
-        )?;
-    }
-    for &line in lines.iter().skip(1) {
-        add(
-            s,
-            &mut constraints,
-            ConstraintKind::Equal {
-                a: first_side,
-                b: line,
             },
         )?;
     }
@@ -906,14 +957,26 @@ fn sketch_polygon(session: &mut Session, params: &Value) -> Run {
         ));
     };
     let mut center = point_value(&typed, COMMAND, "center", value)?;
-    let Some(sides) = p.integer("sides", 3, MAX_SIDES)? else {
+    let Some(given) = p.get("sides") else {
         return fail(format!(
             "{COMMAND}: missing parameter `sides`: how many sides, from 3 to {MAX_SIDES}"
         ));
     };
-    let Ok(sides) = u32::try_from(sides) else {
+    // A whole number written with a point (6.0, as a script that computes
+    // it writes it) is that number (the review of 2026-12-08, R1-8).
+    let whole = given.as_u64().or_else(|| {
+        given
+            .as_f64()
+            .filter(|v| v.fract() == 0.0 && (0.0..=1e9).contains(v))
+            .map(|v| v as u64)
+    });
+    let Some(sides) = whole
+        .filter(|n| (3..=MAX_SIDES).contains(n))
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        let shown: String = given.to_string().chars().take(40).collect();
         return fail(format!(
-            "{COMMAND}: `sides` must be a whole number from 3 to {MAX_SIDES}"
+            "{COMMAND}: `sides` must be a whole number from 3 to {MAX_SIDES}, got {shown}"
         ));
     };
     let (size, across) = match (p.get("radius"), p.get("acrossFlats")) {
@@ -1026,8 +1089,9 @@ fn ring(
     Ok(lines)
 }
 
-/// Four sides kept a rectangle: along the sketch's axes when level, else
-/// at right angles to each other.
+/// Four sides kept a rectangle: each turned from the one before by a
+/// quarter turn counter-clockwise (`signed`), and the first along the
+/// sketch's x axis when level.
 fn rectangular(
     s: &mut Sketch,
     out: &mut Vec<ConstraintId>,
@@ -1037,14 +1101,10 @@ fn rectangular(
     let [l1, l2, l3, l4] = sides;
     if level {
         add(s, out, ConstraintKind::Horizontal { a: l1, b: None })?;
-        add(s, out, ConstraintKind::Vertical { a: l2, b: None })?;
-        add(s, out, ConstraintKind::Horizontal { a: l3, b: None })?;
-        add(s, out, ConstraintKind::Vertical { a: l4, b: None })?;
-    } else {
-        add(s, out, ConstraintKind::Perpendicular { a: l1, b: l2 })?;
-        add(s, out, ConstraintKind::Parallel { a: l1, b: l3 })?;
-        add(s, out, ConstraintKind::Parallel { a: l2, b: l4 })?;
     }
+    add(s, out, turn(l1, l2, "90 deg"))?;
+    add(s, out, turn(l2, l3, "90 deg"))?;
+    add(s, out, turn(l3, l4, "90 deg"))?;
     Ok(())
 }
 
@@ -1260,25 +1320,33 @@ fn build_rect(s: &mut Sketch, rect: &Rect) -> Result<RectMade, SketchError> {
         }
         _ => None,
     };
+    // The chord of each corner's arc, from the end of the side before it
+    // to the start of the side after it.
+    let mut chords = Vec::with_capacity(4);
+    for i in 0..4 {
+        let (_, end, next) = ends(i)?;
+        let chord = s.add_line(end, next, true)?;
+        made.construction.push(chord);
+        chords.push(chord);
+    }
+    let [ch1, ch2, ch3, ch4] = four(&chords)?;
 
-    // Its shape: each side tangent to the arcs at its ends, the arcs
-    // equal, the sides a rectangle.
-    for (line, arc, next) in [
-        (l1, arc1, l2),
-        (l2, arc2, l3),
-        (l3, arc3, l4),
-        (l4, arc4, l1),
+    // Its shape: each side tangent to the arc after it, that arc's chord
+    // turned from the side by an eighth of a turn counter-clockwise
+    // (`turn`: the arc rounds the corner on its inside, a quarter turn),
+    // the arcs equal, the sides a rectangle.
+    for (line, arc, chord) in [
+        (l1, arc1, ch1),
+        (l2, arc2, ch2),
+        (l3, arc3, ch3),
+        (l4, arc4, ch4),
     ] {
         add(
             s,
             &mut constraints,
             ConstraintKind::Tangent { a: line, b: arc },
         )?;
-        add(
-            s,
-            &mut constraints,
-            ConstraintKind::Tangent { a: next, b: arc },
-        )?;
+        add(s, &mut constraints, turn(line, chord, "45 deg"))?;
     }
     for other in [arc2, arc3, arc4] {
         add(

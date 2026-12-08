@@ -1,0 +1,584 @@
+//! The held shapes of `sketch.slot`, `sketch.polygon` and `sketch.rect`
+//! through values that cannot be drawn, and back (the review of
+//! 2026-12-08, R1-1 to R1-3). Before, a rounded rectangle whose radius
+//! went to 0 or past half a side, a slot whose length or width went
+//! through 0 or whose centres passed each other, and a polygon whose
+//! radius went to 0 were stored folded over with the sketch ok, and stayed
+//! so when the values came back: corners that bite in, a slot of 183.45
+//! where 296.55 is right (54.87 for 105.13 by its centres), a polygon whose
+//! sides cross. Now no state is a wrong body with the sketch ok, and back
+//! at values that can be drawn every shape is its closed form again, with
+//! nothing left to move (dof 0), whatever path the values took: through 0,
+//! through the fold, one variable at a time, ten times larger and a tenth.
+//! At 1e-3, 1 and 1e3, on the xy plane and on a datum plane turned 30
+//! degrees about x and moved 7 along its normal.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use common::checked::{run, session};
+use craft3d_engine::Session;
+use craft3d_math::Portable;
+use serde_json::{Value, json};
+use std::f64::consts::PI;
+
+const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
+
+/// A new document at scale `k` with the sketch `S`, on the xy plane or on
+/// the turned and moved plane `Tilt`.
+fn new_document(s: &mut Session, k: f64, tilted: bool) {
+    run(s, "file.new", json!({"units": "mm", "tolerance": 1e-6 * k}));
+    if tilted {
+        run(
+            s,
+            "datum.plane",
+            json!({"from": "xy", "angle": "30 deg", "about": "x", "name": "Turn"}),
+        );
+        run(
+            s,
+            "datum.plane",
+            json!({"from": "Turn", "distance": 7.0 * k, "name": "Tilt"}),
+        );
+        run(s, "sketch.create", json!({"name": "S", "plane": "Tilt"}));
+    } else {
+        run(s, "sketch.create", json!({"name": "S"}));
+    }
+}
+
+fn set(s: &mut Session, name: &str, value: f64) {
+    run(
+        s,
+        "variable.set",
+        json!({"name": name, "expr": format!("{value} mm")}),
+    );
+}
+
+fn set_angle(s: &mut Session, name: &str, degrees: f64) {
+    run(
+        s,
+        "variable.set",
+        json!({"name": name, "expr": format!("{degrees} deg")}),
+    );
+}
+
+/// The body `Body` when it is built: its volume and whether it is valid.
+fn body(s: &mut Session) -> Option<(f64, bool)> {
+    let document = run(s, "document.inspect", json!({}));
+    let found = document["bodies"]
+        .as_array()?
+        .iter()
+        .find(|b| b["name"] == "Body")?
+        .clone();
+    Some((found["volume"].as_f64()?, found["valid"] == true))
+}
+
+fn extruded_ok(s: &mut Session) -> bool {
+    let document = run(s, "document.inspect", json!({}));
+    document["features"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["name"] == "Body"))
+        .is_some_and(|f| f["status"] == "ok")
+}
+
+/// What a state of the values must give.
+#[derive(Clone, Copy)]
+enum Want {
+    /// Values that can be drawn: the shape, of this area, held (dof 0), no
+    /// constraint redundant or conflicting.
+    Right(f64),
+    /// Values that can be drawn but may be refused (the solve has to turn
+    /// the shape round to reach them): the shape of this area, or a failed
+    /// sketch; never another body.
+    RightOrRefused(f64),
+    /// Values that cannot be drawn: the sketch fails, or the extrusion
+    /// does, or the body is the limit of the shape there (this area, as a
+    /// rectangle whose radius went to 0 is its sharp rectangle) to a
+    /// millionth of `scale`; never another body.
+    Bad(Option<f64>, f64),
+}
+
+/// The sketch and the body `depth` deep in the state `want` says.
+#[track_caller]
+fn check(s: &mut Session, want: Want, depth: f64, what: &str) {
+    let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+    let sketch_ok = inspected["status"] == "ok";
+    let built = extruded_ok(s);
+    let body = body(s);
+    let shown = || format!("{what}: sketch {inspected}, body {body:?}");
+    match want {
+        Want::Right(area) => {
+            assert!(sketch_ok, "{}", shown());
+            assert_eq!(inspected["dof"], 0, "{}", shown());
+            assert!(
+                inspected.get("redundant").is_none() && inspected.get("conflicting").is_none(),
+                "{}",
+                shown()
+            );
+            assert!(built, "{}", shown());
+            let (volume, valid) = body.unwrap_or_else(|| panic!("{}", shown()));
+            assert!(valid, "{}", shown());
+            let expected = area * depth;
+            assert!(
+                (volume - expected).abs() <= 1e-9 * expected,
+                "{what}: volume {volume}, expected {expected}"
+            );
+        }
+        Want::RightOrRefused(area) => {
+            if sketch_ok
+                && built
+                && let Some((volume, true)) = body
+            {
+                let expected = area * depth;
+                assert!(
+                    (volume - expected).abs() <= 1e-9 * expected,
+                    "{what}: volume {volume}, expected {expected} or a refusal"
+                );
+            }
+        }
+        Want::Bad(limit, scale) => {
+            if sketch_ok
+                && built
+                && let Some((volume, true)) = body
+            {
+                let near = limit.is_some_and(|area| (volume - area * depth).abs() <= 1e-6 * scale);
+                assert!(
+                    near,
+                    "{what}: a valid body of {volume} with the sketch ok, where the values cannot be drawn ({})",
+                    shown()
+                );
+            }
+        }
+    }
+}
+
+fn extrude(s: &mut Session, depth: f64) {
+    let made = run(
+        s,
+        "feature.extrude",
+        json!({"sketch": "S", "distance": depth, "name": "Body"}),
+    );
+    assert_eq!(made["status"], "ok", "{made}");
+}
+
+// ------------------------------------------------------- rounded rectangle
+
+fn rounded_area(w: f64, h: f64, r: f64) -> f64 {
+    w * h - (4.0 - PI) * r * r
+}
+
+/// Whether a rounded rectangle can be drawn: sizes more than twice the
+/// radius, a positive radius.
+fn roundable(w: f64, h: f64, r: f64) -> bool {
+    r > 0.0 && w > 2.0 * r && h > 2.0 * r
+}
+
+#[test]
+fn a_held_rounded_rectangle_comes_back_whole_whatever_its_values_went_through() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            let what = |step: &str| format!("rounded rect, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            let (mut w, mut h, mut r) = (40.0, 20.0, 3.0);
+            set(&mut s, "cx", 5.0 * k);
+            set(&mut s, "cy", -3.0 * k);
+            set(&mut s, "rw", w * k);
+            set(&mut s, "rh", h * k);
+            set(&mut s, "rr", r * k);
+            set_angle(&mut s, "ang", 30.0);
+            let made = run(
+                &mut s,
+                "sketch.rect",
+                json!({"sketch": "S", "center": ["cx", "cy"], "size": ["rw", "rh"], "angle": "ang", "radius": "rr"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            let depth = 2.0 * k;
+            extrude(&mut s, depth);
+            let scale = rounded_area(w, h, r) * k * k * depth;
+            check(
+                &mut s,
+                Want::Right(rounded_area(w, h, r) * k * k),
+                depth,
+                &what("drawn"),
+            );
+
+            // The radius to 0 (the sharp rectangle is its limit), to half
+            // the shorter side (the limit a stadium), past it and below 0,
+            // back each time.
+            for (bad, limit) in [
+                (0.0, Some(w * h)),
+                (10.0, Some(rounded_area(w, h, 10.0))),
+                (12.0, None),
+                (-3.0, None),
+            ] {
+                set(&mut s, "rr", bad * k);
+                check(
+                    &mut s,
+                    Want::Bad(limit.map(|a| a * k * k), scale),
+                    depth,
+                    &what(&format!("radius {bad}")),
+                );
+                set(&mut s, "rr", r * k);
+                check(
+                    &mut s,
+                    Want::Right(rounded_area(w, h, r) * k * k),
+                    depth,
+                    &what(&format!("radius back from {bad}")),
+                );
+            }
+            // The width through 0 and below, back.
+            for bad in [0.0, -40.0] {
+                set(&mut s, "rw", bad * k);
+                check(
+                    &mut s,
+                    Want::Bad(None, scale),
+                    depth,
+                    &what(&format!("width {bad}")),
+                );
+            }
+            set(&mut s, "rw", w * k);
+            check(
+                &mut s,
+                Want::Right(rounded_area(w, h, r) * k * k),
+                depth,
+                &what("width back"),
+            );
+            // Sizes set one variable at a time, through states that cannot
+            // be drawn (a radius of more than half a side) and states that
+            // can, ten times larger and a tenth.
+            for (tw, th, tr) in [
+                (400.0, 200.0, 30.0),
+                (4.0, 2.0, 0.3),
+                (40.0, 20.0, 3.0),
+                (20.0, 40.0, 9.99),
+                (400.0, 200.0, 30.0),
+                (40.0, 20.0, 3.0),
+            ] {
+                for (name, value) in [("rw", tw), ("rh", th), ("rr", tr)] {
+                    match name {
+                        "rw" => w = value,
+                        "rh" => h = value,
+                        _ => r = value,
+                    }
+                    set(&mut s, name, value * k);
+                    let state = format!("{w} x {h} r {r}");
+                    let want = if roundable(w, h, r) {
+                        Want::Right(rounded_area(w, h, r) * k * k)
+                    } else {
+                        Want::Bad(None, scale)
+                    };
+                    check(&mut s, want, depth, &what(&state));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_held_sharp_rectangle_comes_back_whole() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            let what = |step: &str| format!("sharp rect, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            set(&mut s, "rw", 40.0 * k);
+            set(&mut s, "rh", 20.0 * k);
+            set_angle(&mut s, "ang", 10.0);
+            let made = run(
+                &mut s,
+                "sketch.rect",
+                json!({"sketch": "S", "center": [0, 0], "size": ["rw", "rh"], "angle": "ang"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            let depth = 2.0 * k;
+            extrude(&mut s, depth);
+            let area = 800.0 * k * k;
+            check(&mut s, Want::Right(area), depth, &what("drawn"));
+            for (bad, limit) in [(0.0, Some(0.0)), (-40.0, None)] {
+                set(&mut s, "rw", bad * k);
+                check(
+                    &mut s,
+                    Want::Bad(limit, area * depth),
+                    depth,
+                    &what(&format!("width {bad}")),
+                );
+                set(&mut s, "rw", 40.0 * k);
+                check(&mut s, Want::Right(area), depth, &what("width back"));
+            }
+            set(&mut s, "rw", 400.0 * k);
+            set(&mut s, "rh", 200.0 * k);
+            check(&mut s, Want::Right(100.0 * area), depth, &what("x10"));
+            set(&mut s, "rw", 4.0 * k);
+            check(
+                &mut s,
+                Want::Right(4.0 * 200.0 * k * k),
+                depth,
+                &what("4 x 200"),
+            );
+            set(&mut s, "rh", 2.0 * k);
+            check(&mut s, Want::Right(area / 100.0), depth, &what("x0.1"));
+        }
+    }
+}
+
+// -------------------------------------------------------------------- slot
+
+fn slot_area(l: f64, w: f64) -> f64 {
+    l * w + PI * w * w / 4.0
+}
+
+#[test]
+fn a_held_slot_comes_back_whole_by_its_middle_and_by_its_centres() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            // By its middle, turned: length and width through 0 and below.
+            let what = |step: &str| format!("slot by its middle, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            set(&mut s, "cx", 10.0 * k);
+            set(&mut s, "cy", -4.0 * k);
+            set(&mut s, "L", 20.0 * k);
+            set(&mut s, "w", 6.0 * k);
+            set_angle(&mut s, "ang", 30.0);
+            let made = run(
+                &mut s,
+                "sketch.slot",
+                json!({"sketch": "S", "center": ["cx", "cy"], "length": "L", "angle": "ang", "width": "w"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            let depth = 2.0 * k;
+            extrude(&mut s, depth);
+            let area = slot_area(20.0, 6.0) * k * k;
+            check(&mut s, Want::Right(area), depth, &what("drawn"));
+            for (l, w, limit) in [
+                (0.0, 6.0, Some(slot_area(0.0, 6.0))),
+                (-20.0, 6.0, None),
+                (20.0, 0.0, Some(0.0)),
+                (20.0, -6.0, None),
+                (0.0, -6.0, None),
+                (20.0, 6.0, None),
+            ] {
+                set(&mut s, "L", l * k);
+                set(&mut s, "w", w * k);
+                let state = format!("length {l} width {w}");
+                let want = if l > 0.0 && w > 0.0 {
+                    Want::Right(slot_area(l, w) * k * k)
+                } else {
+                    Want::Bad(limit.map(|a| a * k * k), area * depth)
+                };
+                check(&mut s, want, depth, &what(&state));
+            }
+            // Ten times larger, a tenth, one variable at a time.
+            for (l, w) in [
+                (200.0, 6.0),
+                (200.0, 60.0),
+                (2.0, 60.0),
+                (2.0, 0.6),
+                (20.0, 6.0),
+            ] {
+                set(&mut s, "L", l * k);
+                set(&mut s, "w", w * k);
+                check(
+                    &mut s,
+                    Want::Right(slot_area(l, w) * k * k),
+                    depth,
+                    &what(&format!("length {l} width {w}")),
+                );
+            }
+
+            // By its centres: the second passes the first, and back.
+            let what = |step: &str| format!("slot by its centres, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            set(&mut s, "d", 10.0 * k);
+            set(&mut s, "w", 4.0 * k);
+            let made = run(
+                &mut s,
+                "sketch.slot",
+                json!({"sketch": "S", "centers": [["0 mm", "0 mm"], ["d", "0 mm"]], "width": "w"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            extrude(&mut s, depth);
+            for d in [100.0, 1.0, 0.1, -0.1, -10.0, 10.0, -10.0, 10.0] {
+                set(&mut s, "d", d * k);
+                let area = slot_area(f64::abs(d), 4.0) * k * k;
+                // A slot whose centres change places is the same slot turned
+                // round, which the solve may not reach in one step: refused
+                // then, never bitten.
+                let want = if d > 0.0 {
+                    Want::Right(area)
+                } else {
+                    Want::RightOrRefused(area)
+                };
+                check(&mut s, want, depth, &what(&format!("d {d}")));
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- polygon
+
+fn polygon_area(n: u32, r: f64) -> f64 {
+    let n = f64::from(n);
+    n / 2.0 * r * r * (2.0 * PI / n).psin()
+}
+
+#[test]
+fn a_held_polygon_comes_back_whole() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            // By its radius, five sides: to 0 and below, and a ten-millionth.
+            let what = |step: &str| format!("pentagon, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            set(&mut s, "pr", 10.0 * k);
+            let made = run(
+                &mut s,
+                "sketch.polygon",
+                json!({"sketch": "S", "center": ["0 mm", "0 mm"], "sides": 5, "radius": "pr"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            let depth = 2.0 * k;
+            extrude(&mut s, depth);
+            let area = polygon_area(5, 10.0) * k * k;
+            check(&mut s, Want::Right(area), depth, &what("drawn"));
+            for bad in [0.0, -10.0, 1e-7] {
+                set(&mut s, "pr", bad * k);
+                check(
+                    &mut s,
+                    Want::Bad(Some(0.0), area * depth),
+                    depth,
+                    &what(&format!("radius {bad}")),
+                );
+                set(&mut s, "pr", 10.0 * k);
+                check(&mut s, Want::Right(area), depth, &what("radius back"));
+            }
+            set(&mut s, "pr", 100.0 * k);
+            check(&mut s, Want::Right(100.0 * area), depth, &what("x10"));
+            set(&mut s, "pr", 1.0 * k);
+            check(&mut s, Want::Right(area / 100.0), depth, &what("x0.1"));
+
+            // Across its flats, six sides, turned: to 0 and back.
+            let what = |step: &str| format!("hexagon, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            set(&mut s, "af", 12.0 * k);
+            set_angle(&mut s, "ang", 15.0);
+            let made = run(
+                &mut s,
+                "sketch.polygon",
+                json!({"sketch": "S", "center": ["-3 mm", "7 mm"], "sides": 6, "acrossFlats": "af", "angle": "ang"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            extrude(&mut s, depth);
+            // Across the flats 12: the radius through the corners 6 / cos 30.
+            let radius = 6.0 / (PI / 6.0).pcos();
+            let area = polygon_area(6, radius) * k * k;
+            check(&mut s, Want::Right(area), depth, &what("drawn"));
+            for bad in [0.0, -12.0] {
+                set(&mut s, "af", bad * k);
+                check(
+                    &mut s,
+                    Want::Bad(Some(0.0), area * depth),
+                    depth,
+                    &what(&format!("across {bad}")),
+                );
+                set(&mut s, "af", 12.0 * k);
+                check(&mut s, Want::Right(area), depth, &what("across back"));
+            }
+            set_angle(&mut s, "ang", 200.0);
+            check(&mut s, Want::Right(area), depth, &what("turned 200"));
+        }
+    }
+}
+
+// ------------------------------------------------- words of the same review
+
+/// An arc's end given by the id of a point that its `x` and `y` hold is
+/// held as an end written with expressions is (R1-6): with the start and
+/// the centre held too and not on one circle, the path's error says so in
+/// its own words, where the warning said the solver would move the end and
+/// the sketch failed on "constraint c8 conflicts".
+#[test]
+fn an_arc_end_given_by_a_held_point_is_known_to_be_held() {
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "sketch.create", json!({"plane": "xy", "name": "s"}));
+    let point = run(
+        &mut s,
+        "sketch.point",
+        json!({"sketch": "s", "at": ["24 mm", "4 mm"]}),
+    );
+    let path = run(
+        &mut s,
+        "sketch.path",
+        json!({"sketch": "s", "start": ["0 mm", "0 mm"], "segments": [
+            {"line": ["20 mm", "0 mm"]}, {"arc": point["entity"], "center": ["20 mm", "5 mm"]}]}),
+    );
+    assert_eq!(path["status"], "failed", "{path}");
+    let error = path["error"].as_str().unwrap();
+    assert!(
+        error.starts_with(
+            "segments[1]: the arc's start (20, 0), its end (24, 4) and its centre (20, 5) are all held"
+        ),
+        "{error}"
+    );
+    assert!(path.get("warnings").is_none(), "{path}");
+
+    // The same point free: the solver may move it, and the warning says so.
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "sketch.create", json!({"plane": "xy", "name": "s"}));
+    let point = run(
+        &mut s,
+        "sketch.point",
+        json!({"sketch": "s", "at": [24, 4]}),
+    );
+    let path = run(
+        &mut s,
+        "sketch.path",
+        json!({"sketch": "s", "start": ["0 mm", "0 mm"], "segments": [
+            {"line": ["20 mm", "0 mm"]}, {"arc": point["entity"], "center": ["20 mm", "5 mm"]}]}),
+    );
+    let warning = path["warnings"][0].as_str().unwrap_or_default().to_string();
+    assert!(warning.contains("moves only the end"), "{path}");
+}
+
+/// A seed of points one of which only construction geometry is built on
+/// (a construction line's end) is patterned without a warning (R1-10); a
+/// curve of the profile on it still warns.
+#[test]
+fn a_pattern_of_a_construction_lines_end_does_not_warn() {
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "sketch.create", json!({"name": "S"}));
+    run(
+        &mut s,
+        "sketch.line",
+        json!({"sketch": "S", "from": [0, 0], "to": [10, 0], "construction": true}),
+    );
+    let made = run(
+        &mut s,
+        "sketch.pattern",
+        json!({"sketch": "S", "entities": ["e1"], "count": 3, "step": [0, 5]}),
+    );
+    assert_eq!(made["status"], "ok", "{made}");
+    assert!(made.get("warnings").is_none(), "{made}");
+    run(
+        &mut s,
+        "sketch.circle",
+        json!({"sketch": "S", "center": "e2", "radius": 1}),
+    );
+    let made = run(
+        &mut s,
+        "sketch.pattern",
+        json!({"sketch": "S", "entities": ["e2"], "count": 3, "step": [0, 5]}),
+    );
+    assert!(made.get("warnings").is_some(), "{made}");
+}
