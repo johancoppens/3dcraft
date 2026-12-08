@@ -1263,6 +1263,15 @@ pub fn fits_number(largest: f64) -> String {
     fits_shown(largest).to_string()
 }
 
+/// The words in which a blend's refusal speaks of the face it carries
+/// where it names that face inside its sentence
+/// ([`KernelError::Fillet`], [`KernelError::Chamfer`]: "the fillet is too
+/// wide for the face at one end of this edge: that face is narrower
+/// …"). A message that has the face's name puts it there, "the face F at
+/// one end of this edge", instead of after the sentence, where "(the face
+/// F)" reads as part of what was said last.
+pub const FACE_AT_END: &str = "the face at one end of this edge";
+
 /// What [`KernelError::BlendUnsearched`] adds to the refusal it holds.
 pub const UNSEARCHED: &str =
     "what size would fit was not found: the search for it was stopped at its bound on work";

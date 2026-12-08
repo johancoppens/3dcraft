@@ -344,6 +344,21 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
     }
 }
 
+/// The refusal of a blend too wide for the face at an end of its edge
+/// speaks of that face in the words a message puts the face's name into
+/// ([`crate::FACE_AT_END`]).
+#[test]
+fn the_too_wide_refusal_speaks_of_its_face_where_the_name_goes() {
+    for kind in [Kind::Fillet, Kind::Chamfer] {
+        let text = Reason::FreeEndWide.text(kind);
+        assert!(text.contains(crate::FACE_AT_END), "{text}");
+        assert!(
+            text.contains(": that face is narrower there than"),
+            "{text}"
+        );
+    }
+}
+
 /// What a blend in place took whole is gone from the body it leaves, and
 /// the edges and faces after it are numbered anew: requests built on that
 /// body are renamed through where its entities came from, a request of an

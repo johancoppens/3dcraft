@@ -156,6 +156,16 @@ fn explain(
         KernelError::Chamfer { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
             match face {
+                // A reason that speaks of its face inside the sentence
+                // has the name there.
+                Some(face) if reason.contains(craft3d_kernel::FACE_AT_END) => format!(
+                    "{at}: {}",
+                    reason.replacen(
+                        craft3d_kernel::FACE_AT_END,
+                        &format!("the face {} at one end of this edge", face_name(face)),
+                        1
+                    )
+                ),
                 Some(face) => format!("{at}: {reason} (the face {})", face_name(face)),
                 None => format!("{at}: {reason}"),
             }
