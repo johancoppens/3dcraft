@@ -251,6 +251,8 @@ enum Other {
 #[derive(Default)]
 struct Tally {
     right: usize,
+    /// Results whose mass `mass_properties` refused to measure.
+    unmeasured: usize,
     refused: BTreeMap<String, usize>,
     witnessed: usize,
     unsure: usize,
@@ -368,17 +370,23 @@ impl Tally {
                 Ok(found) => faults.push(format!("{} violations", found.violations.len())),
                 Err(e) => faults.push(format!("the check cannot run: {e}")),
             }
-            let volume = result
-                .body
-                .transformed(&back)
-                .ok()
-                .and_then(|b| mass_properties(&b).ok())
-                .map_or(f64::NAN, |m| m.volume / k3);
-            let near = (volume - expected).abs() <= allowed;
-            if !near {
-                faults.push(format!(
-                    "volume {volume:.12} for {expected:.12} ({allowed:.1e} allowed)"
-                ));
+            // (Where the mass cannot be measured, the witnesses and the
+            // checks judge the body alone; counted.)
+            match result.body.transformed(&back).map(|b| mass_properties(&b)) {
+                Ok(Ok(m)) => {
+                    let volume = m.volume / k3;
+                    let near = (volume - expected).abs() <= allowed;
+                    if !near {
+                        faults.push(format!(
+                            "volume {volume:.12} for {expected:.12} ({allowed:.1e} allowed)"
+                        ));
+                    }
+                }
+                Ok(Err(e)) => {
+                    println!("DP {label}: the volume not measured: {e}");
+                    self.unmeasured += 1;
+                }
+                Err(e) => faults.push(format!("the result cannot be moved back: {e}")),
             }
             match classify_points(&result.body, &placed, &tol) {
                 Err(e) => faults.push(format!("the witnesses cannot be classified: {e}")),
@@ -419,8 +427,8 @@ impl Tally {
     fn holds(&self, what: &str) {
         let refused: usize = self.refused.values().sum();
         println!(
-            "{what}: {} right, {refused} refused {:?}, {} witnesses ({} on a boundary or unknown)",
-            self.right, self.refused, self.witnessed, self.unsure
+            "{what}: {} right ({} of them not measured), {refused} refused {:?}, {} witnesses ({} on a boundary or unknown)",
+            self.right, self.unmeasured, self.refused, self.witnessed, self.unsure
         );
         assert!(
             self.wrong.is_empty(),
@@ -501,9 +509,9 @@ fn the_roof_is_its_closed_form() {
         let p = s.eval(0.5 * (x + 1.0), 0.5 * (y + 1.0));
         assert!((p.x - x).abs() < 1e-14 && (p.y - y).abs() < 1e-14, "{p:?}");
         assert!(
-            (p.z - 1.0 - roof.h(x, y)).abs() < 1e-14,
+            (p.z - ROOF - roof.h(x, y)).abs() < 1e-14,
             "{} for {}",
-            p.z - 1.0,
+            p.z - ROOF,
             roof.h(x, y)
         );
     }

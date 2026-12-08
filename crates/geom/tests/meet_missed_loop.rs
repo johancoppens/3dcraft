@@ -242,7 +242,7 @@ enum Verdict {
 
 /// Meets `a` and `b` at scale `k` in the box (both placed, given or
 /// turned) and judges the answer against the places `wanted` (at scale 1,
-/// within `near` of a curve).
+/// each within its own distance of a curve).
 #[allow(clippy::too_many_arguments)]
 fn meet(
     what: &str,
@@ -252,8 +252,7 @@ fn meet(
     hi: [f64; 3],
     k: f64,
     turned: bool,
-    wanted: &[Vec3],
-    near: f64,
+    wanted: &[(Vec3, f64)],
 ) -> Verdict {
     let t = turned.then(|| turn(k));
     let (a, b) = match &t {
@@ -276,7 +275,7 @@ fn meet(
             }
             let missed = wanted
                 .iter()
-                .filter(|w| !places.iter().any(|p| p.distance(**w) <= near))
+                .filter(|(w, near)| !places.iter().any(|p| p.distance(*w) <= *near))
                 .count();
             if missed == 0 {
                 Verdict::Found
@@ -297,7 +296,28 @@ fn meet(
 /// The dip's curve of `roof` asked at scale `k`, given and turned.
 fn ask(what: &str, roof: &Roof, k: f64) -> Vec<Verdict> {
     let truth = roof.truth();
-    let near = (0.2 * size(&truth)).max(2e-4);
+    // Within a fifth of the curve's size of a curve of the answer, and
+    // where the faces cross so shallowly that a curve within the
+    // tolerance of both may lie further off (next to a crossing point the
+    // dip makes with the base's branches, where the march draws the arms
+    // straight), within twice the tolerance over the slope of their gap.
+    let base = (0.2 * size(&truth)).max(2e-4);
+    let gap = |x: f64, y: f64| roof.h(x, y) - roof.other.z(x, y);
+    let wanted: Vec<(Vec3, f64)> = truth
+        .iter()
+        .map(|w| {
+            let e = 1e-6;
+            let gx = (gap(w.x + e, w.y) - gap(w.x - e, w.y)) / (2.0 * e);
+            let gy = (gap(w.x, w.y + e) - gap(w.x, w.y - e)) / (2.0 * e);
+            let slope = gx.phypot(gy);
+            let shallow = if slope > 0.0 {
+                2e-6 / slope
+            } else {
+                f64::INFINITY
+            };
+            (*w, base.max(shallow))
+        })
+        .collect();
     let what = format!("{what} loop={:.4} places={}", size(&truth), truth.len());
     // The box holds the roof over the patch and the other face under it.
     let lo = match roof.other {
@@ -316,8 +336,7 @@ fn ask(what: &str, roof: &Roof, k: f64) -> Vec<Verdict> {
                 [1.1, 1.1, hi],
                 k,
                 turned,
-                &truth,
-                near,
+                &wanted,
             )
         })
         .collect()
@@ -490,8 +509,7 @@ fn a_closed_curve_on_analytic_faces_is_traced() {
                 [1.1, 1.1, 0.05],
                 k,
                 turned,
-                &cap,
-                0.2 * rho,
+                &cap.iter().map(|p| (*p, 0.2 * rho)).collect::<Vec<_>>(),
             ));
         }
         let torus = Surface::Torus(Torus::new(Frame::WORLD, 5.0 * k, 2.0 * k).unwrap());
@@ -515,8 +533,7 @@ fn a_closed_curve_on_analytic_faces_is_traced() {
                 [7.1, 1.1, 1.1],
                 k,
                 turned,
-                &rim,
-                0.2 * az,
+                &rim.iter().map(|p| (*p, 0.2 * az)).collect::<Vec<_>>(),
             ));
         }
     }
