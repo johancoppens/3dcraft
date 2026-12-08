@@ -967,11 +967,6 @@ mod tests {
         assert!(swept(&cubic).is_none());
     }
 
-    /// [`one_surface_exactly`]: one net, a copy turned about its axis (a
-    /// revolution), a copy of an extrusion slid along it, proven; the same
-    /// net nudged by a hundred bounds, an extrusion slid across, a
-    /// revolution on another axis, not.
-    #[test]
     /// The review of spline-on-spline (2026-12-08, R1-2): a zigzag profile
     /// of 40 control points slid along z, its knots 1e6 + 1e-4 i, against
     /// the same net with knot 19 moved 9e-7 (the surfaces part by 3.3e-3,
@@ -1024,6 +1019,11 @@ mod tests {
         }
     }
 
+    /// [`one_surface_exactly`]: one net, a copy turned about its axis (a
+    /// revolution), a copy of an extrusion slid along it, proven; the same
+    /// net nudged by a hundred bounds, an extrusion slid across, a
+    /// revolution on another axis, not.
+    #[test]
     fn nets_proven_one_surface_and_not() {
         let (profile, degree, knots) = horn_half();
         let s = turned(
