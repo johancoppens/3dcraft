@@ -8,7 +8,8 @@
 //! (`face_op_nesting/<seed>-<group>.json`, as `craft3d-fuzz check FILE`
 //! takes them) and replayed with every group checked deep. The last group
 //! is the one that was refused so: it is refused in the operation's own
-//! words now, with what fits where that is a matter of how far.
+//! words now, with what fits where that is a matter of how far (and one,
+//! 20788393-2, is built since 2026-12-08, its open face in its plane).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,11 +18,17 @@
     clippy::indexing_slicing
 )]
 
-use craft3d_fuzz::{Deep, Design, Options, Report, run_design};
+use craft3d_fuzz::{Deep, Design, Options, Report, Runner, run_design};
 use std::path::PathBuf;
 
 /// The design `name` replayed: its groups and the report.
 fn replay(name: &str) -> (usize, Report) {
+    let (groups, runner) = replayed(name);
+    (groups, runner.report)
+}
+
+/// The design `name` replayed: its groups and the runner after it.
+fn replayed(name: &str) -> (usize, Runner) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/face_op_nesting")
         .join(format!("{name}.json"));
@@ -35,7 +42,7 @@ fn replay(name: &str) -> (usize, Report) {
         scratch: PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("face-op-nesting"),
     };
     let runner = run_design(&design, options).unwrap();
-    (design.groups.len(), runner.report)
+    (design.groups.len(), runner)
 }
 
 /// The words the last group of the design `name` is refused in, every
@@ -142,18 +149,62 @@ fn a_hole_of_a_round_face_that_would_outgrow_it() {
 }
 
 /// No wall, but a ledge: a cone of radius 7.5 and height 5 with its copy
-/// 2.5 higher, shelled open at the lower cone's side. The ledge under the
-/// upper cone, a ring from 3.75 to 7.5, lies between a face that keeps a
-/// wall and the open one: its outline comes in by `t (1 + cos a) / sin a`
-/// (the upper cone and its base both move, at the sharp rim between
-/// them, `a` the base angle, `tan a = 5 / 7.5`) and its hole goes out by
-/// `t (1 − cos a) / sin a` (the open cone moves out, the ledge up), so
-/// they meet at `t = 3.75 sin a / 2`. Past that the hollow has no ledge
-/// (its true form has other faces, which is owed): too far, with that.
+/// 2.5 higher, shelled 1.25 open at the lower cone's side, which meets
+/// the ledge under the upper cone (a ring from 3.75 to 7.5) at a concave
+/// edge. Until 2026-12-08 the open cone was carried out by the thickness:
+/// the hole of the ledge's copy went out by `t (1 − cos a) / sin a` while
+/// its outline came in by `t (1 + cos a) / sin a` (the upper cone and its
+/// base both move, at the sharp rim between them; `a` the base angle,
+/// `tan a = 5 / 7.5`), they met at `t = 3.75 sin a / 2` (1.04), and the
+/// shell was refused as too far with that; carried out, the hollow would
+/// also have cut the ledge's wall at the concave edge
+/// (docs/design/face-operations.md › *A shell's opening carried past its
+/// plane*). Now the open cone stays where it is: the ledge's copy runs
+/// from `3.75 − 1.5 t` (the open cone continued) to
+/// `7.5 − t (1 + cos a) / sin a`, which leaves it room up to
+/// `t = 3.75 / ((1 + cos a) / sin a − 1.5)` (2.08), and the shell is
+/// built. Its volume by Pappus: the section of the two cones about their
+/// axis, `(0, 0), (7.5, 0), (3.75, 2.5), (7.5, 2.5), (0, 7.5)`, less the
+/// hollow's, the base and the ledge moved up by `t`, the upper cone in by
+/// `t`, the open cone and the axis where they are.
 #[test]
-fn a_ledge_between_a_wall_and_an_open_face_that_would_vanish() {
-    let sine = 5.0 / (5.0_f64 * 5.0 + 7.5 * 7.5).sqrt();
-    assert_fits("20788393-2", "thickness: 1.25 mm", 3.75 * sine / 2.0);
+fn a_ledge_between_a_wall_and_an_open_face() {
+    let name = "20788393-2";
+    let (groups, mut runner) = replayed(name);
+    let report = &runner.report;
+    assert!(report.finding.is_none(), "{name}: {:?}", report.finding);
+    assert_eq!(report.groups, groups, "{name}");
+    assert_eq!(report.accepted, groups, "{name}: {:?}", report.refused);
+    let t = 1.25;
+    let hypotenuse = (5.0_f64 * 5.0 + 7.5 * 7.5).sqrt();
+    let (sine, cosine) = (5.0 / hypotenuse, 7.5 / hypotenuse);
+    // `∫ r dA` over a counter-clockwise polygon in (r, z).
+    let moment = |p: &[[f64; 2]]| -> f64 {
+        (0..p.len())
+            .map(|i| {
+                let ([r0, z0], [r1, z1]) = (p[i], p[(i + 1) % p.len()]);
+                (z1 - z0) * (r0 * r0 + r0 * r1 + r1 * r1) / 6.0
+            })
+            .sum()
+    };
+    let solid = [[0.0, 0.0], [7.5, 0.0], [3.75, 2.5], [7.5, 2.5], [0.0, 7.5]];
+    let hollow = [
+        [0.0, t],
+        [7.5 - 1.5 * t, t],
+        [3.75 - 1.5 * t, 2.5 + t],
+        [7.5 - t * (1.0 + cosine) / sine, 2.5 + t],
+        [0.0, 7.5 - t / cosine],
+    ];
+    let want = 2.0 * std::f64::consts::PI * (moment(&solid) - moment(&hollow));
+    let (volume, _, _, shells) = measured(&mut runner, "N2");
+    assert!(
+        (volume - want).abs() <= 1e-9 * want,
+        "{name}: {volume} is not {want}"
+    );
+    // Two pieces: with the lower cone open, the base's wall (z 0 to t) and
+    // the upper cone's cup (its wall and the ledge's, from z 2.5 up) do not
+    // touch.
+    assert_eq!(shells, 2, "{name}");
 }
 
 /// Half a ring whose side is deleted: its two ends lie in one plane.

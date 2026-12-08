@@ -354,8 +354,10 @@ fn open_faces(body: &Body, s: f64) -> Vec<FaceId> {
         .collect()
 }
 
-/// The solid shelled by 1.25 less `k` tolerances, turned by `turn`; the
-/// shell's refusal in its words.
+/// The solid less its old shell's hollow at 1.25 less `k` tolerances
+/// (`shell::carried_out_for_tests`, the body the shell built until
+/// 2026-12-08: see the repair's test), turned by `turn`; the refusal in its
+/// words.
 fn shelled(s: f64, k: f64, mirrored: bool, seam: Seam, turn: &Transform) -> Result<Body, String> {
     let tol = tolerance(s);
     let local = solid(s, &tol, mirrored, seam);
@@ -365,7 +367,7 @@ fn shelled(s: f64, k: f64, mirrored: bool, seam: Seam, turn: &Transform) -> Resu
     }
     let body = local.transformed(turn).unwrap();
     let t = 1.25 - k * 1e-6;
-    craft3d_kernel::shell::shell(&body, t * s, &open, &tol)
+    craft3d_kernel::shell::carried_out_for_tests(&body, t * s, &open, &tol)
         .map(|made| made.body)
         .map_err(|e| e.to_string())
 }
