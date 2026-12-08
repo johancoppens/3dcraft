@@ -17,7 +17,9 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::type_complexity
+    clippy::type_complexity,
+    // (`!(x > 0.0)` is meant: unlike `x <= 0.0` it is also true for NaN.)
+    clippy::neg_cmp_op_on_partial_ord
 )]
 
 use super::*;
