@@ -579,9 +579,10 @@ fn shell_held(
 /// The construction that cut kept walls (the open faces carried outward,
 /// no look for a cut wall), kept only as the operand of three boolean tests
 /// (`crates/kernel/tests/boolean_mirrored_tangency.rs`), never a shell; no
-/// source but this file may name it (held by that file's
-/// `the_old_construction_is_named_by_no_source`; docs/design/face-operations.md
-/// › *A shell's opening carried past its plane*, *Debt*).
+/// source but this file, that test and its review module may name it (held
+/// by that file's `the_old_construction_is_named_by_no_source`;
+/// docs/design/face-operations.md › *A shell's opening carried past its
+/// plane*, *Debt*).
 #[doc(hidden)]
 pub fn carried_out_for_tests(
     body: &Body,

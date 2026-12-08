@@ -1,14 +1,13 @@
-//! Random design 114519 through its commands: a shell whose hollow's floor
-//! comes tangent to its hollowed rod, mirrored in the plane through the
-//! rod's axis and combined with its mirror image (docs/design/booleans.md ›
-//! *Two operands' edges placed apart on one tangency line*; the kernel's
-//! reconstruction, at more thicknesses and turned, is
-//! `crates/kernel/tests/boolean_mirrored_tangency.rs`).
+//! Random design 114519 through its commands: the design's shell (its
+//! right body, below) and its mirror image in the plane through the rod's
+//! axis, combined (docs/design/booleans.md › *Two operands' edges placed
+//! apart on one tangency line*).
 //!
 //! On `main` until 2026-11-25 the union, the difference and the common
-//! part were refused as *"boolean produced an invalid body"* at every
-//! scale: each floor's edge lies on the other's rod face, a little off the
-//! tangency, and nothing divided that face there.
+//! part of the old shell and its mirror image were refused as *"boolean
+//! produced an invalid body"* at every scale: each floor's edge lay on the
+//! other's rod face, a little off the tangency, and nothing divided that
+//! face there.
 //!
 //! Until 2026-12-08 the operand was the design's shell, and a wrong one:
 //! its open cut face meets the floor and the rod at concave edges, and
@@ -20,15 +19,18 @@
 //! without the shell: the solid less its hollow, the ball less the notch
 //! grown to the floor's copy, united with the rod's hollow (radius
 //! 5 - t, from the end's copy to x = 2.5) less the slab x = 2.5 - t .. 2.5
-//! outside the ball, built below the mirror and mirrored as the solid is
-//! (the kernel's `boolean_mirrored_tangency.rs` › `walled`). Its floor and
-//! rod are the shell's, tangent at 1.25. Held to here, at scales
+//! outside the ball, built below the mirror and mirrored as the solid is.
+//! On the right body the floor's copy stops 0.31 to 0.33 short of the seam
+//! (the rod's wall is there), so the tangency band is not here any more:
+//! the kernel's `crates/kernel/tests/boolean_mirrored_tangency.rs` keeps
+//! it, on the old construction as a solid. What this test holds, at scales
 //! 1e-3, 1, 1e3 and 1e6 (the document's tolerance a millionth of the
-//! scale): each of the three built and through the deep check, and the
-//! identities of sets between them and the shell (the mirror image has
-//! the shell's volume): `V(A ∪ B) + V(A ∩ B) = 2 V(A)` and
-//! `V(A \ B) = V(A) − V(A ∩ B)`, within the tolerance times the shell's
-//! area.
+//! scale): the right shell and its mirror image through the commands, the
+//! union, the difference and the common part each built and through the
+//! deep check, and the identities of sets between them and the shell (the
+//! mirror image has the shell's volume): `V(A ∪ B) + V(A ∩ B) = 2 V(A)`
+//! and `V(A \ B) = V(A) − V(A ∩ B)`, within the tolerance times the
+//! shell's area.
 
 #![allow(
     clippy::unwrap_used,

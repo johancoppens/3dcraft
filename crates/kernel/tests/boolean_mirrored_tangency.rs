@@ -367,9 +367,11 @@ fn on_the_seam_the_two_cusps_touch() {
 }
 
 /// `shell::carried_out_for_tests`, the construction that cut kept walls,
-/// is the operand of the tests above and nothing else: no source of the
-/// workspace but `crates/kernel/src/shell.rs`, which defines it, names it
-/// (the tests may; docs/design/face-operations.md › *Debt*).
+/// is the operand of the tests of this file and nothing else: no Rust
+/// source of the workspace (under `crates`, `apps` and `xtask`, tests
+/// included) names it but `crates/kernel/src/shell.rs`, which defines it,
+/// this file and its `review.rs` (docs/design/face-operations.md ›
+/// *Debt*).
 #[test]
 fn the_old_construction_is_named_by_no_source() {
     fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -388,22 +390,23 @@ fn the_old_construction_is_named_by_no_source() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    for group in ["crates", "apps"] {
-        for member in std::fs::read_dir(root.join(group)).unwrap() {
-            sources(&member.unwrap().path().join("src"), &mut files);
-        }
+    for top in ["crates", "apps", "xtask"] {
+        sources(&root.join(top), &mut files);
     }
-    sources(&root.join("xtask/src"), &mut files);
-    assert!(files.len() > 100, "{} sources", files.len());
-    let defined = root.join("crates/kernel/src/shell.rs");
+    assert!(files.len() > 500, "{} sources", files.len());
+    let allowed = [
+        root.join("crates/kernel/src/shell.rs"),
+        root.join("crates/kernel/tests/boolean_mirrored_tangency.rs"),
+        root.join("crates/kernel/tests/boolean_mirrored_tangency/review.rs"),
+    ];
     let naming: Vec<_> = files
         .iter()
-        .filter(|f| **f != defined)
+        .filter(|f| !allowed.contains(*f))
         .filter(|f| {
             std::fs::read_to_string(f)
                 .unwrap()
                 .contains("carried_out_for_tests")
         })
         .collect();
-    assert!(naming.is_empty(), "named outside the tests: {naming:?}");
+    assert!(naming.is_empty(), "named elsewhere: {naming:?}");
 }
