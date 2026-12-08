@@ -207,7 +207,7 @@ impl Marcher {
                     ((s.u - sp.u.0).min(sp.u.1 - s.u) * s.lu)
                         .min((s.v - sp.v.0).min(sp.v.1 - s.v) * s.lv)
                 });
-            return own.min(field_cap);
+            return own.min(field_cap).min(form_cap);
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
         // (times its factor), and its weaker eigenvalue.
@@ -235,6 +235,24 @@ impl Marcher {
             let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
             (most(s.u, poly.u) * s.lu).max(most(s.v, poly.v) * s.lv)
         };
+        // The spans nearest the point first: the limits below are minima,
+        // the same in any order, and a span beyond one found is not asked.
+        let mut nearest: Vec<(f64, usize)> = spans
+            .iter()
+            .enumerate()
+            .map(|(k, sp)| {
+                let whole = Poly {
+                    du: 0,
+                    dv: 0,
+                    c: Vec::new(),
+                    u: sp.u,
+                    v: sp.v,
+                };
+                (reach(&whole), k)
+            })
+            .collect();
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let spans: Vec<&BezierSpan> = nearest.iter().filter_map(|(_, k)| spans.get(*k)).collect();
         let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
         // The rectangle over which the Hessian's model is proven: out to
         // the nearest piece (halved up to `DEPTH` times) whose second
@@ -291,7 +309,7 @@ impl Marcher {
         // piece must keep the sign: `f` then has no zero there, which is
         // all the disc claims of it. (A piece that passes the Hessian's
         // test beyond a piece that fails it is not joined to the point by
-        // the model: the eighth review's island.)
+        // the model: the ninth review's island.)
         let det = h.0 * h.2 - h.1 * h.1;
         let side = (det > 0.0)
             .then_some(if h.0 > 0.0 { 1.0 } else { -1.0 })
@@ -390,10 +408,13 @@ impl Marcher {
                 let (origin, normal) = flat_spline(projector.surface())?;
                 let (fu, fv, _) = projector.foot(s.e.p);
                 let surface = projector.surface();
-                let ((u0, u1), (v0, v1)) = surface.domain();
-                let (_, su, sv) = surface.derivatives(fu, fv);
-                let inside = ((fu - u0).min(u1 - fu) * su.length())
-                    .min((fv - v0).min(v1 - fv) * sv.length());
+                // The field's side is the spline's normal at the foot.
+                let normal = if surface.normal(fu, fv)?.dot(normal) < 0.0 {
+                    -normal
+                } else {
+                    normal
+                };
+                let inside = border_distance(surface, (fu, fv), surface.domain());
                 Some((
                     Form::Linear {
                         normal,
@@ -430,14 +451,10 @@ impl Marcher {
             _ => return f64::INFINITY,
         };
         let (fu, fv, _) = projector.foot(s.e.p);
-        let (_, su, sv) = surface.derivatives(fu, fv);
         spans
             .iter()
             .find(|sp| sp.u.0 <= fu && fu <= sp.u.1 && sp.v.0 <= fv && fv <= sp.v.1)
-            .map_or(0.0, |sp| {
-                ((fu - sp.u.0).min(sp.u.1 - fu) * su.length())
-                    .min((fv - sp.v.0).min(sp.v.1 - fv) * sv.length())
-            })
+            .map_or(0.0, |sp| border_distance(surface, (fu, fv), (sp.u, sp.v)))
     }
 
     /// How far the nearest line of knots of the chart lies at which its
@@ -468,6 +485,24 @@ impl Marcher {
         };
         jumps(n.knots_u(), p, s.u, s.lu).min(jumps(n.knots_v(), q, s.v, s.lv))
     }
+}
+
+/// How far `at` lies from the border of the rectangle of parameters
+/// `(u, v)` on `surface`, by its derivatives there: across a line of
+/// constant `v` the step in `v` times `|S_u × S_v| / |S_u|`, and the same
+/// across one of constant `u` (exact on a parallelogram, skewed or not);
+/// zero where the derivatives are not had.
+fn border_distance(surface: &Surface, at: (f64, f64), (u, v): ((f64, f64), (f64, f64))) -> f64 {
+    let (_, su, sv) = surface.derivatives(at.0, at.1);
+    let area = su.cross(sv).length();
+    let (lu, lv) = (su.length(), sv.length());
+    if !(area > 0.0 && lu > 0.0 && lv > 0.0) {
+        return 0.0;
+    }
+    let across_u = (at.0 - u.0).min(u.1 - at.0) * area / lv;
+    let across_v = (at.1 - v.0).min(v.1 - at.1) * area / lu;
+    let d = across_u.min(across_v);
+    if d.is_nan() { 0.0 } else { d.max(0.0) }
 }
 
 /// The polynomial the bound is taken of on a span ([`Form`]).
