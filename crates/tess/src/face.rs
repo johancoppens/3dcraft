@@ -7281,6 +7281,58 @@ mod tests {
         assert_eq!(clear_of(&[(0, &one)], 0, 0.0, f64::NAN), None);
     }
 
+    #[test]
+    fn a_stretch_past_the_end_of_the_range_covers_the_holes_it_reaches_round_to() {
+        // Random design 307 (2026-12-08): a stretch from 3 on to 10.5, a
+        // period of 8, reaches round to 2.5; a hole at 0.5 to 1 starts
+        // before it and lies under it. The gap after that hole begins
+        // where the long stretch ends (it was taken from 1, and its
+        // middle, 2, lay under the stretch).
+        let period = 8.0;
+        let (long, small) = (
+            square((3.0, 10.5), (0.0, 1.0)),
+            square((0.5, 1.0), (2.0, 3.0)),
+        );
+        let gap = clear_of(&[(0, &long), (1, &small)], 0, 0.0, period);
+        assert_eq!(gap, Some(2.75));
+        // Whichever order the holes come in, from any start, in either
+        // parameter.
+        assert_eq!(clear_of(&[(0, &small), (1, &long)], 0, 0.0, period), gap);
+        let shifted = clear_of(&[(0, &long), (1, &small)], 0, -4.0, period).unwrap();
+        assert!((-4.0..4.0).contains(&shifted), "{shifted}");
+        assert_eq!((shifted - 2.75_f64).rem_euclid(period), 0.0);
+        let (long_b, small_b) = (
+            square((0.0, 1.0), (3.0, 10.5)),
+            square((2.0, 3.0), (0.5, 1.0)),
+        );
+        assert_eq!(
+            clear_of(&[(0, &long_b), (1, &small_b)], 1, 0.0, period),
+            Some(2.75)
+        );
+        // Two holes under the stretch's far end: the widest gap left is
+        // the one beyond it (from 2.6 to 3), not the one between them.
+        let reach = square((3.0, 10.6), (0.0, 1.0));
+        let middle = square((2.0, 2.9), (4.0, 5.0));
+        assert_eq!(
+            clear_of(&[(0, &reach), (1, &small), (2, &middle)], 0, 0.0, period),
+            Some(2.95)
+        );
+        // Under it all the way to the next hole: no gap at all.
+        let up_to = square((2.0, 3.0), (4.0, 5.0));
+        let far = square((3.0, 10.95), (0.0, 1.0));
+        assert_eq!(
+            clear_of(&[(0, &far), (1, &small), (2, &up_to)], 0, 0.0, period),
+            None
+        );
+        // A stretch that does not reach that far leaves the gap as it was,
+        // to the bit.
+        let short = square((3.0, 8.75), (0.0, 1.0));
+        assert_eq!(
+            clear_of(&[(0, &short), (1, &small)], 0, 0.0, period),
+            Some(2.0)
+        );
+    }
+
     /// Nine rational quadratic control points `(x, y, w)` of the unit
     /// circle, and their knots.
     fn ring() -> (Vec<(f64, f64, f64)>, Vec<f64>) {
