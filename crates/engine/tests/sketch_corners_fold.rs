@@ -1036,3 +1036,203 @@ fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
         }
     }
 }
+
+// ------------------------------------------- back in one step (2026-10-17)
+
+/// A corner shape on the rectangle from (0, 0) to (`w`, `h`), with its
+/// area for sizes it can be drawn at the right way up or turned half
+/// round (both below 0).
+struct Cornered {
+    name: &'static str,
+    command: &'static str,
+    params: fn() -> Value,
+    area: fn(f64, f64) -> Option<f64>,
+}
+
+fn cornered() -> Vec<Cornered> {
+    vec![
+        Cornered {
+            name: "one corner rounded",
+            command: "sketch.fillet",
+            params: || json!({"corners": ["e3"], "radius": "d"}),
+            area: |w, h| (w > 3.0 && h > 3.0).then_some(rounded(w, h, 3.0, 1.0)),
+        },
+        Cornered {
+            name: "four corners rounded",
+            command: "sketch.fillet",
+            params: || json!({"corners": ["e1", "e2", "e3", "e4"], "radius": "d"}),
+            area: |w, h| (w > 6.0 && h > 6.0).then_some(rounded(w, h, 3.0, 4.0)),
+        },
+        Cornered {
+            name: "one corner cut by two distances",
+            command: "sketch.chamfer",
+            params: || json!({"corners": ["e3"], "distance": "d", "second": "e"}),
+            area: |w, h| (w > 3.0 && h > 5.0).then_some(w * h - 7.5),
+        },
+        Cornered {
+            name: "one corner cut by a distance and an angle",
+            command: "sketch.chamfer",
+            params: || json!({"corners": ["e3"], "distance": "d", "angle": "45 deg"}),
+            area: |w, h| (w > 3.0 && h > 3.0).then_some(w * h - 4.5),
+        },
+        Cornered {
+            name: "four corners cut",
+            command: "sketch.chamfer",
+            params: || json!({"corners": ["e1", "e2", "e3", "e4"], "distance": "d"}),
+            area: |w, h| (w > 6.0 && h > 6.0).then_some(w * h - 18.0),
+        },
+    ]
+}
+
+/// The shape drawn at 40 by 20 and extruded 1 deep, its sizes published
+/// so that both change in one step.
+fn drawn_cornered(shape: &Cornered) -> Session {
+    let mut s = common::session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    for (name, value) in [("w", 40.0), ("h", 20.0), ("d", 3.0), ("e", 5.0)] {
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": name, "expr": format!("{value} mm")}),
+        );
+    }
+    run(&mut s, "sketch.create", json!({"name": "S"}));
+    run(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]}),
+    );
+    let mut params = (shape.params)();
+    params["sketch"] = json!("S");
+    run(&mut s, shape.command, params);
+    run(
+        &mut s,
+        "feature.extrude",
+        json!({"sketch": "S", "distance": 1, "name": "Body"}),
+    );
+    for name in ["w", "h"] {
+        run(&mut s, "variable.publish", json!({"name": name}));
+    }
+    s
+}
+
+fn both_sizes(s: &mut Session, w: f64, h: f64) {
+    run(
+        s,
+        "param.set",
+        json!({"values": {"w": format!("{w} mm"), "h": format!("{h} mm")}}),
+    );
+}
+
+/// The sketch at sizes `w` by `h`: `Some(true)` when it is the shape's
+/// closed form there with nothing left to move, `Some(false)` when it
+/// failed with words and no body; a panic for anything else (a body that
+/// is not the closed form, a sketch ok where nothing can be drawn).
+#[track_caller]
+fn right_or_failed(s: &mut Session, shape: &Cornered, w: f64, h: f64, what: &str) -> bool {
+    let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+    let document = run(s, "document.inspect", json!({}));
+    let built = document["features"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["name"] == "Body"))
+        .is_some_and(|f| f["status"] == "ok");
+    if inspected["status"] == "failed" {
+        assert!(
+            !inspected["error"].as_str().unwrap_or_default().is_empty() && !built,
+            "{what}: failed without words, or with a body: {inspected}"
+        );
+        return false;
+    }
+    // Turned inside out (one size below 0) nothing can be drawn; the right
+    // way up and turned half round the closed form is the same.
+    let inside_out = (w < 0.0) != (h < 0.0);
+    let area = (shape.area)(w.abs(), h.abs()).filter(|_| !inside_out);
+    let Some(area) = area else {
+        panic!("{what}: the sketch ok where nothing can be drawn: {inspected}");
+    };
+    let volume = document["bodies"]
+        .as_array()
+        .and_then(|b| b.iter().find(|b| b["name"] == "Body"))
+        .filter(|b| built && b["valid"] == true)
+        .and_then(|b| b["volume"].as_f64());
+    assert_eq!(inspected["dof"], 0, "{what}: {inspected}");
+    assert!(
+        volume.is_some_and(|v| (v - area).abs() <= 1e-9 * area),
+        "{what}: a body of {volume:?} where the closed form is {area}: {inspected}"
+    );
+    true
+}
+
+/// Returning the variables returns the sketch (the decision of
+/// 2026-10-17), from every state these walks store: both sizes of the
+/// rectangle taken in one step to every pair of a grid (both signs, a
+/// tenth to ten times), from there to every pair again, and from each
+/// state where the sketch solved (so that it is what the next solve
+/// starts from) back in one step to the sizes the shape was drawn with.
+/// Every state on the way is the closed form or a failed sketch, never
+/// another body. The return is the shape as drawn, always, from every
+/// state stored the right way up; from a state stored turned half round
+/// (both sizes below 0) it is the shape or a failed sketch: owed, see
+/// `a_corner_turned_half_round_is_right_or_fails_and_never_another_body`.
+#[test]
+fn the_drawn_sizes_in_one_step_return_the_corner_from_every_state_stored() {
+    const WIDTHS: [f64; 7] = [-400.0, -40.0, -10.0, 4.0, 10.0, 40.0, 400.0];
+    const HEIGHTS: [f64; 5] = [-200.0, -20.0, 6.0, 20.0, 200.0];
+    let found: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = cornered()
+            .into_iter()
+            .map(|shape| {
+                scope.spawn(move || {
+                    let (mut stored, mut returned, mut half, mut half_returned) = (0, 0, 0, 0);
+                    // The return from a stored state, counted.
+                    let mut back = |s: &mut Session, w: f64, h: f64, what: &str| {
+                        let what = format!("{}: back from {what}", shape.name);
+                        both_sizes(s, 40.0, 20.0);
+                        let right = right_or_failed(s, &shape, 40.0, 20.0, &what);
+                        if w < 0.0 && h < 0.0 {
+                            half += 1;
+                            half_returned += u32::from(right);
+                        } else {
+                            stored += 1;
+                            returned += u32::from(right);
+                            assert!(right, "{what}: the drawn sizes did not return the shape");
+                        }
+                    };
+                    let mut first = Vec::new();
+                    for w in WIDTHS {
+                        for h in HEIGHTS {
+                            let mut s = drawn_cornered(&shape);
+                            both_sizes(&mut s, w, h);
+                            let what = format!("({w}, {h})");
+                            if right_or_failed(&mut s, &shape, w, h, &what) {
+                                first.push((w, h));
+                                back(&mut s, w, h, &what);
+                            }
+                        }
+                    }
+                    for (aw, ah) in first {
+                        for w in WIDTHS {
+                            for h in HEIGHTS {
+                                let mut s = drawn_cornered(&shape);
+                                both_sizes(&mut s, aw, ah);
+                                both_sizes(&mut s, w, h);
+                                let what = format!("({aw}, {ah}) then ({w}, {h})");
+                                if right_or_failed(&mut s, &shape, w, h, &what) {
+                                    back(&mut s, w, h, &what);
+                                }
+                            }
+                        }
+                    }
+                    format!(
+                        "FOLD {}: stored the right way up {stored}, returned {returned}; stored half round {half}, returned {half_returned}",
+                        shape.name
+                    )
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    for line in found {
+        println!("{line}");
+    }
+}
