@@ -1797,8 +1797,11 @@ fn a_line_held_at_plain_numbers_has_no_guard_and_tilts() {
 /// line by hand, the sketch fails, and its words say what the blamed
 /// constraint is and that deleting it lets the line tilt; the guard's
 /// note says the same. With the guard deleted the corner follows the
-/// tilt, the sizes, and comes back from half round as the tilted
-/// rectangle does.
+/// tilt and the sizes. What the guard kept is then gone with it: a size
+/// taken below 0 is drawn or fails the sketch, and the step back is right
+/// or fails with words that name the size, and undoing the two steps is the sketch as it was (measured: from
+/// (-40, -20), drawn there, the step back fails; the far jump owed in the
+/// design note, which the guard is there to keep a level rectangle from).
 #[test]
 fn a_guarded_line_tilted_by_hand_names_its_guard_and_follows_once_it_is_deleted() {
     let mut s = session();
@@ -1879,23 +1882,18 @@ fn a_guarded_line_tilted_by_hand_names_its_guard_and_follows_once_it_is_deleted(
         right(30.0, 20.0),
         "tilted, w 30",
     );
-    // Both sizes below 0 in one step, and back in one step: drawn there
-    // or failed, and back as it was.
-    for (w, h) in [
-        (-40.0, -20.0),
-        (-400.0, -200.0),
-        (400.0, 200.0),
-        (-10.0, -20.0),
-    ] {
+    // Sizes above 0, far ones too, and back in one step: as it was.
+    for (w, h) in [(400.0, 200.0), (10.0, 12.0), (100.0, 9.0)] {
         run(
             &mut s,
             "param.set",
             json!({"values": {"w": mm(w), "h": mm(h)}}),
         );
-        let there = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
-        println!(
-            "TILTED without its guard at ({w}, {h}): {}",
-            there["status"]
+        clean(&mut s, 0, &format!("({w}, {h})"));
+        close(
+            &body(&mut s, "Body")["volume"],
+            right(w, h),
+            &format!("({w}, {h})"),
         );
         run(
             &mut s,
@@ -1907,6 +1905,50 @@ fn a_guarded_line_tilted_by_hand_names_its_guard_and_follows_once_it_is_deleted(
             &body(&mut s, "Body")["volume"],
             right(40.0, 20.0),
             &format!("back from ({w}, {h})"),
+        );
+    }
+    // Both sizes below 0 in one step, each from the sketch as drawn (a
+    // failed return is undone): drawn there or failed; the step back
+    // right, or failed with words, and then undone to the sketch as drawn.
+    for (w, h) in [(-40.0, -20.0), (-400.0, -200.0), (-10.0, -20.0)] {
+        run(
+            &mut s,
+            "param.set",
+            json!({"values": {"w": mm(w), "h": mm(h)}}),
+        );
+        let there = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        run(
+            &mut s,
+            "param.set",
+            json!({"values": {"w": "40 mm", "h": "20 mm"}}),
+        );
+        let back = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        println!(
+            "TILTED without its guard at ({w}, {h}): {}; back: {}",
+            there["status"], back["status"]
+        );
+        if back["status"] == "ok" {
+            clean(&mut s, 0, &format!("back from ({w}, {h})"));
+            close(
+                &body(&mut s, "Body")["volume"],
+                right(40.0, 20.0),
+                &format!("back from ({w}, {h})"),
+            );
+        } else {
+            let words = str_of(&back["error"]);
+            assert!(
+                words.contains("`w`, now 40 mm"),
+                "back from ({w}, {h}): {words}"
+            );
+            // Out of it by undoing both steps.
+            run(&mut s, "edit.undo", json!({}));
+            run(&mut s, "edit.undo", json!({}));
+            clean(&mut s, 0, &format!("undone from ({w}, {h})"));
+        }
+        close(
+            &body(&mut s, "Body")["volume"],
+            right(40.0, 20.0),
+            &format!("after ({w}, {h})"),
         );
     }
 }
@@ -2632,14 +2674,16 @@ fn a_failed_sketch_says_which_dimensions_changed_since_it_last_solved() {
         0,
         "four corners cut",
     );
-    // The width below what the cuts leave: a tie is blamed, the width is
-    // named, with its value now and the one the sketch is drawn at; the
-    // ties themselves (written `0 deg`, `90 deg`) are not described.
+    // The width below what the cuts leave: ties and a cut's distance are
+    // blamed. What changed is said first, the width, with its value now
+    // and the one the sketch is drawn at; then the blamed distance, which
+    // is as it was (the review's round two: what changed comes first);
+    // the ties themselves (written `0 deg`, `90 deg`) are not described.
     run(&mut s, "variable.set", json!({"name": "w", "expr": "2 mm"}));
     let words = error(&mut s);
     assert!(
         words.ends_with(
-            ". Changed since the sketch last solved: c3 holds the x of e2 at `w`, now 2 mm (drawn at 40 mm)"
+            ". Changed since the sketch last solved: c3 holds the x of e2 at `w`, now 2 mm (drawn at 40 mm). As before: c29 holds the distance from e3 to e26 at `d`, now 3 mm"
         ),
         "{words}"
     );
@@ -2655,11 +2699,15 @@ fn a_failed_sketch_says_which_dimensions_changed_since_it_last_solved() {
     }
     let words = error(&mut s);
     assert!(
-        words.ends_with(
+        words.contains(
             ". Changed since the sketch last solved: c1 holds the x of e1 at `x0`, now 50 mm (drawn at 0 mm); c2 holds the y of e1 at `y0`, now 50 mm (drawn at 0 mm); c3 holds the x of e2 at `w`, now 2 mm (drawn at 40 mm); and 1 more"
         ),
         "{words}"
     );
+    // Nothing a failure names comes before what changed, but a guard's
+    // own words.
+    let before = words.split(". Changed since").next().unwrap();
+    assert!(!before.contains(" holds "), "{words}");
     // Back: the sketch as drawn.
     for (name, value) in [("x0", 0.0), ("y0", 0.0), ("h", 20.0), ("w", 40.0)] {
         run(

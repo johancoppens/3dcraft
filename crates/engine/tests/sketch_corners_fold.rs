@@ -1364,13 +1364,14 @@ fn level_cornered() -> Vec<Cornered> {
 
 /// How many states of the grid that can be drawn fail the sketch today,
 /// by shape: far jumps from the state the sketch is stored at. None on
-/// the level rectangles.
+/// the level rectangles, written alike or apart, and none for a cut
+/// corner on the tilted one.
 fn far_jumps_refused(name: &str) -> u32 {
     match name {
-        "one corner rounded, tilted" => u32::MAX,
-        "one corner cut by two distances, tilted" => u32::MAX,
-        "one corner cut by a distance and an angle, tilted" => u32::MAX,
-        _ => u32::MAX,
+        // Of 35 states in one step and 35 more from each one stored
+        // (Check 48367909959).
+        "one corner rounded, tilted" => 47,
+        _ => 0,
     }
 }
 
