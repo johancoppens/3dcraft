@@ -2,7 +2,9 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_to_faces};
+use super::coincide::{
+    Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_answer, held_to_faces,
+};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -2643,8 +2645,8 @@ pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
 /// its base is built at 3° to 10°, its meet asking 36.9 million at 3° down
 /// to 20.8 million at 10° (`boolean_pole_pairs.rs` › `horns_tilted_probe`),
 /// as `main` (573ed8b9) builds the same sector drawn as two arcs, to the
-/// bit. Tilted 0.5° to 2.5° it is refused at the bound in 7 to 10 s, where
-/// `main` refuses it after 450 million units and more and 30 to 56 s; about
+/// bit. Tilted 0.5° to 2.9° it is refused at the bound in 7 to 10 s, where
+/// `main` refuses it after 440 million units and more and 30 s or more; about
 /// its pole every tilt from 1° is refused at the bound, where `main`
 /// refuses it after billions of units and minutes. So the bound is a
 /// third over the dearest horn pair that builds, and a pair with a cusp
@@ -2657,7 +2659,7 @@ pub const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
 /// not met.
-pub(super) const POLES_DEAR: Reason = "the faces named each pinch to a point (as a face revolved from a curve that reaches the axis does at the axis), are not known to lie on one surface, and the curves in which they meet were not found; copies of such a part turned about its own axis lie on one surface and are joined, and a profile clear of the axis has no such point";
+pub(super) const POLES_DEAR: Reason = "the faces named each pinch to a point (as a face revolved from a curve that reaches the axis does at the axis), are not known to lie on one surface, and the curves in which they meet were not found, or they cross at too shallow an angle near their points; copies of such a part turned about its own axis of revolution lie on one surface and are joined, and a profile clear of the axis has no such point";
 
 /// How a plane through the axis of a face proven a surface of revolution
 /// (`craft3d_geom::swept`, the bound of the proof at most a sixteenth of
@@ -3107,8 +3109,9 @@ fn section_with(
             // an area: a pattern of a horn sector about its own axis ran
             // from 13 s to 21 minutes before it was refused; 2026-12-07).
             // No gap lies between them, and nothing was taken as one from a
-            // grid of samples (two freeform faces are not held to each other
-            // sample by sample either, `held_to_faces`).
+            // grid of samples (nor are two freeform faces proven one surface
+            // from their nets held to each other sample by sample,
+            // `held_to_faces`).
             let one = one_surface(&oa.surface, &ob.surface, tol);
             // How the pair meets, and whether the intersection took the
             // surfaces as one from its grid of samples (`by_samples`, then
@@ -3164,11 +3167,13 @@ fn section_with(
             let (met, by_samples) = if let Some(same_normal) = one {
                 (SurfaceMeeting::Coincident { same_normal }, false)
             } else if cusp_pair(&oa.surface, &ob.surface) {
-                // Two faces that each pinch to a point, one of them in a cusp
-                // ([`cusp_pair`]): held to [`POLE_PAIR_WORK`], and refused
-                // in their own words where they reach it, whatever was found
-                // (a search cut short is not believed). (Two freeform faces: never held to each
-                // other sample by sample below, `held_to_faces`.)
+                // Two faces that each pinch to a point, one of them in a
+                // cusp ([`cusp_pair`]): held to [`POLE_PAIR_WORK`], and
+                // refused in their own words where they reach it, whatever
+                // was found (a search cut short is not believed). (Two
+                // freeform faces: held to each other sample by sample below
+                // where the grid took them as one, unless proven one surface
+                // from their nets, `held_to_faces`.)
                 let start = craft3d_geom::allowance::asked();
                 let met = craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, meet);
                 let asked = craft3d_geom::allowance::asked().saturating_sub(start);
@@ -3191,17 +3196,16 @@ fn section_with(
             // apart over the rest: a ridge between the grid's samples would
             // be taken as lying on the other face (docs/design/booleans.md
             // › *A band within the tolerance hid the crossings beside it*,
-            // › *The cost of the band's mend*).
+            // › *The cost of the band's mend*); where holding them gave no
+            // evidence either way, the grid's word stands (`held_answer`).
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && held_to_faces(&oa.surface, &ob.surface, band.same())
             {
-                match coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))? {
-                    Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
-                    // (Within twice the tolerance where they part: the
-                    // words of the edge of tolerance, with what to do.)
-                    Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
-                    Coincidence::Faces(_) | Coincidence::Unknown => {}
+                let found = coincide_within(a, fa, b, fb, tol, band.same(), true)
+                    .map_err(|s| s.at(&named))?;
+                if let Err(reason) = held_answer(found) {
+                    return Err(Stop::of(reason).at(&named));
                 }
             }
             // Faces on one surface, or on two that never cross: the same

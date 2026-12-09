@@ -202,6 +202,59 @@ pub(super) struct Boxes {
     long: Vec<(Bbox3, usize, usize)>,
     /// Per loop, a box around all of it.
     around: Vec<Bbox3>,
+    /// Per piece (loop by loop), the boxes of its stretches of
+    /// [`CHUNK`] spans, made the first time a point is within its own box
+    /// ([`chunk_boxes`]; none for a piece that is not a spline of more
+    /// spans, or whose stretches cannot be bounded): [`Boxes::nearer`]
+    /// passes over a piece no stretch of which is within reach.
+    chunks: Vec<Vec<std::sync::OnceLock<Vec<Bbox3>>>>,
+}
+
+/// How many spans of a spline piece of a loop one box of [`Boxes::chunks`]
+/// holds.
+const CHUNK: usize = 8;
+
+/// The boxes of the stretches of `curve` over `range` of [`CHUNK`] spans
+/// each, every box holding the curve over its stretch (the hull of its
+/// Bézier pieces cut to it: `craft3d_geom::hull_points_each`, which a
+/// curve with positive weights stays within), so the curve over the range
+/// lies in their union; none where the curve has no more than [`CHUNK`]
+/// spans, runs past its domain over the range, or a stretch has no hull.
+///
+/// **Why** (2026-12-08, the price of holding two spline faces to each
+/// other): a long spline rim's one box holds every point of a ring strip
+/// it bounds, so every sample of the strip was measured against the rim
+/// (the nearest point of a spline of hundreds of spans): 125 s of random
+/// design 20787031's 176.
+fn chunk_boxes(curve: &NurbsCurve, range: (f64, f64)) -> Vec<Bbox3> {
+    if curve.runs_past_domain(range) {
+        return Vec::new();
+    }
+    let (r0, r1) = (range.0.min(range.1), range.0.max(range.1));
+    let pieces = curve.bezier_pieces();
+    let inside: Vec<(f64, f64)> = pieces
+        .iter()
+        .map(|((a, b), _)| (*a, *b))
+        .filter(|&(a, b)| b > a && b >= r0 && a <= r1)
+        .collect();
+    if inside.len() <= CHUNK {
+        return Vec::new();
+    }
+    let mut boxes = Vec::with_capacity(inside.len().div_ceil(CHUNK));
+    for group in inside.chunks(CHUNK) {
+        let (Some(&(a, _)), Some(&(_, b))) = (group.first(), group.last()) else {
+            return Vec::new();
+        };
+        let stretch = (a.max(r0), b.min(r1));
+        let mut bx = Bbox3::EMPTY;
+        if craft3d_geom::hull_points_each(&pieces, stretch, |p| bx.add(p)).is_none()
+            || bx.corners().is_none()
+        {
+            return Vec::new();
+        }
+        boxes.push(bx);
+    }
+    boxes
 }
 
 /// A box around a piece of `curve` over `range` from `a` to `b`: the ends,
@@ -287,6 +340,10 @@ pub(super) fn boxes(loops: &[Vec<Seg>]) -> Boxes {
     let limit = 4.0 * lengths.get(lengths.len() / 2).copied().unwrap_or(0.0);
     let mut found = Boxes {
         around,
+        chunks: loops
+            .iter()
+            .map(|loop_| loop_.iter().map(|_| std::sync::OnceLock::new()).collect())
+            .collect(),
         ..Boxes::default()
     };
     for (begin, length, b, l, k) in all {
@@ -375,6 +432,22 @@ impl Boxes {
             let Some(seg) = loops.get(l).and_then(|loop_| loop_.get(k)) else {
                 continue;
             };
+            // A spline piece no stretch of which is within reach is
+            // further than `r` all along ([`chunk_boxes`]).
+            if let Curve3::Nurbs(curve) = &seg.curve
+                && let Some(cell) = self.chunks.get(l).and_then(|c| c.get(k))
+            {
+                let stretches = cell.get_or_init(|| chunk_boxes(curve, seg.range));
+                if !stretches.is_empty()
+                    && stretches.iter().all(|b| {
+                        b.corners().is_some_and(|(lo, hi)| {
+                            (lo - p).max(p - hi).max(Vec3::ZERO).length() > room
+                        })
+                    })
+                {
+                    continue;
+                }
+            }
             let d = nearest(&seg.curve, seg.range, p).map_or(0.0, |(_, d)| d);
             if d < r || (or_as_near && d == r) {
                 return true;

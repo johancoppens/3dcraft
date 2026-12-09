@@ -102,7 +102,10 @@ fn replayed(seed: &str) -> (String, u64, u64) {
 /// searches, 27.95 and 36.75 million, end by themselves; the third's is
 /// stopped at the bound), the third the same to the unit in four replays
 /// in one process. Before the bound, in the count: 630, 280 and 636
-/// million (166 s).
+/// million (166 s). On 2026-12-08 (Check 48142166384, check/spline-on-spline
+/// merged with main 573ed8b9): 28 386 568, 44 532 433 and 42 037 130 (the
+/// boxes of a long spline edge by its stretches spare nearest points in
+/// every boolean, `boolean/outline.rs` › `chunk_boxes`).
 const MOST_WORK: u64 = 100_000_000;
 
 const UNSEARCHED: &str =

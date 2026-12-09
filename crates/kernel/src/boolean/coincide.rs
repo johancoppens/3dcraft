@@ -57,11 +57,12 @@
 //! own boundary: 2^18 samples asked both ways took 17 s and 70 s in the
 //! random designs 20838232 and 20827917 (2026-11-25).
 
+use super::chart::Drawn;
 use super::freeform::is_freeform;
 use super::outline::{Outline, Side};
 use super::section::Solid;
 use super::{Reason, Stop};
-use craft3d_geom::{BezierSpan, RationalBezierPatch, Surface};
+use craft3d_geom::{BezierSpan, Curve3, NurbsCurve, NurbsSurface, RationalBezierPatch, Surface};
 use craft3d_math::{Band, Vec3};
 use std::sync::Arc;
 
@@ -97,6 +98,40 @@ pub(super) const PARTLY: Reason = "two faces lie on one another over part of whe
 /// faces between half and twice the tolerance apart get.
 pub(super) const NEARLY_ON: Reason = "two faces lie on one another over part of where one is over the other and between half and twice the tolerance apart over the rest: neither one surface there nor safely two (at the edge of tolerance)";
 
+/// What a pair of faces held to each other ([`held_to_faces`]) gives for
+/// what [`coincide_within`] found: on, or refused in the words of what was
+/// found. No evidence either way leaves the grid's word, as before the
+/// pair was held (and as for a freeform face held to an analytic one).
+///
+/// **Why** (2026-12-09, the trial Gate of spline-on-spline). For a day no
+/// evidence was refused, in words of its own: an answer that leaves the
+/// grid's word could build a ridge the samples did not compare as if it
+/// were not there, and over the review's 726 booleans, the family in
+/// `boolean_spline_on_spline.rs`, `boolean_coincident_band.rs`, the
+/// corpus, the engine's benchmark and the repository's models no pair gave
+/// it (probe `check/spline-on-spline-unknown-probe`, never merged). The
+/// Gate found it on the kayak's plates (`kayak_findings.rs`: the sheer
+/// plate against the deck over it, whose rim lies on the plate's outer
+/// skin): two faces on one surface that share no area, so that no sample
+/// of either is over the other (evidence 0, probe
+/// `check/spline-kayak-probe`), where the grid's word gives the right
+/// answer (no volume in common, a touch). The other kinds of no evidence
+/// (feet not placed, fewer samples near the other face than make an area,
+/// the normals agreeing one way and not the other, a sample not read, a
+/// sample far from the other face's box not told) are owed
+/// (docs/design/booleans.md › *Two spline faces taken as one, held to each
+/// other*).
+pub(super) fn held_answer(found: Coincidence) -> Result<(), Reason> {
+    match found {
+        Coincidence::Faces(_) => Ok(()),
+        Coincidence::Partly => Err(PARTLY),
+        // (Within twice the tolerance where they part: the words of the
+        // edge of tolerance, with what to do.)
+        Coincidence::NearlyOn => Err(NEARLY_ON),
+        Coincidence::Unknown => Ok(()),
+    }
+}
+
 /// Samples over the other face, within the tolerance, that make an area.
 const EVIDENCE: usize = 16;
 /// Samples per span of the surface, each way.
@@ -106,8 +141,18 @@ const LEAST: usize = 32;
 /// Places along each piece of a face's boundary projected to find the
 /// parameters the face spans.
 const BORDER_PLACES: usize = 64;
-/// The most samples of one face; past this the face is not sampled.
+/// The most samples of one face; past this it is sampled more thinly
+/// ([`FLOOR_PER_SPAN`]), and past that not at all.
 const MOST: usize = 1 << 18;
+/// The fewest samples a span each way a face is thinned to where eight
+/// would pass [`MOST`]: a ridge three spans wide still has six samples
+/// across.
+const FLOOR_PER_SPAN: usize = 2;
+
+/// Why two faces the intersection took as one surface from a grid of
+/// samples, held to each other, are refused where one of them is too finely
+/// divided to be sampled ([`too_finely_divided`]).
+pub(super) const TOO_FINE: Reason = "two faces taken as lying on one another could not be compared point by point: a curved face among them is divided into so many spans that even two samples a span pass what one comparison may ask, so whether the faces part between the points looked at first is not known; the same face drawn with fewer spans (or split into smaller faces) may be joined, cut or intersected";
 
 /// The distances of one row of samples, `NaN` where a sample is not over
 /// the other face.
@@ -131,13 +176,15 @@ pub(super) fn coincide(
     fb: usize,
     tol: f64,
 ) -> Result<Coincidence, Stop> {
-    coincide_within(a, fa, b, fb, tol, Band::of(tol).placed())
+    coincide_within(a, fa, b, fb, tol, Band::of(tol).placed(), false)
 }
 
 /// [`coincide`] with a sample counted on the other face within `near` of
 /// it (a quarter of the tolerance for [`coincide`]; half of it where a
 /// pair the intersection of the surfaces took as one is held to its faces,
-/// `section.rs` › `section_with`).
+/// `section.rs` › `section_with`). `held`: the pair is held to its faces,
+/// and a face too finely divided to be sampled refuses it ([`TOO_FINE`])
+/// rather than answer no evidence, which would leave the grid's word.
 pub(super) fn coincide_within(
     a: &Solid,
     fa: usize,
@@ -145,6 +192,7 @@ pub(super) fn coincide_within(
     fb: usize,
     tol: f64,
     near: f64,
+    held: bool,
 ) -> Result<Coincidence, Stop> {
     let (oa, ob) = (a.outline(fa)?, b.outline(fb)?);
     if !(is_freeform(&oa.surface) || is_freeform(&ob.surface)) {
@@ -158,6 +206,13 @@ pub(super) fn coincide_within(
     for ((own, of_own), (other, of_other)) in [((a, fa), (b, fb)), ((b, fb), (a, fa))] {
         if !is_freeform(&own.outline(of_own)?.surface) {
             continue;
+        }
+        // Held to each other, a face that cannot be sampled is no
+        // evidence that the faces lie on one another (until 2026-12-08 the
+        // grid's word stood: a ridge on a spline face of a thousand spans
+        // was built wrong, the review of spline-on-spline, R1-1).
+        if held && too_finely_divided(own.outline(of_own)?) {
+            return Err(Stop::of(TOO_FINE));
         }
         let Some(found) = feet_within((own, of_own), (other, of_other), tol, near) else {
             return Ok(Coincidence::Unknown);
@@ -235,7 +290,22 @@ pub(super) fn coincide_within(
 /// march's grid of samples, are held to each other ([`coincide_within`]):
 /// a freeform surface against a plane it may stray from by more than
 /// `near` ([`held_to_plane`]), or against a cylinder, a cone, a sphere or
-/// a torus. Not two freeform surfaces, and not two analytic ones.
+/// a torus, or against a freeform surface unless the two are proven one
+/// surface from their nets ([`proven_one`]). Not two analytic ones.
+///
+/// **Why two freeform surfaces** (2026-12-08, the fourth review of the
+/// band's mend, its finding R4-1, `main`'s and 0.3.1's own wrong body):
+/// the third review's tube, its wall a quadratic spline on the cylinder
+/// r = 5 but for a ridge 0.003 high between two of the grid's lines,
+/// against a cylinder whose side is itself a spline of other knots on
+/// r = 5 was built as if the ridge were not there (24 wrong bodies of 48,
+/// 2.52 allowances off, every check clean) or said to leave nothing where
+/// 0.00349 is shared (12). Its samples, eight a span of each face, see
+/// the ridge. The copies whose confirmation cost minutes in the cost round
+/// (below: copies of an extruded spline face slid along it by a
+/// pattern's step) are proven one surface from their nets and are not
+/// held, and neither are a face against a part of itself or two faces of
+/// one surface of revolution.
 ///
 /// **Why the curved partners** (2026-12-07, the third review of the
 /// band's mend, its finding R3-1). Withdrawn from them with the freeform
@@ -256,7 +326,39 @@ pub(super) fn held_to_faces(a: &Surface, b: &Surface, near: f64) -> bool {
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => true,
         Surface::Plane(_) | Surface::Bezier(_) | Surface::Nurbs(_) => false,
     };
-    held_to_plane(a, b, near) || (is_freeform(a) && curved(b)) || (curved(a) && is_freeform(b))
+    held_to_plane(a, b, near)
+        || (is_freeform(a) && curved(b))
+        || (curved(a) && is_freeform(b))
+        || (is_freeform(a) && is_freeform(b) && !proven_one(a, b, near))
+}
+
+/// Whether two freeform surfaces are proven one surface from their nets
+/// (`craft3d_geom::swept::one_surface_exactly`: one net, one surface of
+/// revolution, one extrusion slid along itself), to within an eighth of
+/// `near`; two Bézier patches when their nets are one.
+fn proven_one(a: &Surface, b: &Surface, near: f64) -> bool {
+    match (a, b) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => {
+            craft3d_geom::swept::one_surface_exactly(a, b).is_some_and(|bound| bound <= near / 8.0)
+        }
+        (Surface::Bezier(a), Surface::Bezier(b)) => {
+            let (pa, pb) = (a.control_points(), b.control_points());
+            let largest = pa
+                .iter()
+                .chain(pb.iter())
+                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+                .fold(0.0_f64, f64::max);
+            let bound = craft3d_geom::swept::EXACT * largest;
+            (a.degree_u(), a.degree_v()) == (b.degree_u(), b.degree_v())
+                && pa.len() == pb.len()
+                && bound <= near / 8.0
+                && pa
+                    .iter()
+                    .zip(pb.iter())
+                    .all(|(p, q)| p.distance(*q) <= bound)
+        }
+        _ => false,
+    }
 }
 
 /// Whether the pair `a`, `b` is a freeform surface and a plane over
@@ -322,14 +424,22 @@ enum Found {
 
 /// The parameters at which `own` is sampled: each span of its surface
 /// within `lo..hi` in [`PER_SPAN`] pieces, and at least [`LEAST`] pieces
-/// in all.
+/// in all. (The early review's comparison asks it; the boolean asks
+/// [`sample_stations`].)
+#[cfg(test)]
 fn stations(breaks: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+    stations_per(breaks, lo, hi, PER_SPAN)
+}
+
+/// [`stations`] with `per_span` samples a span (at least [`LEAST`] pieces
+/// across).
+fn stations_per(breaks: &[f64], lo: f64, hi: f64, per_span: usize) -> Vec<f64> {
     let mut cuts: Vec<f64> = vec![lo];
     cuts.extend(breaks.iter().copied().filter(|&k| k > lo && k < hi));
     cuts.push(hi);
     cuts.dedup();
     let spans = cuts.len().saturating_sub(1).max(1);
-    let per = PER_SPAN.max(LEAST.div_ceil(spans));
+    let per = per_span.max(LEAST.div_ceil(spans));
     let mut out = Vec::new();
     for pair in cuts.windows(2) {
         let [a, b] = pair else { continue };
@@ -451,16 +561,29 @@ fn feet_within(
     ) else {
         return None;
     };
-    let ((ulo, uhi), (vlo, vhi)) = trimmed(own)?;
-    let us = stations(&knots(&own.surface, true), ulo, uhi);
-    let vs = stations(&knots(&own.surface, false), vlo, vhi);
+    let (us, vs) = sample_stations(own)?;
     let total = us.len().saturating_mul(vs.len());
-    if total > MOST {
-        return None;
-    }
     let mut feet = Vec::with_capacity(total);
     let mut possible = 0_usize;
     let mut far = Vec::new();
+    // On a spline surface a sample's foot is first walked to from the foot
+    // of the sample before it along its row, or, for a row's first, from
+    // the foot of the row's first before it (`Surface::project_from`: a few
+    // steps, where the search of the surface's index from scratch costs
+    // some twenty microseconds), and taken where it lands within `near` of
+    // the sample, the foot of a sample that lies on the other surface
+    // (2026-12-08, the price of holding two spline faces to each other:
+    // random design 20787031's feet took 32 s of its 176 so). A walk
+    // settles where the sample's offset is square to the surface, at the
+    // nearest point about there; elsewhere the search from scratch, as
+    // before.
+    let walk = is_freeform(&other.surface);
+    // Every point of a face that is the whole of its surface's patch is in
+    // it or on its boundary, so its cover holds every foot on the surface
+    // ([`whole_patch`]): the cover is not asked (it counted some 180 units
+    // a foot on a spline face of a thousand spans).
+    let other_whole = whole_patch(other);
+    let mut row_first: Option<(f64, f64)> = None;
     for &u in &us {
         // A bound in force on the work reached (a pair of faces with a
         // pole held to its own, the operation's): no evidence, and the
@@ -468,6 +591,8 @@ fn feet_within(
         if craft3d_geom::allowance::exhausted() {
             return None;
         }
+        let mut before = row_first;
+        let mut first = true;
         for &v in &vs {
             let p = own.surface.eval(u, v);
             if !p.is_finite() {
@@ -482,15 +607,30 @@ fn feet_within(
                 feet.push(None);
                 continue;
             }
-            let (pu, pv) = other.sheet().project(p)?;
-            let q = other.surface.eval(pu, pv);
+            let walked = before
+                .filter(|_| walk)
+                .and_then(|start| other.surface.project_from(p, start).ok())
+                .map(|(pu, pv)| ((pu, pv), other.surface.eval(pu, pv)))
+                .filter(|(_, q)| p.distance(*q) <= near);
+            let ((pu, pv), q) = match walked {
+                Some(found) => found,
+                None => {
+                    let (pu, pv) = other.sheet().project(p)?;
+                    ((pu, pv), other.surface.eval(pu, pv))
+                }
+            };
             let d = p.distance(q);
             if !d.is_finite() {
                 return None;
             }
+            before = Some((pu, pv));
+            if first {
+                row_first = before;
+                first = false;
+            }
             // (The other face's cover proves most feet outside it at no
             // cost: a foot further than four tolerances from the face.)
-            if !twin.may_hold(of_twin, q, tol) {
+            if !other_whole && !twin.may_hold(of_twin, q, tol) {
                 feet.push(None);
                 continue;
             }
@@ -513,6 +653,33 @@ fn feet_within(
         far,
         near,
     })
+}
+
+/// Whether `own` has so many spans that even [`FLOOR_PER_SPAN`] samples a
+/// span each way pass [`MOST`]: it cannot be held to another face sample by
+/// sample ([`coincide_within`]).
+fn too_finely_divided(own: &Outline) -> bool {
+    trimmed(own).is_some() && sample_stations(own).is_none()
+}
+
+/// The stations of `own`'s samples each way over its trimmed parameters:
+/// eight a span, thinned to four and then to two where that many would
+/// pass [`MOST`] (2026-12-08: past it a face was not sampled at all, and
+/// two faces the grid took as one were left as one: the review of
+/// spline-on-spline, R1-1); `None` where even two a span pass it, or the
+/// face's parameters are not known.
+fn sample_stations(own: &Outline) -> Option<(Vec<f64>, Vec<f64>)> {
+    let ((ulo, uhi), (vlo, vhi)) = trimmed(own)?;
+    let (ku, kv) = (knots(&own.surface, true), knots(&own.surface, false));
+    [PER_SPAN, PER_SPAN / 2, FLOOR_PER_SPAN]
+        .into_iter()
+        .map(|per| {
+            (
+                stations_per(&ku, ulo, uhi, per),
+                stations_per(&kv, vlo, vhi, per),
+            )
+        })
+        .find(|(us, vs)| us.len().saturating_mul(vs.len()) <= MOST)
 }
 
 /// Whether one of the samples `far` of `face` of `solid` (further than
@@ -542,6 +709,7 @@ fn over_from_afar(
         return None;
     };
     let (mut own_drawn, mut other_drawn) = (None, None);
+    let (own_whole, other_whole) = (whole_patch(own), whole_patch(other));
     for &p in far {
         let (pu, pv) = other.sheet().project(p)?;
         let q = other.surface.eval(pu, pv);
@@ -552,28 +720,440 @@ fn over_from_afar(
         if !twin.may_hold(of_twin, q, tol) {
             continue;
         }
-        match other.side_drawn(
-            q,
-            Some((pu, pv)),
-            tol,
-            other_drawn.get_or_insert_with(|| other.draw()).as_mut(),
-        ) {
+        match side_in(other, other_whole, q, Some((pu, pv)), tol, &mut other_drawn) {
             Ok(Side::In) => {}
             Ok(_) => continue,
             Err(_) => return None,
         }
-        match own.side_drawn(
-            p,
-            None,
-            tol,
-            own_drawn.get_or_insert_with(|| own.draw()).as_mut(),
-        ) {
+        match side_in(own, own_whole, p, None, tol, &mut own_drawn) {
             Ok(Side::In) => return Some(true),
             Ok(_) => {}
             Err(_) => return None,
         }
     }
     Some(false)
+}
+
+/// Where `p`, a point of the face `outline`'s surface (at `params` on it,
+/// when known), lies with respect to the face's loops: what
+/// [`Outline::side_drawn`] says, with the loops drawn the first time it is
+/// asked (`drawn`). For a face that is the whole of its surface's patch
+/// (`whole`, [`whole_patch`]) the same answer without a winding: on the
+/// boundary within the tolerance of a loop, as there, and inside
+/// elsewhere, where every point of the patch is.
+fn side_in(
+    outline: &Outline,
+    whole: bool,
+    p: Vec3,
+    params: Option<(f64, f64)>,
+    tol: f64,
+    drawn: &mut Option<Option<Drawn>>,
+) -> Result<Side, Reason> {
+    if whole {
+        return Ok(if outline.within(p, tol) {
+            Side::On
+        } else {
+            Side::In
+        });
+    }
+    outline.side_drawn(
+        p,
+        params,
+        tol,
+        drawn.get_or_insert_with(|| outline.draw()).as_mut(),
+    )
+}
+
+/// Whether the face `outline` is the whole of its spline surface's patch,
+/// shown from the nets: every piece of its loops is a border row of the
+/// surface's net as a set of points (a spline run over the whole of its
+/// own domain, of the same degree, its knots those of the row's direction
+/// up to a change of scale and origin, either way along it, its control
+/// points within [`craft3d_geom::swept::EXACT`] times the net's largest
+/// coordinate of the row's and its weights in proportion to them, [`is_row`];
+/// a line whose segment the row runs along, [`is_straight_row`]; a piece
+/// of a circle the row's arcs are exactly, [`is_circle_row`]), one piece a border,
+/// and every border has its piece but where the surface closes (the rows
+/// at the two ends of a direction one: a seam) or pinches (a row that is
+/// one point: a pole). A face so bounded is the patch: every point of
+/// the surface off its loops is inside it ([`side_in`]). The faces of a
+/// spline extruded, turned or lofted and of the copies of such a face are
+/// such faces until a boolean cuts them. `false` where that is not shown
+/// (knots not clamped at the ends, a border in two pieces, a piece that
+/// is not a spline).
+///
+/// **Why** (2026-12-08, the price of holding two spline faces to each
+/// other, `held_to_faces`): random design 20787920's copies of a ring
+/// strip turned about its axis by a pattern are not drawn (the chart's
+/// bound over the whole surface is set by the strip's height and asks
+/// for twice the stretches allowed along its rims), and told the long
+/// way their samples cost 100 s of its 103.
+fn whole_patch(outline: &Outline) -> bool {
+    let Surface::Nurbs(net) = &outline.surface else {
+        return false;
+    };
+    whole_patch_of(net, &outline.loops)
+}
+
+/// [`whole_patch`] for the net `net` and the loops `loops`.
+fn whole_patch_of(net: &NurbsSurface, loops: &[Vec<super::outline::Seg>]) -> bool {
+    let (count_u, count_v) = net.counts();
+    let (degree_u, degree_v) = net.degrees();
+    let (points, weights) = (net.control_points(), net.weights());
+    let Some(total) = count_u.checked_mul(count_v) else {
+        return false;
+    };
+    if count_u < 2 || count_v < 2 || points.len() != total || weights.len() != total {
+        return false;
+    }
+    if !(clamped(net.knots_u(), degree_u) && clamped(net.knots_v(), degree_v)) {
+        return false;
+    }
+    let largest = points
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0_f64, f64::max);
+    let bound = craft3d_geom::swept::EXACT * largest;
+    if !(bound.is_finite() && bound > 0.0) {
+        return false;
+    }
+    // The border rows, as indices into the net: u at its start and end
+    // (along v), v at its start and end (along u).
+    let rows: [Vec<usize>; 4] = [
+        (0..count_v).collect(),
+        (0..count_v).map(|j| (count_u - 1) * count_v + j).collect(),
+        (0..count_u).map(|i| i * count_v).collect(),
+        (0..count_u).map(|i| i * count_v + count_v - 1).collect(),
+    ];
+    let point = |i: usize| points.get(i).copied();
+    let weight = |i: usize| weights.get(i).copied();
+    let same_rows = |a: &[usize], b: &[usize]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(&i, &j)| {
+                matches!((point(i), point(j)), (Some(p), Some(q)) if p.distance(q) <= bound)
+            })
+            && proportional(
+                &a.iter().filter_map(|&i| weight(i)).collect::<Vec<_>>(),
+                &b.iter().filter_map(|&j| weight(j)).collect::<Vec<_>>(),
+            )
+    };
+    let one_point = |row: &[usize]| {
+        let Some(first) = row.first().and_then(|&i| point(i)) else {
+            return false;
+        };
+        row.iter()
+            .all(|&i| point(i).is_some_and(|p| p.distance(first) <= bound))
+    };
+    let (seam_u, seam_v) = (same_rows(&rows[0], &rows[1]), same_rows(&rows[2], &rows[3]));
+    let needed = [
+        !seam_u && !one_point(&rows[0]),
+        !seam_u && !one_point(&rows[1]),
+        !seam_v && !one_point(&rows[2]),
+        !seam_v && !one_point(&rows[3]),
+    ];
+    let mut matched = [false; 4];
+    for seg in loops.iter().flatten() {
+        let is_border = |row: &[usize], b: usize| match &seg.curve {
+            Curve3::Nurbs(curve) => {
+                // The piece runs over the whole of its curve's domain.
+                let (d0, d1) = curve.domain();
+                let (r0, r1) = (seg.range.0.min(seg.range.1), seg.range.0.max(seg.range.1));
+                let slack = 1e-12 * (d1 - d0).abs();
+                let (knots, degree) = if b < 2 {
+                    (net.knots_v(), degree_v)
+                } else {
+                    (net.knots_u(), degree_u)
+                };
+                (r0 - d0).abs() <= slack
+                    && (r1 - d1).abs() <= slack
+                    && is_row(curve, row, (knots, degree), &point, &weight, bound)
+            }
+            Curve3::Line(_) => {
+                let ends = (seg.curve.eval(seg.range.0), seg.curve.eval(seg.range.1));
+                is_straight_row(ends, row, &point, &weight, bound)
+            }
+            Curve3::Circle(circle) => {
+                let (knots, degree) = if b < 2 {
+                    (net.knots_v(), degree_v)
+                } else {
+                    (net.knots_u(), degree_u)
+                };
+                let ends = (seg.curve.eval(seg.range.0), seg.curve.eval(seg.range.1));
+                is_circle_row(
+                    circle,
+                    (seg.range, ends),
+                    row,
+                    (knots, degree),
+                    &point,
+                    &weight,
+                    bound,
+                )
+            }
+            Curve3::Ellipse(_) => false,
+        };
+        let Some(border) = (0..4).find(|&b| {
+            needed.get(b) == Some(&true)
+                && matched.get(b) == Some(&false)
+                && rows.get(b).is_some_and(|row| is_border(row, b))
+        }) else {
+            return false;
+        };
+        if let Some(m) = matched.get_mut(border) {
+            *m = true;
+        }
+    }
+    needed == matched
+}
+
+/// Whether a straight piece from `ends.0` to `ends.1` is the border row
+/// `row` of a net as a set of points: every control point of the row
+/// within `bound` of the line through the ends, running along it one way
+/// from one end to the other (each no further along than the next), the
+/// row's first and last points the piece's ends (either way round), and
+/// the weights positive. A curve with positive weights lies in the hull of
+/// its control points, which is then the segment between its ends, and it
+/// begins and ends there: it is the segment, as the piece is. (The sides
+/// of an extruded spline face are such pieces, lines, where its net's rows
+/// across are splines of degree one or more.)
+fn is_straight_row(
+    ends: (Vec3, Vec3),
+    row: &[usize],
+    point: &dyn Fn(usize) -> Option<Vec3>,
+    weight: &dyn Fn(usize) -> Option<f64>,
+    bound: f64,
+) -> bool {
+    let points: Vec<Vec3> = row.iter().filter_map(|&i| point(i)).collect();
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    if points.len() != row.len()
+        || !row
+            .iter()
+            .all(|&i| weight(i).is_some_and(|w| w.is_finite() && w > 0.0))
+    {
+        return false;
+    }
+    let same_way = first.distance(ends.0) <= bound && last.distance(ends.1) <= bound;
+    let other_way = first.distance(ends.1) <= bound && last.distance(ends.0) <= bound;
+    let length = first.distance(last);
+    if !((same_way || other_way) && length.is_finite() && length > bound) {
+        return false;
+    }
+    let along = (last - first) * (1.0 / length);
+    let mut before = f64::NEG_INFINITY;
+    for &p in &points {
+        let t = (p - first).dot(along);
+        let off = (p - first - along * t).length();
+        if !(off <= bound && t >= before - bound && t >= -bound && t <= length + bound) {
+            return false;
+        }
+        before = before.max(t);
+    }
+    true
+}
+
+/// Whether a piece of `circle` over `range` (its angles), from `ends.0` to
+/// `ends.1`, is the border row `row` of a net (knots and degree along it
+/// `along`) as a set of points: the row a rational quadratic spline each
+/// of whose Bezier pieces is an arc of the circle, exactly as an arc is
+/// written (its ends on the circle, in its plane, its middle point where
+/// the tangents at the ends meet, the middle weight the cosine of half
+/// the arc's angle times the geometric mean of the end weights), the arcs
+/// each less than half a turn and all turning one way round, the row's
+/// first and last points the piece's ends (either way round) and its arcs'
+/// angles adding up to the piece's: then the row runs along the circle
+/// from one end of the piece to the other the same way round, and is the
+/// piece. Points within `bound` (the net's rounding), the cosines to 1e-9.
+/// (The rims of a face a revolution makes of a spline, `revolve`, are such
+/// pieces, circles, and its net's rows there such splines.)
+fn is_circle_row(
+    circle: &craft3d_geom::Circle,
+    (range, ends): ((f64, f64), (Vec3, Vec3)),
+    row: &[usize],
+    (knots, degree): (&[f64], usize),
+    point: &dyn Fn(usize) -> Option<Vec3>,
+    weight: &dyn Fn(usize) -> Option<f64>,
+    bound: f64,
+) -> bool {
+    use craft3d_math::Portable;
+    if degree != 2 {
+        return false;
+    }
+    let points: Vec<Vec3> = row.iter().filter_map(|&i| point(i)).collect();
+    let weights: Vec<f64> = row.iter().filter_map(|&i| weight(i)).collect();
+    if points.len() != row.len() || weights.len() != row.len() {
+        return false;
+    }
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let same_way = first.distance(ends.0) <= bound && last.distance(ends.1) <= bound;
+    let other_way = first.distance(ends.1) <= bound && last.distance(ends.0) <= bound;
+    if !(same_way || other_way) {
+        return false;
+    }
+    let Ok(spline) = NurbsCurve::new(2, knots.to_vec(), points, weights) else {
+        return false;
+    };
+    let frame = circle.frame();
+    let (centre, normal, radius) = (frame.origin(), frame.z(), circle.radius());
+    let mut turned = 0.0_f64;
+    let mut sense = 0.0_f64;
+    for (_, piece) in spline.bezier_pieces() {
+        let [(p0, w0), (p1, w1), (p2, w2)] = piece.as_slice() else {
+            return false;
+        };
+        let (a, b) = (*p0 - centre, *p2 - centre);
+        let in_plane = [*p0, *p1, *p2]
+            .iter()
+            .all(|p| (*p - centre).dot(normal).abs() <= bound);
+        if !(in_plane
+            && (a.length() - radius).abs() <= bound
+            && (b.length() - radius).abs() <= bound)
+        {
+            return false;
+        }
+        let cos = a.dot(b) / (radius * radius);
+        let turn = a.cross(b).dot(normal);
+        let half = ((1.0 + cos) * 0.5).max(0.0).sqrt();
+        if !(cos > -1.0 + 1e-9 && half > 0.0 && turn.is_finite() && turn != 0.0) {
+            return false;
+        }
+        if sense == 0.0 {
+            sense = turn.signum();
+        } else if turn.signum() != sense {
+            return false;
+        }
+        let Some(towards) = (a + b).normalized() else {
+            return false;
+        };
+        let corner = centre + towards * (radius / half);
+        let mean = (w0 * w2).sqrt();
+        if !(p1.distance(corner) <= bound / half
+            && mean.is_finite()
+            && mean > 0.0
+            && (w1 / mean - half).abs() <= 1e-9)
+        {
+            return false;
+        }
+        turned += (turn.abs() / (radius * radius)).patan2(cos);
+    }
+    // The row turns the way the piece runs (counter-clockwise about the
+    // circle's normal from its range's start, the circle's own way) where
+    // it starts at the piece's start, the other way where it starts at its
+    // end: else it could be the other arc between the same ends (the review
+    // of spline-on-spline, R1-8). A whole circle has its ends together.
+    let whole = ends.0.distance(ends.1) <= bound;
+    let forward = (range.1 >= range.0) == (sense > 0.0);
+    (turned - (range.1 - range.0).abs()).abs() <= 1e-9
+        && (whole || (same_way && forward) || (other_way && !forward))
+}
+
+/// Whether `knots` hold the degree's count of equal knots at each end.
+fn clamped(knots: &[f64], degree: usize) -> bool {
+    let n = knots.len();
+    let Some(ends) = degree.checked_add(1) else {
+        return false;
+    };
+    let (Some(first), Some(last)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    n >= 2 * ends
+        && knots
+            .get(..ends)
+            .is_some_and(|s| s.iter().all(|k| k == first))
+        && knots
+            .get(n - ends..)
+            .is_some_and(|s| s.iter().all(|k| k == last))
+}
+
+/// Whether the weights `b` are `a`'s times one positive factor, to a
+/// relative [`craft3d_geom::swept::EXACT`].
+fn proportional(a: &[f64], b: &[f64]) -> bool {
+    let (Some(&a0), Some(&b0)) = (a.first(), b.first()) else {
+        return false;
+    };
+    let ratio = b0 / a0;
+    a.len() == b.len()
+        && ratio.is_finite()
+        && ratio > 0.0
+        && a.iter().zip(b).all(|(&x, &y)| {
+            x.is_finite()
+                && x > 0.0
+                && (y - ratio * x).abs() <= craft3d_geom::swept::EXACT * y.abs()
+        })
+}
+
+/// Whether `curve` is the border row `row` of a net whose knots and degree
+/// along the row are `along`: the same degree, the knots up to a change of
+/// scale and origin, the control points within `bound` of the row's and
+/// the weights in proportion, either way along the row.
+fn is_row(
+    curve: &NurbsCurve,
+    row: &[usize],
+    (knots, degree): (&[f64], usize),
+    point: &dyn Fn(usize) -> Option<Vec3>,
+    weight: &dyn Fn(usize) -> Option<f64>,
+    bound: f64,
+) -> bool {
+    let (own_knots, own_points, own_weights) =
+        (curve.knots(), curve.control_points(), curve.weights());
+    if curve.degree() != degree
+        || own_points.len() != row.len()
+        || own_weights.len() != row.len()
+        || own_knots.len() != knots.len()
+    {
+        return false;
+    }
+    let (Some(&k0), Some(&k1), Some(&c0), Some(&c1)) = (
+        knots.first(),
+        knots.last(),
+        own_knots.first(),
+        own_knots.last(),
+    ) else {
+        return false;
+    };
+    let (from, to) = (k1 - k0, c1 - c0);
+    if !(from > 0.0 && to > 0.0) {
+        return false;
+    }
+    // (To the knot vector's span, not the knots' size: knots far from zero
+    // with short spans would be matched loosely, the review's R1-2.)
+    let slack = 1e-12 * to;
+    for reversed in [false, true] {
+        let knot = |i: usize| {
+            if reversed {
+                knots.get(knots.len() - 1 - i).map(|k| k0 + k1 - k)
+            } else {
+                knots.get(i).copied()
+            }
+        };
+        let index = |i: usize| {
+            if reversed {
+                row.get(row.len() - 1 - i).copied()
+            } else {
+                row.get(i).copied()
+            }
+        };
+        let knots_agree = own_knots.iter().enumerate().all(|(i, &c)| {
+            knot(i).is_some_and(|k| (c - (c0 + (k - k0) * to / from)).abs() <= slack)
+        });
+        if !knots_agree {
+            continue;
+        }
+        let points_agree = own_points.iter().enumerate().all(|(i, &c)| {
+            index(i)
+                .and_then(point)
+                .is_some_and(|p| p.distance(c) <= bound)
+        });
+        let theirs: Vec<f64> = (0..row.len())
+            .filter_map(|i| index(i).and_then(weight))
+            .collect();
+        if points_agree && proportional(own_weights, &theirs) {
+            return true;
+        }
+    }
+    false
 }
 
 fn sample(
@@ -597,6 +1177,10 @@ fn sample(
     // every sample to be told by ([`Outline::side_drawn`]: the same
     // answers as [`Outline::side`]).
     let (mut own_drawn, mut other_drawn) = (None, None);
+    // A face that is the whole of its surface's patch is inside wherever
+    // its surface is but within the tolerance of its loops: no winding is
+    // asked of it ([`whole_patch`]).
+    let (own_whole, other_whole) = (whole_patch(own), whole_patch(other));
     for &u in &found.us {
         let mut row = Vec::with_capacity(found.vs.len());
         let mut row_over = Vec::with_capacity(found.vs.len());
@@ -619,20 +1203,10 @@ fn sample(
             // over the other face and how its normal lies there, not only
             // the first few: a fold or a turned patch further on must not
             // be taken for the same orientation.
-            let other_side = other.side_drawn(
-                q,
-                Some((pu, pv)),
-                tol,
-                other_drawn.get_or_insert_with(|| other.draw()).as_mut(),
-            );
+            let other_side = side_in(other, other_whole, q, Some((pu, pv)), tol, &mut other_drawn);
             let over = match other_side {
                 Ok(Side::In) => {
-                    match own.side_drawn(
-                        p,
-                        Some((u, v)),
-                        tol,
-                        own_drawn.get_or_insert_with(|| own.draw()).as_mut(),
-                    ) {
+                    match side_in(own, own_whole, p, Some((u, v)), tol, &mut own_drawn) {
                         Ok(Side::In) => true,
                         Ok(_) => false,
                         Err(_) => return Found::Unknown,
@@ -976,8 +1550,14 @@ mod far_review;
 /// finding R3-1: withdrawn from the curved partners, the confirmation let
 /// a ridge between the grid's lines through on a tube against a
 /// cylinder), either way round; not against a plane its net lies within
-/// `near` of, not two freeform surfaces, not two analytic ones (the cost
-/// of the band's mend, 2026-12-04).
+/// `near` of, not two analytic ones (the cost of the band's mend,
+/// 2026-12-04). Two freeform surfaces are held unless proven one surface
+/// from their nets: a patch against itself (or its exact copy) is not, two
+/// different nets are, and so is a Bézier patch against its own NURBS
+/// form, which is not compared (since 2026-12-08, R4-1: until then no two
+/// freeform surfaces were held, and a ridge between the grid's lines on a
+/// spline face lying on a spline face was built wrong, 24 of 48 with every
+/// check clean; `crates/kernel/tests/boolean_spline_on_spline.rs`).
 #[cfg(test)]
 mod held_review {
     #![allow(clippy::unwrap_used)]
@@ -1041,9 +1621,26 @@ mod held_review {
             assert!(!held_to_faces(free, &plane, near));
             assert!(!held_to_faces(&plane, free, near));
         }
-        for a in strays.iter().chain(&flat) {
-            for b in strays.iter().chain(&flat) {
-                assert!(!held_to_faces(a, b, near), "{a:?} against {b:?}");
+        // Two freeform surfaces: held but for the same net (the same kind
+        // and the same rise); the Bézier patch and its NURBS form are not
+        // compared, and are held. Until 2026-12-08 none was held, and the
+        // grid's 81 samples alone took two spline faces as one where a
+        // ridge 0.003 high between its lines parts them: `main` built 24
+        // wrong bodies of 48 there with every check clean (R4-1, a fact of
+        // the faces, not of this code). What they are held for is pinned
+        // apart from it: the bodies against closed forms of the tube and
+        // its ridge, by Simpson's rule on the profile, in
+        // `crates/kernel/tests/boolean_spline_on_spline.rs`.
+        let freeform = [
+            (&strays[0], 0, 1),
+            (&strays[1], 1, 1),
+            (&flat[0], 0, 0),
+            (&flat[1], 1, 0),
+        ];
+        for &(a, kind_a, rise_a) in &freeform {
+            for &(b, kind_b, rise_b) in &freeform {
+                let same_net = kind_a == kind_b && rise_a == rise_b;
+                assert_eq!(held_to_faces(a, b, near), !same_net, "{a:?} against {b:?}");
             }
         }
         let analytic: Vec<&Surface> = std::iter::once(&plane).chain(&curved).collect();
@@ -1052,5 +1649,378 @@ mod held_review {
                 assert!(!held_to_faces(a, b, near), "{a:?} against {b:?}");
             }
         }
+    }
+}
+
+/// A face that is the whole of its spline surface's patch ([`whole_patch`])
+/// is told inside or on its boundary as its loops' winding tells it
+/// (`Outline::side`, the long way), at every point of a grid over the
+/// surface; one whose border is in two pieces, or a piece a hair off the
+/// border, is not shown whole (and is told the long way).
+#[cfg(test)]
+mod whole_review {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::super::outline::{Outline, Seg};
+    use super::{side_in, whole_patch};
+    use craft3d_geom::{Curve3, Line, NurbsCurve, NurbsSurface, Surface};
+    use craft3d_math::Vec3;
+
+    const TOL: f64 = 1e-6;
+
+    /// A rational quadratic profile in z = 0, its weights uneven.
+    fn profile() -> (Vec<Vec3>, Vec<f64>, Vec<f64>) {
+        let points = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.6, 0.0),
+            Vec3::new(2.0, -0.4, 0.0),
+            Vec3::new(3.0, 0.3, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+        ];
+        let weights = vec![1.0, 0.8, 1.3, 0.9, 1.0];
+        let knots = vec![0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0];
+        (points, weights, knots)
+    }
+
+    /// The profile extruded by 0.5 along z (degree 2 by 1), its rows
+    /// along u.
+    fn strip() -> NurbsSurface {
+        let (points, weights, knots) = profile();
+        let rise = Vec3::new(0.0, 0.0, 0.5);
+        let mut ctrl = Vec::new();
+        let mut w = Vec::new();
+        for (p, &wi) in points.iter().zip(&weights) {
+            ctrl.extend([*p, *p + rise]);
+            w.extend([wi, wi]);
+        }
+        NurbsSurface::new(2, 1, knots, vec![0.0, 0.0, 1.0, 1.0], 5, 2, ctrl, w).unwrap()
+    }
+
+    fn seg(curve: NurbsCurve, reversed: bool) -> Seg {
+        let range = curve.domain();
+        let (a, b) = (curve.eval(range.0), curve.eval(range.1));
+        Seg {
+            curve: Curve3::Nurbs(curve),
+            range,
+            a,
+            b,
+            reversed,
+        }
+    }
+
+    /// The strip's four borders as one loop, the top moved by `off` along
+    /// y and, when `split`, in two pieces.
+    fn loops(off: f64, split: bool, reverse_data: bool) -> Vec<Vec<Seg>> {
+        loops_with(off, split, reverse_data, false)
+    }
+
+    /// [`loops`], its two straight sides lines when `lines` (the net's rows
+    /// across are degree one).
+    fn loops_with(off: f64, split: bool, reverse_data: bool, lines: bool) -> Vec<Vec<Seg>> {
+        let (points, weights, knots) = profile();
+        let rise = Vec3::new(0.0, 0.0, 0.5);
+        let bottom = NurbsCurve::new(2, knots.clone(), points.clone(), weights.clone()).unwrap();
+        let mut top_points: Vec<Vec3> = points
+            .iter()
+            .map(|p| *p + rise + Vec3::new(0.0, off, 0.0))
+            .collect();
+        let mut top_weights = weights.iter().map(|w| 2.0 * w).collect::<Vec<_>>();
+        let mut top_knots: Vec<f64> = knots.iter().map(|k| 5.0 + 2.0 * k).collect();
+        if reverse_data {
+            top_points.reverse();
+            top_weights.reverse();
+            top_knots = top_knots.iter().rev().map(|k| 12.0 - k).collect();
+        }
+        let top = NurbsCurve::new(2, top_knots, top_points, top_weights).unwrap();
+        let side = |p: Vec3, reversed: bool| {
+            if lines {
+                // A line from the bottom up, its parameter the distance.
+                Seg {
+                    curve: Curve3::Line(Line::through(p, p + rise).unwrap()),
+                    range: (0.0, 0.5),
+                    a: p,
+                    b: p + rise,
+                    reversed,
+                }
+            } else {
+                seg(
+                    NurbsCurve::new(
+                        1,
+                        vec![0.0, 0.0, 1.0, 1.0],
+                        vec![p, p + rise],
+                        vec![1.0, 1.0],
+                    )
+                    .unwrap(),
+                    reversed,
+                )
+            }
+        };
+        let mut pieces = vec![seg(bottom, false), side(points[4], false)];
+        if split {
+            let (t0, t1) = top.domain();
+            let mid = 0.5 * (t0 + t1);
+            for range in [(t0, mid), (mid, t1)] {
+                pieces.push(Seg {
+                    curve: Curve3::Nurbs(top.clone()),
+                    range,
+                    a: top.eval(range.0),
+                    b: top.eval(range.1),
+                    reversed: !reverse_data,
+                });
+            }
+        } else {
+            pieces.push(seg(top, !reverse_data));
+        }
+        pieces.push(side(points[0], true));
+        vec![pieces]
+    }
+
+    fn outline(loops: Vec<Vec<Seg>>) -> Outline {
+        Outline::new(Surface::Nurbs(strip()), false, loops, TOL).unwrap()
+    }
+
+    #[test]
+    fn a_strip_bounded_by_its_borders_is_its_patch_and_told_as_the_winding_tells() {
+        for reverse_data in [false, true] {
+            let face = outline(loops(0.0, false, reverse_data));
+            assert!(whole_patch(&face), "reversed data {reverse_data}");
+            let ((u0, u1), (v0, v1)) = face.surface.domain();
+            let mut told = 0;
+            for i in 0..=40 {
+                for j in 0..=20 {
+                    let (u, v) = (
+                        u0 + (u1 - u0) * f64::from(i) / 40.0,
+                        v0 + (v1 - v0) * f64::from(j) / 20.0,
+                    );
+                    let p = face.surface.eval(u, v);
+                    let long = face.side(p, TOL).unwrap();
+                    let short = side_in(&face, true, p, Some((u, v)), TOL, &mut None).unwrap();
+                    assert_eq!(short, long, "({u}, {v})");
+                    told += 1;
+                }
+            }
+            assert_eq!(told, 41 * 21);
+        }
+    }
+
+    #[test]
+    fn straight_sides_that_are_lines_are_the_patch_borders_too() {
+        let face = outline(loops_with(0.0, false, false, true));
+        assert!(whole_patch(&face));
+        let ((u0, u1), (v0, v1)) = face.surface.domain();
+        for i in 0..=40 {
+            for j in 0..=20 {
+                let (u, v) = (
+                    u0 + (u1 - u0) * f64::from(i) / 40.0,
+                    v0 + (v1 - v0) * f64::from(j) / 20.0,
+                );
+                let p = face.surface.eval(u, v);
+                let long = face.side(p, TOL).unwrap();
+                let short = side_in(&face, true, p, Some((u, v)), TOL, &mut None).unwrap();
+                assert_eq!(short, long, "({u}, {v})");
+            }
+        }
+        // A side a hair short of the top is not the border.
+        let mut short = loops_with(0.0, false, false, true);
+        if let Some(piece) = short[0].get_mut(1) {
+            piece.range = (0.0, 0.5 - 1e-9);
+            piece.b = piece.b - Vec3::new(0.0, 0.0, 1e-9);
+        }
+        assert!(!whole_patch(&outline(short)));
+    }
+
+    /// Half a turn about z of a quadratic profile from (2, 0) through
+    /// (2.6, 0.5) to (2, 1) in (r, z), as a revolution writes it: the turn
+    /// two quarter arcs (5 columns, the corners' weights cos 45°), the
+    /// profile's rows along it; its loop the two rims (half circles, or
+    /// one at radius 2 + `off`) and the two straight-ends' meridians.
+    fn half_turn(off: f64) -> Outline {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, half),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, half),
+            (-1.0, 0.0, 1.0),
+        ];
+        let profile = [(2.0, 0.0, 1.0), (2.6, 0.5, 0.8), (2.0, 1.0, 1.0)];
+        let mut ctrl = Vec::new();
+        let mut w = Vec::new();
+        for &(x, y, wr) in &ring {
+            for &(r, z, wp) in &profile {
+                ctrl.push(Vec3::new(r * x, r * y, z));
+                w.push(wr * wp);
+            }
+        }
+        let net = NurbsSurface::new(
+            2,
+            2,
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            5,
+            3,
+            ctrl,
+            w,
+        )
+        .unwrap();
+        let rim = |z: f64, radius: f64, reversed: bool| {
+            let frame = craft3d_math::Frame::new(
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let circle = craft3d_geom::Circle::new(frame, radius).unwrap();
+            Seg {
+                curve: Curve3::Circle(circle),
+                range: (0.0, std::f64::consts::PI),
+                a: Vec3::new(radius, 0.0, z),
+                b: Vec3::new(-radius, 0.0, z),
+                reversed,
+            }
+        };
+        let meridian = |x: f64, reversed: bool| {
+            let points = profile
+                .iter()
+                .map(|&(r, z, _)| Vec3::new(r * x, 0.0, z))
+                .collect();
+            let curve = NurbsCurve::new(
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                points,
+                profile.iter().map(|p| p.2).collect(),
+            )
+            .unwrap();
+            seg(curve, reversed)
+        };
+        let loops = vec![vec![
+            rim(0.0, 2.0, false),
+            meridian(-1.0, false),
+            rim(1.0, 2.0 + off, true),
+            meridian(1.0, true),
+        ]];
+        Outline::new(Surface::Nurbs(net), false, loops, TOL).unwrap()
+    }
+
+    #[test]
+    fn a_half_turn_bounded_by_its_rims_and_meridians_is_its_patch() {
+        let face = half_turn(0.0);
+        assert!(whole_patch(&face));
+        let ((u0, u1), (v0, v1)) = face.surface.domain();
+        for i in 0..=40 {
+            for j in 0..=20 {
+                let (u, v) = (
+                    u0 + (u1 - u0) * f64::from(i) / 40.0,
+                    v0 + (v1 - v0) * f64::from(j) / 20.0,
+                );
+                let p = face.surface.eval(u, v);
+                let long = face.side(p, TOL).unwrap();
+                let short = side_in(&face, true, p, Some((u, v)), TOL, &mut None).unwrap();
+                assert_eq!(short, long, "({u}, {v})");
+            }
+        }
+        assert!(!whole_patch(&half_turn(1e-9)));
+    }
+
+    #[test]
+    fn a_border_in_two_pieces_or_a_hair_off_is_not_shown_whole() {
+        assert!(!whole_patch(&outline(loops(0.0, true, false))));
+        assert!(!whole_patch(&outline(loops(1e-9, false, false))));
+    }
+}
+
+/// A face sampled eight a span each way while that stays within [`MOST`],
+/// thinned to four and then to two a span past it, and too finely divided
+/// past that (the review of spline-on-spline, R1-1: past [`MOST`] a face
+/// was not sampled at all, and the grid's word stood).
+#[cfg(test)]
+mod thin_review {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::super::outline::{Outline, Seg};
+    use super::{MOST, sample_stations, too_finely_divided};
+    use craft3d_geom::{Curve3, Line, NurbsSurface, Surface};
+    use craft3d_math::Vec3;
+
+    /// A flat bilinear patch over the unit square of `n` x `n` spans,
+    /// bounded by its four sides.
+    fn patch(n: usize) -> Outline {
+        let mut knots = vec![0.0, 0.0];
+        for i in 1..n {
+            knots.push(i as f64 / n as f64);
+        }
+        knots.extend([1.0, 1.0]);
+        let mut ctrl = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                ctrl.push(Vec3::new(i as f64 / n as f64, j as f64 / n as f64, 0.0));
+            }
+        }
+        let count = n + 1;
+        let net = NurbsSurface::new(
+            1,
+            1,
+            knots.clone(),
+            knots,
+            count,
+            count,
+            ctrl,
+            vec![1.0; count * count],
+        )
+        .unwrap();
+        let corners = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let sides = (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                Seg {
+                    curve: Curve3::Line(Line::through(a, b).unwrap()),
+                    range: (0.0, 1.0),
+                    a,
+                    b,
+                    reversed: false,
+                }
+            })
+            .collect();
+        Outline::new(Surface::Nurbs(net), false, vec![sides], 1e-6).unwrap()
+    }
+
+    #[test]
+    fn a_face_is_sampled_more_thinly_past_the_most_and_too_fine_past_the_floor() {
+        // 32 x 32 spans: eight a span, 257 x 257.
+        let (us, vs) = sample_stations(&patch(32)).unwrap();
+        assert_eq!((us.len(), vs.len()), (257, 257));
+        // 64 x 64 spans (an ordinary imported face): eight a span would be
+        // 513 x 513, past the most; four a span, 257 x 257.
+        let (us, vs) = sample_stations(&patch(64)).unwrap();
+        assert_eq!((us.len(), vs.len()), (257, 257));
+        assert!(!too_finely_divided(&patch(64)));
+        // 300 x 300 spans: two a span, 601 x 601, still past the most.
+        const { assert!(601 * 601 > MOST) };
+        assert!(sample_stations(&patch(300)).is_none());
+        assert!(too_finely_divided(&patch(300)));
+    }
+}
+
+#[cfg(test)]
+mod held_answers {
+    use super::{Coincidence, NEARLY_ON, PARTLY, held_answer};
+
+    /// A pair held to its faces is on where it lies on the other face
+    /// wherever one is over the other, and refused where it parts, or
+    /// parts by less than twice the tolerance; where holding it gave no
+    /// evidence either way the grid's word stands (the kayak's plates,
+    /// `kayak_findings.rs`).
+    #[test]
+    fn a_held_pair_without_evidence_keeps_the_grids_word() {
+        assert_eq!(held_answer(Coincidence::Faces(true)), Ok(()));
+        assert_eq!(held_answer(Coincidence::Faces(false)), Ok(()));
+        assert_eq!(held_answer(Coincidence::Partly), Err(PARTLY));
+        assert_eq!(held_answer(Coincidence::NearlyOn), Err(NEARLY_ON));
+        assert_eq!(held_answer(Coincidence::Unknown), Ok(()));
     }
 }
