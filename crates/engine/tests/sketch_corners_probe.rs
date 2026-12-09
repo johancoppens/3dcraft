@@ -413,3 +413,55 @@ fn probe_the_words() {
         }
     }
 }
+
+/// Many corners in one call: whether the sketch still follows a variable
+/// (the solver's work limit), and how long it takes.
+#[test]
+fn probe_many_corners() {
+    for sides in [50_u32, 100, 250] {
+        let mut s = common::session();
+        run(&mut s, "file.new", json!({"units": "mm"}));
+        set(&mut s, "pr", 100.0);
+        set(&mut s, "rr", 1.0);
+        run(&mut s, "sketch.create", json!({"name": "S"}));
+        let started = std::time::Instant::now();
+        let polygon = run(
+            &mut s,
+            "sketch.polygon",
+            json!({"sketch": "S", "center": ["0 mm", "0 mm"], "sides": sides, "radius": "pr"}),
+        );
+        let drawn = started.elapsed();
+        let corners = polygon["points"].clone();
+        let started = std::time::Instant::now();
+        let rounded = run(
+            &mut s,
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": corners, "radius": "rr"}),
+        );
+        let filleted = started.elapsed();
+        println!(
+            "PROBE MANY {sides} corners: polygon {} in {drawn:?}; fillet status {} dof {} in {filleted:?} :: {}",
+            polygon["status"],
+            rounded["status"],
+            rounded["dof"],
+            cut(rounded["error"].as_str().unwrap_or(""), 200)
+        );
+        for (name, value) in [
+            ("pr", 200.0),
+            ("rr", 2.0),
+            ("rr", 0.0),
+            ("rr", 1.0),
+            ("pr", 100.0),
+        ] {
+            let started = std::time::Instant::now();
+            set(&mut s, name, value);
+            let ins = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+            println!(
+                "PROBE MANY {sides} corners: {name} = {value}: status {} in {:?} :: {}",
+                ins["status"],
+                started.elapsed(),
+                cut(ins["error"].as_str().unwrap_or(""), 300)
+            );
+        }
+    }
+}
