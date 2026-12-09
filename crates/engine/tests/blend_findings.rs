@@ -235,23 +235,66 @@ fn a_weld_that_runs_past_the_end_of_the_head_tube() {
 /// smoothly into the other at both ends, so it cannot stop there: refused
 /// with that reason (it was "the rolling ball could not be followed"), and
 /// with chain the whole rim is built, from 0.5 mm to 2 mm.
+///
+/// Since 2026-12-08 (the developer's decision on names, option A) both
+/// halves of the side answer to its plain name `F2:side(e11)`, so the pair
+/// of the finding, `[F2:side(e11), F2:side(e3)]`, takes the whole rim and
+/// is built, the body the chain builds; one half alone is named by its own
+/// name, `F2:piece(1)/F2:side(e11)`, and refused as before. (Until then the
+/// plain pair named the first half and was refused: expectation changed,
+/// docs/design/names.md › *Pieces on one surface answer to the first
+/// piece's name*.)
 #[test]
 fn the_rim_of_the_spinner() {
     let steps = include_str!("blend_findings/turbofan-spinner-rim.json");
-    let (mut s, _) = replay(steps);
+    let with = |edges: Value, chain: bool, radius: &str| {
+        let mut changed: Vec<(String, Value)> = serde_json::from_str(steps).unwrap();
+        let last = changed.last_mut().unwrap();
+        last.1["edges"] = edges;
+        last.1["chain"] = json!(chain);
+        last.1["radius"] = json!(radius);
+        serde_json::to_string(&changed).unwrap()
+    };
+    let half = json!([["F2:piece(1)/F2:side(e11)", "F2:side(e3)"]]);
+    let (mut s, _) = replay(&with(half, false, "1 mm"));
     let spinner = feature(&mut s, "Spinner");
     assert_eq!(spinner["status"], "failed", "{spinner}");
     let error = spinner["error"].as_str().unwrap_or_default().to_owned();
     assert!(error.contains("goes on smoothly"), "{error}");
+    let volume_and_area = |s: &mut Session| {
+        let document = run(s, "document.inspect", json!({}));
+        let body = document["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["name"] == "Spinner")
+            .unwrap_or_else(|| panic!("no body Spinner: {document}"))
+            .clone();
+        (
+            body["volume"].as_f64().unwrap(),
+            body["area"].as_f64().unwrap(),
+        )
+    };
+    let (mut s, _) = replay(steps);
+    let spinner = feature(&mut s, "Spinner");
+    assert_eq!(spinner["status"], "ok", "the plain pair: {spinner}");
+    deep_ok(&mut s);
+    let plain = volume_and_area(&mut s);
+    let whole = json!([["F2:side(e11)", "F2:side(e3)"]]);
     for radius in ["0.5 mm", "1 mm", "2 mm"] {
-        let mut chained: Vec<(String, Value)> = serde_json::from_str(steps).unwrap();
-        let last = chained.last_mut().unwrap();
-        last.1["chain"] = json!(true);
-        last.1["radius"] = json!(radius);
-        let (mut s, _) = replay(&serde_json::to_string(&chained).unwrap());
+        let (mut s, _) = replay(&with(whole.clone(), true, radius));
         let spinner = feature(&mut s, "Spinner");
         assert_eq!(spinner["status"], "ok", "{radius}: {spinner}");
         deep_ok(&mut s);
+        if radius == "1 mm" {
+            let chained = volume_and_area(&mut s);
+            for (a, b) in [(plain.0, chained.0), (plain.1, chained.1)] {
+                assert!(
+                    (a - b).abs() <= 1e-9 * b.abs(),
+                    "the plain pair {plain:?}, the chain {chained:?}"
+                );
+            }
+        }
     }
 }
 
