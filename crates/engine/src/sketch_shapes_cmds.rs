@@ -46,9 +46,9 @@ use serde_json::{Map, Value, json};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.slot", "Sketch Slot", r#"{"sketch": id or name, "centers": [point id or [x, y], point id or [x, y]], "center": point id or [x, y], "length": number or expr, "angle": number or expr = 0, "width": number or expr, "construction": boolean = false}"#,
-        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables; a slot held by two written centres has its side points held outright at expressions of the centres and the width (so a second centre that passes the first turns it round). A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle; held by two written centres, only x and y of the centres and then of points[0] to points[3]). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
+        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables; a slot held by two written centres has its side points held outright at expressions of the centres and the width (so a second centre that passes the first turns it round), and follows those values only: sketch.edit of a centre's x or y, of the width's diameter or of a side point's x or y, and a drag of one of its points, are refused, naming the variables to change. A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given), construction (the line from centers[0] to centers[1]; with an angle also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]; held by two written centres, then the circle about centers[0] whose diameter holds the width) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the centres, the width as the diameter of arcs[0], the length of the centre line and the angle; held by two written centres, only x and y of the centres, then the width as the diameter of that circle, then x and y of points[0] to points[3]). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
     spec!("sketch.polygon", "Sketch Polygon", r#"{"sketch": id or name, "center": point id or [x, y], "sides": integer, "radius": number or expr, "acrossFlats": number or expr, "angle": number or expr = 0, "construction": boolean = false}"#,
-        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables; about a written center, the corners are then held outright at expressions of the center, size and angle (x and y each), and the circle through them by its radius. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
+        "Adds a regular polygon in one undo step: sides (3 to 1000) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables; about a written center, the corners are then held outright at expressions of the center, size and angle (x and y each), and the circle through them by its radius (across the flats, the circle the sides touch by its diameter first), and it follows those values only: sketch.edit of the center's x or y, of that radius or diameter or of a corner's x or y, and a drag of one of its points, are refused, naming the variables to change. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
 ];
 
 /// Most sides one `sketch.polygon` takes, as many as segments of one
@@ -94,6 +94,17 @@ impl Given {
             Some(expr) => expr.clone(),
             None => Expr::new(number_expr(self.written)),
         }
+    }
+}
+
+/// A value as a refusal says it: nine significant digits, and from 1e9
+/// or below 1e-6 as `1e300`, not three hundred digits (as the words of a
+/// sketch that fails on a value, in `craft3d_regen`).
+fn said(value: f64) -> String {
+    if value.is_finite() && value != 0.0 && !(1e-6..1e9).contains(&value.abs()) {
+        format!("{value:e}")
+    } else {
+        craft3d_kernel::short_number(value)
     }
 }
 
@@ -486,10 +497,13 @@ impl Terms {
         let quantity = self.values.evaluate(source).map_err(|e| {
             CommandError::new(format!("{}: `{}`: {e}", self.command, shown(source)))
         })?;
+        // In double brackets: the mark by which `sketch.edit` knows a
+        // place written from the values a shape was drawn with
+        // (`crate::sketch_placed`); nobody writes `((w))` by hand.
         Ok(if quantity.dimension.is_dimensionless() {
-            format!("({source}) * 1 {unit}")
+            format!("(({source})) * 1 {unit}")
         } else {
-            format!("({source})")
+            format!("(({source}))")
         })
     }
 
@@ -539,13 +553,9 @@ fn slot_sides(
         return Ok(None);
     };
     let terms = Terms::new(session, "sketch.slot")?;
-    let unit = terms.unit;
     let (ax, ay) = terms.point(a)?;
     let (bx, by) = terms.point(b)?;
-    let half = match &width.expr {
-        None => format!("{} {unit}", number_expr(width.written / 2.0)),
-        Some(expr) => format!("{} / 2", terms.length(expr.source())?),
-    };
+    let half = format!("{} / 2", terms.length(width.held().source())?);
     // The way from A to B as an angle: atan2 has a value for any two
     // centres, so the words of a slot that cannot be are those of its
     // width's hold (`pin_slot`), not of a division.
@@ -856,7 +866,7 @@ fn sketch_slot(session: &mut Session, params: &Value) -> Run {
     if width.value <= tolerance {
         return fail(format!(
             "{COMMAND}: `width` must be more than the document's tolerance ({tolerance}), got {}",
-            width.value
+            said(width.value)
         ));
     }
     let mut at = match (p.get("centers"), p.get("center")) {
@@ -894,7 +904,7 @@ fn sketch_slot(session: &mut Session, params: &Value) -> Run {
             if length.value <= tolerance {
                 return fail(format!(
                     "{COMMAND}: `length` must be more than the document's tolerance ({tolerance}), got {} (for a round hole, draw a circle)",
-                    length.value
+                    said(length.value)
                 ));
             }
             SlotAt::Middle {
@@ -1012,10 +1022,7 @@ fn polygon_places(
     };
     let terms = Terms::new(session, "sketch.polygon")?;
     let (cx, cy) = terms.point(held)?;
-    let size_term = match &size.expr {
-        Some(expr) => terms.length(expr.source())?,
-        None => format!("{} {}", number_expr(size.written), terms.unit),
-    };
+    let size_term = terms.length(size.held().source())?;
     let radius = if across {
         format!("{size_term} / (2 * cos(180 deg / {sides}))")
     } else {
@@ -1033,10 +1040,7 @@ fn polygon_places(
     };
     let start = match angle {
         None => None,
-        Some(given) => Some(match &given.expr {
-            Some(expr) => terms.angle(expr.source())?,
-            None => format!("{} {}", number_expr(given.written), terms.angle_unit),
-        }),
+        Some(given) => Some(terms.angle(given.held().source())?),
     };
     let mut corners = Vec::with_capacity(usize::try_from(sides).unwrap_or(0));
     for k in 0..sides {
@@ -1338,7 +1342,7 @@ fn sketch_polygon(session: &mut Session, params: &Value) -> Run {
     if size.value <= tolerance {
         return fail(format!(
             "{COMMAND}: `{key}` must be more than the document's tolerance ({tolerance}), got {}",
-            size.value
+            said(size.value)
         ));
     }
     let angle = optional_angle(session, &p, COMMAND)?;
@@ -1839,7 +1843,7 @@ pub(crate) fn sketch_rect_shaped(session: &mut Session, params: &Value) -> Run {
             if radius.value <= 0.0 {
                 return fail(format!(
                     "{COMMAND}: `radius` rounds the corners and must be positive, got {}; leave it out for sharp corners",
-                    radius.value
+                    said(radius.value)
                 ));
             }
             Some(radius)
@@ -1886,7 +1890,8 @@ pub(crate) fn sketch_rect_shaped(session: &mut Session, params: &Value) -> Run {
             if !(width.value > tolerance && height.value > tolerance) {
                 return fail(format!(
                     "{COMMAND}: `size` must be a width and a height more than the document's tolerance ({tolerance}), got {} by {}",
-                    width.value, height.value
+                    said(width.value),
+                    said(height.value)
                 ));
             }
             RectAt::Center {

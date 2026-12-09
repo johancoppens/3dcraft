@@ -658,6 +658,82 @@ fn values_that_cannot_be_drawn_fail_naming_their_variable() {
     assert_eq!(inspected["dof"], 0, "{inspected}");
 }
 
+/// The words name a horizontal or vertical distance by its direction and
+/// print an angle as a person writes it, `30 deg`, not
+/// `29.999999999999996 deg` (the review's round two, R2-3).
+#[test]
+fn the_words_name_the_direction_of_a_distance_and_print_values_short() {
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "sketch.create", json!({"name": "S"}));
+    set(&mut s, "d", 10.0);
+    set_angle(&mut s, "t", 30.0);
+    let a = run(
+        &mut s,
+        "sketch.point",
+        json!({"sketch": "S", "at": ["0 mm", "0 mm"]}),
+    );
+    let b = run(
+        &mut s,
+        "sketch.point",
+        json!({"sketch": "S", "at": ["10 mm", "3 mm"]}),
+    );
+    let (a, b) = (&a["entity"], &b["entity"]);
+    run(
+        &mut s,
+        "sketch.constrain",
+        json!({"sketch": "S", "type": "distance", "entities": [a, b], "value": "d", "direction": "horizontal"}),
+    );
+    // Both points held: the distance repeats them at 10, and conflicts
+    // with them at 7.
+    let error = words(
+        &mut s,
+        "d",
+        7.0,
+        "a horizontal distance against held points",
+    );
+    assert!(
+        error.contains("the horizontal distance from") && error.contains("at `d`, now 7 mm"),
+        "{error}"
+    );
+    words(&mut s, "d", 10.0, "a horizontal distance, back");
+    // An angle held against a horizontal and a vertical line.
+    let h = run(
+        &mut s,
+        "sketch.line",
+        json!({"sketch": "S", "from": [0, 20], "to": [10, 20]}),
+    );
+    let v = run(
+        &mut s,
+        "sketch.line",
+        json!({"sketch": "S", "from": [20, 20], "to": [20, 30]}),
+    );
+    let (h, v) = (&h["entity"], &v["entity"]);
+    run(
+        &mut s,
+        "sketch.constrain",
+        json!({"sketch": "S", "type": "horizontal", "entities": [h]}),
+    );
+    run(
+        &mut s,
+        "sketch.constrain",
+        json!({"sketch": "S", "type": "vertical", "entities": [v]}),
+    );
+    run(
+        &mut s,
+        "sketch.constrain",
+        json!({"sketch": "S", "type": "angle", "entities": [h, v], "value": "t"}),
+    );
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let error = inspected["error"].as_str().unwrap_or_default().to_string();
+    println!(
+        "WORDS an angle against a vertical: {} {error}",
+        inspected["status"]
+    );
+    assert!(error.contains("at `t`, now 30 deg"), "{inspected}");
+    assert!(!error.contains("29.99"), "{error}");
+}
+
 // ------------------------------------------------- words of the same review
 
 /// An arc's end given by the id of a point that its `x` and `y` hold is

@@ -1129,6 +1129,27 @@ fn sketch_edit(session: &mut Session, params: &Value) -> Run {
             "{COMMAND}: give something to change: constraint and value, entity and construction or at, plane or face, or offset"
         ));
     }
+    // A centre, a point or a size of a shape placed outright from the
+    // values it was drawn with follows those values, not a hold of its
+    // own: refused, naming what to change.
+    {
+        let doc = session.document()?.history.current();
+        if let Ok(sketch) = doc.sketch(id) {
+            let refusal = match (&constraint, &value) {
+                (Some(constraint), Some(value)) => {
+                    crate::sketch_placed::edit_refusal(doc, sketch, *constraint, value)
+                }
+                _ => None,
+            }
+            .or_else(|| match (entity, at) {
+                (Some(entity), Some(_)) => crate::sketch_placed::drag_refusal(doc, sketch, entity),
+                _ => None,
+            });
+            if let Some(reason) = refusal {
+                return fail(format!("{COMMAND}: {reason}"));
+            }
+        }
+    }
     let before = failing(session)?;
     change(session, COMMAND, "Edit sketch", id, |s| {
         if let (Some(constraint), Some(value)) = (constraint, value) {

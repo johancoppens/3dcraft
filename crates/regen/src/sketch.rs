@@ -1127,7 +1127,18 @@ fn place_map(map: &solve::ImageMap) -> PlaceMap {
     }
 }
 
-/// A solver error in the document's own ids.
+/// A value as the words of a failure say it: as regeneration's other
+/// messages do (nine significant digits, so 29.999999999999996 reads 30),
+/// and beyond what those say (from 1e9, below 1e-6) as `1e300`, not three
+/// hundred digits.
+fn said(value: f64) -> String {
+    if value.is_finite() && value != 0.0 && !(1e-6..1e9).contains(&value.abs()) {
+        format!("{value:e}")
+    } else {
+        craft3d_kernel::short_number(value)
+    }
+}
+
 /// What a dimension holds, for the words of a sketch that fails on it: "c28
 /// holds the radius of e18 at `rr`, now 12 mm". A variable taken where the
 /// sketch cannot follow it (a radius past half a side, a size below 0) is
@@ -1147,7 +1158,16 @@ fn held_at(
         ConstraintKind::Radius { curve, .. } => format!("the radius of {curve}"),
         ConstraintKind::Diameter { curve, .. } => format!("the diameter of {curve}"),
         ConstraintKind::Distance { a, b: None, .. } => format!("the length of {a}"),
-        ConstraintKind::Distance { a, b: Some(b), .. } => format!("the distance from {a} to {b}"),
+        ConstraintKind::Distance {
+            a,
+            b: Some(b),
+            direction,
+            ..
+        } => match direction {
+            DistanceDirection::Direct => format!("the distance from {a} to {b}"),
+            DistanceDirection::Horizontal => format!("the horizontal distance from {a} to {b}"),
+            DistanceDirection::Vertical => format!("the vertical distance from {a} to {b}"),
+        },
         ConstraintKind::X { point, .. } => format!("the x of {point}"),
         ConstraintKind::Y { point, .. } => format!("the y of {point}"),
         ConstraintKind::Angle { a, b, .. } => format!("the angle from {a} to {b}"),
@@ -1162,10 +1182,10 @@ fn held_at(
     let now = match &constraint.kind {
         ConstraintKind::Angle { .. } => angle(doc, variables, "", expr)
             .ok()
-            .map(|v| format!("{} deg", v.to_degrees())),
+            .map(|v| format!("{} deg", said(v.to_degrees()))),
         _ => length(doc, variables, "", expr)
             .ok()
-            .map(|v| format!("{v} {}", doc.units.length.symbol())),
+            .map(|v| format!("{} {}", said(v), doc.units.length.symbol())),
     };
     Some(match now {
         Some(now) => format!("{id} holds {what} at `{source}{more}`, now {now}"),
@@ -1173,6 +1193,7 @@ fn held_at(
     })
 }
 
+/// A solver error in the document's own ids.
 fn explain(error: &solve::SolveError, problem: &Problem) -> String {
     use solve::{Site, SolveError as E};
     let constraint = |i: usize| match problem.constraints.get(i) {
@@ -2659,5 +2680,24 @@ mod run_off_tests {
         // Asked for 2000 (a dimension that large), a spread of 2000 is in
         // scale.
         assert!(periodic_run_off(&sketch, &solved(100.0), || Some(2000.0)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::said;
+
+    /// The values in the words of a failure read as a person writes them
+    /// (the review of the sketch shapes, round two, R2-3).
+    #[test]
+    fn a_value_in_the_words_of_a_failure_reads_short() {
+        assert_eq!(said(29.999999999999996), "30");
+        assert_eq!(said(-5.0), "-5");
+        assert_eq!(said(0.0), "0");
+        assert_eq!(said(12.5), "12.5");
+        assert_eq!(said(1e300), "1e300");
+        assert_eq!(said(-2.5e12), "-2.5e12");
+        assert_eq!(said(1e-300), "1e-300");
+        assert_eq!(said(0.000001), "0.000001");
     }
 }
