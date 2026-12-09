@@ -496,7 +496,7 @@ const TURNED: [(&str, &str, f64, &[f64]); 2] = [
     ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-const CASES: [Case; 18] = [
+const CASES: [Case; 22] = [
     Case {
         name: "a plain rectangle of sketch.rect",
         vars: SIZES,
@@ -567,6 +567,22 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "two opposite corners of a rectangle rounded",
+        vars: SIZES,
+    },
+    Case {
+        name: "step 1's rounded rectangle by its centre, turned",
+        vars: TURNED,
+    },
+    Case {
+        name: "step 1's slot by its middle, turned",
+        vars: TURNED,
+    },
+    Case {
+        name: "step 1's pentagon, turned (radius w)",
+        vars: TURNED,
+    },
+    Case {
+        name: "step 1's pentagon, level (radius w, centre x h)",
         vars: SIZES,
     },
 ];
@@ -696,6 +712,34 @@ fn draw_case(which: usize, s: &mut Session) {
                 );
             }
         }
+        18 => {
+            run(
+                s,
+                "sketch.rect",
+                json!({"sketch": "S", "center": ["5 mm", "-3 mm"], "size": ["w", "20 mm"], "angle": "t", "radius": "r"}),
+            );
+        }
+        19 => {
+            run(
+                s,
+                "sketch.slot",
+                json!({"sketch": "S", "center": ["5 mm", "-3 mm"], "length": "w", "angle": "t", "width": "e"}),
+            );
+        }
+        20 => {
+            run(
+                s,
+                "sketch.polygon",
+                json!({"sketch": "S", "center": ["5 mm", "-3 mm"], "sides": 5, "radius": "w", "angle": "t"}),
+            );
+        }
+        21 => {
+            run(
+                s,
+                "sketch.polygon",
+                json!({"sketch": "S", "center": ["h", "0 mm"], "sides": 5, "radius": "w"}),
+            );
+        }
         17 => {
             run(s, "sketch.rect", rect);
             run(
@@ -797,11 +841,33 @@ fn returns_from_every_stored_state(which: usize) {
         println!("PROBE RETURN {}: NOT DRAWN", case.name);
         return;
     };
+    // Where every point of the sketch lies.
+    let places = |s: &mut Session| -> Vec<(f64, f64)> {
+        run(s, "sketch.inspect", json!({"sketch": "S"}))["entities"]
+            .as_array()
+            .map(|all| {
+                all.iter()
+                    .filter(|e| e["type"] == "point")
+                    .filter_map(|e| Some((e["x"].as_f64()?, e["y"].as_f64()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let drawn_at = places(&mut drawn());
+    // The shape as drawn: the sketch ok, nothing left to move, the body's
+    // volume, and every point where it was (a shape turned half round has
+    // the same volume).
     let right = |s: &mut Session| -> bool {
         let ins = run(s, "sketch.inspect", json!({"sketch": "S"}));
+        let now = places(s);
         ins["status"] == "ok"
             && ins["dof"] == 0
             && volume(s).is_some_and(|v| (v - as_drawn).abs() <= 1e-9 * as_drawn)
+            && now.len() == drawn_at.len()
+            && now
+                .iter()
+                .zip(&drawn_at)
+                .all(|(a, b)| (a.0 - b.0).abs() <= 1e-6 && (a.1 - b.1).abs() <= 1e-6)
     };
     let name = case.name;
     let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
@@ -919,6 +985,10 @@ probe_returns! {
     probe_returns_15: 15,
     probe_returns_16: 16,
     probe_returns_17: 17,
+    probe_returns_18: 18,
+    probe_returns_19: 19,
+    probe_returns_20: 20,
+    probe_returns_21: 21,
 }
 
 /// What a person sees of four rounded corners on a rectangle: the sketch
