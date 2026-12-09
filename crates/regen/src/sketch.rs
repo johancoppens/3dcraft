@@ -2493,9 +2493,13 @@ pub struct WayGuard {
 /// Whether a constraint is the hold that `sketch.fillet` and
 /// `sketch.chamfer` put on a level line of a corner (their `keep_ways`),
 /// known by what it ties, since a sketch keeps no record of which command
-/// made what: an angle of a whole number of quarter turns from a
-/// construction line both of whose ends are held by x and by y (the
-/// sketch's x axis line) to a line. It keeps that line the way it was
+/// made what: an angle of a whole number of quarter turns, written as a
+/// plain number of degrees (or radians, after a change of unit), from the
+/// sketch's x axis line as the commands make and take it (a construction
+/// line both of whose ends are held, x and y, at plain numbers on the x
+/// axis) to a line. A person's own angle from such a line is the same
+/// thing and is taken for one; an angle from any other reference line (an
+/// end held by an expression, or off the x axis) is not. It keeps that line the way it was
 /// drawn, so that a size taken below 0 fails the sketch rather than turn
 /// the drawing half round; a person who tilts the line meets it too, and
 /// the words of the failure say what it is and that deleting it lets the
@@ -2508,17 +2512,23 @@ pub fn way_guard(sketch: &Sketch, kind: &ConstraintKind) -> Option<WayGuard> {
     let Geometry::Line { start, end } = axis.geometry else {
         return None;
     };
-    let held = |point: EntityId| {
-        let by = |x: bool| {
-            sketch.constraints.iter().any(|c| match c.kind {
-                ConstraintKind::X { point: p, .. } => x && p == point,
-                ConstraintKind::Y { point: p, .. } => !x && p == point,
-                _ => false,
-            })
-        };
-        by(true) && by(false)
+    // The sketch's x axis line as the commands make and take it
+    // (`axis_line` of the engine's sketch commands): a construction line
+    // both of whose ends are held, x and y, at plain numbers, on the x
+    // axis (y at 0), apart.
+    let held = |point: EntityId, x: bool| {
+        sketch.constraints.iter().find_map(|c| match &c.kind {
+            ConstraintKind::X { point: p, value } if x && *p == point => {
+                value.source().trim().parse::<f64>().ok()
+            }
+            ConstraintKind::Y { point: p, value } if !x && *p == point => {
+                value.source().trim().parse::<f64>().ok()
+            }
+            _ => None,
+        })
     };
-    if !(axis.construction && held(start) && held(end)) {
+    let (x0, x1) = (held(start, true)?, held(end, true)?);
+    if !(axis.construction && held(start, false)? == 0.0 && held(end, false)? == 0.0 && x0 != x1) {
         return None;
     }
     if !matches!(sketch.entity(*b).ok()?.geometry, Geometry::Line { .. }) {
@@ -2540,11 +2550,7 @@ pub fn way_guard(sketch: &Sketch, kind: &ConstraintKind) -> Option<WayGuard> {
     if !(turn.is_finite() && (turn - quarters).abs() < 1e-9 && quarters.abs() <= 3.0) {
         return None;
     }
-    let x_of = |point: EntityId| match sketch.entity(point).map(|e| &e.geometry) {
-        Ok(Geometry::Point { x, .. }) => Some(*x),
-        _ => None,
-    };
-    let forward = x_of(end)? >= x_of(start)?;
+    let forward = x1 >= x0;
     // Quarter turns counter-clockwise from the sketch's x direction.
     let from_x = (quarters as i64 + if forward { 0 } else { 2 }).rem_euclid(4);
     let way = match from_x {

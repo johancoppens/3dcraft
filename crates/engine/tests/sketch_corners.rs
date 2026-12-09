@@ -2139,6 +2139,12 @@ fn one_value_is_told_at_two_other_settings_of_the_variables() {
         ("h0 / 1", "e5"),
         ("h1", "e5"),
         ("min(h0, 8 mm)", "e5"),
+        // No value at another setting (k1 passes k2, or does not): equal
+        // now and not refuted, one value (the review's round three).
+        (
+            "h0 + sqrt(k2 * k2 - k1 * k1) - sqrt(k2 * k2 - k1 * k1)",
+            "e5",
+        ),
         ("h2", "e6"),
     ] {
         let mut s = session();
@@ -2149,6 +2155,8 @@ fn one_value_is_told_at_two_other_settings_of_the_variables() {
             ("h0", "5 mm"),
             ("h1", "h0 + 0 mm"),
             ("h2", "5 mm"),
+            ("k1", "10 mm"),
+            ("k2", "10.01 mm"),
         ] {
             run(&mut s, "variable.set", json!({"name": name, "expr": expr}));
         }
@@ -2200,6 +2208,60 @@ fn one_value_is_told_at_two_other_settings_of_the_variables() {
                 "{words}"
             );
         }
+    }
+}
+
+/// R3-2. A guard is known by what it ties: an angle of quarter turns from
+/// the sketch's x axis line as the commands make it (a construction line
+/// held at plain numbers on the x axis). A person's own angle from
+/// another reference line (held at plain numbers off the x axis, or with
+/// an end held by an expression) is no guard: no note, nothing under
+/// `kept`, and a failure does not speak of a corner. One from a line like
+/// the axis line itself is the same hold and is taken for one.
+#[test]
+fn a_persons_own_angle_is_a_guard_only_from_the_x_axis_line() {
+    for (from, to, guard) in [
+        (["0", "5"], ["20", "5"], false),
+        (["0", "0"], ["20", "0 mm"], false),
+        (["0", "0"], ["20", "0"], true),
+    ] {
+        let what = format!("a reference line from {from:?} to {to:?}");
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        let point = |s: &mut Session, at: Value| {
+            let made = run(s, "sketch.point", json!({"sketch": "S", "at": at}));
+            made["entity"].as_str().unwrap().to_string()
+        };
+        let (a, b) = (point(&mut s, json!(from)), point(&mut s, json!(to)));
+        let (p, q) = (
+            point(&mut s, json!([10, 10])),
+            point(&mut s, json!([30, 10])),
+        );
+        let line = |s: &mut Session, from: &str, to: &str, construction: bool| {
+            let made = run(
+                s,
+                "sketch.line",
+                json!({"sketch": "S", "from": from, "to": to, "construction": construction}),
+            );
+            made["entity"].as_str().unwrap().to_string()
+        };
+        let reference = line(&mut s, &a, &b, true);
+        let held = line(&mut s, &p, &q, false);
+        let made = run(
+            &mut s,
+            "sketch.constrain",
+            json!({"sketch": "S", "type": "angle", "entities": [reference, held], "value": "0 deg"}),
+        );
+        assert_eq!(made["status"], "ok", "{what}: {made}");
+        assert!(made.get("kept").is_none(), "{what}: {made}");
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        let noted = inspected["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c.get("note").is_some())
+            .count();
+        assert_eq!(noted, usize::from(guard), "{what}: {inspected}");
     }
 }
 

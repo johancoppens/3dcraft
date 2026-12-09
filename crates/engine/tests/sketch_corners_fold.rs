@@ -1190,6 +1190,170 @@ fn a_rectangle_with_a_corner_keeps_the_way_it_was_drawn() {
     }
 }
 
+// ------------------------------- sizes from a table (the review's round three)
+
+/// A level rectangle whose sizes come from a row of a table, picked by an
+/// index variable or by a Jig's choice, its corners written apart (one
+/// end by the variable, the other by the table's cell): the corner's
+/// guard must see its lines as level (a number that picks a row is not
+/// moved when the rule looks at other values, and a coordinate with no
+/// value at another setting is not refuted). Rows with both sizes above 0
+/// and rows with a size below 0, every row from the drawn one and every
+/// row from every row that was drawn, each then back to the drawn row in
+/// one step: a row that can be drawn is its closed form, a row with a
+/// size below 0 fails the sketch and is never stored, and the drawn row
+/// comes back, always. (Without a guard the row of -400 by -200 was
+/// stored half round and the step back failed.)
+#[test]
+fn a_rectangle_sized_by_a_table_row_or_a_choice_keeps_its_way_and_comes_back() {
+    const ROWS: [(f64, f64); 7] = [
+        (40.0, 20.0),
+        (400.0, 200.0),
+        (-400.0, -200.0),
+        (-40.0, -20.0),
+        (10.0, 12.0),
+        (-40.0, 20.0),
+        (40.0, -20.0),
+    ];
+    for (table, pick, keys) in [
+        ("dims", "i", None),
+        ("sizes", "size", Some(["S", "T", "U", "V", "W", "X", "Y"])),
+    ] {
+        for form in ["rounded", "cut"] {
+            let what = format!("{form}, sized by {table}[{pick}]");
+            let drawn = || -> Session {
+                let mut s = common::session();
+                run(&mut s, "file.new", json!({"units": "mm"}));
+                let rows: Vec<Value> = ROWS
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (w, h))| match keys {
+                        Some(keys) => json!([keys[n], w, h]),
+                        None => json!([n + 1, w, h]),
+                    })
+                    .collect();
+                run(
+                    &mut s,
+                    "table.set",
+                    json!({"name": table, "columns": [
+                        "key", {"name": "w", "unit": "mm"}, {"name": "h", "unit": "mm"}],
+                        "rows": rows}),
+                );
+                for (name, expr) in [
+                    (pick, "1".to_string()),
+                    ("w", format!("{table}[{pick}].w")),
+                    ("h", format!("{table}[{pick}].h")),
+                ] {
+                    run(&mut s, "variable.set", json!({"name": name, "expr": expr}));
+                }
+                run(&mut s, "sketch.create", json!({"name": "S"}));
+                let made = run(
+                    &mut s,
+                    "sketch.polyline",
+                    json!({"sketch": "S", "closed": true, "points": [
+                        ["0 mm", "0 mm"],
+                        ["w", format!("{table}[{pick}].h - h")],
+                        [format!("{table}[{pick}].w"), "h"],
+                        ["0 mm", "h"]]}),
+                );
+                assert_eq!(made["dof"], 0, "{what}: {made}");
+                let cornered = if form == "rounded" {
+                    run(
+                        &mut s,
+                        "sketch.fillet",
+                        json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+                    )
+                } else {
+                    run(
+                        &mut s,
+                        "sketch.chamfer",
+                        json!({"sketch": "S", "corners": ["e2"], "distance": "3 mm", "second": "5 mm"}),
+                    )
+                };
+                assert_eq!(cornered["status"], "ok", "{what}: {cornered}");
+                // The guard is there.
+                assert!(
+                    cornered["kept"]
+                        .as_object()
+                        .is_some_and(|kept| !kept.is_empty()),
+                    "{what}: no guard: {cornered}"
+                );
+                run(
+                    &mut s,
+                    "feature.extrude",
+                    json!({"sketch": "S", "distance": 1, "name": "Body"}),
+                );
+                s
+            };
+            let area = |row: usize| -> Option<f64> {
+                let (w, h) = ROWS[row - 1];
+                if form == "rounded" {
+                    (w > 3.0 && h > 3.0).then_some(rounded(w, h, 3.0, 1.0))
+                } else {
+                    (w > 3.0 && h > 5.0).then_some(w * h - 7.5)
+                }
+            };
+            // The sketch at a row: its closed form (true), or failed with
+            // words and no body where a size is below 0 (false).
+            let at = |s: &mut Session, row: usize, step: &str| -> bool {
+                run(
+                    s,
+                    "variable.set",
+                    json!({"name": pick, "expr": row.to_string()}),
+                );
+                let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+                let document = run(s, "document.inspect", json!({}));
+                let volume = document["bodies"]
+                    .as_array()
+                    .and_then(|b| b.iter().find(|b| b["name"] == "Body"))
+                    .filter(|b| b["valid"] == true)
+                    .and_then(|b| b["volume"].as_f64());
+                let built = document["features"]
+                    .as_array()
+                    .and_then(|f| f.iter().find(|f| f["name"] == "Body"))
+                    .is_some_and(|f| f["status"] == "ok");
+                match area(row) {
+                    Some(area) => {
+                        assert_eq!(inspected["status"], "ok", "{what}, {step}: {inspected}");
+                        assert_eq!(inspected["dof"], 0, "{what}, {step}: {inspected}");
+                        assert!(
+                            built && volume.is_some_and(|v| (v - area).abs() <= 1e-9 * area),
+                            "{what}, {step}: a body of {volume:?} where the closed form is {area}"
+                        );
+                        true
+                    }
+                    None => {
+                        assert_eq!(
+                            inspected["status"], "failed",
+                            "{what}, {step}: the sketch ok at a size below 0: {inspected}"
+                        );
+                        assert!(
+                            !inspected["error"].as_str().unwrap_or_default().is_empty() && !built,
+                            "{what}, {step}: failed without words, or with a body: {inspected}"
+                        );
+                        false
+                    }
+                }
+            };
+            for first in 1..=ROWS.len() {
+                let mut s = drawn();
+                at(&mut s, first, &format!("row {first}"));
+                assert!(at(&mut s, 1, &format!("back from row {first}")));
+                for second in 1..=ROWS.len() {
+                    let mut s = drawn();
+                    at(&mut s, first, &format!("row {first}"));
+                    at(&mut s, second, &format!("row {first} then {second}"));
+                    assert!(at(
+                        &mut s,
+                        1,
+                        &format!("back from row {first} then {second}")
+                    ));
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------- back in one step (2026-10-17)
 
 /// A corner shape on a rectangle `w` by `h`, with its area for sizes above

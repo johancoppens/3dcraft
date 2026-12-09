@@ -54,7 +54,8 @@ use crate::sketch_mirror_cmds::{axis_line, new_axis};
 use crate::sketch_shapes_cmds::{Given, angle_value, length_value, new_point, the_tolerance};
 use crate::{CommandError, CommandSpec, Session};
 use craft3d_doc::{
-    ConstraintId, ConstraintKind, DistanceDirection, EntityId, Expr, Geometry, Sketch, SketchError,
+    ConstraintId, ConstraintKind, DistanceDirection, EntityId, Expr, FeatureId, Geometry, Sketch,
+    SketchError,
 };
 use craft3d_math::Portable;
 use serde_json::{Map, Value, json};
@@ -653,15 +654,54 @@ struct Ways {
     names: Vec<String>,
     tolerance: f64,
     table: Option<craft3d_expr::VariableTable>,
+    /// The names written inside square brackets in the document's
+    /// variables and in the sketch's dimensions: what picks a row of a
+    /// table (`dims[i].w`, `sizes[size].w`).
+    picks: Vec<String>,
     /// The variables at two other settings (`other_settings`), worked out
     /// when first asked for and not before: a corner none of whose lines
     /// is level now with its ends written apart never asks.
     others: std::cell::OnceCell<Vec<craft3d_expr::Evaluation>>,
 }
 
-fn ways(session: &Session, tolerance: f64) -> Result<Ways, CommandError> {
+/// The names written inside square brackets in `source`, added to `out`.
+fn names_in_brackets(source: &str, out: &mut Vec<String>) {
+    let mut depth = 0_usize;
+    let mut from = 0_usize;
+    for (at, c) in source.char_indices() {
+        if c == '[' {
+            if depth == 0 {
+                from = at.saturating_add(1);
+            }
+            depth = depth.saturating_add(1);
+        } else if c == ']' {
+            depth = depth.saturating_sub(1);
+            if depth == 0
+                && let Some(inside) = source.get(from..at)
+            {
+                out.extend(
+                    craft3d_expr::names_in(inside)
+                        .into_iter()
+                        .map(str::to_string),
+                );
+            }
+        }
+    }
+}
+
+fn ways(session: &Session, sketch: FeatureId, tolerance: f64) -> Result<Ways, CommandError> {
     let doc = session.document()?.history.current();
+    let mut picks = Vec::new();
+    for variable in &doc.variables {
+        names_in_brackets(variable.expr.source(), &mut picks);
+    }
+    if let Ok(sketch) = doc.sketch(sketch) {
+        for value in sketch.constraints.iter().filter_map(|c| c.kind.value()) {
+            names_in_brackets(value.source(), &mut picks);
+        }
+    }
     Ok(Ways {
+        picks,
         names: doc
             .variables
             .iter()
@@ -686,7 +726,11 @@ const SETTINGS: [(f64, f64); 2] = [(1.02, 0.618_033_988_75), (1.07, 0.754_877_66
 /// The document's variables at two other settings. Every variable written
 /// without another variable or a table (a number, with or without a unit)
 /// is moved, each by an amount of its own so that two that are equal now
-/// part, and the others follow by their formulas: a length or a number by
+/// part, and the others follow by their formulas. Not a number that picks
+/// a row of a table (a name written inside square brackets somewhere:
+/// `dims[i].w`, a Jig's choice `sizes[size].w`): a row and a fiftieth is
+/// no row, and every size taken from the table would have no value. A
+/// length or a number by
 /// the factor `1 + d` (2 to 5 % more, then 7 to 10 % more; its sign kept,
 /// so that a formula of ordinary dimensions stays where it has a value),
 /// a length of 0 to `d` mm, an angle by `30 d` degrees more (0.6 to 1.5,
@@ -709,7 +753,7 @@ fn other_settings(ways: &Ways) -> Vec<craft3d_expr::Evaluation> {
                 let Ok(value) = now.evaluate(variable.name()) else {
                     continue;
                 };
-                if follows {
+                if follows || ways.picks.iter().any(|pick| pick == variable.name()) {
                     continue;
                 }
                 let d = base - 1.0 + 0.03 * ((nth as f64 + 1.0) * spread).fract();
@@ -738,22 +782,26 @@ fn other_settings(ways: &Ways) -> Vec<craft3d_expr::Evaluation> {
 /// Three settings can agree where a fourth would not (`min(h, 8 mm)`
 /// beside `h` while h is below 8): such a line gets a guard though a
 /// value can tilt it, and a value that does meets the guard's words and
-/// its way out. An expression with no value at a setting is not one
-/// value, and its line gets no guard.
+/// its way out. An expression with no value at a setting (a row picked
+/// by a formula of a moved number, a square root whose argument has
+/// passed below 0) is not refuted there: the two are equal now, and they
+/// count as one value. That errs toward the guard too, the side with a
+/// way out; the other side stored a level rectangle half round with no
+/// way back (the review's round three: sizes from a table row by an
+/// index, both below 0 in one row).
 fn same_for_any_value(a: &Expr, b: &Expr, ways: &Ways) -> bool {
     if a.source().trim() == b.source().trim() {
         return true;
     }
     let others = ways.others.get_or_init(|| other_settings(ways));
-    !others.is_empty()
-        && others.iter().all(|values| {
-            match (values.evaluate(a.source()), values.evaluate(b.source())) {
-                (Ok(p), Ok(q)) => {
-                    (p.value - q.value).abs() <= 1e-9 * p.value.abs().max(q.value.abs()).max(1.0)
-                }
-                _ => false,
+    others.iter().all(
+        |values| match (values.evaluate(a.source()), values.evaluate(b.source())) {
+            (Ok(p), Ok(q)) => {
+                (p.value - q.value).abs() <= 1e-9 * p.value.abs().max(q.value.abs()).max(1.0)
             }
-        })
+            _ => true,
+        },
+    )
 }
 
 // ---------------------------------------------------------------- making
@@ -1519,7 +1567,7 @@ fn sketch_fillet(session: &mut Session, params: &Value) -> Run {
     };
     let held = radius.expr.is_some();
     let r = radius.value;
-    let ways = ways(session, tolerance)?;
+    let ways = ways(session, id, tolerance)?;
     let label = if corners.len() == 1 {
         "Round corner"
     } else {
@@ -1603,7 +1651,7 @@ fn sketch_chamfer(session: &mut Session, params: &Value) -> Run {
     // The cut's side is carried by the foot of its middle on the first
     // line, but where its angle is held (`cut_corners`).
     let foot = !(chamfer.held && matches!(chamfer.second, Second::Angle(_)));
-    let ways = ways(session, tolerance)?;
+    let ways = ways(session, id, tolerance)?;
     let label = if corners.len() == 1 {
         "Chamfer corner"
     } else {
