@@ -3,12 +3,15 @@
 //! weighted spline roof (the bowl `1e-3 (x² + y²)` or the saddle, degree
 //! 2, weights 1 to 1.3, 16 or 100 spans) against a plate whose bottom
 //! touches the bowl's bottom or lies 5 t under it, and against a rod whose
-//! top line does the same. The cap on a disc where no bound is had (the
-//! span the point lies in) refused 16 of these that `main` builds (at a
-//! touch: the cells about it ran out); at a touch the disc is `main`'s
-//! again. Each operation as `main` gives it (`main` 80040ecf, Check
-//! 48312784815): built with its shells and faces, a clean check and no
-//! violation, or refused.
+//! top line does the same; and the bowl of 100 spans 1.5 t over them. The
+//! cap on a disc where no bound is had (the span the point lies in) refused
+//! 16 of these that `main` builds (at a touch: the cells about it ran out);
+//! with the touch exempted it still refused the three `main` builds of the
+//! bowl 1.5 t over the plate, at five times `main`'s work, and the cap was
+//! removed (2026-12-09): where no bound is had the disc is `main`'s. Each
+//! operation as `main` gives it (`main` 80040ecf, Checks 48312784815 and
+//! 48323158857): built with its shells, faces and volume, a clean check
+//! and no violation, or refused.
 
 #![allow(
     clippy::unwrap_used,
@@ -75,37 +78,80 @@ fn rod() -> Body {
     primitives::cylinder(&frame, RADIUS, 4.0).unwrap()
 }
 
-/// What `main` gives: built with (shells, faces), or refused.
+/// What `main` gives: built with (shells, faces, volume), or refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Main {
-    Built(usize, usize),
+    Built(usize, usize, f64),
     Refused,
 }
 
-/// `main`'s outcome of each case (Check 48312784815), in the order the
-/// test asks them: the operations A∩B, A−B, B−A, A∪B of each roof against
-/// the plate, then the rod.
+/// `main`'s outcome of each case (Checks 48312784815 and 48323158857), in
+/// the order the test asks them: the operations A∩B, A−B, B−A, A∪B of
+/// each roof against the plate, then the rod.
 fn mains() -> Vec<Main> {
     use Main::{Built, Refused};
-    let bowl_plate = [Built(1, 6), Built(1, 6), Built(1, 11), Built(1, 11)];
-    let bowl_rod = [Built(1, 6), Built(1, 6), Built(1, 8), Built(1, 8)];
-    let refused = [Refused; 4];
-    let mut all = Vec::new();
-    // bowl touching 16, bowl 5 t clear 16: plate and rod built.
-    for _ in 0..2 {
-        all.extend(bowl_plate);
-        all.extend(bowl_rod);
-    }
-    // bowl touching 100: plate built, rod refused.
-    all.extend(bowl_plate);
-    all.extend(refused);
-    // bowl 5 t clear 100: both built.
-    all.extend(bowl_plate);
-    all.extend(bowl_rod);
-    // saddle crossing 16: plate refused, rod built.
-    all.extend(refused);
-    all.extend(bowl_rod);
-    all
+    vec![
+        // bowl touching, n = 16, plate: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 2.666733537007e-3),
+        Built(1, 6, 1.200000000000e1),
+        Built(1, 11, 7.997333266463e0),
+        Built(1, 11, 2.000000000000e1),
+        // bowl touching, n = 16, rod: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 1.186585501065e1),
+        Built(1, 6, 1.368117228878e-1),
+        Built(1, 8, 3.022934103483e2),
+        Built(1, 8, 3.142960770819e2),
+        // bowl 5t clear, n = 16, plate: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 2.686733537006e-3),
+        Built(1, 6, 1.200000000000e1),
+        Built(1, 11, 7.997313266463e0),
+        Built(1, 11, 2.000000000000e1),
+        // bowl 5t clear, n = 16, rod: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 1.186585501065e1),
+        Built(1, 6, 1.368317228878e-1),
+        Built(1, 8, 3.022934103483e2),
+        Built(1, 8, 3.142960970819e2),
+        // bowl touching, n = 100, plate: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 2.666668487933e-3),
+        Built(1, 6, 1.200000000000e1),
+        Built(1, 11, 7.997333331512e0),
+        Built(1, 11, 2.000000000000e1),
+        // bowl touching, n = 100, rod: A∩B, A−B, B−A, A∪B.
+        Refused,
+        Refused,
+        Refused,
+        Refused,
+        // bowl 5t clear, n = 100, plate: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 2.686668487932e-3),
+        Built(1, 6, 1.200000000000e1),
+        Built(1, 11, 7.997313331512e0),
+        Built(1, 11, 2.000000000000e1),
+        // bowl 5t clear, n = 100, rod: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 1.186585501065e1),
+        Built(1, 6, 1.368316578387e-1),
+        Built(1, 8, 3.022934103483e2),
+        Built(1, 8, 3.142960970168e2),
+        // saddle touching, n = 16, plate: A∩B, A−B, B−A, A∪B.
+        Refused,
+        Refused,
+        Refused,
+        Refused,
+        // saddle touching, n = 16, rod: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 1.186585501065e1),
+        Built(1, 6, 1.341449893507e-1),
+        Built(1, 8, 3.022934103483e2),
+        Built(1, 8, 3.142934103483e2),
+        // bowl 1.5t out, n = 100, plate: A∩B, A−B, B−A, A∪B.
+        Refused,
+        Built(1, 6, 1.200000000000e1),
+        Built(1, 11, 7.997327331512e0),
+        Built(1, 11, 2.000000000000e1),
+        // bowl 1.5t out, n = 100, rod: A∩B, A−B, B−A, A∪B.
+        Built(1, 6, 1.186585501065e1),
+        Refused,
+        Built(1, 8, 3.022934103483e2),
+        Built(1, 8, 3.142960830168e2),
+    ]
 }
 
 #[test]
@@ -120,6 +166,7 @@ fn weighted_roofs_touching_or_clear_as_main_builds_them() {
         ("bowl touching", 100, 1e-3, 1e-3, 0.0),
         ("bowl 5t clear", 100, 1e-3, 1e-3, 5e-6),
         ("saddle crossing", 16, 1e-3, -1e-3, 0.0),
+        ("bowl 1.5t out", 100, 1e-3, 1e-3, 1.5e-6),
     ] {
         for (oname, other) in [("plate", plate()), ("rod", rod())] {
             let block = block_under(roof(n, ax, ay, c)).unwrap();
@@ -156,8 +203,10 @@ fn weighted_roofs_touching_or_clear_as_main_builds_them() {
                             Ok(v) => v.violations.len().to_string(),
                             Err(e) => format!("? {e}"),
                         };
+                        let volume =
+                            craft3d_topo::mass_properties(&r.body).map_or(f64::NAN, |m| m.volume);
                         format!(
-                            "built shells={} faces={} defects={defects} violations={viol}",
+                            "built shells={} faces={} defects={defects} violations={viol} volume={volume:.12e}",
                             r.body.shells.len(),
                             r.body.faces.len()
                         )
@@ -165,10 +214,13 @@ fn weighted_roofs_touching_or_clear_as_main_builds_them() {
                 };
                 println!("R12B {label}: {outcome} [{took:.2}s] <{units} units>");
                 let right = match (&got, want) {
-                    (Ok(r), Main::Built(shells, faces)) => {
+                    (Ok(r), Main::Built(shells, faces, volume)) => {
+                        let v =
+                            craft3d_topo::mass_properties(&r.body).map_or(f64::NAN, |m| m.volume);
                         r.body.shells.len() == shells
                             && r.body.faces.len() == faces
                             && outcome.contains("defects=0 violations=0")
+                            && (v - volume).abs() <= 1e-9 * volume.abs()
                     }
                     (Err(_), Main::Refused) => true,
                     _ => false,
@@ -183,11 +235,13 @@ fn weighted_roofs_touching_or_clear_as_main_builds_them() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// PROBE (ignored): weighted roofs at and near a touch, the cap's
-/// remaining ground sought: the trough `1e-3 x²` (a touch along a line),
-/// the bowl and the saddle, 16 and 100 spans, touching, half a tolerance
-/// into and out of the plate's bottom (or the rod's top line), and 5
-/// tolerances clear; every operation's outcome and work (`R12C` lines).
+/// PROBE (ignored): weighted roofs at and near a touch, where the cap with
+/// the touch exempted was sought to refuse what `main` builds (it did: the
+/// bowl of 100 spans 1.5 t over the plate): the trough `1e-3 x²` (a touch
+/// along a line), the bowl and the saddle, 16 and 100 spans, touching, half
+/// a tolerance and one and a half into and out of the plate's bottom (or
+/// the rod's top line), 3 tolerances out and 5 clear; every operation's
+/// outcome, volume and work (`R12C` lines).
 #[test]
 #[ignore = "probe: cargo test --release -- --ignored --nocapture"]
 fn probe_weighted_roofs_near_a_touch() {

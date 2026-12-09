@@ -1,5 +1,6 @@
 //! The twelfth review's probe of the missed-loop mend (2026-12-09), taken
-//! in as ignored probes (cargo test --release -- --ignored --nocapture): where the cap of `disc_limit` (the distance to the edge of
+//! in as ignored probes (cargo test --release -- --ignored --nocapture; the cap they ask about was removed on 2026-12-09,
+//! where no bound is proven the disc is `main`'s again): where the cap of `disc_limit` (the distance to the edge of
 //! the point's span, where no bound is proven) is much smaller than
 //! main's rings, and what the exemption at a pole (8b395e67, `pinched`)
 //! gives back. Meetings only, each with its work in allowance units, the

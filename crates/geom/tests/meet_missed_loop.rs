@@ -516,9 +516,9 @@ fn a_closed_curve_beside_a_bowl_far_over_a_plane_is_traced() {
 }
 
 /// The same against a cylinder (radius 5, its top line under the bowl's
-/// bottom), where no bound is had and the disc is only capped at the span
-/// its point lies in: what is still missed is counted, not hoped away
-/// (owed: docs/design/booleans.md › *A closed curve inside a disc*).
+/// bottom; the bound of `ρ² − r²` since d7d0abe6): what is still missed is
+/// counted, not hoped away (owed: docs/design/booleans.md › *A closed
+/// curve inside a disc*).
 #[test]
 fn a_closed_curve_beside_a_bowl_over_a_cylinder() {
     let mut verdicts = Vec::new();
@@ -547,7 +547,7 @@ fn a_closed_curve_beside_a_bowl_over_a_cylinder() {
         .filter(|v| matches!(v, Verdict::Missed(..)))
         .count();
     println!(
-        "a bowl over a cylinder: {} asked, {missed} missed (the cap is no proof)",
+        "a bowl over a cylinder: {} asked, {missed} missed",
         verdicts.len()
     );
 }
@@ -674,8 +674,9 @@ fn a_closed_curve_beside_a_trough_on_round_faces_is_traced() {
 }
 
 /// The bowl over a ball, a cone and a torus as over the cylinder: against
-/// the ball the disc is bound (the squared distance to its centre), against
-/// the cone and the torus only capped.
+/// the ball the disc is bound (the squared distance to its centre); against
+/// the cone and the torus no bound is had and the disc is the one its rings
+/// take, as on `main` (the misses counted, owed).
 #[test]
 fn a_closed_curve_beside_a_bowl_over_round_faces() {
     for (name, other) in [
@@ -710,12 +711,12 @@ fn a_closed_curve_beside_a_bowl_over_round_faces() {
     }
 }
 
-/// The cap's blind spot: one Bézier span of degree `N` (no knot to hold a
-/// disc to), a bowl `1e-3` 5 tolerances over the other face with a bump
-/// of the control point nearest (0.3, 0.0125) 19 tolerances through it.
-/// Against the plane, the cylinder and the ball the bound sees it; against
-/// the cone and the torus only the cap stands, and the span is the whole
-/// patch: what is missed there is counted.
+/// One Bézier span of degree `N` (no knot to hold a disc to), a bowl
+/// `1e-3` 5 tolerances over the other face with a bump of the control
+/// point nearest (0.3, 0.0125) 19 tolerances through it. Against the
+/// plane, the cylinder and the ball the bound sees it; against the cone
+/// and the torus no bound is had (the rings alone, as on `main`): what is
+/// missed there is counted.
 #[test]
 fn a_closed_curve_inside_one_span_of_high_degree() {
     const N: usize = 12;
