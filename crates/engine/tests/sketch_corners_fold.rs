@@ -633,6 +633,57 @@ fn a_corner_keeps_its_side_through_any_angle() {
     }
 }
 
+/// Where a rounded corner stops: its arc of radius r leaves each line at
+/// r / tan(t / 2) from the corner point, which is the whole line of
+/// length L at t = 2 atan(r / L) (11.42 degrees for 2 on 20): right just
+/// above, failed just below, and failed a hair either side of no corner
+/// at all (t at 1e-9, 1e-6 and 1e-3 rad and below 0 by as much), where
+/// the corner's two lines all but lie on each other: with words that name
+/// the variable, nothing stored, and the corner whole when t is back.
+#[test]
+fn a_rounded_corner_fails_where_its_arc_no_longer_fits_and_a_hair_from_no_corner() {
+    for k in SCALES {
+        let mut walk = Walk::new(k, false, "a rounded corner near no corner");
+        triangle(&mut walk, 60.0);
+        walk.set("r", 2.0);
+        walk.run(
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": ["e1"], "radius": "r"}),
+        );
+        walk.extrude();
+        let right = |degrees: f64| Want::Right(triangle_area(degrees) - fillet_cut(2.0, degrees));
+        walk.check(right(60.0), "drawn");
+        for hair in [
+            "0.001",
+            "0.000001",
+            "0.000000001",
+            "0",
+            "-0.000000001",
+            "-0.000001",
+            "-0.001",
+        ] {
+            walk.run(
+                "variable.set",
+                json!({"name": "t", "expr": format!("{hair} rad")}),
+            );
+            walk.check(Want::Fails(&["L * sin(t)"]), &format!("t {hair} rad"));
+            walk.set_angle("t", 60.0);
+            walk.check(right(60.0), &format!("t back from {hair} rad"));
+        }
+        // Either side of where the arc takes the whole line.
+        walk.set_angle("t", 20.0);
+        walk.check(right(20.0), "t 20");
+        walk.set_angle("t", 12.0);
+        walk.check(right(12.0), "t 12");
+        walk.set_angle("t", 11.0);
+        walk.check(Want::Fails(&["L * sin(t)"]), "t 11");
+        walk.set_angle("t", 12.0);
+        walk.check(right(12.0), "t 12 again");
+        walk.set_angle("t", 60.0);
+        walk.check(right(60.0), "t 60 again");
+    }
+}
+
 // ------------------------------------------------- history, files, several
 
 #[test]

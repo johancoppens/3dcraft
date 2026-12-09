@@ -192,7 +192,8 @@ A corner comes with a few construction lines, its *ties*: from each line's new e
 and from each end of a rounded corner's arc to its centre (or the line from a cut's middle to the first
 line). They are what keeps the corner on its side and no part of the profile; leave them alone. The sketch
 lists one constraint of each rounded corner as redundant: that is meant (it fails the sketch where the arc
-would otherwise collapse onto one point). To take a corner back, undo it (`edit.undo`): no command joins
+would otherwise collapse onto one point), and the answer says so under `kept`, as it does of every
+redundant constraint a corner or a mirror keeps on purpose. To take a corner back, undo it (`edit.undo`): no command joins
 the two lines again yet.
 
 A rounded or cut corner keeps the side it was drawn on. When a variable makes its radius or distance 0 or

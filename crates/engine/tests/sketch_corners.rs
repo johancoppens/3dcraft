@@ -301,10 +301,10 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         assert_eq!(rounded["corners"], ids(&["e1", "e2", "e3", "e4"]));
         // Per corner each line's angle to its tie, the first tie's to the
-        // radius line and the ties equal, then the arcs equal and per
+        // radius line and the ties equal, then the arcs equal; last per
         // corner its guard (the second tie's angle to the second radius
-        // line, which the rest implies: listed redundant, c24 to c27);
-        // then the axis line's four holds and
+        // line, which the rest implies: listed redundant, c30 to c33).
+        // Before those the axis line's four holds and
         // the way of the left side (e8, for the corner at e1) and of the
         // right side (e6, for the corner at e2), which serve the other two
         // corners too: listed redundant beside the sides' own `vertical`.
@@ -312,9 +312,28 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         assert_eq!(rounded["constraints"], constraints(5, 33), "{rounded}");
         assert_eq!(
             rounded["redundant"],
-            json!(["c24", "c25", "c26", "c27", "c32", "c33"]),
+            json!(["c28", "c29", "c30", "c31", "c32", "c33"]),
             "{rounded}"
         );
+        // Of each the answer says what it is there for, and the sketch
+        // says the same of the constraint: none is a leftover to delete.
+        const WAY: &str = "kept to hold the way the corner's level line was drawn: leave it in";
+        const SIDE: &str = "kept to hold the rounded corner's side: leave it in";
+        assert_eq!(
+            rounded["kept"],
+            json!({"c28": WAY, "c29": WAY, "c30": SIDE, "c31": SIDE, "c32": SIDE, "c33": SIDE}),
+            "{rounded}"
+        );
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        assert_eq!(inspected["kept"], rounded["kept"], "{inspected}");
+        for constraint in inspected["constraints"].as_array().unwrap() {
+            let id = constraint["id"].as_str().unwrap();
+            assert_eq!(
+                constraint.get("note"),
+                rounded["kept"].get(id),
+                "{constraint}"
+            );
+        }
         assert!(rounded.get("rewired").is_none(), "{rounded}");
         // The lines keep their ids, cut back to the arcs; the corners stay
         // where they were.
@@ -371,8 +390,8 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         // c1 to c4 hold from and to, c5 to c8 keep it square; then per
         // corner four (two ties, the radius line, the ties equal), the
-        // three arcs equal and the radius, the four guards, the axis
-        // line's four and the two kept ways.
+        // three arcs equal and the radius, the axis line's four and the
+        // two kept ways, the four guards.
         assert_eq!(rounded["constraints"], constraints(9, 38), "{rounded}");
         extrude(&mut s, depth);
         assert_prism(
@@ -505,10 +524,10 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
         ids(&["e14", "e15", "e16", "e17", "e18", "e21"])
     );
     assert_eq!(rounded["arcs"], ids(&["e13"]));
-    // The two ties, the radius line, the ties equal, the radius, the
-    // guard; the axis line's four holds and the bottom's way.
+    // The two ties, the radius line, the ties equal, the radius; the
+    // axis line's four holds and the bottom's way; the guard.
     assert_eq!(rounded["constraints"], constraints(9, 19), "{rounded}");
-    assert_eq!(rounded["redundant"], json!(["c14", "c19"]), "{rounded}");
+    assert_eq!(rounded["redundant"], json!(["c18", "c19"]), "{rounded}");
     let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
     assert_eq!(inspected["constraints"].as_array().unwrap().len(), 19);
     // Each tie runs from a line's new end to the corner point, or from it,
@@ -980,6 +999,16 @@ fn a_mirrored_half_follows_its_original() {
         assert_eq!(listed.len(), 10, "{what}: {mirrored}");
         let held = json!([listed[8], listed[9]]);
         assert_eq!(mirrored["redundant"], held, "{what}: {mirrored}");
+        // The answer says what each is there for.
+        let kept = mirrored["kept"].as_object().unwrap();
+        assert_eq!(kept.len(), held.as_array().unwrap().len(), "{mirrored}");
+        for id in held.as_array().unwrap() {
+            assert_eq!(
+                kept[id.as_str().unwrap()],
+                "kept to hold the mirror's shared point on its line: leave it in",
+                "{what}: {mirrored}"
+            );
+        }
         let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
         let on: Vec<&Value> = inspected["constraints"]
             .as_array()
@@ -1508,6 +1537,53 @@ fn fifty_corners_in_one_call_follow_their_variables() {
             &format!("{name} {value}"),
         );
     }
+}
+
+/// A rounded corner's guard (the constraint the sketch lists as redundant
+/// and the answer says is kept to hold the corner's side) deleted: the
+/// corner is still held and right, by its other ties, with one constraint
+/// fewer listed; what is lost is only the failure where the arc would
+/// collapse.
+#[test]
+fn a_rounded_corners_guard_deleted_leaves_the_corner_held_and_right() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    run(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["40 mm", "20 mm"]}),
+    );
+    let rounded = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e3"], "radius": "3 mm"}),
+        0,
+        "rounded",
+    );
+    extrude(&mut s, 1.0);
+    let right = 800.0 - (1.0 - PI / 4.0) * 9.0;
+    close(&body(&mut s, "Body")["volume"], right, "rounded");
+    let kept = rounded["kept"].as_object().unwrap();
+    let guards: Vec<&String> = kept
+        .iter()
+        .filter(|(_, note)| *note == "kept to hold the rounded corner's side: leave it in")
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(guards.len(), 1, "{rounded}");
+    let deleted = run(
+        &mut s,
+        "sketch.delete",
+        json!({"sketch": "S", "constraint": guards[0]}),
+    );
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+    assert_eq!(deleted["dof"], 0, "{deleted}");
+    assert_eq!(
+        deleted["kept"].as_object().unwrap().len(),
+        kept.len() - 1,
+        "{deleted}"
+    );
+    clean(&mut s, 0, "the guard deleted");
+    close(&body(&mut s, "Body")["volume"], right, "the guard deleted");
 }
 
 #[test]

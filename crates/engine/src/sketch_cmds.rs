@@ -534,6 +534,26 @@ fn solve_summary(map: &mut Map<String, Value>, result: &SketchResult) {
     }
 }
 
+/// The constraints the solver lists as redundant that a corner or a
+/// mirror keeps on purpose, each with what it is there for
+/// (`sketch_corner_cmds::kept_note`), under `kept`: an answer that lists
+/// them under `redundant` says beside it that they are no leftovers.
+fn kept_on_purpose(map: &mut Map<String, Value>, sketch: &Sketch, result: &SketchResult) {
+    let kept: Map<String, Value> = result
+        .constraints
+        .iter()
+        .filter(|c| c.state == ConstraintState::Redundant)
+        .filter_map(|c| {
+            let constraint = sketch.constraints.iter().find(|k| k.id == c.id)?;
+            let note = crate::sketch_corner_cmds::kept_note(sketch, &constraint.kind)?;
+            Some((c.id.to_string(), Value::from(note)))
+        })
+        .collect();
+    if !kept.is_empty() {
+        map.insert("kept".into(), kept.into());
+    }
+}
+
 /// What a sketch command returns: the sketch feature, how it regenerated
 /// and solved, and the command's own fields. Given the features that
 /// failed `before` the edit ([`failing`], taken before it), also
@@ -579,6 +599,7 @@ pub(crate) fn sketch_result(
                 if !collapsed.is_empty() {
                     map.insert("collapsed".into(), collapsed.into());
                 }
+                kept_on_purpose(map, sketch, solved);
             }
         }
         if let Value::Object(own) = own {
@@ -1450,6 +1471,13 @@ fn sketch_inspect(session: &mut Session, params: &Value) -> Run {
                     if let Some(residual) = outcome.residual {
                         map.insert("residual".into(), residual.into());
                     }
+                    // A redundant constraint that is kept on purpose
+                    // says what for.
+                    if outcome.state == ConstraintState::Redundant
+                        && let Some(note) = crate::sketch_corner_cmds::kept_note(sketch, kind)
+                    {
+                        map.insert("note".into(), note.into());
+                    }
                 }
             }
             entry
@@ -1458,6 +1486,7 @@ fn sketch_inspect(session: &mut Session, params: &Value) -> Run {
     if let Some(map) = result.as_object_mut() {
         if let Some(solved) = solved {
             solve_summary(map, solved);
+            kept_on_purpose(map, sketch, solved);
             if let Value::Object(place) = frame_json(solved) {
                 map.extend(place);
             }
