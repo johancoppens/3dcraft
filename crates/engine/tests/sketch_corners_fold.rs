@@ -693,6 +693,107 @@ fn a_rounded_corner_fails_where_its_arc_no_longer_fits_and_a_hair_from_no_corner
     }
 }
 
+/// A rounded corner opened toward a straight line (the corner's angle
+/// toward 180 degrees, where the arc and its ties shrink to nothing): up
+/// to 178 degrees it is drawn and comes back to the angle it was drawn
+/// with in one step, in every size. From 179 degrees on it is drawn too
+/// (the sketch ok and held), and the one step back is right or fails the
+/// sketch with words that name what changed, nothing stored (measured:
+/// it fails in five of these six sizes; the solve starts from the stored
+/// state, and ties a hundredth of the radius long are a poor start for a
+/// far jump: the far drag owed in the design note); by way of 175 degrees
+/// it comes back, always. The same when the angle and the radius change
+/// together in one step, as a table's row or `param.set` changes them.
+#[test]
+fn a_rounded_corner_all_but_flat_comes_back_by_way_of_a_smaller_angle() {
+    for (len, r) in [
+        (20.0, 3.0),
+        (20.0, 2.0),
+        (40.0, 2.0),
+        (40.0, 3.0),
+        (100.0, 1.0),
+        (10.0, 4.0),
+    ] {
+        let area = |degrees: f64, r: f64| {
+            len * len * degrees.to_radians().psin() / 2.0 - fillet_cut(r, degrees)
+        };
+        let drawn = |what: &str| -> Walk {
+            let mut walk = Walk::new(1.0, false, what);
+            walk.set("L", len);
+            walk.set_angle("t", 60.0);
+            let made = walk.run(
+                "sketch.polyline",
+                json!({"sketch": "S", "closed": true,
+                    "points": [["0 mm", "0 mm"], ["L", "0 mm"], ["L * cos(t)", "L * sin(t)"]]}),
+            );
+            assert_eq!(made["dof"], 0, "{made}");
+            walk.set("r", r);
+            walk.run(
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e1"], "radius": "r"}),
+            );
+            walk.extrude();
+            walk.check(Want::Right(area(60.0, r)), "drawn");
+            for name in ["t", "r"] {
+                walk.run("variable.publish", json!({"name": name}));
+            }
+            walk
+        };
+        for far in [120.0, 150.0, 170.0, 175.0, 178.0] {
+            let mut walk = drawn(&format!("side {len} rounded by {r}, opened to {far}"));
+            walk.set_angle("t", far);
+            walk.check(Want::Right(area(far, r)), &format!("t {far}"));
+            walk.set_angle("t", 60.0);
+            walk.check(Want::Right(area(60.0, r)), &format!("t back from {far}"));
+        }
+        // Back by the angle alone, and by the angle and the radius (halved)
+        // together.
+        for (far, both) in [
+            (179.0, false),
+            (179.5, false),
+            (179.9, false),
+            (179.99, false),
+            (179.0, true),
+            (179.9, true),
+            (179.99, true),
+        ] {
+            let what = format!("side {len} rounded by {r}, flat at {far}, both {both}");
+            let mut walk = drawn(&what);
+            walk.set_angle("t", far);
+            let there = walk.inspect();
+            assert_eq!(there["status"], "ok", "{what}: {there}");
+            assert_eq!(there["dof"], 0, "{what}: {there}");
+            let flat = walk.stored();
+            let then = if both { r / 2.0 } else { r };
+            let back = |walk: &mut Walk| {
+                if both {
+                    walk.run(
+                        "param.set",
+                        json!({"values": {"t": "60 deg", "r": format!("{then} mm")}}),
+                    );
+                } else {
+                    walk.set_angle("t", 60.0);
+                }
+            };
+            back(&mut walk);
+            if walk.inspect()["status"] == "ok" {
+                walk.check(Want::Right(area(60.0, then)), "back in one step");
+                continue;
+            }
+            println!("FOLD {what}: no one step back");
+            let words = walk.inspect()["error"].to_string();
+            assert!(words.contains("`L * sin(t)`, now "), "{what}: {words}");
+            assert_eq!(walk.stored(), flat, "{what}: a failed sketch stored moved");
+            // The angle first to 175 degrees (the radius as the failed
+            // step left it: halved, where both changed).
+            walk.set_angle("t", 175.0);
+            walk.check(Want::Right(area(175.0, then)), "t 175 from the flat corner");
+            back(&mut walk);
+            walk.check(Want::Right(area(60.0, then)), "back by way of 175");
+        }
+    }
+}
+
 // ------------------------------------------------- history, files, several
 
 #[test]

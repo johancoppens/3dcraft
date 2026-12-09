@@ -193,6 +193,10 @@ and from a rounded corner's arc to its centre (or the line from a cut's middle t
 what keeps the corner on its side and no part of the profile; leave them alone. To take a corner back, undo
 it (`edit.undo`): no command joins the two lines again yet.
 
+A rounded corner opened to within a degree of a straight line (179 degrees and more) is drawn, but from
+there a jump of the angle straight back to a sharp corner can fail the sketch: nothing is lost, and it
+follows again when the angle is first taken to 178 degrees or less.
+
 A rounded or cut corner keeps the side it was drawn on. When a variable makes its radius or distance 0 or
 less, or more than a line has room for, or turns the corner inside out (the plate's `w` below 0), the sketch
 fails and says what changed: *"… Changed since the sketch last solved: c3 holds the x of e2 at `w`, now
