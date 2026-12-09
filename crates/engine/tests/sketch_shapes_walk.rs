@@ -614,6 +614,35 @@ enum May {
     Go,
 }
 
+/// The points of sketch `S` as the document keeps them (where the next
+/// solve starts), by number: `document.inspect` gives each feature's
+/// parameters as stored.
+fn stored(s: &mut Session) -> BTreeMap<u64, (f64, f64)> {
+    let Ok(document) = s.execute("document.inspect", &json!({})) else {
+        return BTreeMap::new();
+    };
+    let Some(sketch) = document["features"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["name"] == "S"))
+    else {
+        return BTreeMap::new();
+    };
+    sketch["params"]["entities"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter(|e| e["geometry"]["type"] == "point")
+                .filter_map(|e| {
+                    Some((
+                        e["id"].as_u64()?,
+                        (e["geometry"]["x"].as_f64()?, e["geometry"]["y"].as_f64()?),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn sketch_inspect(s: &mut Session) -> Option<Value> {
     s.execute("sketch.inspect", &json!({"sketch": "S"})).ok()
 }
@@ -632,6 +661,7 @@ fn step(
     walked.insert(id.to_string());
     let what = format!("{}: {id} {params}", shape.name);
     let before = sketch_inspect(s);
+    let kept = stored(s);
     let answer = s.execute(id, params);
     assert_ne!(
         s.regeneration_matches_a_full_one(),
@@ -650,17 +680,22 @@ fn step(
             Some("failed") => {
                 let words = inspected["error"].as_str().unwrap_or_default();
                 assert!(!words.is_empty(), "{what}: failed with no words");
-                // A dragged point keeps where it was dragged to, as where
-                // the next solve starts.
-                let dragged = params.get("at").and(params["entity"].as_str());
-                if let Some(before) = &before {
-                    let (was, now) = (points(before), points(inspected));
-                    for (point, place) in &was {
-                        if let Some(now) = now.get(point)
-                            && Some(point.as_str()) != dragged
-                        {
-                            assert_eq!(now, place, "{what}: failed, and {point} moved");
-                        }
+                // Nothing stored: the points the document keeps are where
+                // they were (what `sketch.inspect` shows of a failed sketch
+                // is the failed solve's), but for a dragged point, which
+                // keeps where it was dragged to as where the next solve
+                // starts.
+                let dragged = params
+                    .get("at")
+                    .and(params["entity"].as_str())
+                    .and_then(|e| e.strip_prefix('e'))
+                    .and_then(|n| n.parse::<u64>().ok());
+                let now = stored(s);
+                for (point, place) in &kept {
+                    if let Some(now) = now.get(point)
+                        && Some(*point) != dragged
+                    {
+                        assert_eq!(now, place, "{what}: failed, and e{point} was stored moved");
                     }
                 }
                 Left::Failed
