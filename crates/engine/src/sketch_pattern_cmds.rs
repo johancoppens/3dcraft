@@ -23,7 +23,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[spec!(
     "sketch.pattern",
     "Sketch Pattern",
     r#"{"sketch": id or name, "entities": [entity id, ...], "patterns": [pattern id, ...], "count": expr, "step": [expr, expr], "count2": expr, "step2": [expr, expr], "chain": [point id, point id], "angle": expr, "center": point id or [expr, expr], "skip": [instance, ...], "replace": pattern id}"#,
-    "Repeats seed entities of a sketch (lines, arcs, circles, splines and points; the points of curves come along) as rigid images of their solved shape: count instances, the seed's included (a whole number of at least 1, an expression such as \"floor(span / pitch)\"). step makes a row, instance k moved by k * step in the sketch's axes; count2 and step2 add rows: a grid. chain alone makes a chained run: the seed runs from the first point to the second, and each instance starts where the one before ends (the step is to - from, as solved), so the joints are shared exactly and a profile closes at any count. angle with center (a point of the sketch, or fixed coordinates) turns instance k by k * angle counter-clockwise; with chain as well it is a ring of runs, whose end has to be its start turned by angle. The instances are made at every regeneration from the solved seed and named after it: e7[3] is instance 3 of the seed curve e7 (e7[2,4] in a grid), so F2:side(e7[3]) is the side of instance 3, and a reference to an instance that a smaller count no longer has fails rather than moving to another. A point of an instance can be constrained or ended on where a point is taken: \"e5[3]\", or \"e5[last]\" for the last instance whatever the count (coincident with a fixed point, it lets the solver find the step of a run). patterns puts whole patterns in the seed (a pattern of a pattern, at most three levels deep; each pattern in one seed): the run of tabs p1 repeated cell by cell. Their instances are named innermost first, e3[2][1] being instance 2 of the inner pattern in instance 1 of the outer one, and e3[2] in instance 0 (so wrapping renames nothing); a point of them is \"e8[last][last]\", and a seed curve may start on an image point of a pattern in its seed (\"e8[last]\"), as may a chain. skip leaves out instances of this pattern's own level, by number (3, \"3\", or [2, 4] / \"2,4\" in a grid): never instance 0; one past the count is kept and back when the count grows; not in a chained run or a ring yet. replace edits pattern \"p1\": what is not given stays. Returns the pattern's id and its instances.",
+    "Repeats seed entities of a sketch (lines, arcs, circles, splines and points; the points of curves come along) as rigid images of their solved shape: count instances, the seed's included (a whole number of at least 1, an expression such as \"floor(span / pitch)\"). step makes a row, instance k moved by k * step in the sketch's axes; count2 and step2 add rows: a grid. chain alone makes a chained run: the seed runs from the first point to the second, and each instance starts where the one before ends (the step is to - from, as solved), so the joints are shared exactly and a profile closes at any count. angle with center (a point of the sketch, or fixed coordinates) turns instance k by k * angle counter-clockwise; with chain as well it is a ring of runs, whose end has to be its start turned by angle. The instances are made at every regeneration from the solved seed and named after it: e7[3] is instance 3 of the seed curve e7 (e7[2,4] in a grid), so F2:side(e7[3]) is the side of instance 3, and a reference to an instance that a smaller count no longer has fails rather than moving to another. A point of an instance can be constrained or ended on where a point is taken: \"e5[3]\", or \"e5[last]\" for the last instance whatever the count (coincident with a fixed point, it lets the solver find the step of a run). patterns puts whole patterns in the seed (a pattern of a pattern, at most three levels deep; each pattern in one seed): the run of tabs p1 repeated cell by cell. Their instances are named innermost first, e3[2][1] being instance 2 of the inner pattern in instance 1 of the outer one, and e3[2] in instance 0 (so wrapping renames nothing); a point of them is \"e8[last][last]\", and a seed curve may start on an image point of a pattern in its seed (\"e8[last]\"), as may a chain. skip leaves out instances of this pattern's own level, by number (3, \"3\", or [2, 4] / \"2,4\" in a grid): never instance 0; one past the count is kept and back when the count grows; not in a chained run or a ring yet. replace edits pattern \"p1\": what is not given stays. Returns the pattern's id and its instances, and warnings when the seed holds only points and a curve outside it (not a construction curve) is built on one of them (\"only points are repeated; circle e6 has e5 as its centre\"): only the points are repeated, not the curve; put the curve in the seed to repeat it (a pattern of loose points is taken as it is).",
     doc: true,
     sketch_pattern
 )];
@@ -354,12 +354,22 @@ fn sketch_pattern(session: &mut Session, params: &Value) -> Run {
             .and_then(|s| s.patterns.iter().find(|r| r.id == pattern))
             .map(|r| r.instances())
     };
+    let loose = session
+        .document()?
+        .history
+        .current()
+        .sketch(id)
+        .ok()
+        .and_then(|sketch| points_without_their_curves(sketch, pattern));
     let mut own = json!({ "pattern": pattern.to_string() });
     if let Some(map) = own.as_object_mut() {
         map.insert(
             "instances".into(),
             instances.map_or(Value::Null, Value::from),
         );
+        if let Some(warning) = loose {
+            map.insert("warnings".into(), json!([warning]));
+        }
         if let Some(removal) = removal {
             if !removal.images.is_empty() {
                 map.insert("imagesDeleted".into(), ids(&removal.images).into());
@@ -379,6 +389,69 @@ fn sketch_pattern(session: &mut Session, params: &Value) -> Run {
         }
     }
     sketch_result(session, id, Some(&before), own)
+}
+
+/// Most curves a warning of [`points_without_their_curves`] names.
+const NAMED_CURVES: usize = 5;
+
+/// When the seed of `pattern` holds only points and a curve outside it is
+/// built on one of them (the centre of a circle, an end of a line), the
+/// warning that only the points are repeated, naming the curves: a seed
+/// of a circle's centre alone is the circle's pattern by mistake. `None`
+/// for a seed with a curve or a pattern in it, and for loose points.
+fn points_without_their_curves(sketch: &Sketch, pattern: PatternId) -> Option<String> {
+    let pattern = sketch.pattern(pattern)?;
+    let points_only = pattern.patterns.is_empty()
+        && !pattern.seed.is_empty()
+        && pattern.seed.iter().all(|id| {
+            matches!(
+                sketch.entity(*id).map(|e| &e.geometry),
+                Ok(Geometry::Point { .. } | Geometry::Image { .. })
+            )
+        });
+    if !points_only {
+        return None;
+    }
+    let seed = &pattern.seed;
+    let mut named = Vec::new();
+    for entity in &sketch.entities {
+        // A construction curve on a seed point (a construction line's
+        // end, a centre circle) is a guide, not a curve meant to repeat.
+        if seed.contains(&entity.id) || entity.construction {
+            continue;
+        }
+        let found = match &entity.geometry {
+            Geometry::Circle { center, .. } if seed.contains(center) => {
+                Some((*center, "its centre"))
+            }
+            Geometry::Arc { center, .. } if seed.contains(center) => Some((*center, "its centre")),
+            Geometry::Line { start, end } | Geometry::Arc { start, end, .. } => [*start, *end]
+                .into_iter()
+                .find(|p| seed.contains(p))
+                .map(|p| (p, "an end")),
+            other => other
+                .points()
+                .into_iter()
+                .find(|p| seed.contains(p))
+                .map(|p| (p, "one of its points")),
+        };
+        if let Some((point, role)) = found {
+            named.push((entity.id, entity.geometry.type_name(), point, role));
+        }
+    }
+    let (first, ..) = named.first().copied()?;
+    let mut said: Vec<String> = named
+        .iter()
+        .take(NAMED_CURVES)
+        .map(|(curve, kind, point, role)| format!("{kind} {curve} has {point} as {role}"))
+        .collect();
+    if named.len() > NAMED_CURVES {
+        said.push(format!("and {} more", named.len() - NAMED_CURVES));
+    }
+    Some(format!(
+        "only points are repeated; {}. To repeat a curve, put it in the seed (\"entities\": [\"{first}\"]): the points it is built on come along",
+        said.join("; ")
+    ))
 }
 
 fn state_name(state: ConstraintState) -> &'static str {

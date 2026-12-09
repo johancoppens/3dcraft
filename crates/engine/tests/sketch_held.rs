@@ -386,8 +386,11 @@ fn bad_held_coordinates_are_refused() {
 
 /// An arc end held at expressions that put it off the circle through the
 /// start is not snapped onto it (its constraints would pull it back): it
-/// is drawn and held as given, and the path warns, as for an end given by
-/// id. The same end given as numbers is snapped, as before.
+/// is drawn and held as given. Its start and centre are held here too, so
+/// no solve can keep all three: the sketch fails, and its error says so in
+/// the path's words (since 2026-12-08; before, a warning said so beside
+/// the solver's "constraint cN conflicts"). The same end given as numbers
+/// is snapped, as before.
 #[test]
 fn a_held_arc_end_off_its_circle_is_warned_about_not_snapped() {
     let mut s = session();
@@ -402,10 +405,17 @@ fn a_held_arc_end_off_its_circle_is_warned_about_not_snapped() {
         ] }),
     );
     assert!(held.get("snapped").is_none(), "{held}");
-    let warnings = held["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{held}");
+    assert_eq!(held["status"], "failed", "{held}");
+    assert!(held.get("warnings").is_none(), "{held}");
     assert!(
-        warnings[0].as_str().unwrap().starts_with("segments[0]:"),
+        held["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("segments[0]: the arc's start (10, 0), its end (0, 10.0")
+            && held["error"]
+                .as_str()
+                .unwrap()
+                .contains("and its centre (0, 0) are all held at their expressions"),
         "{held}"
     );
     let end = held["points"][1].as_str().unwrap().to_string();

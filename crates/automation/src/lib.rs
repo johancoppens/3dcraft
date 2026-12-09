@@ -36,6 +36,10 @@ pub mod mcp;
 pub mod proof;
 mod registry;
 pub mod rpc;
+/// `craft3d-cli mcp setup`: the 3DCraft entry written into the MCP
+/// configuration of the AI tools on this computer.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod setup;
 
 /// Reading one request line with a size cap, for a host that serves the
 /// protocol on a transport of its own (the desktop app's TCP listener).

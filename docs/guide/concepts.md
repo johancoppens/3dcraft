@@ -134,9 +134,35 @@ origin; y is then the normal × x), so on the bottom of a block x is world X and
 a part from below, a sketch on the `xy` plane is often simpler.
 
 **Drawing.** Entities are added with `sketch.point`, `sketch.line`, `sketch.polyline`, `sketch.rect`,
-`sketch.circle`, `sketch.arc`, `sketch.path` (lines and arcs end to end), `sketch.spline`, `sketch.curve`
-(a curve from formulas, [Formulas › Curves from formulas](formulas.md#curves-from-formulas)) and
-`sketch.pattern`. Each gets an id, `e1`, `e2`, …, returned by the command.
+`sketch.circle`, `sketch.arc`, `sketch.path` (lines and arcs end to end), `sketch.slot`, `sketch.polygon`,
+`sketch.spline`, `sketch.curve` (a curve from formulas, [Formulas › Curves from
+formulas](formulas.md#curves-from-formulas)) and `sketch.pattern`. Each gets an id, `e1`, `e2`, …,
+returned by the command.
+
+**Shapes in one command.** `sketch.slot` draws a straight slot (two half circles joined by two straight
+sides) by the centres of its ends and its width, or by its middle, length, angle and width. Between
+points given by id the slot follows them and turns round when one passes the other by small steps; a
+jump across may fail with words, and undo or stepping back brings it back.
+`sketch.polygon` draws a regular polygon by its centre, number of sides (3 to 250) and size: `radius`
+through the corners, or `acrossFlats`, twice the distance from the centre to a side (across the flats of a hexagon).
+`sketch.rect` takes two corners, or `center` and `size`; `angle` turns one given by its centre, and
+`radius` rounds its corners. Each shape is ordinary points, lines and arcs with the constraints that
+keep it that shape (angles from one line to the next, counter-clockwise, so that it cannot fold over: a
+value that cannot be drawn, such as a corner radius of half a side, fails the sketch, and the shape
+comes back whole with the value), and construction geometry to dimension it by (a slot's centre line, a
+polygon's circles). Given in plain numbers alone, a shape is a free drawing the solver may move and
+size; once any of its values is an expression, all of them are held, so it is fully defined and follows
+the variables, each held by one of the shape's own measures (a centre, a size, its angle), so editing one
+moves the shape:
+
+```json
+[["sketch.slot", {"sketch": "Plate", "centers": [[40, 10], [50, 10]], "width": 6}],
+ ["sketch.polygon", {"sketch": "Plate", "center": [0, 0], "sides": 6, "acrossFlats": "nut_af"}],
+ ["sketch.rect", {"sketch": "Plate", "center": [0, 0], "size": ["w", "h"], "radius": "3 mm"}]]
+```
+
+Each answers with the ids of its points, lines and arcs in an order its summary gives (`command_list`),
+so a later `sketch.constrain` or a fillet can name them.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,
 `parallel`, `perpendicular`, `tangent`, `equal`, `concentric`, `symmetric`, `midpoint`, `fixed`, `x`, `y`,

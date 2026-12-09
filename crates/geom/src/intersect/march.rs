@@ -160,6 +160,7 @@
 
 use craft3d_math::Portable;
 mod proof;
+mod proven;
 mod sound;
 mod tacnode;
 
@@ -2793,7 +2794,7 @@ impl Marcher {
         }
         if s.flat {
             return Err(GeomError::Unsupported(
-                "surfaces that touch along a curve, or with more than second-order contact, without a closed form",
+                "surfaces that touch along a curve, or with more than second-order contact, without a closed form: the two faces touch along a line here, or very flatly at a point; moved apart, or into each other by more than the tolerance, they can be met",
             ));
         }
         // Where the surfaces are a little apart at a crossing (within the
@@ -2841,7 +2842,9 @@ impl Marcher {
     /// a crossing leave the disc, are found outside it and are marched to
     /// the point (`a_degenerate_contact_that_crosses_in_a_cusp_is_not_a_touch`).
     /// What a disc could hide is a closed curve wholly inside it that
-    /// every one of its 48 samples misses.
+    /// every one of its 48 samples misses: where a bound is had the disc is
+    /// held to what it proves of the side `f` keeps (`proven.rs` ›
+    /// `one_sided_limit`); elsewhere the samples alone decide (owed).
     fn one_sided(&mut self, s: &Stationary, finest: f64) -> Option<Disc> {
         let c = &self.chart;
         let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
@@ -2882,13 +2885,28 @@ impl Marcher {
             // surface (not two surfaces that coincide there).
             let (most, least_side) = (above.max(below) + beyond, above.min(below));
             if least_side == 0 && seen > 0 && 2 * most >= seen {
-                return Some(Disc {
-                    u: s.u,
-                    v: s.v,
-                    lu: s.lu,
-                    lv: s.lv,
-                    radius: 0.9 * radius,
-                });
+                // No wider than a bound proves `f` keeps to that side within
+                // the slack, where one is had (`proven.rs`): the rings are
+                // no proof (the ninth review's trough, R9-5). Beyond the
+                // limit the next radius of the same halving under it is
+                // sampled again, so that a disc within the limit is the one
+                // taken without it.
+                let side = if below > above { -1.0 } else { 1.0 };
+                let limit = self.one_sided_limit(s, side, slack);
+                let limit = if limit.is_nan() { 0.0 } else { limit };
+                if 0.9 * radius <= limit {
+                    return Some(Disc {
+                        u: s.u,
+                        v: s.v,
+                        lu: s.lu,
+                        lv: s.lv,
+                        radius: 0.9 * radius,
+                    });
+                }
+                while radius.is_finite() && radius >= least && 0.9 * radius > limit {
+                    radius *= 0.5;
+                }
+                continue 'radius;
             }
             radius *= 0.5;
         }
@@ -2921,9 +2939,21 @@ impl Marcher {
             return None;
         }
         let c = &self.chart;
-        let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
         let least = 8.0 * finest;
-        let mut radius = widest;
+        // No wider than a bound proves the model holds, where one is had
+        // (`proven.rs`): the samples below are no proof. The radii are the
+        // ones tried without the bound (a quarter of the chart, halved),
+        // those beyond the limit passed over unsampled: where the disc the
+        // samples take lies within the limit it is the same disc to the
+        // bit, and only a disc the bound cuts changes (a limit taken as the
+        // first radius moved every disc after it, and the corpus's tangent
+        // pairs, near `MAX_CELLS` already, with them).
+        let limit = self.disc_limit(s, touching);
+        let limit = if limit.is_nan() { 0.0 } else { limit };
+        let mut radius = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
+        while radius.is_finite() && radius >= least && radius > limit {
+            radius *= 0.5;
+        }
         'radius: while radius.is_finite() && radius >= least {
             for (ring, count) in [(1.0, 16_u32), (0.5, 8)] {
                 for k in 0..count {

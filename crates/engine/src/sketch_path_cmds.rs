@@ -49,7 +49,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[
     // params: `panic_hunt` reads every quoted word before a colon in the
     // params as a parameter of the command itself.
     spec!("sketch.path", "Sketch Path", r#"{"sketch": id or name, "start": point id or [x, y], "segments": [segment, ...], "closed": boolean = false, "construction": boolean = false}"#,
-        "Adds a chain of lines and arcs in one undo step. Each segment runs from where the one before it ended (the first from start) to its own end, and consecutive segments share that corner point. The start and a line's end may be an image point of a pattern (e5[last]), as sketch.line takes one; an arc may not end on one. A segment is {\"line\": end}, {\"arc\": end, \"center\": point id or [x, y], \"clockwise\": boolean = false}, {\"arc\": end, \"through\": [x, y]}, {\"arc\": end, \"radius\": number or expr, \"large\": boolean = false, \"clockwise\": boolean = false} or {\"arc\": end, \"tangent\": true}. Coordinates [x, y] (of an end, a center or a through point) are numbers or expressions in the document's variables (\"-width / 2\"), a point written with an expression held there by x and y constraints as sketch.polyline holds its corners; once one corner (the start or a segment's end) is written with an expression, every corner given as plain numbers is held at them too, so only a path of plain numbers alone is a free drawing for the solver to move. An end is a point id, coordinates, or the word \"start\" for the path's own start point, which closes the loop with that segment; closed adds a straight line back to the start instead. An arc is given by its center (walked counter-clockwise unless clockwise), by a point it passes through, by its radius (the shorter way round unless large; counter-clockwise unless clockwise), or by tangent alone: it then leaves in the direction the segment before it arrives. A through point written with an expression becomes a point of its own, kept on the arc's circle (pointOn) and held at its expressions: the arc keeps the way round it was drawn with, so after a large change of the variables that point can lie on the circle beyond the arc's ends, and the arc no longer passes through it (draw it so that it stays between them, or give the arc a center); a radius written as an expression is held by a radius constraint. \"tangent\": true on any segment, a line too, also adds a tangent constraint between it and the segment before it; on the first segment that is the last one, in a path that ends at its start. Returns points (the corners in order, the start first), entities (one per segment, entities[i] from points[i] to points[i+1], then the closing line), centers (the centre point of each entity, null for a line), through (when an arc has one: per entity likewise, the point made for a through point written with expressions, else null) and constraints (the tangent constraints added, and those that hold a radius or a through point written as expressions). An arc given by its center whose end is farther than the document's tolerance from the circle about that center through its start (an end rounded to a few decimals): when the end is given as coordinates and is off by at most 1 % of the radius, it is put on that circle, in its direction from the centre, so the start and the segments before it stay where they are; the result then has snapped, one entry per such segment: {\"segment\": i, \"given\": [x, y], \"end\": [x, y], \"moved\": distance}. Otherwise (an end that is a point id or \"start\", or one farther off) it is drawn as given, and the result has warnings: one line per such segment (segments[i]: ...) with the distance, what the solver does (it moves the start, the end and the centre as little as it can until both ends are on one circle, and with them the segments that share those points, which can tilt a line before the arc) and where the end would have to be for the start to stay.", doc: true, sketch_path),
+        "Adds a chain of lines and arcs in one undo step. Each segment runs from where the one before it ended (the first from start) to its own end, and consecutive segments share that corner point. The start and a line's end may be an image point of a pattern (e5[last]), as sketch.line takes one; an arc may not end on one. A segment is {\"line\": end}, {\"arc\": end, \"center\": point id or [x, y], \"clockwise\": boolean = false}, {\"arc\": end, \"through\": [x, y]}, {\"arc\": end, \"radius\": number or expr, \"large\": boolean = false, \"clockwise\": boolean = false} or {\"arc\": end, \"tangent\": true}. Coordinates [x, y] (of an end, a center or a through point) are numbers or expressions in the document's variables (\"-width / 2\"), a point written with an expression held there by x and y constraints as sketch.polyline holds its corners; once one corner (the start or a segment's end) is written with an expression, every corner given as plain numbers is held at them too, so only a path of plain numbers alone is a free drawing for the solver to move. An end is a point id, coordinates, or the word \"start\" for the path's own start point, which closes the loop with that segment; closed adds a straight line back to the start instead, and with closed a last end given as coordinates at the start's place (within the document's tolerance) closes on the start as \"start\" does, with a warning that says so. An arc is given by its center (walked counter-clockwise unless clockwise), by a point it passes through, by its radius (the shorter way round unless large; counter-clockwise unless clockwise), or by tangent alone: it then leaves in the direction the segment before it arrives. A through point written with an expression becomes a point of its own, kept on the arc's circle (pointOn) and held at its expressions: the arc keeps the way round it was drawn with, so after a large change of the variables that point can lie on the circle beyond the arc's ends, and the arc no longer passes through it (draw it so that it stays between them, or give the arc a center); a radius written as an expression is held by a radius constraint. \"tangent\": true on any segment, a line too, also adds a tangent constraint between it and the segment before it; on the first segment that is the last one, in a path that ends at its start. Returns points (the corners in order, the start first), entities (one per segment, entities[i] from points[i] to points[i+1], then the closing line), centers (the centre point of each entity, null for a line), through (when an arc has one: per entity likewise, the point made for a through point written with expressions, else null) and constraints (the tangent constraints added, and those that hold a radius or a through point written as expressions). An arc given by its center whose end is farther than the document's tolerance from the circle about that center through its start (an end rounded to a few decimals): when the end is given as coordinates and is off by at most 1 % of the radius, it is put on that circle, in its direction from the centre, so the start and the segments before it stay where they are; the result then has snapped, one entry per such segment: {\"segment\": i, \"given\": [x, y], \"end\": [x, y], \"moved\": distance}. Otherwise (an end that is a point id or \"start\", or one farther off) it is drawn as given, and the result has warnings: one line per such segment (segments[i]: ...) with the distance, what the solver does (it moves those of the start, the end and the centre that are not held, at expressions or, given by id, by x and y or fixed constraints, as little as it can until both ends are on one circle, and with them the segments that share those points, which can tilt a line before the arc; the warning names which) and where the end would have to be for the start to stay. When the start, the end and the centre are all held at expressions and are not on one circle, nothing written as an expression is moved: the path is stored as given, the sketch fails, and this answer's error says why in the path's words (document.check, document.inspect and sketch.inspect give the solver's reason, the constraint that conflicts) (segments[i]: the two distances from the centre, and what to change: the centre, an end, or the arc given by through, radius or tangent instead of center). A segment's value is its end itself, with an arc's other keys beside it ({\"arc\": [x, y], \"center\": [x, y]}, not {\"arc\": {\"center\": ...}}). Example, a slot 10 between the centres of its ends and 6 wide, walked clockwise from its top left corner, each arc clockwise so that the ends bulge out (sketch.slot draws the same in one step): {\"sketch\": \"S\", \"start\": [40, 13], \"segments\": [{\"line\": [50, 13]}, {\"arc\": [50, 7], \"center\": [50, 10], \"clockwise\": true}, {\"line\": [40, 7]}, {\"arc\": \"start\", \"center\": [40, 10], \"clockwise\": true}]}", doc: true, sketch_path),
 ];
 
 type Xy = (f64, f64);
@@ -194,6 +194,11 @@ struct Built {
     constraints: Vec<ConstraintId>,
     /// What the solver will have to put right, one line per segment.
     warnings: Vec<String>,
+    /// Why the sketch cannot solve, in the path's words: an arc given by
+    /// its centre whose start, end and centre are all held at expressions
+    /// and are not on one circle. The answer's error, when the sketch
+    /// fails; one line per segment.
+    failures: Vec<String>,
     /// The arc ends put on their circles: the segment and the snap.
     snapped: Vec<(usize, Snap)>,
 }
@@ -254,6 +259,7 @@ fn parse_segment(typed: &Typed<'_>, index: usize, value: &Value) -> Result<Segme
             &format!("segments[{index}].{key}"),
             end,
         )?),
+        Value::Object(inner) => return fail(nested(typed, index, &at, key, inner, map)),
         _ => {
             return fail(format!(
                 "{at}: `{key}` must be the point the segment ends at: a point id, coordinates [x, y] or \"start\""
@@ -360,6 +366,58 @@ fn parse_segment(typed: &Typed<'_>, index: usize, value: &Value) -> Result<Segme
         shape,
         tangent,
     })
+}
+
+/// Most characters of a segment shown in a refusal.
+const SHOWN_SEGMENT: usize = 300;
+
+/// The refusal of a segment whose `line` or `arc` is an object (the end
+/// and the arc's keys inside it, `{"arc": {"center": ..., "end": ...}}`),
+/// a form drivers keep writing: what the right form is, and, when its
+/// keys written beside the end (`end` or `to` taken as the end) make a
+/// segment that is taken, that segment.
+fn nested(
+    typed: &Typed<'_>,
+    index: usize,
+    at: &str,
+    key: &str,
+    inner: &Map<String, Value>,
+    outer: &Map<String, Value>,
+) -> String {
+    let form = if key == "arc" {
+        "write {\"arc\": [x, y], \"center\": [x, y]}: `center`, `clockwise` and the other keys of an arc sit beside `arc` in the segment, not inside it"
+    } else {
+        "write {\"line\": [x, y]}"
+    };
+    let mut message =
+        format!("{at}: `{key}` must be the point the segment ends at, not an object: {form}");
+    // An end that is an object again is not looked into: one level is
+    // the mistake this answers.
+    let end = inner
+        .get("end")
+        .or_else(|| inner.get("to"))
+        .filter(|end| !end.is_object());
+    if let Some(end) = end {
+        let mut flat = Map::new();
+        flat.insert(key.to_string(), end.clone());
+        for (k, v) in inner.iter().chain(outer.iter()) {
+            if k != "end" && k != "to" && k != key && SEGMENT_KEYS.contains(&k.as_str()) {
+                flat.insert(k.clone(), v.clone());
+            }
+        }
+        let segment = Value::Object(flat);
+        if parse_segment(typed, index, &segment).is_ok() {
+            let written = segment.to_string();
+            let cut: String = written.chars().take(SHOWN_SEGMENT).collect();
+            let more = if written.chars().count() > SHOWN_SEGMENT {
+                "…"
+            } else {
+                ""
+            };
+            message.push_str(&format!("; here: {cut}{more}"));
+        }
+    }
+    message
 }
 
 // --------------------------------------------------------------- geometry
@@ -498,6 +556,9 @@ struct Step {
     /// An arc given by its centre whose end is not on the circle through
     /// its start: what is wrong and what the solver will do.
     warning: Option<String>,
+    /// The warning says why the sketch cannot solve: its arc's start, end
+    /// and centre are all held at expressions.
+    fails: bool,
     /// An arc given by its centre whose end was put on the circle through
     /// its start.
     snapped: Option<Snap>,
@@ -549,14 +610,54 @@ fn snap(center: Xy, from: Xy, to: Xy, tolerance: f64) -> Option<Snap> {
     })
 }
 
+/// Which of an arc's points are held at expressions (corners and centres
+/// written with them, or plain corners of a path whose corners are held,
+/// or points given by id that an `x` and a `y` or a `fixed` constraint
+/// holds): the solver cannot move those.
+#[derive(Clone, Copy, Default)]
+struct HeldPoints {
+    start: bool,
+    end: bool,
+    center: bool,
+}
+
+impl HeldPoints {
+    fn all(self) -> bool {
+        self.start && self.end && self.center
+    }
+}
+
+/// Whether a point the path takes is held: at expressions it was written
+/// with, or, given by id, by an `x` and a `y` constraint or a `fixed` one
+/// (the review of 2026-12-08, R1-6: such an end was said to be the one the
+/// solver moves).
+fn held_at(s: &Sketch, point: &PointArg) -> bool {
+    match point {
+        PointArg::New(_, _, held) => *held != Held::default(),
+        PointArg::Existing(id) => {
+            let on = |wanted: fn(&ConstraintKind, EntityId) -> bool| {
+                s.constraints.iter().any(|c| wanted(&c.kind, *id))
+            };
+            on(|kind, id| matches!(kind, ConstraintKind::Fixed { point } if *point == id))
+                || (on(|kind, id| matches!(kind, ConstraintKind::X { point, .. } if *point == id))
+                    && on(
+                        |kind, id| matches!(kind, ConstraintKind::Y { point, .. } if *point == id),
+                    ))
+        }
+        PointArg::Image(..) => false,
+    }
+}
+
 /// The warning for an arc about `center` from `from` that is given the
 /// end `to`: `None` when `to` is within `tolerance` of the circle through
 /// `from`. The solver keeps both ends of an arc on one circle about its
-/// centre, by the smallest move of all the points (`craft3d_solve`), so it
-/// moves the start, the end and the centre, and with them the segments
-/// that share those points; the warning says so, and where the end would
-/// have to be for the start to stay.
-fn off_circle(center: Xy, from: Xy, to: Xy, tolerance: f64) -> Option<String> {
+/// centre, by the smallest move of the points it may move
+/// (`craft3d_solve`): with none of them held it moves the start, the end
+/// and the centre, and with them the segments that share those points;
+/// with some held at expressions only the others; with all three held
+/// none, and the sketch fails with a conflict. The warning says which,
+/// and where the end would have to be for the start to stay.
+fn off_circle(center: Xy, from: Xy, to: Xy, tolerance: f64, held: HeldPoints) -> Option<String> {
     let radius = sub(from, center);
     let radius = radius.0.phypot(radius.1);
     let reach = sub(to, center);
@@ -566,8 +667,8 @@ fn off_circle(center: Xy, from: Xy, to: Xy, tolerance: f64) -> Option<String> {
     }
     let (ux, uy) = unit(reach)?;
     let on = finite((center.0 + ux * radius, center.1 + uy * radius))?;
-    Some(format!(
-        "the arc's end ({}, {}) is {} {} the circle about its centre ({}, {}) through its start (radius {}): the solver moves the start, the end and the centre, as little as it can, until both ends are on one circle, and with them the segments that share those points; to keep the start where it is, end the arc at ({}, {})",
+    let place = format!(
+        "the arc's end ({}, {}) is {} {} the circle about its centre ({}, {}) through its start (radius {})",
         to.0,
         to.1,
         off.abs(),
@@ -575,9 +676,65 @@ fn off_circle(center: Xy, from: Xy, to: Xy, tolerance: f64) -> Option<String> {
         center.0,
         center.1,
         radius,
-        on.0,
-        on.1
-    ))
+    );
+    let keep = format!(
+        "to keep the start where it is, end the arc at ({}, {})",
+        on.0, on.1
+    );
+    let points = [
+        ("the start", held.start),
+        ("the end", held.end),
+        ("the centre", held.center),
+    ];
+    let named = |want: bool| -> Vec<&str> {
+        points
+            .iter()
+            .filter(|(_, is_held)| *is_held == want)
+            .map(|(name, _)| *name)
+            .collect()
+    };
+    if held.all() {
+        let reach = reach.1.phypot(reach.0);
+        return Some(format!(
+            "the arc's start ({}, {}), its end ({}, {}) and its centre ({}, {}) are all held at their expressions, and with the variables as they are now the end is {} from the centre where the start is {}, {} {}: no solve can put both ends on one circle, so the sketch fails. Change the centre or an end (to keep the start and the centre, end the arc at ({}, {})), or give the arc by `through`, `radius` or `tangent` instead of `center`",
+            from.0,
+            from.1,
+            to.0,
+            to.1,
+            center.0,
+            center.1,
+            reach,
+            radius,
+            off.abs(),
+            if off > 0.0 { "farther" } else { "nearer" },
+            on.0,
+            on.1
+        ));
+    }
+    let (held, free) = (named(true), named(false));
+    let list = |names: &[&str]| match names {
+        [one] => (*one).to_string(),
+        [a, b] => format!("{a} and {b}"),
+        _ => "the start, the end and the centre".to_string(),
+    };
+    Some(match (held.len(), free.len()) {
+        (0, _) => format!(
+            "{place}: the solver moves the start, the end and the centre, as little as it can, until both ends are on one circle, and with them the segments that share those points; {keep}"
+        ),
+        (count, moved) => format!(
+            "{place}, with the variables as they are now: {} {} held at {} expressions, so the solver moves only {}, as little as it can, until both ends are on one circle, and with {} the segments that share {}; {keep}",
+            list(&held),
+            if count == 1 { "is" } else { "are" },
+            if count == 1 { "its" } else { "their" },
+            list(&free),
+            if moved == 1 { "it" } else { "them" },
+            if moved == 1 {
+                "that point"
+            } else {
+                "those points"
+            },
+        ),
+    })
 }
 
 fn draw_segment(
@@ -585,10 +742,10 @@ fn draw_segment(
     path: &Path,
     segment: &Segment,
     start: EntityId,
-    from: (EntityId, Xy),
+    from: (EntityId, Xy, bool),
     before: Option<Drawn>,
 ) -> Result<Step, SketchError> {
-    let (from, from_at) = from;
+    let (from, from_at, from_held) = from;
     let tolerance = path.tolerance;
     let (end, snapped) = match (&segment.end, &segment.shape) {
         (End::Start, _) => (start, None),
@@ -638,6 +795,7 @@ fn draw_segment(
                 center: None,
                 drawn: Drawn { entity, arrives },
                 warning: None,
+                fails: false,
                 snapped: None,
                 held: Vec::new(),
                 through: None,
@@ -675,9 +833,19 @@ fn draw_segment(
         Some(at) => at,
         None => s.point(center)?,
     };
-    let warning = match (segment.shape.clone(), snapped) {
-        (Shape::Center { .. }, None) => off_circle(center_at, from_at, end_at, tolerance),
-        _ => None,
+    let (warning, fails) = match (&segment.shape, snapped) {
+        (Shape::Center { center, .. }, None) => {
+            let held = HeldPoints {
+                start: from_held,
+                end: end_held(s, path, segment),
+                center: held_at(s, center),
+            };
+            (
+                off_circle(center_at, from_at, end_at, tolerance, held),
+                held.all(),
+            )
+        }
+        _ => (None, false),
     };
     for (name, corner) in [("start", from_at), ("end", end_at)] {
         let radius = sub(corner, center_at);
@@ -726,6 +894,7 @@ fn draw_segment(
         center: Some(center),
         drawn: Drawn { entity, arrives },
         warning,
+        fails,
         snapped,
         held,
         through: through_point,
@@ -739,6 +908,7 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
     let start = path.start.place(s)?;
     let start_at = point_of(s, path, &path.start, start)?;
     let mut at = (start, start_at);
+    let mut at_held = held_at(s, &path.start);
     let mut built = Built {
         points: vec![start],
         entities: Vec::with_capacity(path.segments.len().saturating_add(1)),
@@ -746,12 +916,36 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
         through: Vec::with_capacity(path.segments.len().saturating_add(1)),
         constraints: Vec::new(),
         warnings: Vec::new(),
+        failures: Vec::new(),
         snapped: Vec::new(),
     };
     let mut first: Option<EntityId> = None;
     let mut before: Option<Drawn> = None;
+    // A closed path whose last segment ends at new coordinates within the
+    // tolerance of the start's place is closed on the start there, as an
+    // end of "start" closes it: generators repeat the first point and set
+    // `closed` (GeoJSON rings, an SVG `Z` after an explicit point), and a
+    // closing line of no length is no line.
+    let last = path.segments.len().checked_sub(1);
+    let closes_on_start = path.closed
+        && path.segments.last().is_some_and(|segment| {
+            matches!(&segment.end, End::Point(PointArg::New(x, y, _))
+                if sub((*x, *y), start_at).0.phypot(sub((*x, *y), start_at).1) <= path.tolerance)
+        });
     for (index, segment) in path.segments.iter().enumerate() {
-        let step = draw_segment(s, path, segment, start, at, before).map_err(within(index))?;
+        let closing;
+        let segment = if closes_on_start && Some(index) == last {
+            closing = Segment {
+                end: End::Start,
+                shape: segment.shape.clone(),
+                tangent: segment.tangent,
+            };
+            &closing
+        } else {
+            segment
+        };
+        let step = draw_segment(s, path, segment, start, (at.0, at.1, at_held), before)
+            .map_err(within(index))?;
         // The first segment's tangency is with the last one, which is not
         // drawn yet.
         if let (true, Some(before)) = (segment.tangent, before) {
@@ -764,7 +958,9 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
                 .push(s.add_constraint(tangent).map_err(within(index))?);
         }
         first.get_or_insert(step.drawn.entity);
-        if let Some(warning) = step.warning {
+        if let (Some(failure), true) = (&step.warning, step.fails) {
+            built.failures.push(format!("segments[{index}]: {failure}"));
+        } else if let Some(warning) = step.warning {
             built.warnings.push(format!("segments[{index}]: {warning}"));
         }
         if any_corner_held(&path.start, &path.segments)
@@ -786,9 +982,15 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
         built.centers.push(step.center);
         built.through.push(step.through);
         at = (step.end, step.end_at);
+        at_held = end_held(s, path, segment);
         before = Some(step.drawn);
     }
-    if path.closed {
+    if let (true, Some(last)) = (closes_on_start, last) {
+        built.warnings.push(format!(
+            "segments[{last}]: it ends at the place of the start (within the document's tolerance) and `closed` is set, so the path is closed on its start point there, as an end of \"start\" closes it, with no line of no length after it"
+        ));
+    }
+    if path.closed && !closes_on_start {
         if at.0 == start {
             return invalid(
                 "the path already ends at its start, so `closed` has no line to add; leave it out",
@@ -805,7 +1007,7 @@ fn build(s: &mut Sketch, path: &Path) -> Result<Built, SketchError> {
         let length = dx.phypot(dy);
         if !(length.is_finite() && length > path.tolerance) {
             return invalid(
-                "`closed` would add a line of no length: the last segment ends at the coordinates of the start; end it at \"start\" instead, so both are one point",
+                "`closed` would add a line of no length: the last segment ends at another point at the place of the start; end it at \"start\" instead, so both are one point",
             );
         }
         let line = s.add_line(at.0, start, path.construction)?;
@@ -862,6 +1064,15 @@ fn hold_plain_corners(start: &mut PointArg, segments: &mut [Segment]) {
         if let End::Point(point) = &mut segment.end {
             hold(point);
         }
+    }
+}
+
+/// Whether a segment's end is held at expressions: the path's start, for
+/// a segment that ends there.
+fn end_held(s: &Sketch, path: &Path, segment: &Segment) -> bool {
+    match &segment.end {
+        End::Start => held_at(s, &path.start),
+        End::Point(point) => held_at(s, point),
     }
 }
 
@@ -974,7 +1185,25 @@ fn sketch_path(session: &mut Session, params: &Value) -> Run {
             .collect();
         map.insert("snapped".into(), snapped.into());
     }
-    sketch_result(session, id, Some(&before), own)
+    let mut result = sketch_result(session, id, Some(&before), own)?;
+    // An arc whose start, end and centre are all held at expressions not
+    // on one circle: the path is stored and the sketch fails, as a
+    // constraint that conflicts is stored; its error says why in the
+    // path's words, not as the constraint the solver stopped at (which
+    // `conflicting` and `conflicts` still name).
+    if let (false, Some(map)) = (built.failures.is_empty(), result.as_object_mut()) {
+        if map.get("status").and_then(Value::as_str) == Some("failed") {
+            map.insert("error".into(), built.failures.join("; ").into());
+        } else if let Value::Array(warnings) = map
+            .entry("warnings")
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            // Solved after all, within the solver's own reach: said as
+            // the warning it then is.
+            warnings.extend(built.failures.into_iter().map(Value::from));
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
