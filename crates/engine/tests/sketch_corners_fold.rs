@@ -995,9 +995,9 @@ fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
             let area = |w: f64, h: f64| -> Option<f64> {
                 let (w, h) = (w.abs(), h.abs());
                 if fillet {
-                    (w > 3.0 && h > 3.0).then(|| rounded(w, h, 3.0, 1.0))
+                    (w > 3.0 && h > 3.0).then_some(rounded(w, h, 3.0, 1.0))
                 } else {
-                    (w > 3.0 && h > 5.0).then(|| w * h - 7.5)
+                    (w > 3.0 && h > 5.0).then_some(w * h - 7.5)
                 }
             };
             walk.check(Want::Right(area(40.0, 20.0).unwrap()), "drawn");
