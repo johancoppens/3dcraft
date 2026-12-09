@@ -465,3 +465,245 @@ fn probe_many_corners() {
         }
     }
 }
+
+/// The decision of 2026-10-17, measured: from every state a walk of the
+/// sizes stores, all variables set back in one step to the values the
+/// shape was drawn with must give the shape. For each shape, every state
+/// of a grid of sizes (both signs, a tenth to ten times) reached from the
+/// drawn state in one step, and every such state reached from each of
+/// those in one more step: where the sketch solved there (so the state is
+/// stored), the return in one step, held to the closed form. Printed:
+/// states tried, stored, returns right; every return that is not right.
+fn returns_from_every_stored_state(which: usize) {
+    const WIDTHS: [f64; 8] = [-400.0, -40.0, -10.0, -4.0, 4.0, 10.0, 40.0, 400.0];
+    const HEIGHTS: [f64; 6] = [-200.0, -20.0, -6.0, 6.0, 20.0, 200.0];
+    let (name, area) = RETURN_SHAPES[which];
+    // The shape drawn at 40 by 20 and extruded, its sizes published so
+    // that both change in one step.
+    let drawn = || -> Session {
+        let mut s = common::session();
+        new_document(&mut s);
+        draw_return_shape(which, &mut s);
+        extrude(&mut s);
+        for name in ["w", "h"] {
+            run(&mut s, "variable.publish", json!({"name": name}));
+        }
+        s
+    };
+    let both = |s: &mut Session, w: f64, h: f64| {
+        run(
+            s,
+            "param.set",
+            json!({"values": {"w": format!("{w} mm"), "h": format!("{h} mm")}}),
+        );
+    };
+    let ok = |s: &mut Session| -> bool {
+        run(s, "sketch.inspect", json!({"sketch": "S"}))["status"] == "ok"
+    };
+    // Whether the sketch is the shape as drawn: ok, nothing left to move,
+    // the body the closed form.
+    let right = |s: &mut Session, area: f64| -> bool {
+        let ins = run(s, "sketch.inspect", json!({"sketch": "S"}));
+        let doc = run(s, "document.inspect", json!({}));
+        let volume = doc["bodies"]
+            .as_array()
+            .and_then(|b| b.iter().find(|b| b["name"] == "Body"))
+            .filter(|b| b["valid"] == true)
+            .and_then(|b| b["volume"].as_f64());
+        ins["status"] == "ok"
+            && ins["dof"] == 0
+            && volume.is_some_and(|v| (v - area).abs() <= 1e-9 * area)
+    };
+    {
+        let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
+        let mut first: Vec<(f64, f64)> = Vec::new();
+        for w in WIDTHS {
+            for h in HEIGHTS {
+                let mut s = drawn();
+                both(&mut s, w, h);
+                tried += 1;
+                if !ok(&mut s) {
+                    continue;
+                }
+                stored += 1;
+                first.push((w, h));
+                both(&mut s, 40.0, 20.0);
+                if right(&mut s, area) {
+                    returned += 1;
+                } else {
+                    println!("PROBE RETURN {name}: NOT BACK from ({w}, {h})");
+                }
+            }
+        }
+        println!(
+            "PROBE RETURN {name}: one step from the drawn state: {tried} states, {stored} stored, {returned} returns right"
+        );
+        let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
+        for &(aw, ah) in &first {
+            for w in WIDTHS {
+                for h in HEIGHTS {
+                    let mut s = drawn();
+                    both(&mut s, aw, ah);
+                    both(&mut s, w, h);
+                    tried += 1;
+                    if !ok(&mut s) {
+                        continue;
+                    }
+                    stored += 1;
+                    both(&mut s, 40.0, 20.0);
+                    if right(&mut s, area) {
+                        returned += 1;
+                    } else {
+                        println!("PROBE RETURN {name}: NOT BACK from ({aw}, {ah}) then ({w}, {h})");
+                    }
+                }
+            }
+        }
+        println!(
+            "PROBE RETURN {name}: two steps from the drawn state: {tried} states, {stored} stored, {returned} returns right"
+        );
+        // One size at a time, as a person changes them: every stored state
+        // of every path of four changes among these, returned in one step.
+        let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
+        let changes: [(&str, f64); 6] = [
+            ("w", -40.0),
+            ("w", -10.0),
+            ("w", 10.0),
+            ("h", -20.0),
+            ("h", -6.0),
+            ("h", 6.0),
+        ];
+        for a in changes {
+            for b in changes {
+                for c in changes {
+                    if a.0 == b.0 && b.0 == c.0 {
+                        continue;
+                    }
+                    let mut s = drawn();
+                    for (name, value) in [a, b, c] {
+                        set(&mut s, name, value);
+                    }
+                    tried += 1;
+                    if !ok(&mut s) {
+                        continue;
+                    }
+                    stored += 1;
+                    both(&mut s, 40.0, 20.0);
+                    if right(&mut s, area) {
+                        returned += 1;
+                    } else {
+                        println!("PROBE RETURN {name}: NOT BACK after {a:?}, {b:?}, {c:?}");
+                    }
+                }
+            }
+        }
+        println!(
+            "PROBE RETURN {name}: three changes of one size: {tried} ends, {stored} stored, {returned} returns right"
+        );
+    }
+}
+
+const RETURN_SHAPES: [(&str, f64); 7] = [
+    ("a plain rectangle of sketch.rect", 800.0),
+    (
+        "step 1's rounded rectangle by two corners",
+        800.0 - (4.0 - PI) * 9.0,
+    ),
+    ("one corner cut by two distances", 800.0 - 7.5),
+    ("one corner cut by a distance and an angle", 800.0 - 4.5),
+    ("one corner rounded", 800.0 - (1.0 - PI / 4.0) * 9.0),
+    ("four corners rounded", 800.0 - (4.0 - PI) * 9.0),
+    ("four corners cut", 800.0 - 18.0),
+];
+
+fn draw_return_shape(which: usize, s: &mut Session) {
+    let rect = json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]});
+    let all = json!(["e1", "e2", "e3", "e4"]);
+    match which {
+        0 => {
+            run(s, "sketch.rect", rect);
+        }
+        1 => {
+            run(
+                s,
+                "sketch.rect",
+                json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"], "radius": "r"}),
+            );
+        }
+        2 => {
+            run(s, "sketch.rect", rect);
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e3"], "distance": "d", "second": "e"}),
+            );
+        }
+        3 => {
+            run(s, "sketch.rect", rect);
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e3"], "distance": "d", "angle": "45 deg"}),
+            );
+        }
+        4 => {
+            run(s, "sketch.rect", rect);
+            run(
+                s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e3"], "radius": "r"}),
+            );
+        }
+        5 => {
+            run(s, "sketch.rect", rect);
+            run(
+                s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": all, "radius": "r"}),
+            );
+        }
+        _ => {
+            run(s, "sketch.rect", rect);
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": all, "distance": "d"}),
+            );
+        }
+    }
+}
+
+#[test]
+fn probe_returns_0() {
+    returns_from_every_stored_state(0);
+}
+
+#[test]
+fn probe_returns_1() {
+    returns_from_every_stored_state(1);
+}
+
+#[test]
+fn probe_returns_2() {
+    returns_from_every_stored_state(2);
+}
+
+#[test]
+fn probe_returns_3() {
+    returns_from_every_stored_state(3);
+}
+
+#[test]
+fn probe_returns_4() {
+    returns_from_every_stored_state(4);
+}
+
+#[test]
+fn probe_returns_5() {
+    returns_from_every_stored_state(5);
+}
+
+#[test]
+fn probe_returns_6() {
+    returns_from_every_stored_state(6);
+}
