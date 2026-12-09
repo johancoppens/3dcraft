@@ -214,7 +214,8 @@ such a corner the way it was drawn, so that a size taken below 0 fails the sketc
 rectangle round. Each answer that lists such a constraint says what it is for under `kept`. Leave it in
 unless you want that line to tilt or turn: if you edit one of its ends so that it tilts, the sketch fails
 and says *"c18 keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt
-or turn, delete c18"*. A line whose ends are held at plain numbers you wrote (`"5 mm"`, no variable) gets
+or turn, delete c18; without it a size taken below 0 can turn the drawing half round, and the step back may
+then fail until undone"*. A line whose ends are held at plain numbers you wrote (`"5 mm"`, no variable) gets
 no such constraint: change a number and the line tilts.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,

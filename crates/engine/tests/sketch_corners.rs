@@ -1717,6 +1717,19 @@ fn only_an_arc_tied_as_a_corner_with_its_ends_within_the_tolerance_is_refused() 
 
 // ------------------------------------------ the review's round two
 
+/// The sketch `S` solved and held, whatever it lists as redundant on
+/// purpose.
+#[track_caller]
+fn clean_but_kept(s: &mut Session, what: &str) {
+    let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+    assert_eq!(inspected["status"], "ok", "{what}: {inspected}");
+    assert_eq!(inspected["dof"], 0, "{what}: {inspected}");
+    assert!(
+        inspected.get("conflicting").is_none(),
+        "{what}: {inspected}"
+    );
+}
+
 /// What a fillet of radius `r` takes from a corner of angle `theta`.
 fn rounded_off(r: f64, theta: f64) -> f64 {
     r * r * (1.0 / (theta / 2.0).ptan() - (PI - theta) / 2.0)
@@ -1842,7 +1855,7 @@ fn a_guarded_line_tilted_by_hand_names_its_guard_and_follows_once_it_is_deleted(
     let words = str_of(&inspected["error"]);
     assert!(
         words.contains(&format!(
-            ". {guard} keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt or turn, delete {guard}"
+            ". {guard} keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt or turn, delete {guard}; without it a size taken below 0 can turn the drawing half round, and the step back may then fail until undone. "
         )),
         "{words}"
     );
@@ -1883,7 +1896,7 @@ fn a_guarded_line_tilted_by_hand_names_its_guard_and_follows_once_it_is_deleted(
         "tilted, w 30",
     );
     // Sizes above 0, far ones too, and back in one step: as it was.
-    for (w, h) in [(400.0, 200.0), (10.0, 12.0), (100.0, 9.0)] {
+    for (w, h) in [(400.0, 200.0), (10.0, 12.0), (100.0, 30.0)] {
         run(
             &mut s,
             "param.set",
@@ -2006,6 +2019,104 @@ fn a_rectangle_level_by_values_written_apart_is_guarded() {
             &body(&mut s, "Body")["volume"],
             right,
             &format!("back from ({w}, {h})"),
+        );
+    }
+}
+
+/// A line that is level only at the values of the moment is not level
+/// for a corner, and gets no guard: the ends of a bottom written with two
+/// different variables that are equal when the corner is made (the
+/// bottom tilts when one of them changes), and the sides of a rectangle
+/// written in a frame that turns by an angle and drawn at 0 degrees (it
+/// turns with the angle, through any angle and back). Told by evaluating
+/// the ends' coordinates at other values of the variables.
+#[test]
+fn a_line_level_only_at_the_values_of_the_moment_has_no_guard() {
+    // Two variables, equal now.
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    for (name, value) in [("w", 40.0), ("h", 20.0), ("ya", 0.0), ("yb", 0.0)] {
+        set(&mut s, name, mm(value));
+    }
+    run(
+        &mut s,
+        "sketch.polyline",
+        json!({"sketch": "S", "closed": true, "points": [
+            ["0 mm", "ya"], ["w", "yb"], ["w", "h"], ["0 mm", "h"]]}),
+    );
+    let rounded = run(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+    );
+    assert_eq!(rounded["status"], "ok", "{rounded}");
+    // One guard, and it is the upright side's (e6, both ends at `w`), not
+    // the bottom's.
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let guarded: Vec<&Value> = inspected["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get("note").is_some())
+        .map(|c| &c["entities"][1])
+        .collect();
+    assert_eq!(guarded, [&json!("e6")], "{inspected}");
+    extrude(&mut s, 1.0);
+    set(&mut s, "yb", mm(8.0));
+    clean_but_kept(&mut s, "the bottom tilted by its variable");
+    close(
+        &body(&mut s, "Body")["volume"],
+        640.0 - rounded_off(3.0, PI / 2.0 + 8.0_f64.patan2(40.0)),
+        "the bottom tilted by its variable",
+    );
+    set(&mut s, "yb", mm(0.0));
+    close(
+        &body(&mut s, "Body")["volume"],
+        800.0 - (1.0 - PI / 4.0) * 9.0,
+        "level again",
+    );
+
+    // A frame that turns, drawn square to the axes.
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    set(&mut s, "w", mm(40.0));
+    set(&mut s, "h", mm(20.0));
+    run(
+        &mut s,
+        "variable.set",
+        json!({"name": "ang", "expr": "0 deg"}),
+    );
+    run(
+        &mut s,
+        "sketch.polyline",
+        json!({"sketch": "S", "closed": true, "points": [
+            ["0 mm", "0 mm"],
+            ["w * cos(ang)", "w * sin(ang)"],
+            ["w * cos(ang) - h * sin(ang)", "w * sin(ang) + h * cos(ang)"],
+            ["-h * sin(ang)", "h * cos(ang)"]]}),
+    );
+    let rounded = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+        0,
+        "a corner on the frame",
+    );
+    assert!(rounded.get("kept").is_none(), "{rounded}");
+    assert!(rounded.get("redundant").is_none(), "{rounded}");
+    extrude(&mut s, 1.0);
+    let right = 800.0 - (1.0 - PI / 4.0) * 9.0;
+    for degrees in [30.0, 90.0, 200.0, -45.0, 0.0] {
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": "ang", "expr": format!("{degrees} deg")}),
+        );
+        clean(&mut s, 0, &format!("turned to {degrees}"));
+        close(
+            &body(&mut s, "Body")["volume"],
+            right,
+            &format!("turned to {degrees}"),
         );
     }
 }

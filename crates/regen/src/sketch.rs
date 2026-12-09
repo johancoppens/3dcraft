@@ -1367,7 +1367,7 @@ fn dimension_words(
         };
         if let Some(guard) = way_guard(sketch, &constraint.kind) {
             guards.push(format!(
-                "{id} keeps the line {} the way it was drawn ({}); to let the line tilt or turn, delete {id}",
+                "{id} keeps the line {} the way it was drawn ({}); to let the line tilt or turn, delete {id}; without it a size taken below 0 can turn the drawing half round, and the step back may then fail until undone",
                 guard.line, guard.way
             ));
             continue;

@@ -62,7 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.fillet", "Sketch Fillet", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "radius": number or expr}"#,
-        "Rounds corners of a sketch where two lines meet, in one undo step: an arc of radius tangent to both lines, the lines cut back to it and keeping their ids (an extrusion's side faces keep their names; name a cap endCap(), its full name gains the arc). A corner is the point where its two lines end (\"e2\") or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds up to 50 corners with one radius. radius as a number is how the arcs are drawn (one degree of freedom more); as an expression it is held and follows the variables. The corner keeps the side and the way it was drawn: a value that cannot be drawn (the radius 0 or less or too large for a line, the corner turned inside out or its two lines laid on each other, a size below 0 of a level rectangle written with variables) fails the sketch saying what changed, nothing moves, and the corner is whole again when the value is back. Refused at the command: a radius too large or too small for a corner (with the largest or the smallest that works), a corner of a line and an arc, a corner rounded or cut before, lines in a pattern's seed or under a text. Limit: a rounded corner opened to 179 degrees or flatter is drawn, but a jump of the angle from there straight back to a sharp corner can fail the sketch; take the angle to 178 degrees or less first. The construction lines it adds are the corner's ties: leave them, and take a corner back with edit.undo. Returns arcs, centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]), corners, constraints, construction, rewired (constraints moved from a line onto its ends) and, beside redundant, kept: what each constraint listed there is kept for (a level line's way; leave it in unless the line is to tilt). More: docs/guide/concepts.md, Corners and mirrors. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
+        "Rounds corners of a sketch where two lines meet, in one undo step: an arc of radius tangent to both lines, the lines cut back to it and keeping their ids (an extrusion's side faces keep their names; name a cap endCap(), its full name gains the arc). A corner is the point where its two lines end (\"e2\") or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds up to 50 corners with one radius. radius as a number is how the arcs are drawn (one degree of freedom more); as an expression it is held and follows the variables. The corner keeps the side and the way it was drawn: a value that cannot be drawn (the radius 0 or less or too large for a line, the corner turned inside out or its two lines laid on each other, a size below 0 of a level rectangle written with variables) fails the sketch saying what changed, nothing moves, and the corner is whole again when the value is back. Refused at the command: a radius too large or too small for a corner (with the largest or the smallest that works), a corner of a line and an arc, a corner rounded or cut before, lines in a pattern's seed or under a text. Limit: a rounded corner opened to 179 degrees or flatter is drawn, but a jump of the angle from there straight back to a sharp corner can fail the sketch; take the angle to 178 degrees or less first. The construction lines it adds are the corner's ties: leave them, and take a corner back with edit.undo. Returns arcs, centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]), corners, constraints, construction, rewired (constraints moved from a line onto its ends) and, beside redundant, kept: what each constraint listed there is kept for (a level line's way; leave it in unless the line is to tilt or turn: without it a size taken below 0 can turn the drawing half round, and the step back may then fail until undone). More: docs/guide/concepts.md, Corners and mirrors. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
     spec!("sketch.chamfer", "Sketch Chamfer", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "distance": number or expr, "second": number or expr, "angle": number or expr}"#,
         "Cuts corners of a sketch where two lines meet with a straight line, in one undo step, the lines cut back to its ends and keeping their ids; corners as for sketch.fillet (the point where two lines end, \"e2\", or the two lines, [\"e5\", \"e6\"]; up to 50 a call). Three forms: distance alone, the same along both lines; distance and second, along the corner's first line and along the other; distance and angle, the cut leaving the first line at angle inside the corner (45 deg at a square corner cuts the same along both). The first line is the one that ends at the corner, then the one that starts there, else the lower id; a pair is taken as given, and sides in the answer says which. Plain numbers are a free drawing (two degrees of freedom more per corner); once any value is an expression every value is held and follows the variables. The cut keeps the side and the way it was drawn: a value that cannot be drawn (a distance 0 or less or longer than its line, an angle whose cut misses the second line, the corner turned inside out, a size below 0 of a level rectangle written with variables) fails the sketch saying what changed, nothing moves, and the corner is whole again when the value is back. Refused at the command: a size too large or too small for a corner (with the largest or the smallest distance that works where there is one), a corner of a line and an arc, a corner rounded or cut before, lines in a pattern's seed or under a text. The construction lines it adds are the corner's ties: leave them, and take a corner back with edit.undo. Returns lines (the cuts), points (per corner the cut's ends: [on the first line, on the second]), sides, corners, constraints, construction, rewired and, beside redundant, kept (as for sketch.fillet). More: docs/guide/concepts.md, Corners and mirrors. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [[\"e5\", \"e6\"]], \"distance\": 4, \"angle\": \"30 deg\"}", doc: true, sketch_chamfer),
 ];
@@ -647,24 +647,88 @@ fn reaches(
 }
 
 /// What `keep_ways` asks of the document: the names of its variables and
-/// tables (an expression written with one can change by a value), and its
-/// tolerance.
+/// tables (an expression written with one can change by a value), its
+/// tolerance, and its variables evaluated at two other sets of values.
 struct Ways {
     names: Vec<String>,
     tolerance: f64,
+    /// Every variable written without another (a number, with or without
+    /// a unit) taken to another value, the rest following: where two
+    /// expressions are one value at the values the document has and at
+    /// both of these, they are one value whatever the variables are, as
+    /// far as a corner needs to know (`same_for_any_value`).
+    others: Vec<craft3d_expr::Evaluation>,
 }
 
 fn ways(session: &Session, tolerance: f64) -> Result<Ways, CommandError> {
+    use craft3d_expr::Dimension;
     let doc = session.document()?.history.current();
+    let names: Vec<String> = doc
+        .variables
+        .iter()
+        .map(|v| v.name.clone())
+        .chain(doc.tables.iter().map(|t| t.name.clone()))
+        .collect();
+    let mut others = Vec::new();
+    if let Ok(table) = doc.variable_table() {
+        let now = table.evaluate();
+        for (scale, shift) in [(1.37, 0.731), (0.61, 2.213)] {
+            let mut other = table.clone();
+            for (nth, v) in doc.variables.iter().enumerate() {
+                // Each variable by an amount of its own: two that have
+                // one value now part.
+                let nth = nth as f64;
+                let (scale, shift) = (scale + 0.0731 * nth, shift + 0.317 * nth);
+                let source = v.expr.source();
+                let follows = craft3d_expr::names_in(source)
+                    .iter()
+                    .any(|name| names.iter().any(|known| known == name));
+                let Ok(value) = now.evaluate(&v.name) else {
+                    continue;
+                };
+                if follows {
+                    continue;
+                }
+                let moved = if value.dimension == Dimension::LENGTH {
+                    format!("({source}) * {scale} + {shift} mm")
+                } else if value.dimension == Dimension::ANGLE {
+                    format!("({source}) + {} deg", shift * 10.0)
+                } else {
+                    format!("({source}) * {scale}")
+                };
+                // A variable that takes no such value stays as it is.
+                let _ = other.set(&v.name, &moved);
+            }
+            others.push(other.evaluate());
+        }
+    }
     Ok(Ways {
-        names: doc
-            .variables
-            .iter()
-            .map(|v| v.name.clone())
-            .chain(doc.tables.iter().map(|t| t.name.clone()))
-            .collect(),
+        names,
         tolerance,
+        others,
     })
+}
+
+/// Whether two held coordinates are one value whatever the variables are:
+/// written alike, or equal at two other sets of values of the document's
+/// variables (`Ways::others`). `"w"` and `"w + 0 mm"` are; the ends of a
+/// side of a shape that turns by a variable and is drawn square to the
+/// axes are not (they are one value at the angle it is drawn at, and the
+/// side turns with the angle: a guard on it refused every other angle,
+/// the review's round two rerun on values compared at the command alone).
+fn same_for_any_value(a: &Expr, b: &Expr, ways: &Ways) -> bool {
+    if a.source().trim() == b.source().trim() {
+        return true;
+    }
+    !ways.others.is_empty()
+        && ways.others.iter().all(|values| {
+            match (values.evaluate(a.source()), values.evaluate(b.source())) {
+                (Ok(p), Ok(q)) => {
+                    (p.value - q.value).abs() <= 1e-9 * p.value.abs().max(q.value.abs()).max(1.0)
+                }
+                _ => false,
+            }
+        })
 }
 
 // ---------------------------------------------------------------- making
@@ -947,16 +1011,18 @@ fn names_a_value(expr: &Expr, names: &[String]) -> bool {
 
 /// Whether `line` lies along one axis of the sketch and a value can flip
 /// it: held level or upright by a constraint of its own, or drawn between
-/// two points whose y (or whose x) are both held and are the same value
-/// now, within the tolerance (a rectangle drawn as a polyline from `w`
-/// and `h`: its bottom runs from `["0 mm", "0 mm"]` to `["w", "0"]`; the
-/// values are compared, not how they are written, the review's round two:
-/// `"w"` and `"w + 0 mm"` are one upright line). Such a line cannot turn
-/// by a value, it can only flip. Not a line whose two points are held, all
+/// two points whose y (or whose x) are both held and are one value, now
+/// and whatever the variables are (a rectangle drawn as a polyline from
+/// `w` and `h`: its bottom runs from `["0 mm", "0 mm"]` to `["w", "0"]`;
+/// the values are compared, not how they are written, the review's round
+/// two: `"w"` and `"w + 0 mm"` are one upright line;
+/// `same_for_any_value`). Such a line cannot turn by a value, it can only
+/// flip. Not a line whose two points are held, all
 /// four coordinates, at numbers a person wrote (no variable or table in
 /// any of them): only an edit of those numbers moves it, and an edit that
 /// tilts it is a person tilting it, which a guard would refuse.
-fn levelled(s: &Sketch, line: EntityId, names: &[String], tolerance: f64) -> bool {
+fn levelled(s: &Sketch, line: EntityId, ways: &Ways) -> bool {
+    let names = &ways.names;
     let Ok((start, end)) = line_ends(s, line) else {
         return false;
     };
@@ -996,7 +1062,10 @@ fn levelled(s: &Sketch, line: EntityId, names: &[String], tolerance: f64) -> boo
     [(true, a.0, b.0), (false, a.1, b.1)]
         .into_iter()
         .any(|(x, p, q)| {
-            held(from, x).is_some() && held(to, x).is_some() && (p - q).abs() <= tolerance
+            let (Some(one), Some(other)) = (held(from, x), held(to, x)) else {
+                return false;
+            };
+            (p - q).abs() <= ways.tolerance && same_for_any_value(one, other, ways)
         })
 }
 
@@ -1039,7 +1108,7 @@ fn keep_ways(
         let lines = [plan.corner.first.line, plan.corner.second.line];
         let level: Vec<EntityId> = lines
             .into_iter()
-            .filter(|l| levelled(s, *l, &ways.names, ways.tolerance))
+            .filter(|l| levelled(s, *l, ways))
             .collect();
         let Some(&line) = level.first() else {
             continue;
