@@ -497,7 +497,7 @@ Surface/surface intersection, imprint, classify and sew; union, subtract and int
 #### Open
 The [boolean checklist](#the-boolean-checklist) › *Owed, by cause*.
 
-- [ ] Copies of a revolved part whose faces pinch to a point in a cusp, turned about another axis (random designs 20809961, 20802279) or tilted 2.5° or less (refused on `main` too), are refused at the bound of such a pair where they are valid bodies: the march past a pole ([`design/booleans.md`](design/booleans.md) › *Two faces that both have a pole* › Owed).
+- [ ] Copies of a revolved part whose faces pinch to a point in a cusp, turned about another axis (random designs 20809961, 20802279) or tilted 2.9° or less (refused on `main` too), are refused at the bound of such a pair where they are valid bodies: the march past a pole ([`design/booleans.md`](design/booleans.md) › *Two faces that both have a pole* › Owed).
 - [ ] A body cut by planes, what is not built yet ([`design/plane-cut.md`](design/plane-cut.md) › *Not built yet*): a sheet as the target, a condition per plane, one plane edited by its id; then, if measured, the planes before a changed one reused and one tool for many planes on a body of thousands of faces
 
 #### Acceptance

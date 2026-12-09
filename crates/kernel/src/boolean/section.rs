@@ -2643,8 +2643,8 @@ pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
 /// its base is built at 3° to 10°, its meet asking 36.9 million at 3° down
 /// to 20.8 million at 10° (`boolean_pole_pairs.rs` › `horns_tilted_probe`),
 /// as `main` (573ed8b9) builds the same sector drawn as two arcs, to the
-/// bit. Tilted 0.5° to 2.5° it is refused at the bound in 7 to 10 s, where
-/// `main` refuses it after 450 million units and more and 30 to 56 s; about
+/// bit. Tilted 0.5° to 2.9° it is refused at the bound in 7 to 10 s, where
+/// `main` refuses it after 440 million units and more and 30 s or more; about
 /// its pole every tilt from 1° is refused at the bound, where `main`
 /// refuses it after billions of units and minutes. So the bound is a
 /// third over the dearest horn pair that builds, and a pair with a cusp
