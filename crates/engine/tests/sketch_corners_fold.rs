@@ -1,0 +1,742 @@
+//! Held corners of `sketch.fillet` and `sketch.chamfer` and the images of
+//! `sketch.mirror` through values that cannot be drawn, and back (the
+//! review of 2026-12-09, R1-1 to R1-3, R1-5). Before, a corner was tied
+//! by constraints that did not know which side they were on (a tangency
+//! leaves the centre on either side of its line, a distance from the
+//! corner point leaves the cut on either side of it), so a radius, a
+//! distance or a width taken through 0, below it or past what fits left
+//! a valid body that was wrong with the sketch ok (830.21 where 798.07,
+//! 807.5 where 792.5), or a sketch failed for good, and the file kept it.
+//!
+//! Now a state that cannot be drawn fails the sketch, in words that name
+//! what was changed and its value, and stores nothing; back at values
+//! that can be drawn the body is the closed form, with nothing left to
+//! move. A corner keeps the side it was drawn on: values that would turn
+//! it inside out (a width below 0, the corner's angle through 0 or half a
+//! turn) fail the same way. One variable at a time and several at once,
+//! with undo and redo and a save and open in the middle, at 1e-3, 1 and
+//! 1e3, on the xy plane and on a datum plane turned 30 degrees about x
+//! and moved 7 along its normal.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use common::checked::run;
+use common::{session_in, workdir};
+use craft3d_engine::Session;
+use craft3d_math::Portable;
+use serde_json::{Value, json};
+use std::f64::consts::PI;
+
+const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
+
+/// A new document at scale `k` with the sketch `S`, on the xy plane or on
+/// the turned and moved plane `Tilt`.
+fn new_document(s: &mut Session, k: f64, tilted: bool) {
+    run(s, "file.new", json!({"units": "mm", "tolerance": 1e-6 * k}));
+    if tilted {
+        run(
+            s,
+            "datum.plane",
+            json!({"from": "xy", "angle": "30 deg", "about": "x", "name": "Turn"}),
+        );
+        run(
+            s,
+            "datum.plane",
+            json!({"from": "Turn", "distance": 7.0 * k, "name": "Tilt"}),
+        );
+        run(s, "sketch.create", json!({"name": "S", "plane": "Tilt"}));
+    } else {
+        run(s, "sketch.create", json!({"name": "S"}));
+    }
+}
+
+/// What a state of the values must give.
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    /// Values that can be drawn: the shape, of this area, held (0 degrees
+    /// of freedom), no constraint redundant or conflicting.
+    Right(f64),
+    /// Values that cannot be drawn, or that would turn a corner inside
+    /// out: the sketch fails, its words name each of these (a variable,
+    /// or the expression a hold is written with) with its value now, and
+    /// every point stays where the last state that could be drawn left it.
+    Fails(&'a [&'a str]),
+    /// Values that can be drawn, but only with the whole sketch turned
+    /// half round from where it was last drawn: the shape of this area,
+    /// or a failed sketch that names these; never another body.
+    RightOrFails(f64, &'a [&'a str]),
+}
+
+/// A document walked through states of its variables.
+struct Walk {
+    s: Session,
+    /// Where its session saves and opens.
+    dir: std::path::PathBuf,
+    /// The scale of the document, and the depth of the body.
+    k: f64,
+    depth: f64,
+    /// The mirror's holds the solver may list as redundant.
+    redundant: Vec<Value>,
+    /// The sketch's entities as the last state that could be drawn left
+    /// them.
+    drawn: Option<Value>,
+    what: String,
+}
+
+impl Walk {
+    fn new(k: f64, tilted: bool, what: &str) -> Self {
+        let dir = workdir(
+            "sketch-corners-fold",
+            &format!("{}-{k}-{tilted}", what.replace([' ', ','], "-")),
+        );
+        let mut s = session_in(&dir);
+        new_document(&mut s, k, tilted);
+        Self {
+            s,
+            dir,
+            k,
+            depth: 2.0 * k,
+            redundant: Vec::new(),
+            drawn: None,
+            what: format!("{what} at {k}{}", if tilted { " tilted" } else { "" }),
+        }
+    }
+
+    fn run(&mut self, id: &str, params: Value) -> Value {
+        run(&mut self.s, id, params)
+    }
+
+    /// A length variable, in units of the scale.
+    fn set(&mut self, name: &str, value: f64) {
+        let expr = format!("{} mm", value * self.k);
+        self.run("variable.set", json!({"name": name, "expr": expr}));
+    }
+
+    fn set_angle(&mut self, name: &str, degrees: f64) {
+        self.run(
+            "variable.set",
+            json!({"name": name, "expr": format!("{degrees} deg")}),
+        );
+    }
+
+    fn extrude(&mut self) {
+        let depth = self.depth;
+        let made = self.run(
+            "feature.extrude",
+            json!({"sketch": "S", "distance": depth, "name": "Body"}),
+        );
+        assert_eq!(made["status"], "ok", "{}: {made}", self.what);
+    }
+
+    fn inspect(&mut self) -> Value {
+        self.run("sketch.inspect", json!({"sketch": "S"}))
+    }
+
+    /// The body `Body`: whether its feature is ok, and its volume and
+    /// validity.
+    fn body(&mut self) -> (bool, Option<(f64, bool)>) {
+        let document = self.run("document.inspect", json!({}));
+        let built = document["features"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["name"] == "Body"))
+            .is_some_and(|f| f["status"] == "ok");
+        let body = document["bodies"]
+            .as_array()
+            .and_then(|b| b.iter().find(|b| b["name"] == "Body"))
+            .and_then(|b| Some((b["volume"].as_f64()?, b["valid"] == true)));
+        (built, body)
+    }
+
+    /// The state `want` says, after `step`. `area` is in units of the
+    /// scale squared.
+    #[track_caller]
+    fn check(&mut self, want: Want, step: &str) {
+        let what = format!("{}, {step}", self.what);
+        let inspected = self.inspect();
+        let (built, body) = self.body();
+        let shown = format!("{what}: sketch {inspected}, body {body:?}");
+        let right = |area: f64| -> Result<(), String> {
+            if inspected["status"] != "ok" {
+                return Err(format!("the sketch is not ok: {shown}"));
+            }
+            if inspected["dof"] != 0 {
+                return Err(format!("degrees of freedom left: {shown}"));
+            }
+            let listed = inspected
+                .get("redundant")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if listed != self.redundant || inspected.get("conflicting").is_some() {
+                return Err(format!("redundant or conflicting constraints: {shown}"));
+            }
+            let Some((volume, true)) = body.filter(|_| built) else {
+                return Err(format!("no valid body: {shown}"));
+            };
+            let expected = area * self.k * self.k * self.depth;
+            if (volume - expected).abs() > 1e-9 * expected {
+                return Err(format!("{what}: volume {volume}, expected {expected}"));
+            }
+            Ok(())
+        };
+        let fails = |names: &[&str]| -> Result<(), String> {
+            if inspected["status"] != "failed" {
+                return Err(format!(
+                    "values that cannot be drawn, and the sketch does not fail: {shown}"
+                ));
+            }
+            let words = inspected["error"].as_str().unwrap_or_default();
+            for name in names {
+                if !words.contains(&format!("`{name}`, now ")) {
+                    return Err(format!(
+                        "{what}: the words do not name `{name}` and its value: {words}"
+                    ));
+                }
+            }
+            if let Some(drawn) = &self.drawn
+                && drawn != &inspected["entities"]
+            {
+                return Err(format!(
+                    "{what}: the failed sketch moved: {} where it was drawn {drawn}",
+                    inspected["entities"]
+                ));
+            }
+            if built {
+                return Err(format!("a body of a sketch that fails: {shown}"));
+            }
+            Ok(())
+        };
+        match want {
+            Want::Right(area) => {
+                if let Err(why) = right(area) {
+                    panic!("{why}");
+                }
+                println!("FOLD {what}: right");
+                self.drawn = Some(inspected["entities"].clone());
+            }
+            Want::Fails(names) => {
+                if let Err(why) = fails(names) {
+                    panic!("{why}");
+                }
+                println!(
+                    "FOLD {what}: fails: {}",
+                    inspected["error"].as_str().unwrap_or_default()
+                );
+            }
+            Want::RightOrFails(area, names) => match (right(area), fails(names)) {
+                (Ok(()), _) => {
+                    println!("FOLD {what}: right (turned round)");
+                    self.drawn = Some(inspected["entities"].clone());
+                }
+                (_, Ok(())) => println!(
+                    "FOLD {what}: fails (turned round): {}",
+                    inspected["error"].as_str().unwrap_or_default()
+                ),
+                (Err(a), Err(b)) => panic!("neither right nor failed: {a}; {b}"),
+            },
+        }
+    }
+}
+
+// ------------------------------------------------------------- the shapes
+
+/// A rectangle `w` by `h` with `n` of its corners rounded by `r`.
+fn rounded(w: f64, h: f64, r: f64, n: f64) -> f64 {
+    w * h - n * (1.0 - PI / 4.0) * r * r
+}
+
+/// The rectangle from (0, 0) to (`w`, `h`), held, at 40 by 20.
+fn held_rectangle(walk: &mut Walk) {
+    walk.set("w", 40.0);
+    walk.set("h", 20.0);
+    let made = walk.run(
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]}),
+    );
+    assert_eq!(made["dof"], 0, "{made}");
+}
+
+/// Whether four corners rounded by `r` fit a rectangle `w` by `h` drawn
+/// the way it was (both sizes above 0).
+fn roundable(w: f64, h: f64, r: f64) -> bool {
+    r > 0.0 && w > 2.0 * r && h > 2.0 * r
+}
+
+#[test]
+fn four_rounded_corners_come_back_whatever_their_values_went_through() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            let mut walk = Walk::new(k, tilted, "four fillets");
+            held_rectangle(&mut walk);
+            walk.set("r", 3.0);
+            let made = walk.run(
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e1", "e2", "e3", "e4"], "radius": "r"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            walk.extrude();
+            let right = Want::Right(rounded(40.0, 20.0, 3.0, 4.0));
+            walk.check(right, "drawn");
+
+            // The radius to 0, to half the shorter side, past it, far past
+            // it and below 0: back each time.
+            for bad in [0.0, 10.0, 10.01, 12.0, 30.0, -3.0] {
+                walk.set("r", bad);
+                walk.check(Want::Fails(&["r"]), &format!("r {bad}"));
+                walk.set("r", 3.0);
+                walk.check(right, &format!("r back from {bad}"));
+            }
+            // The width down to what the arcs leave, through 0 and below
+            // it (the rectangle inside out): back in one step, and step
+            // by step.
+            walk.set("w", 10.0);
+            walk.check(Want::Right(rounded(10.0, 20.0, 3.0, 4.0)), "w 10");
+            for bad in [6.0, 3.0, 2.0, 0.0, -2.0, -5.0, -40.0] {
+                walk.set("w", bad);
+                walk.check(Want::Fails(&["w"]), &format!("w {bad}"));
+            }
+            walk.set("w", 40.0);
+            walk.check(right, "w back");
+            for bad in [-40.0, 0.0] {
+                walk.set("w", bad);
+                walk.check(Want::Fails(&["w"]), &format!("w {bad} in one step"));
+                walk.set("w", 40.0);
+                walk.check(right, &format!("w back from {bad}"));
+            }
+            walk.set("h", -20.0);
+            walk.check(Want::Fails(&["h"]), "h -20");
+            walk.set("h", 20.0);
+            walk.check(right, "h back");
+
+            // Sizes set one variable at a time, through states that cannot
+            // be drawn and states that can, ten times larger and a tenth.
+            let (mut w, mut h, mut r) = (40.0, 20.0, 3.0);
+            let mut changed: Vec<&str> = Vec::new();
+            for (tw, th, tr) in [
+                (400.0, 200.0, 30.0),
+                (4.0, 2.0, 0.3),
+                (40.0, 20.0, 3.0),
+                (20.0, 40.0, 9.99),
+                (400.0, 200.0, 30.0),
+                (40.0, 20.0, 3.0),
+            ] {
+                for (name, value) in [("w", tw), ("h", th), ("r", tr)] {
+                    match name {
+                        "w" => w = value,
+                        "h" => h = value,
+                        _ => r = value,
+                    }
+                    walk.set(name, value);
+                    if !changed.contains(&name) {
+                        changed.push(name);
+                    }
+                    let step = format!("{w} x {h} r {r}");
+                    if roundable(w, h, r) {
+                        walk.check(Want::Right(rounded(w, h, r, 4.0)), &step);
+                        changed.clear();
+                    } else {
+                        // Every variable changed since the sketch last
+                        // solved is named.
+                        walk.check(Want::Fails(&changed), &step);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_rounded_corner_comes_back() {
+    for k in SCALES {
+        let mut walk = Walk::new(k, false, "one fillet");
+        held_rectangle(&mut walk);
+        walk.set("r", 3.0);
+        walk.run(
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": ["e3"], "radius": "r"}),
+        );
+        walk.extrude();
+        let right = Want::Right(rounded(40.0, 20.0, 3.0, 1.0));
+        walk.check(right, "drawn");
+        // The review's script: 10, 3 (the radius), 40.
+        walk.set("w", 10.0);
+        walk.check(Want::Right(rounded(10.0, 20.0, 3.0, 1.0)), "w 10");
+        walk.set("w", 3.0);
+        walk.check(Want::Fails(&["w"]), "w 3");
+        walk.set("w", 40.0);
+        walk.check(right, "w 40");
+        for bad in [3.0, 2.0, -5.0, -40.0] {
+            walk.set("w", bad);
+            walk.check(Want::Fails(&["w"]), &format!("w {bad}"));
+        }
+        walk.set("w", 40.0);
+        walk.check(right, "w back");
+        for bad in [3.0, 0.0, -20.0] {
+            walk.set("h", bad);
+            walk.check(Want::Fails(&["h"]), &format!("h {bad}"));
+            walk.set("h", 20.0);
+            walk.check(right, &format!("h back from {bad}"));
+        }
+        // Both sizes below 0: the rectangle turned half round, the corner
+        // the same way round as drawn. From there and back.
+        walk.set("w", -40.0);
+        walk.check(Want::Fails(&["w"]), "w -40");
+        walk.set("h", -20.0);
+        walk.check(
+            Want::RightOrFails(rounded(40.0, 20.0, 3.0, 1.0), &["w", "h"]),
+            "w -40 h -20",
+        );
+        walk.set("w", 40.0);
+        walk.set("h", 20.0);
+        walk.check(right, "back from the half turn");
+    }
+}
+
+// --------------------------------------------------------------- chamfers
+
+#[test]
+fn cut_corners_come_back_whatever_their_values_went_through() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            // Four corners cut by one distance.
+            let mut walk = Walk::new(k, tilted, "four chamfers");
+            held_rectangle(&mut walk);
+            walk.set("d", 3.0);
+            walk.run(
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e1", "e2", "e3", "e4"], "distance": "d"}),
+            );
+            walk.extrude();
+            let area = |w: f64, h: f64, d: f64| w * h - 2.0 * d * d;
+            let right = Want::Right(area(40.0, 20.0, 3.0));
+            walk.check(right, "drawn");
+            for bad in [0.0, 10.0, 12.0, 30.0, -3.0] {
+                walk.set("d", bad);
+                walk.check(Want::Fails(&["d"]), &format!("d {bad}"));
+                walk.set("d", 3.0);
+                walk.check(right, &format!("d back from {bad}"));
+            }
+            for bad in [6.0, 2.0, 0.0, -40.0] {
+                walk.set("w", bad);
+                walk.check(Want::Fails(&["w"]), &format!("w {bad}"));
+            }
+            walk.set("w", 40.0);
+            walk.check(right, "w back");
+            walk.set("h", -20.0);
+            walk.check(Want::Fails(&["h"]), "h -20");
+            walk.set("h", 20.0);
+            walk.check(right, "h back");
+            walk.set("d", 9.0);
+            walk.check(Want::Right(area(40.0, 20.0, 9.0)), "d 9");
+
+            // One corner cut by two distances: 3 along the bottom, 5 up
+            // the right side.
+            let mut walk = Walk::new(k, tilted, "a chamfer by two distances");
+            held_rectangle(&mut walk);
+            walk.set("d", 3.0);
+            walk.set("e", 5.0);
+            walk.run(
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e3"], "distance": "d", "second": "e"}),
+            );
+            walk.extrude();
+            let right = Want::Right(800.0 - 7.5);
+            walk.check(right, "drawn");
+            for (name, bad) in [
+                ("e", 0.0),
+                ("e", 20.0),
+                ("e", 30.0),
+                ("e", -5.0),
+                ("d", 0.0),
+                ("d", 40.0),
+                ("d", 50.0),
+                ("d", -3.0),
+                ("h", 5.0),
+                ("h", 2.0),
+                ("h", 0.0),
+                ("h", -20.0),
+                ("w", 3.0),
+                ("w", -40.0),
+            ] {
+                let good = match name {
+                    "e" => 5.0,
+                    "d" => 3.0,
+                    "h" => 20.0,
+                    _ => 40.0,
+                };
+                walk.set(name, bad);
+                walk.check(Want::Fails(&[name]), &format!("{name} {bad}"));
+                walk.set(name, good);
+                walk.check(right, &format!("{name} back from {bad}"));
+            }
+            walk.set("e", 19.0);
+            walk.set("d", 39.0);
+            walk.check(Want::Right(800.0 - 19.0 * 39.0 / 2.0), "e 19 d 39");
+
+            // One corner cut by a distance and an angle.
+            let mut walk = Walk::new(k, tilted, "a chamfer by distance and angle");
+            held_rectangle(&mut walk);
+            walk.set("d", 4.0);
+            walk.set_angle("a", 30.0);
+            walk.run(
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e3"], "distance": "d", "angle": "a"}),
+            );
+            walk.extrude();
+            let cut = |d: f64, degrees: f64| d * d * degrees.to_radians().ptan() / 2.0;
+            let right = Want::Right(800.0 - cut(4.0, 30.0));
+            walk.check(right, "drawn");
+            for bad in [0.0, -30.0, 90.0, 100.0, 180.0, 210.0, 80.0] {
+                // At 80 degrees the cut would leave the right side past
+                // its far end: 4 tan(80 deg) is 22.7 of 20.
+                walk.set_angle("a", bad);
+                walk.check(Want::Fails(&["a"]), &format!("a {bad}"));
+                walk.set_angle("a", 30.0);
+                walk.check(right, &format!("a back from {bad}"));
+            }
+            walk.set_angle("a", 60.0);
+            walk.check(Want::Right(800.0 - cut(4.0, 60.0)), "a 60");
+            walk.set_angle("a", 30.0);
+            for (name, bad, good) in [
+                ("d", 0.0, 4.0),
+                ("d", 40.0, 4.0),
+                ("d", -4.0, 4.0),
+                ("w", 4.0, 40.0),
+                ("w", -40.0, 40.0),
+                ("h", 2.0, 20.0),
+                ("h", -20.0, 20.0),
+            ] {
+                walk.set(name, bad);
+                walk.check(Want::Fails(&[name]), &format!("{name} {bad}"));
+                walk.set(name, good);
+                walk.check(right, &format!("{name} back from {bad}"));
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------ a corner of angle t
+
+/// The triangle (0, 0), (L, 0), (L cos t, L sin t): its corner at the
+/// first point has the angle `t`.
+fn triangle(walk: &mut Walk, degrees: f64) {
+    walk.set("L", 20.0);
+    walk.set_angle("t", degrees);
+    let made = walk.run(
+        "sketch.polyline",
+        json!({"sketch": "S", "closed": true,
+            "points": [["0 mm", "0 mm"], ["L", "0 mm"], ["L * cos(t)", "L * sin(t)"]]}),
+    );
+    assert_eq!(made["dof"], 0, "{made}");
+}
+
+fn triangle_area(degrees: f64) -> f64 {
+    200.0 * degrees.to_radians().psin()
+}
+
+/// What a fillet of radius `r` takes from a corner of this angle.
+fn fillet_cut(r: f64, degrees: f64) -> f64 {
+    let theta = degrees.to_radians();
+    r * r * (1.0 / (theta / 2.0).ptan() - (PI - theta) / 2.0)
+}
+
+#[test]
+fn a_corner_keeps_its_side_through_any_angle() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            // Rounded by 2: it fits from about 12 degrees on.
+            let mut walk = Walk::new(k, tilted, "a rounded corner of angle t");
+            triangle(&mut walk, 60.0);
+            walk.set("r", 2.0);
+            walk.run(
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e1"], "radius": "r"}),
+            );
+            walk.extrude();
+            let right =
+                |degrees: f64| Want::Right(triangle_area(degrees) - fillet_cut(2.0, degrees));
+            walk.check(right(60.0), "drawn");
+            for good in [90.0, 120.0, 170.0, 20.0, 60.0] {
+                walk.set_angle("t", good);
+                walk.check(right(good), &format!("t {good}"));
+            }
+            // An arc that does not fit, no corner at all, the corner
+            // inside out (below 0, past half a turn): back each time.
+            for bad in [5.0, 0.0, -5.0, -60.0, 180.0, 200.0, 300.0, -120.0] {
+                walk.set_angle("t", bad);
+                walk.check(Want::Fails(&["L * sin(t)"]), &format!("t {bad}"));
+                walk.set_angle("t", 60.0);
+                walk.check(right(60.0), &format!("t back from {bad}"));
+            }
+            // Step by step through 0 and back.
+            for bad in [
+                10.0, 5.0, 1.0, 0.0, -1.0, -5.0, -10.0, -60.0, -10.0, -1.0, 0.0, 1.0, 5.0,
+            ] {
+                walk.set_angle("t", bad);
+                walk.check(
+                    Want::Fails(&["L * sin(t)"]),
+                    &format!("t {bad}, step by step"),
+                );
+            }
+            walk.set_angle("t", 20.0);
+            walk.check(right(20.0), "t 20 after the steps");
+            // A whole turn on is the same corner.
+            walk.set_angle("t", 420.0);
+            walk.check(right(60.0), "t 420");
+
+            // Cut by a distance and an angle.
+            let mut walk = Walk::new(k, tilted, "a cut corner of angle t");
+            triangle(&mut walk, 60.0);
+            walk.set("d", 4.0);
+            walk.set_angle("a", 40.0);
+            walk.run(
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e1"], "distance": "d", "angle": "a"}),
+            );
+            walk.extrude();
+            // The cut's triangle: 4 along the first line, the angle `a` at
+            // that end, the corner's angle `t`.
+            let cut = |degrees: f64| {
+                let (t, a) = (degrees.to_radians(), 40.0_f64.to_radians());
+                let second = 4.0 * a.psin() / (a + t).psin();
+                4.0 * second * t.psin() / 2.0
+            };
+            let right = |degrees: f64| Want::Right(triangle_area(degrees) - cut(degrees));
+            walk.check(right(60.0), "drawn");
+            for good in [90.0, 120.0, 20.0, 60.0] {
+                walk.set_angle("t", good);
+                walk.check(right(good), &format!("t {good}"));
+            }
+            // At 140 degrees and more the cut never meets the second line.
+            for bad in [140.0, 170.0, 0.0, -60.0, 180.0, 300.0] {
+                walk.set_angle("t", bad);
+                walk.check(Want::Fails(&["L * sin(t)"]), &format!("t {bad}"));
+                walk.set_angle("t", 60.0);
+                walk.check(right(60.0), &format!("t back from {bad}"));
+            }
+        }
+    }
+}
+
+// ------------------------------------------------- history, files, several
+
+#[test]
+fn a_corner_that_failed_is_whole_again_after_undo_a_save_and_an_open() {
+    let mut walk = Walk::new(1.0, false, "history");
+    held_rectangle(&mut walk);
+    walk.set("r", 3.0);
+    walk.run(
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e1", "e2", "e3", "e4"], "radius": "r"}),
+    );
+    walk.extrude();
+    let right = Want::Right(rounded(40.0, 20.0, 3.0, 4.0));
+    walk.check(right, "drawn");
+    // Undo and redo through a value that cannot be drawn.
+    walk.set("r", 12.0);
+    walk.check(Want::Fails(&["r"]), "r 12");
+    walk.run("edit.undo", json!({}));
+    walk.check(right, "undone");
+    walk.run("edit.redo", json!({}));
+    walk.check(Want::Fails(&["r"]), "redone");
+    walk.run("edit.undo", json!({}));
+    walk.check(right, "undone again");
+    // Saved while it fails (the radius at 0, the review's file that stayed
+    // failed), opened in a session of its own: it fails the same way, and
+    // is whole when the radius is back.
+    walk.set("r", 0.0);
+    walk.check(Want::Fails(&["r"]), "r 0");
+    walk.run("file.save", json!({"path": "stuck.3dcraft"}));
+    let dir = walk.dir.clone();
+    let mut opened = Walk {
+        s: session_in(&dir),
+        dir: dir.clone(),
+        k: 1.0,
+        depth: 2.0,
+        redundant: Vec::new(),
+        drawn: walk.drawn.clone(),
+        what: "history, opened".into(),
+    };
+    opened.run("file.open", json!({"path": "stuck.3dcraft"}));
+    opened.check(Want::Fails(&["r"]), "opened at r 0");
+    opened.set("w", -40.0);
+    opened.check(Want::Fails(&["r", "w"]), "w -40 too");
+    opened.set("w", 40.0);
+    opened.set("r", 3.0);
+    opened.check(right, "r back in the opened file");
+    // Saved whole and opened: it follows as the session that saved it.
+    opened.run("file.save", json!({"path": "whole.3dcraft"}));
+    let mut again = Walk {
+        s: session_in(&dir),
+        dir: dir.clone(),
+        k: 1.0,
+        depth: 2.0,
+        redundant: Vec::new(),
+        drawn: None,
+        what: "history, opened whole".into(),
+    };
+    again.run("file.open", json!({"path": "whole.3dcraft"}));
+    again.check(right, "opened whole");
+    again.set("w", 50.0);
+    again.check(Want::Right(rounded(50.0, 20.0, 3.0, 4.0)), "w 50");
+    again.set("r", 10.0);
+    again.check(Want::Fails(&["r"]), "r 10");
+    again.set("r", 3.0);
+    again.check(Want::Right(rounded(50.0, 20.0, 3.0, 4.0)), "r back");
+}
+
+#[test]
+fn several_values_at_once_take_a_corner_there_and_back() {
+    for k in SCALES {
+        let mut walk = Walk::new(k, false, "several at once");
+        held_rectangle(&mut walk);
+        walk.set("d", 3.0);
+        walk.set("e", 5.0);
+        walk.run(
+            "sketch.chamfer",
+            json!({"sketch": "S", "corners": ["e2"], "distance": "d", "second": "e"}),
+        );
+        walk.run(
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": ["e1", "e3"], "radius": "d"}),
+        );
+        walk.extrude();
+        let area =
+            |w: f64, h: f64, d: f64, e: f64| w * h - d * e / 2.0 - 2.0 * (1.0 - PI / 4.0) * d * d;
+        let right = Want::Right(area(40.0, 20.0, 3.0, 5.0));
+        walk.check(right, "drawn");
+        for name in ["w", "h", "d", "e"] {
+            walk.run("variable.publish", json!({"name": name}));
+        }
+        let mm = |v: f64| format!("{} mm", v * k);
+        let all = |walk: &mut Walk, w: f64, h: f64, d: f64, e: f64| {
+            walk.run(
+                "param.set",
+                json!({"values": {"w": mm(w), "h": mm(h), "d": mm(d), "e": mm(e)}}),
+            );
+        };
+        all(&mut walk, 4.0, 2.0, 0.3, 0.5);
+        walk.check(Want::Right(area(4.0, 2.0, 0.3, 0.5)), "a tenth");
+        all(&mut walk, 400.0, 200.0, 30.0, 50.0);
+        walk.check(
+            Want::Right(area(400.0, 200.0, 30.0, 50.0)),
+            "a hundred times",
+        );
+        all(&mut walk, 40.0, 20.0, 12.0, 5.0);
+        walk.check(
+            Want::Fails(&["w", "h", "d"]),
+            "the arcs past half the height",
+        );
+        all(&mut walk, -40.0, 20.0, 3.0, 5.0);
+        walk.check(Want::Fails(&["w", "h", "d"]), "inside out");
+        all(&mut walk, 40.0, 20.0, 3.0, 5.0);
+        walk.check(right, "back");
+    }
+}

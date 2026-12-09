@@ -5,6 +5,7 @@
 //! measure as `PROBE`, so one run answers many questions (run with
 //! `-- --nocapture --test-threads=1`).
 
+#![allow(clippy::all, unused_must_use, unused)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
