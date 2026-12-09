@@ -79,7 +79,7 @@ What 3DCraft answered before can differ now: a measure, a proof, a check, a body
 ### Known limitations
 
 - Where a spline face rests on a plane, a cylinder, a ball or a flat spline face along a line and has a dip through the other face beside that line, a boolean can take minutes before it answers or refuses: up to about three, and several more on a computer busy with other work. Without such a dip, or with the parts moved apart or into each other by more than the tolerance, it is as quick as before.
-- Between other faces (a spline face whose weights differ, one that closes on itself or comes to a point on its axis, or a cone, a torus or a curved spline face as the other face), a small dip beside the place where the two faces come nearest, or beside a line or a point where they touch, can still be missed and the body built wrong, as in 0.3.
+- Between other faces (a spline face whose weights differ, one that closes on itself or comes to a point, or a cone, a torus, a ball much larger than the part or a curved spline face as the other face), a small dip beside the place where the two faces come nearest, or beside a line or a point where they touch, can still be missed and the body built wrong, as in 0.3.
 - A chamfer on an edge made of pieces that answer to one name, such as the rim of a revolve made in halves or of two arcs, is refused where the pieces meet, and the advice it gives leads to the same refusal; a fillet there is built.
 
 ## [0.3.1] - 2026-12-01
