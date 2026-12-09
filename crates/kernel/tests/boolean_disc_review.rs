@@ -7,8 +7,9 @@
 //! result by the kernel's rays, with `topo::check` and `verify`. A block
 //! under a spline roof (`block_under`) against
 //! - a block whose top face is a flat spline of degree 1 (or 2 under a
-//!   cubic roof), which the march walks as its chart: the cap is then its
-//!   one span, the whole face;
+//!   cubic roof), which the march walked as its chart (since then it is
+//!   not walked against a face that bends, `meet.rs`, and the bound is
+//!   its plane's);
 //! - the plate over it (a plane: the bound), for comparison;
 //! - a rod (a cylinder) or the plate under a roof of one span of degree 7
 //!   with a dip inside the span;
@@ -410,9 +411,9 @@ fn bowl(p: usize, n: usize) -> Roof {
     }
 }
 
-/// The cap where the chart is a flat spline of one span (degree 1 under a
-/// quadratic roof, degree 2 under a cubic one), the plate over the same
-/// roof beside it.
+/// A flat spline of one span under the roof (degree 1 under a quadratic
+/// roof, degree 2 under a cubic one; the bound of its plane), the plate
+/// over the same roof beside it.
 #[test]
 fn r9b_flat_walked() {
     let mut tally = Tally::default();
@@ -442,8 +443,7 @@ fn r9b_flat_walked() {
 }
 
 /// A roof of one span of degree 7 with a dip inside the span, against
-/// the rod (the cap: the span is the whole face) and the plate (the
-/// bound).
+/// the rod and the plate (the bounds of the cylinder and the plane).
 #[test]
 fn r9b_one_span() {
     let mut tally = Tally::default();

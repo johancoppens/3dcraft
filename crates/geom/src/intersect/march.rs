@@ -2940,8 +2940,7 @@ impl Marcher {
         }
         let c = &self.chart;
         let least = 8.0 * finest;
-        // No wider than a bound proves the model holds, or than the piece
-        // of the walked surface the point lies in where none does
+        // No wider than a bound proves the model holds, where one is had
         // (`proven.rs`): the samples below are no proof. The radii are the
         // ones tried without the bound (a quarter of the chart, halved),
         // those beyond the limit passed over unsampled: where the disc the

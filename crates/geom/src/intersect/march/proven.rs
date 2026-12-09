@@ -1,7 +1,7 @@
 //! How wide a disc about a stationary point of `f` may be
 //! ([`Marcher::disc`]): no wider than a bound proves the second-order model
-//! holds over it, where one is had, and otherwise no wider than the piece
-//! of the walked surface the point lies in.
+//! holds over it, where one is had; elsewhere its rings alone decide, as
+//! before (owed).
 //!
 //! A disc settles every cell it covers: no seed is taken inside it, so
 //! whatever its claim misses is not traced. Its claim (the zero set of `f`
@@ -38,19 +38,23 @@
 //! (A point on the axis or at the centre makes `g` critical: its span
 //! fails, which is the safe side.)
 //!
-//! **The cap** (a rational spline face; a cone, a torus or another spline
-//! as the other surface; a ball far larger than the part, whose distance
-//! is taken without loss and whose `ρ²` would not be: no meaning is lost
-//! by its form, but its coefficients would be rounded at the size of its
-//! centre): the disc no nearer the edge of the span the point lies in than
-//! the point is, by the speeds there, nor nearer the edge of the span of a
-//! spline field its foot lies in. This is no proof. It holds the disc to
-//! the pieces the faces are made of, which a feature of a spline is no
-//! smaller than in its own parameters; what lies between the rings within
-//! one span is still unseen (owed: `docs/design/booleans.md` › *A closed
-//! curve inside a disc*). A flat face stored as a spline is not walked
-//! against one that bends (`meet.rs` › `numeric`), and against it the bound
-//! is the plane's, as far as the foot of the point lies inside it.
+//! **Where no bound is had** (a rational spline face, one closed on
+//! itself; a cone, a torus or another spline that bends as the other
+//! surface; a ball far larger than the part, whose distance is taken
+//! without loss and whose `ρ²` would not be: no meaning is lost by its
+//! form, but its coefficients would be rounded at the size of its centre;
+//! two analytic surfaces) the disc is the one its rings take, as before:
+//! a dip between the rings is still unseen there (owed:
+//! `docs/design/booleans.md` › *A closed curve inside a disc*). A cap at
+//! the edge of the span the point lies in was tried there and removed
+//! (2026-12-09): it is no proof, and it refused what `main` builds three
+//! times over, each time beside a place an exemption had just been made
+//! for (revolve's horn sectors at a pole; weighted bowls touching a plate
+//! or a rod, the twelfth review's R12-1; a weighted bowl of 100 spans 1.5
+//! tolerances over a plate, at five times `main`'s work). A flat face
+//! stored as a spline is not walked against one that bends (`meet.rs` ›
+//! `numeric`), and against it the bound is the plane's, as far as the foot
+//! of the point lies inside it.
 //!
 //! **Pieces.** A span is asked whole first; one that fails is halved (de
 //! Casteljau, across its longer side by the speeds) and its halves asked,
@@ -99,7 +103,7 @@
 //! span is no use along a curve whose points lie on knot lines as readily
 //! as between them). **A tacnode** (`tacnode.rs`) makes the smallest disc
 //! that parts its arms, as before: its model (the arms, across which `f`
-//! changes sign) no polynomial bound here reaches, and the cap of its span
+//! changes sign) no polynomial bound here reaches, and a cap of its span
 //! changed what two random designs answered where a fillet lies tangent
 //! along a face (owed).
 //!
@@ -226,18 +230,14 @@ impl Poly {
 impl Marcher {
     /// The widest a disc about the stationary point `s` may be, in units
     /// of length: by the bound where the chart is a polynomial spline and
-    /// the field a plane (or a flat spline), a cylinder or a ball; by the
-    /// span the point lies in, of the chart and of a spline field, where no
-    /// bound is had; unlimited between analytic surfaces (no feature of
-    /// them is smaller than they are). Zero where no span can be had.
+    /// the field a plane (or a flat spline), a cylinder or a ball;
+    /// unlimited where no bound is had (the rings alone decide, as before:
+    /// owed, see the module).
     pub(super) fn disc_limit(&self, s: &Stationary, touching: bool) -> f64 {
         let c = &self.chart;
-        let field_cap = self.field_cap(s);
         let spans = match spans_of(&c.surface) {
             Spans::Of(spans) => spans,
-            Spans::Unknown => return 0.0,
-            Spans::Analytic if self.pinched() => return f64::INFINITY,
-            Spans::Analytic => return field_cap,
+            Spans::Analytic | Spans::Unknown => return f64::INFINITY,
         };
         let (form, form_cap) = match self.form(s) {
             Some((form, cap)) => (Some(form), cap),
@@ -247,13 +247,9 @@ impl Marcher {
             !c.periodic_u && !c.periodic_v && spans.iter().all(|sp| sp.patch.is_polynomial())
         });
         let Some(form) = proven else {
-            // The cap: the distance to the edge of the span the point lies
-            // in, of the chart and of a spline field; none where either
-            // pinches to a pole (`pinched`).
-            if self.pinched() {
-                return form_cap;
-            }
-            return own_cap(&spans, s).min(field_cap).min(form_cap);
+            // No bound: the rings alone (see the module: the cap that stood
+            // here refused what `main` builds, three times over).
+            return f64::INFINITY;
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
         // (times its factor), and its weaker eigenvalue.
@@ -547,7 +543,7 @@ impl Marcher {
                 }
             }
         }
-        limit.min(form_cap).min(self.field_cap(s))
+        limit.min(form_cap)
     }
 
     /// About an extremum or a touch (`f` on the side `side` of zero around
@@ -635,43 +631,6 @@ impl Marcher {
         reach_c
     }
 
-    /// Whether the chart or a spline field pinches to a pole (a border
-    /// that is one point: a face revolved from a curve that reaches the
-    /// axis). The cap is not taken there: near a pole the span the point
-    /// lies in narrows to nothing, and its cap held the discs of revolve's
-    /// horn sectors (two arcs touching the axis, half a turn, joined with
-    /// themselves tilted) so small that unions `main` builds at 3° to 6°
-    /// were refused as tangent over too large an area after some 400
-    /// million units, and the one at 10° cost a third more; the disc there
-    /// is `main`'s, its rings alone (owed, as the cap itself is).
-    fn pinched(&self) -> bool {
-        !crate::pole::poles(&self.chart.surface).is_empty()
-            || matches!(&self.field, Field::Free(p) if !crate::pole::poles(p.surface()).is_empty())
-    }
-
-    /// The cap a spline field sets (the distance from the foot of the point
-    /// to the edge of its span there, by its speeds), where it is no flat
-    /// spline; unlimited for any other field.
-    fn field_cap(&self, s: &Stationary) -> f64 {
-        let Field::Free(projector) = &self.field else {
-            return f64::INFINITY;
-        };
-        let surface = projector.surface();
-        if flat_spline(surface).is_some() {
-            return f64::INFINITY;
-        }
-        let spans = match spans_of(surface) {
-            Spans::Of(spans) => spans,
-            Spans::Unknown => return 0.0,
-            Spans::Analytic => return f64::INFINITY,
-        };
-        let (fu, fv, _) = projector.foot(s.e.p);
-        spans
-            .iter()
-            .find(|sp| sp.u.0 <= fu && fu <= sp.u.1 && sp.v.0 <= fv && fv <= sp.v.1)
-            .map_or(0.0, |sp| border_distance(surface, (fu, fv), (sp.u, sp.v)))
-    }
-
     /// How far the nearest line of knots of the chart lies at which its
     /// derivatives may jump (a knot of multiplicity of the degree or
     /// more): the gradient of `f` is not continuous across it.
@@ -737,17 +696,6 @@ fn reach(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
 fn far(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
     let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
     (most(s.u, u) * s.lu).max(most(s.v, v) * s.lv)
-}
-
-/// The distance from the point `s` to the edge of the span it lies in, by
-/// the speeds there; zero where it lies in none.
-fn own_cap(spans: &[BezierSpan], s: &Stationary) -> f64 {
-    spans
-        .iter()
-        .find(|sp| sp.u.0 <= s.u && s.u <= sp.u.1 && sp.v.0 <= s.v && s.v <= sp.v.1)
-        .map_or(0.0, |sp| {
-            ((s.u - sp.u.0).min(sp.u.1 - s.u) * s.lu).min((s.v - sp.v.0).min(sp.v.1 - s.v) * s.lv)
-        })
 }
 
 /// The spans nearest the point first (ties in their order): a limit that

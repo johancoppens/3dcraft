@@ -12,7 +12,8 @@
 //! where the roof stays clear. The other surface a plane (the bound), a
 //! cylinder, a ball (the bound from d7d0abe6), a torus, or a flat spline
 //! walked as the chart (degree 1) or measured against (degree 8), and the
-//! plane under the same roof made rational (the cap).
+//! plane under the same roof made rational (the cap, where no bound is
+//! had; removed on 2026-12-09: the disc there is `main`'s again).
 
 #![allow(
     clippy::unwrap_used,
@@ -664,7 +665,8 @@ fn r9_island() {
     assert_eq!(missed, 0, "the island: a closed curve missed");
 }
 
-/// The cap (no bound on 0f6af38e): the bowl 5 t over the other surface
+/// The cap's families (no bound on 0f6af38e; the cap removed on
+/// 2026-12-09, the misses counted): the bowl 5 t over the other surface
 /// with a dip 20 t through it, on roofs of 80, 16 and 1 span (degree 2, 2,
 /// 7), against a cylinder, a ball, a torus, a flat spline walked (degree 1)
 /// or measured against (degree 8), and a plane under the same roof made
@@ -750,4 +752,36 @@ fn r9_one_sided() {
         missed, 0,
         "beside a touch along a line: a closed curve missed"
     );
+}
+
+/// PROBE (ignored): the review's cap families with the bowl touching the
+/// other face (its lowest point on it) instead of 5 tolerances clear: over
+/// a torus, and a rational bowl on a plane, the dip 20 tolerances through
+/// beside it (`R9 touchcap` lines).
+#[test]
+#[ignore = "probe: cargo test --release -- --ignored --nocapture"]
+fn probe_touch_cap() {
+    for (p, n) in [(2, 80), (2, 16), (7, 1)] {
+        for &(x0, y0) in &AT {
+            let mut s = Spec::new(p, n, 1e-3, 1e-3, 0.0);
+            s.dips = vec![(x0, y0, 20.0)];
+            both(
+                &format!("touchcap bowl torus p={p} n={n} dip=({x0},{y0})"),
+                &s,
+                Other::Torus {
+                    big: 10.0,
+                    small: 2.0,
+                    d: 0.0,
+                },
+            );
+            let mut s = Spec::new(p, n, 1e-3, 1e-3, 0.0);
+            s.rational = true;
+            s.dips = vec![(x0, y0, 20.0)];
+            both(
+                &format!("touchcap bowl rational-plane p={p} n={n} dip=({x0},{y0})"),
+                &s,
+                Other::Plane { d: 0.0 },
+            );
+        }
+    }
 }

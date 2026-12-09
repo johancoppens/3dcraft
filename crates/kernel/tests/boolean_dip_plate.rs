@@ -747,7 +747,7 @@ fn a_dip_beside_a_bowl_far_over_the_plate() {
 }
 
 /// The same over a rod (a cylinder of radius 5 along x): the march's
-/// disc there is only capped (no bound is had against a cylinder).
+/// disc there is held by the bound of `ρ² − r²` (d7d0abe6).
 #[test]
 #[ignore = "full breadth, a probe: cargo test --release -- --ignored; its numbers are recorded in docs/design/booleans.md › A closed curve inside a disc"]
 fn a_dip_beside_a_bowl_over_a_rod() {
