@@ -783,6 +783,10 @@ fn probe_flat() {
                 &["120 deg", "60 deg"][..],
                 &["90 deg"][..],
                 &["30 deg"][..],
+                &["178 deg", "60 deg"][..],
+                &["179 deg", "178 deg", "175 deg", "60 deg"][..],
+                &["175 deg", "60 deg"][..],
+                &["170 deg", "120 deg", "60 deg"][..],
             ] {
                 let mut s = common::session();
                 new_document(&mut s);
