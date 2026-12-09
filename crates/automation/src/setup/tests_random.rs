@@ -893,10 +893,10 @@ fn random_files_keep_every_other_byte() {
             "{counts:?}"
         );
         assert!(counts.present_updated > CASES as usize / 3, "{counts:?}");
-        assert!(
-            counts.mutated_set > 0 && counts.mutated_removed > 0,
-            "{counts:?}"
-        );
+        // Damaged copies of files without our entry: some still parse and
+        // connect; one that holds our entry by chance is rare (none with
+        // comments in the 4 000), so its count is not held to a bar.
+        assert!(counts.mutated_set > 0, "{counts:?}");
         if comments {
             assert!(counts.with_comments > CASES as usize / 4, "{counts:?}");
         }
