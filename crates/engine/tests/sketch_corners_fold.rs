@@ -61,17 +61,15 @@ fn new_document(s: &mut Session, k: f64, tilted: bool) {
 #[derive(Clone, Copy)]
 enum Want<'a> {
     /// Values that can be drawn: the shape, of this area, held (0 degrees
-    /// of freedom), no constraint redundant or conflicting.
+    /// of freedom), no constraint conflicting, and none redundant but
+    /// those that were when it was drawn (the kept way of a levelled
+    /// line, a mirror's hold of a shared point: `Walk::redundant`).
     Right(f64),
     /// Values that cannot be drawn, or that would turn a corner inside
     /// out: the sketch fails, its words name each of these (a variable,
     /// or the expression a hold is written with) with its value now, and
     /// every point stays where the last state that could be drawn left it.
     Fails(&'a [&'a str]),
-    /// Values that can be drawn, but only with the whole sketch turned
-    /// half round from where it was last drawn: the shape of this area,
-    /// or a failed sketch that names these; never another body.
-    RightOrFails(f64, &'a [&'a str]),
 }
 
 /// A document walked through states of its variables.
@@ -82,7 +80,9 @@ struct Walk {
     /// The scale of the document, and the depth of the body.
     k: f64,
     depth: f64,
-    /// The mirror's holds the solver may list as redundant.
+    /// The constraints the solver lists as redundant, as it did when the
+    /// shape was drawn: the kept ways of levelled lines, a mirror's holds
+    /// of shared points. Exactly these, in every state that is right.
     redundant: Vec<Value>,
     /// The sketch's entities as the document keeps them (where the next
     /// solve starts), as the last state that could be drawn left them.
@@ -175,6 +175,13 @@ impl Walk {
         assert!(stored.is_array(), "{what}: no stored sketch");
         let (built, body) = self.body();
         let shown = format!("{what}: sketch {inspected}, body {body:?}");
+        if self.drawn.is_none() && self.redundant.is_empty() {
+            self.redundant = inspected
+                .get("redundant")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+        }
         let right = |area: f64| -> Result<(), String> {
             if inspected["status"] != "ok" {
                 return Err(format!("the sketch is not ok: {shown}"));
@@ -242,17 +249,6 @@ impl Walk {
                     inspected["error"].as_str().unwrap_or_default()
                 );
             }
-            Want::RightOrFails(area, names) => match (right(area), fails(names)) {
-                (Ok(()), _) => {
-                    println!("FOLD {what}: right (turned round)");
-                    self.drawn = Some(stored);
-                }
-                (_, Ok(())) => println!(
-                    "FOLD {what}: fails (turned round): {}",
-                    inspected["error"].as_str().unwrap_or_default()
-                ),
-                (Err(a), Err(b)) => panic!("neither right nor failed: {a}; {b}"),
-            },
         }
     }
 }
@@ -396,16 +392,15 @@ fn one_rounded_corner_comes_back() {
             walk.set("h", 20.0);
             walk.check(right, &format!("h back from {bad}"));
         }
-        // Both sizes below 0: the rectangle turned half round, the corner
-        // the same way round as drawn. From there and back.
+        // Both sizes below 0 would turn the rectangle half round, the
+        // corner the right way round: its level lines keep their way, so
+        // that fails too, and nothing is stored there.
         walk.set("w", -40.0);
         walk.check(Want::Fails(&["w"]), "w -40");
         walk.set("h", -20.0);
-        walk.check(
-            Want::RightOrFails(rounded(40.0, 20.0, 3.0, 1.0), &["w", "h"]),
-            "w -40 h -20",
-        );
+        walk.check(Want::Fails(&["w", "h"]), "w -40 h -20");
         walk.set("w", 40.0);
+        walk.check(Want::Fails(&["h"]), "w 40 h -20");
         walk.set("h", 20.0);
         walk.check(right, "back from the half turn");
     }
@@ -673,7 +668,7 @@ fn a_corner_that_failed_is_whole_again_after_undo_a_save_and_an_open() {
         dir: dir.clone(),
         k: 1.0,
         depth: 2.0,
-        redundant: Vec::new(),
+        redundant: walk.redundant.clone(),
         drawn: walk.drawn.clone(),
         what: "history, opened".into(),
     };
@@ -954,18 +949,19 @@ fn a_free_rectangle_with_held_corners_dragged_is_right_or_refused() {
 
 // ----------------------------------------------------------- a half turn
 
-/// Both sizes of the rectangle below 0 turn it half round about its first
-/// corner, with the corner the same way round as drawn: a state that can
-/// be drawn, on the far side of states that cannot (one size below 0
-/// turns the corner inside out). The solve is asked to turn every piece
-/// of the corner half round in one step, which it does from some places
-/// and not from others: such a state is the closed form, or the sketch
-/// fails with words and stores nothing; never another body. The same
-/// holds on the way back while the sketch is stored half turned. (Not
-/// sound yet in this one respect: which of the two it is depends on the
-/// values the walk came from; docs/control-protocol.md says so.)
+/// A rectangle by two corners with a rounded or cut corner keeps the way
+/// it was drawn: a size taken below 0 fails the sketch naming the
+/// variable, and it is right again when the value comes back. One size
+/// below 0 would turn the corner inside out; both would turn the
+/// rectangle half round with the corner the right way round, a state the
+/// corner's own ties allow, which the solve reached from some values and
+/// not from others and did not always leave again (measured before the
+/// rule: 57 of 355 stored states of single corners did not return to the
+/// sizes drawn, every one of them half round). The level lines of the
+/// rectangle now keep their way (`keep_ways`), so no state with a size
+/// below 0 is ever stored.
 #[test]
-fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
+fn a_rectangle_with_a_corner_keeps_the_way_it_was_drawn() {
     for k in SCALES {
         for fillet in [false, true] {
             let mut walk = Walk::new(
@@ -993,7 +989,6 @@ fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
             }
             walk.extrude();
             let area = |w: f64, h: f64| -> Option<f64> {
-                let (w, h) = (w.abs(), h.abs());
                 if fillet {
                     (w > 3.0 && h > 3.0).then_some(rounded(w, h, 3.0, 1.0))
                 } else {
@@ -1025,12 +1020,9 @@ fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
                 }
                 walk.set(name, value);
                 let step = format!("w {w} h {h}");
-                let inside_out = (w < 0.0) != (h < 0.0);
                 match area(w, h) {
-                    Some(area) if !inside_out => {
-                        walk.check(Want::RightOrFails(area, &[]), &step);
-                    }
-                    _ => walk.check(Want::Fails(&[]), &step),
+                    Some(area) => walk.check(Want::Right(area), &step),
+                    None => walk.check(Want::Fails(&[]), &step),
                 }
             }
         }
@@ -1040,8 +1032,7 @@ fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
 // ------------------------------------------- back in one step (2026-10-17)
 
 /// A corner shape on the rectangle from (0, 0) to (`w`, `h`), with its
-/// area for sizes it can be drawn at the right way up or turned half
-/// round (both below 0).
+/// area for sizes it can be drawn at.
 struct Cornered {
     name: &'static str,
     command: &'static str,
@@ -1143,11 +1134,9 @@ fn right_or_failed(s: &mut Session, shape: &Cornered, w: f64, h: f64, what: &str
         );
         return false;
     }
-    // Turned inside out (one size below 0) nothing can be drawn; the right
-    // way up and turned half round the closed form is the same.
-    let inside_out = (w < 0.0) != (h < 0.0);
-    let area = (shape.area)(w.abs(), h.abs()).filter(|_| !inside_out);
-    let Some(area) = area else {
+    // A rectangle with a corner keeps the way it was drawn: with a size
+    // below 0 nothing is drawn, and so nothing is ever stored there.
+    let Some(area) = (shape.area)(w, h) else {
         panic!("{what}: the sketch ok where nothing can be drawn: {inspected}");
     };
     let volume = document["bodies"]
@@ -1168,12 +1157,10 @@ fn right_or_failed(s: &mut Session, shape: &Cornered, w: f64, h: f64, what: &str
 /// rectangle taken in one step to every pair of a grid (both signs, a
 /// tenth to ten times), from there to every pair again, and from each
 /// state where the sketch solved (so that it is what the next solve
-/// starts from) back in one step to the sizes the shape was drawn with.
-/// Every state on the way is the closed form or a failed sketch, never
-/// another body. The return is the shape as drawn, always, from every
-/// state stored the right way up; from a state stored turned half round
-/// (both sizes below 0) it is the shape or a failed sketch: owed, see
-/// `a_corner_turned_half_round_is_right_or_fails_and_never_another_body`.
+/// starts from) back in one step to the sizes the shape was drawn with:
+/// the shape as drawn, always. Every state on the way is the closed form
+/// or a failed sketch, never another body, and no state with a size below
+/// 0 solves (`right_or_failed`).
 #[test]
 fn the_drawn_sizes_in_one_step_return_the_corner_from_every_state_stored() {
     const WIDTHS: [f64; 7] = [-400.0, -40.0, -10.0, 4.0, 10.0, 40.0, 400.0];
@@ -1183,20 +1170,16 @@ fn the_drawn_sizes_in_one_step_return_the_corner_from_every_state_stored() {
             .into_iter()
             .map(|shape| {
                 scope.spawn(move || {
-                    let (mut stored, mut returned, mut half, mut half_returned) = (0, 0, 0, 0);
-                    // The return from a stored state, counted.
-                    let mut back = |s: &mut Session, w: f64, h: f64, what: &str| {
+                    let mut stored = 0_u32;
+                    // The return from a stored state.
+                    let mut back = |s: &mut Session, what: &str| {
                         let what = format!("{}: back from {what}", shape.name);
                         both_sizes(s, 40.0, 20.0);
-                        let right = right_or_failed(s, &shape, 40.0, 20.0, &what);
-                        if w < 0.0 && h < 0.0 {
-                            half += 1;
-                            half_returned += u32::from(right);
-                        } else {
-                            stored += 1;
-                            returned += u32::from(right);
-                            assert!(right, "{what}: the drawn sizes did not return the shape");
-                        }
+                        assert!(
+                            right_or_failed(s, &shape, 40.0, 20.0, &what),
+                            "{what}: the drawn sizes did not return the shape"
+                        );
+                        stored += 1;
                     };
                     let mut first = Vec::new();
                     for w in WIDTHS {
@@ -1206,7 +1189,7 @@ fn the_drawn_sizes_in_one_step_return_the_corner_from_every_state_stored() {
                             let what = format!("({w}, {h})");
                             if right_or_failed(&mut s, &shape, w, h, &what) {
                                 first.push((w, h));
-                                back(&mut s, w, h, &what);
+                                back(&mut s, &what);
                             }
                         }
                     }
@@ -1218,13 +1201,13 @@ fn the_drawn_sizes_in_one_step_return_the_corner_from_every_state_stored() {
                                 both_sizes(&mut s, w, h);
                                 let what = format!("({aw}, {ah}) then ({w}, {h})");
                                 if right_or_failed(&mut s, &shape, w, h, &what) {
-                                    back(&mut s, w, h, &what);
+                                    back(&mut s, &what);
                                 }
                             }
                         }
                     }
                     format!(
-                        "FOLD {}: stored the right way up {stored}, returned {returned}; stored half round {half}, returned {half_returned}",
+                        "FOLD {}: {stored} states stored, every one returned",
                         shape.name
                     )
                 })

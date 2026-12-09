@@ -920,3 +920,33 @@ probe_returns! {
     probe_returns_16: 16,
     probe_returns_17: 17,
 }
+
+/// What a person sees of four rounded corners on a rectangle: the sketch
+/// as `sketch.inspect` lists it, in one line, for a picture drawn from it.
+#[test]
+fn probe_picture() {
+    let mut s = common::session();
+    new_document(&mut s);
+    run(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]}),
+    );
+    let before = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let made = run(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e1", "e2", "e3", "e4"], "radius": "r"}),
+    );
+    let after = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let count = |ins: &Value, key: &str| ins[key].as_array().map_or(0, Vec::len);
+    println!(
+        "PROBE PICTURE before: {} entities, {} constraints; after: {} entities, {} constraints",
+        count(&before, "entities"),
+        count(&before, "constraints"),
+        count(&after, "entities"),
+        count(&after, "constraints")
+    );
+    println!("PROBE PICTURE ANSWER {made}");
+    println!("PROBE PICTURE INSPECT {after}");
+}

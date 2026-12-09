@@ -85,7 +85,11 @@ fn held_number(s: &Sketch, point: EntityId, x: bool) -> Option<f64> {
 /// drawn like it): both its ends held at plain numbers on the axis.
 /// Mirroring about "x" again takes it, so that the sketch gets one axis
 /// line and a second mirror of the same entities is seen to be one.
-fn axis_line(s: &Sketch, way: Xy, tolerance: f64) -> Option<(EntityId, EntityId, EntityId)> {
+pub(crate) fn axis_line(
+    s: &Sketch,
+    way: Xy,
+    tolerance: f64,
+) -> Option<(EntityId, EntityId, EntityId)> {
     s.entities.iter().find_map(|entity| {
         let Geometry::Line { start, end } = entity.geometry else {
             return None;
@@ -169,6 +173,32 @@ fn points_of(s: &Sketch, given: &[EntityId], about: About) -> Result<Vec<EntityI
         }
     }
     Ok(points)
+}
+
+/// A new construction line along an axis of the sketch (`way` its unit
+/// direction), from the origin `reach` long, both ends held there by x and
+/// y constraints at plain numbers, which are pushed onto `constraints`.
+pub(crate) fn new_axis(
+    s: &mut Sketch,
+    way: Xy,
+    reach: f64,
+    constraints: &mut Vec<ConstraintId>,
+) -> Result<EntityId, SketchError> {
+    let end = (way.0 * reach, way.1 * reach);
+    let a = new_point(s, (0.0, 0.0))?;
+    let b = new_point(s, end)?;
+    let axis = s.add_line(a, b, true)?;
+    for (point, (x, y)) in [(a, (0.0, 0.0)), (b, end)] {
+        constraints.push(s.add_constraint(ConstraintKind::X {
+            point,
+            value: Expr::new(number_expr(x)),
+        })?);
+        constraints.push(s.add_constraint(ConstraintKind::Y {
+            point,
+            value: Expr::new(number_expr(y)),
+        })?);
+    }
+    Ok(axis)
 }
 
 fn mirror(
@@ -303,20 +333,7 @@ fn mirror(
             } else {
                 1.0
             };
-            let end = (way.0 * reach, way.1 * reach);
-            let a = new_point(s, (0.0, 0.0))?;
-            let b = new_point(s, end)?;
-            let axis = s.add_line(a, b, true)?;
-            for (point, (x, y)) in [(a, (0.0, 0.0)), (b, end)] {
-                constraints.push(s.add_constraint(ConstraintKind::X {
-                    point,
-                    value: Expr::new(number_expr(x)),
-                })?);
-                constraints.push(s.add_constraint(ConstraintKind::Y {
-                    point,
-                    value: Expr::new(number_expr(y)),
-                })?);
-            }
+            let axis = new_axis(s, way, reach, &mut constraints)?;
             construction.push(axis);
             axis
         }

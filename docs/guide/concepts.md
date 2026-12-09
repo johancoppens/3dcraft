@@ -194,7 +194,11 @@ fails and says what changed: *"… Changed since the sketch last solved: c3 hold
 3 mm (drawn at 10 mm)"*. Nothing moves, and the corner is right again when the value comes back. A point a
 mirror shares is held on the mirror line even where its coordinates hold it there already; the sketch lists
 that hold as `redundant`, which is meant: it is what fails the sketch when the point or the line is moved
-off the other, where the two halves would otherwise part unnoticed. Leave it in.
+off the other, where the two halves would otherwise part unnoticed. Leave it in. The same goes for the
+`angle` from the sketch's x axis line that a rounded or cut corner adds to one of its lines when that line
+is held `horizontal` or `vertical` (the sides of `sketch.rect`): listed `redundant`, and what keeps a
+rectangle with such a corner the way it was drawn, so that a size taken below 0 fails the sketch instead
+of turning the rectangle round.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,
 `parallel`, `perpendicular`, `tangent`, `equal`, `concentric`, `symmetric`, `midpoint`, `fixed`, `x`, `y`,

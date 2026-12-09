@@ -43,19 +43,64 @@ fn mm(v: f64) -> String {
     format!("{v} mm")
 }
 
-/// The sketch `S` solves with every constraint satisfied (none redundant,
-/// none conflicting) and `dof` degrees of freedom left.
+/// The constraints of the sketch that keep a levelled line of a corner
+/// the way it was drawn: an angle from the sketch's x axis line (a
+/// construction line both of whose ends are held by x and y) to a line
+/// held `horizontal` or `vertical`. The solver lists each as redundant
+/// while that constraint is there, which is meant.
+fn kept_ways(inspected: &Value) -> Vec<Value> {
+    let all = inspected["constraints"].as_array().unwrap();
+    let held = |point: &Value, kind: &str| {
+        all.iter()
+            .any(|c| c["type"] == kind && c["entities"][0] == *point)
+    };
+    let is_axis = |id: &Value| {
+        let line = entity(inspected, id.as_str().unwrap());
+        line["type"] == "line"
+            && line["construction"] == true
+            && [&line["start"], &line["end"]]
+                .iter()
+                .all(|p| held(p, "x") && held(p, "y"))
+    };
+    let levelled = |id: &Value| {
+        all.iter().any(|c| {
+            (c["type"] == "horizontal" || c["type"] == "vertical") && c["entities"] == json!([id])
+        })
+    };
+    all.iter()
+        .filter(|c| {
+            c["type"] == "angle" && is_axis(&c["entities"][0]) && levelled(&c["entities"][1])
+        })
+        .map(|c| c["id"].clone())
+        .collect()
+}
+
+/// The sketch `S` solves with every constraint satisfied and `dof`
+/// degrees of freedom left, none conflicting, and none redundant but the
+/// kept ways of levelled lines (`kept_ways`), each of which is.
 #[track_caller]
 fn clean(s: &mut Session, dof: u64, what: &str) -> Value {
     let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
     assert_eq!(inspected["status"], "ok", "{what}: {inspected}");
     assert_eq!(inspected["dof"], dof, "{what}: {inspected}");
     assert!(
-        inspected.get("redundant").is_none() && inspected.get("conflicting").is_none(),
+        inspected.get("conflicting").is_none(),
         "{what}: {inspected}"
     );
+    let kept = kept_ways(&inspected);
+    let redundant = inspected
+        .get("redundant")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(redundant, kept, "{what}: {inspected}");
     for constraint in inspected["constraints"].as_array().unwrap() {
-        assert_eq!(constraint["state"], "satisfied", "{what}: {constraint}");
+        let state = if kept.contains(&constraint["id"]) {
+            "redundant"
+        } else {
+            "satisfied"
+        };
+        assert_eq!(constraint["state"], state, "{what}: {constraint}");
     }
     inspected
 }
@@ -69,8 +114,14 @@ fn made(s: &mut Session, id: &str, params: Value, dof: u64, what: &str) -> Value
     assert_eq!(made["dof"], dof, "{what}: {made}");
     assert!(made.get("warnings").is_none(), "{what}: {made}");
     assert!(made.get("conflicting").is_none(), "{what}: {made}");
-    assert!(made.get("redundant").is_none(), "{what}: {made}");
-    clean(s, dof, what);
+    // Nothing redundant but the kept ways of levelled lines, which the
+    // answer lists as the sketch does.
+    let inspected = clean(s, dof, what);
+    assert_eq!(
+        made.get("redundant"),
+        inspected.get("redundant"),
+        "{what}: {made}"
+    );
     made
 }
 
@@ -203,11 +254,13 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
                 ["e33", "e34"]
             ])
         );
+        // Last the sketch's x axis line (on e41 and e42), from which the
+        // left side and the right side are kept the way they were drawn.
         assert_eq!(
             rounded["construction"],
             ids(&[
                 "e13", "e14", "e15", "e16", "e21", "e22", "e23", "e24", "e29", "e30", "e31", "e32",
-                "e37", "e38", "e39", "e40"
+                "e37", "e38", "e39", "e40", "e43"
             ])
         );
         assert_eq!(
@@ -216,8 +269,13 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         assert_eq!(rounded["corners"], ids(&["e1", "e2", "e3", "e4"]));
         // Per corner each line's angle to its tie and to the radius at its
-        // end, then the arcs equal; nothing rewired, nothing removed.
-        assert_eq!(rounded["constraints"], constraints(5, 23), "{rounded}");
+        // end, then the arcs equal; then the axis line's four holds and
+        // the way of the left side (e8, for the corner at e1) and of the
+        // right side (e6, for the corner at e2), which serve the other two
+        // corners too: listed redundant beside the sides' own `vertical`.
+        // Nothing rewired, nothing removed.
+        assert_eq!(rounded["constraints"], constraints(5, 29), "{rounded}");
+        assert_eq!(rounded["redundant"], json!(["c28", "c29"]), "{rounded}");
         assert!(rounded.get("rewired").is_none(), "{rounded}");
         // The lines keep their ids, cut back to the arcs; the corners stay
         // where they were.
@@ -238,7 +296,7 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             .iter()
             .filter_map(|c| c["type"].as_str())
             .collect();
-        assert_eq!(kinds.iter().filter(|k| **k == "angle").count(), 16);
+        assert_eq!(kinds.iter().filter(|k| **k == "angle").count(), 16 + 2);
         assert!(!kinds.contains(&"tangent") && !kinds.contains(&"pointOn"));
         extrude(&mut s, depth);
         assert_prism(
@@ -272,8 +330,9 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             &what("held"),
         );
         // c1 to c4 hold from and to, c5 to c8 keep it square; then per
-        // corner four, the three arcs equal and the radius.
-        assert_eq!(rounded["constraints"], constraints(9, 28), "{rounded}");
+        // corner four, the three arcs equal and the radius, the axis
+        // line's four and the two kept ways.
+        assert_eq!(rounded["constraints"], constraints(9, 34), "{rounded}");
         extrude(&mut s, depth);
         assert_prism(
             &mut s,
@@ -398,22 +457,30 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
     );
     // The line the midpoint moved onto, then the corner's own: the tie of
     // each line and the radius at each end of the arc.
+    // Then the sketch's x axis line, from which the bottom is kept the way
+    // it was drawn.
     assert_eq!(
         rounded["construction"],
-        ids(&["e14", "e15", "e16", "e17", "e18"])
+        ids(&["e14", "e15", "e16", "e17", "e18", "e21"])
     );
     assert_eq!(rounded["arcs"], ids(&["e13"]));
-    // The two ties, the two radius lines, the radius.
-    assert_eq!(rounded["constraints"], constraints(9, 13), "{rounded}");
+    // The two ties, the two radius lines, the radius; the axis line's
+    // four holds and the bottom's way.
+    assert_eq!(rounded["constraints"], constraints(9, 18), "{rounded}");
+    assert_eq!(rounded["redundant"], json!(["c18"]), "{rounded}");
     let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
-    assert_eq!(inspected["constraints"].as_array().unwrap().len(), 13);
+    assert_eq!(inspected["constraints"].as_array().unwrap().len(), 18);
     // Each tie runs from a line's new end to the corner point, or from it,
     // the way the line runs, at no angle from the line.
     let ties: Vec<&Value> = inspected["constraints"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| c["type"] == "angle" && c["value"] == "0 deg")
+        .filter(|c| {
+            c["type"] == "angle"
+                && c["value"] == "0 deg"
+                && (c["entities"][0] == "e5" || c["entities"][0] == "e6")
+        })
         .collect();
     assert_eq!(ties.len(), 2, "{inspected}");
     for (tie, (line, ends)) in ties
@@ -537,8 +604,9 @@ fn a_chamfer_in_each_form_has_the_area_of_one() {
             // the foot of the cut's second end on the first line and the
             // line from it; four constraints each.
             assert_eq!(cut["lines"], ids(&["e11", "e18", "e25", "e32"]), "{cut}");
-            assert_eq!(cut["constraints"], constraints(5, 20), "{cut}");
-            assert_eq!(cut["construction"].as_array().unwrap().len(), 12, "{cut}");
+            // Then the x axis line's four holds and two kept ways.
+            assert_eq!(cut["constraints"], constraints(5, 26), "{cut}");
+            assert_eq!(cut["construction"].as_array().unwrap().len(), 13, "{cut}");
             extrude(&mut s, depth);
             assert_prism(&mut s, area(d, b), perimeter(d, b), depth, 8, &what(form));
         }
