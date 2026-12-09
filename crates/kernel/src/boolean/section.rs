@@ -2645,8 +2645,8 @@ pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
 /// its base is built at 3° to 10°, its meet asking 36.9 million at 3° down
 /// to 20.8 million at 10° (`boolean_pole_pairs.rs` › `horns_tilted_probe`),
 /// as `main` (573ed8b9) builds the same sector drawn as two arcs, to the
-/// bit. Tilted 0.5° to 2.5° it is refused at the bound in 7 to 10 s, where
-/// `main` refuses it after 450 million units and more and 30 to 56 s; about
+/// bit. Tilted 0.5° to 2.9° it is refused at the bound in 7 to 10 s, where
+/// `main` refuses it after 440 million units and more and 30 s or more; about
 /// its pole every tilt from 1° is refused at the bound, where `main`
 /// refuses it after billions of units and minutes. So the bound is a
 /// third over the dearest horn pair that builds, and a pair with a cusp
@@ -2659,7 +2659,7 @@ pub const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
 /// not met.
-pub(super) const POLES_DEAR: Reason = "the faces named each pinch to a point (as a face revolved from a curve that reaches the axis does at the axis), are not known to lie on one surface, and the curves in which they meet were not found; copies of such a part turned about its own axis lie on one surface and are joined, and a profile clear of the axis has no such point";
+pub(super) const POLES_DEAR: Reason = "the faces named each pinch to a point (as a face revolved from a curve that reaches the axis does at the axis), are not known to lie on one surface, and the curves in which they meet were not found, or they cross at too shallow an angle near their points; copies of such a part turned about its own axis of revolution lie on one surface and are joined, and a profile clear of the axis has no such point";
 
 /// How a plane through the axis of a face proven a surface of revolution
 /// (`craft3d_geom::swept`, the bound of the proof at most a sixteenth of
