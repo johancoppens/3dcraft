@@ -82,6 +82,18 @@ impl Args {
     }
 }
 
+impl Args {
+    /// Takes the next argument when it is exactly `word` (a positional:
+    /// `mcp setup`), and says whether it did.
+    pub fn take_word(&mut self, word: &str) -> bool {
+        if !self.flags_ended && self.rest.front().is_some_and(|next| next == word) {
+            self.rest.pop_front();
+            return true;
+        }
+        false
+    }
+}
+
 /// A flag that takes no value was given one (`--help=yes`).
 impl Args {
     /// The value of a flag whose value may be left out: the inline one, or
