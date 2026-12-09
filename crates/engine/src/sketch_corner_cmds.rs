@@ -775,18 +775,68 @@ fn is_tie(s: &Sketch, line: EntityId) -> bool {
         })
 }
 
-/// Whether `line` is held level or upright by a constraint of its own.
+/// The point a line was drawn to at its end `end`: the corner point, when
+/// the line is cut back there (its tie runs between the two), else the
+/// end itself.
+fn drawn_end(s: &Sketch, line: EntityId, end: EntityId) -> EntityId {
+    s.constraints
+        .iter()
+        .find_map(|c| match &c.kind {
+            ConstraintKind::Angle { a, b, value } if *a == line && is_no_angle(value) => {
+                match s.entity(*b).map(|e| (e.construction, &e.geometry)) {
+                    Ok((true, Geometry::Line { start, end: other })) if *start == end => {
+                        Some(*other)
+                    }
+                    Ok((true, Geometry::Line { start, end: other })) if *other == end => {
+                        Some(*start)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .unwrap_or(end)
+}
+
+/// Whether `line` can only lie along one axis of the sketch: held level
+/// or upright by a constraint of its own, or drawn between two points
+/// whose y (or whose x) is held at one and the same expression (a
+/// rectangle drawn as a polyline from `w` and `h`: its bottom runs from
+/// `["0 mm", "0 mm"]` to `["w", "0 mm"]`). Such a line cannot turn, it
+/// can only flip.
 fn levelled(s: &Sketch, line: EntityId) -> bool {
-    s.constraints.iter().any(|c| {
+    if s.constraints.iter().any(|c| {
         matches!(c.kind,
             ConstraintKind::Horizontal { a, b: None } | ConstraintKind::Vertical { a, b: None }
             if a == line)
-    })
+    }) {
+        return true;
+    }
+    let Ok((start, end)) = line_ends(s, line) else {
+        return false;
+    };
+    let (from, to) = (drawn_end(s, line, start), drawn_end(s, line, end));
+    let held = |point: EntityId, x: bool| {
+        s.constraints.iter().find_map(|c| match &c.kind {
+            ConstraintKind::X { point: p, value } if x && *p == point => {
+                Some(value.source().trim())
+            }
+            ConstraintKind::Y { point: p, value } if !x && *p == point => {
+                Some(value.source().trim())
+            }
+            _ => None,
+        })
+    };
+    from != to
+        && [true, false]
+            .into_iter()
+            .any(|x| held(from, x).is_some_and(|at| held(to, x) == Some(at)))
 }
 
-/// A level line keeps its way. A line held `horizontal` or `vertical`
-/// cannot turn; it can only flip, when the sizes that place its ends pass
-/// each other (a rectangle by two corners whose width goes below 0). One
+/// A level line keeps its way. A line that can only lie along an axis
+/// (`levelled`) cannot turn; it can only flip, when the sizes that place
+/// its ends pass each other (a rectangle by two corners, or one drawn as a
+/// polyline from its sizes, whose width goes below 0). One
 /// line flipped turns its corner inside out, which the corner's ties
 /// refuse; both flipped turn the drawing half round with the corner the
 /// right way round, a state the ties allow and the solve reached from
@@ -799,9 +849,9 @@ fn levelled(s: &Sketch, line: EntityId) -> bool {
 /// a construction line held at plain numbers (the one `sketch.mirror`
 /// makes, taken when the sketch has one). That angle is signed: the
 /// flipped line has no solution, the sketch fails and nothing is stored.
-/// While the line's own `horizontal` or `vertical` is there the solver
-/// lists this hold as redundant, which is meant; with that constraint
-/// deleted it keeps the line's direction. A corner one of whose levelled
+/// While the line's own `horizontal` or `vertical`, or the coordinates
+/// that level it, are there the solver lists this hold as redundant,
+/// which is meant; with those deleted it keeps the line's direction. A corner one of whose levelled
 /// lines is held so already (by a corner at its other end) gets none.
 fn keep_ways(s: &mut Sketch, plans: &[Plan], made: &mut Made) -> Result<(), SketchError> {
     const X: Xy = (1.0, 0.0);

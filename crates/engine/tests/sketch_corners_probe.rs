@@ -496,7 +496,7 @@ const TURNED: [(&str, &str, f64, &[f64]); 2] = [
     ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-const CASES: [Case; 22] = [
+const CASES: [Case; 28] = [
     Case {
         name: "a plain rectangle of sketch.rect",
         vars: SIZES,
@@ -583,6 +583,30 @@ const CASES: [Case; 22] = [
     },
     Case {
         name: "step 1's pentagon, level (radius w, centre x h)",
+        vars: SIZES,
+    },
+    Case {
+        name: "a rectangle tilted 30 deg, by its coordinates, one corner rounded",
+        vars: SIZES,
+    },
+    Case {
+        name: "a rectangle tilted 30 deg, by its coordinates, one corner cut by two distances",
+        vars: SIZES,
+    },
+    Case {
+        name: "a rectangle tilted 30 deg, by its coordinates, one corner cut by distance + angle",
+        vars: SIZES,
+    },
+    Case {
+        name: "a rectangle drawn as a polyline by its coordinates, one corner cut by distance + angle",
+        vars: SIZES,
+    },
+    Case {
+        name: "BY HAND, tilted rectangle, two distances, no handed tie",
+        vars: SIZES,
+    },
+    Case {
+        name: "BY HAND, tilted rectangle, two distances, the foot of the cut's middle",
         vars: SIZES,
     },
 ];
@@ -711,6 +735,94 @@ fn draw_case(which: usize, s: &mut Session) {
                     json!({"sketch": "S", "corners": ["e2"], "distance": "d", "second": "e"}),
                 );
             }
+        }
+        22..=24 => {
+            // (0, 0), then w along 30 degrees, then h a quarter turn on:
+            // e1 to e4, the lines e5 to e8; the corner at e2.
+            run(
+                s,
+                "sketch.polyline",
+                json!({"sketch": "S", "closed": true, "points": [
+                    ["0 mm", "0 mm"],
+                    ["w * cos(30 deg)", "w * sin(30 deg)"],
+                    ["w * cos(30 deg) - h * sin(30 deg)", "w * sin(30 deg) + h * cos(30 deg)"],
+                    ["-h * sin(30 deg)", "h * cos(30 deg)"]]}),
+            );
+            match which {
+                22 => run(
+                    s,
+                    "sketch.fillet",
+                    json!({"sketch": "S", "corners": ["e2"], "radius": "r"}),
+                ),
+                23 => run(
+                    s,
+                    "sketch.chamfer",
+                    json!({"sketch": "S", "corners": ["e2"], "distance": "d", "second": "e"}),
+                ),
+                _ => run(
+                    s,
+                    "sketch.chamfer",
+                    json!({"sketch": "S", "corners": ["e2"], "distance": "d", "angle": "45 deg"}),
+                ),
+            };
+        }
+        25 => {
+            run(
+                s,
+                "sketch.polyline",
+                json!({"sketch": "S", "closed": true,
+                    "points": [["0 mm", "0 mm"], ["w", "0 mm"], ["w", "h"], ["0 mm", "h"]]}),
+            );
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e2"], "distance": "d", "angle": "45 deg"}),
+            );
+        }
+        26 | 27 => {
+            // The tilted rectangle by hand, its corner at p1 cut by 3 and 5.
+            let (c, sn) = (0.866_025_403_784_438_6_f64, 0.5_f64);
+            let held = |s: &mut Session, x: &str, y: &str| {
+                entity(&run(
+                    s,
+                    "sketch.point",
+                    json!({"sketch": "S", "at": [x, y]}),
+                ))
+            };
+            let p0 = held(s, "0 mm", "0 mm");
+            let p1 = held(s, "w * cos(30 deg)", "w * sin(30 deg)");
+            let p2 = held(
+                s,
+                "w * cos(30 deg) - h * sin(30 deg)",
+                "w * sin(30 deg) + h * cos(30 deg)",
+            );
+            let p3 = held(s, "-h * sin(30 deg)", "h * cos(30 deg)");
+            let t1 = point(s, 37.0 * c, 37.0 * sn);
+            let t2 = point(s, 40.0 * c - 5.0 * sn, 40.0 * sn + 5.0 * c);
+            let l1 = line(s, &p0, &t1, false);
+            let l2 = line(s, &t2, &p2, false);
+            line(s, &p2, &p3, false);
+            line(s, &p3, &p0, false);
+            let cut = line(s, &t1, &t2, false);
+            let k1 = line(s, &t1, &p1, true);
+            let k2 = line(s, &p1, &t2, true);
+            tie(s, "angle", &[&l1, &k1], Some("0 deg"));
+            tie(s, "angle", &[&l2, &k2], Some("0 deg"));
+            if which == 27 {
+                // The middle of the cut, and its foot on the first line.
+                let m = point(
+                    s,
+                    (37.0 * c + 40.0 * c - 5.0 * sn) / 2.0,
+                    (37.0 * sn + 40.0 * sn + 5.0 * c) / 2.0,
+                );
+                tie(s, "midpoint", &[&m, &cut], None);
+                let g = point(s, 38.5 * c, 38.5 * sn);
+                let down = line(s, &g, &m, true);
+                tie(s, "pointOn", &[&g, &k1], None);
+                tie(s, "angle", &[&k1, &down], Some("90 deg"));
+            }
+            tie(s, "distance", &[&p1, &t1], Some("d"));
+            tie(s, "distance", &[&p1, &t2], Some("e"));
         }
         18 => {
             run(
@@ -989,6 +1101,12 @@ probe_returns! {
     probe_returns_19: 19,
     probe_returns_20: 20,
     probe_returns_21: 21,
+    probe_returns_22: 22,
+    probe_returns_23: 23,
+    probe_returns_24: 24,
+    probe_returns_25: 25,
+    probe_returns_26: 26,
+    probe_returns_27: 27,
 }
 
 /// What a person sees of four rounded corners on a rectangle: the sketch

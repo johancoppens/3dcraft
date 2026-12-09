@@ -1796,88 +1796,70 @@ fn a_corners_plain_and_held_sizes_follow_a_change_of_unit() {
             "{what}: {found}, expected {expected}"
         );
     };
-    let mut s = session();
-    held(&mut s);
-    close(&body(&mut s, "Body")["volume"], volume(1.0), "drawn in mm");
-    // The sizes kept: the same drawing, measured in inches.
-    run(
-        &mut s,
-        "document.setUnit",
-        json!({"units": "in", "keep": "sizes"}),
-    );
-    clean(&mut s, 0, "in, the sizes kept");
-    close(
-        &body(&mut s, "Body")["volume"],
-        volume(1.0) / 25.4_f64.ppowi(3),
-        "in, the sizes kept",
-    );
-    run(
-        &mut s,
-        "document.setUnit",
-        json!({"units": "mm", "keep": "sizes"}),
-    );
-    clean(&mut s, 0, "back in mm");
-    close(&body(&mut s, "Body")["volume"], volume(1.0), "back in mm");
-    // The numbers kept: every plain number a centimetre now, the cut
-    // written "2 mm" still 2 mm.
-    run(
-        &mut s,
-        "document.setUnit",
-        json!({"units": "cm", "keep": "numbers"}),
-    );
-    clean(&mut s, 0, "cm, the numbers kept");
-    close(
-        &body(&mut s, "Body")["volume"],
-        volume(10.0),
-        "cm, the numbers kept",
-    );
-    run(
-        &mut s,
-        "document.setUnit",
-        json!({"units": "mm", "keep": "numbers"}),
-    );
-    clean(&mut s, 0, "mm again, the numbers kept");
-    close(&body(&mut s, "Body")["volume"], volume(1.0), "mm again");
+    // Each way of keeping on a document of its own (keeping the sizes
+    // writes the plain numbers with their unit, after which there is none
+    // left to keep): there, and back.
+    for (keep, there, back) in [
+        (
+            "sizes",
+            ("in", volume(1.0) / 25.4_f64.ppowi(3)),
+            ("mm", volume(1.0)),
+        ),
+        // Every plain number a centimetre, the cut written "2 mm" still
+        // 2 mm; then every plain number a millimetre again.
+        ("numbers", ("cm", volume(10.0)), ("mm", volume(1.0))),
+    ] {
+        let mut s = session();
+        held(&mut s);
+        close(&body(&mut s, "Body")["volume"], volume(1.0), "drawn in mm");
+        for (units, expected) in [there, back] {
+            run(
+                &mut s,
+                "document.setUnit",
+                json!({"units": units, "keep": keep}),
+            );
+            let what = format!("held, {units}, the {keep} kept");
+            clean(&mut s, 0, &what);
+            close(&body(&mut s, "Body")["volume"], expected, &what);
+        }
+    }
 
     // A free drawing: nothing held, the sizes how it is drawn (the
     // rectangle's four degrees of freedom, a radius, two for a cut).
-    let mut s = session();
-    new_document(&mut s, 1.0);
-    run(
-        &mut s,
-        "sketch.rect",
-        json!({"sketch": "S", "from": [0, 0], "to": [40, 20]}),
-    );
-    run(
-        &mut s,
-        "sketch.fillet",
-        json!({"sketch": "S", "corners": ["e1"], "radius": 3}),
-    );
-    run(
-        &mut s,
-        "sketch.chamfer",
-        json!({"sketch": "S", "corners": ["e2"], "distance": 2, "second": 4}),
-    );
-    extrude(&mut s, 1.0);
     let free = 800.0 - (1.0 - PI / 4.0) * 9.0 - 4.0;
-    close(&body(&mut s, "Body")["volume"], free, "free, drawn");
-    for (units, keep, expected) in [
-        ("in", "sizes", free / 25.4_f64.ppowi(3)),
-        ("mm", "sizes", free),
-        ("cm", "numbers", free),
-        ("mm", "numbers", free),
+    for (keep, there, back) in [
+        ("sizes", ("in", free / 25.4_f64.ppowi(3)), ("mm", free)),
+        ("numbers", ("cm", free), ("mm", free)),
     ] {
+        let mut s = session();
+        new_document(&mut s, 1.0);
         run(
             &mut s,
-            "document.setUnit",
-            json!({"units": units, "keep": keep}),
+            "sketch.rect",
+            json!({"sketch": "S", "from": [0, 0], "to": [40, 20]}),
         );
-        clean(&mut s, 7, &format!("free, {units}, {keep} kept"));
-        close(
-            &body(&mut s, "Body")["volume"],
-            expected,
-            &format!("free, {units}, {keep} kept"),
+        run(
+            &mut s,
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": ["e1"], "radius": 3}),
         );
+        run(
+            &mut s,
+            "sketch.chamfer",
+            json!({"sketch": "S", "corners": ["e2"], "distance": 2, "second": 4}),
+        );
+        extrude(&mut s, 1.0);
+        close(&body(&mut s, "Body")["volume"], free, "free, drawn");
+        for (units, expected) in [there, back] {
+            run(
+                &mut s,
+                "document.setUnit",
+                json!({"units": units, "keep": keep}),
+            );
+            let what = format!("free, {units}, the {keep} kept");
+            clean(&mut s, 7, &what);
+            close(&body(&mut s, "Body")["volume"], expected, &what);
+        }
     }
 }
 

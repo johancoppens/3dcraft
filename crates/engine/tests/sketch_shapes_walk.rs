@@ -1007,7 +1007,11 @@ fn missing_holds(kind: Kind, made: &Value, inspected: &Value) -> Vec<&'static st
         }
         Kind::Mirror => {
             let about = &made["about"];
-            for pair in ids(&made["points"]) {
+            // (A point on the mirror line is its own image.)
+            for pair in ids(&made["points"])
+                .into_iter()
+                .filter(|pair| pair[0] != pair[1])
+            {
                 need(
                     holds.iter().any(|c| {
                         c["type"] == "symmetric"
