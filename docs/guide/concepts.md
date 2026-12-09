@@ -140,7 +140,9 @@ formulas](formulas.md#curves-from-formulas)) and `sketch.pattern`. Each gets an 
 returned by the command.
 
 **Shapes in one command.** `sketch.slot` draws a straight slot (two half circles joined by two straight
-sides) by the centres of its ends and its width, or by its middle, length, angle and width.
+sides) by the centres of its ends and its width, or by its middle, length, angle and width. Between
+points given by id the slot follows them and turns round when one passes the other by small steps; a
+jump across may fail with words, and undo or stepping back brings it back.
 `sketch.polygon` draws a regular polygon by its centre, number of sides (3 to 250) and size: `radius`
 through the corners, or `acrossFlats`, twice the distance from the centre to a side (across the flats of a hexagon).
 `sketch.rect` takes two corners, or `center` and `size`; `angle` turns one given by its centre, and

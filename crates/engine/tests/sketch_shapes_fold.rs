@@ -631,6 +631,64 @@ fn a_slot_between_written_centres_changes_unit_as_points_and_rectangles_do() {
     }
 }
 
+/// The two ways out of the mixed centres' refusal, pasted back, draw the
+/// slot meant to the place, in inches too (round six: a length printed
+/// with nine digits, 20 mm as `0.787401575`, missed by 2e-10): its centres
+/// sit where points held at the given coordinates sit.
+#[test]
+fn the_ways_out_of_the_mixed_centres_refusal_draw_the_slot_meant() {
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "in"}));
+    run(
+        &mut s,
+        "variable.set",
+        json!({"name": "w", "expr": "0.1 in"}),
+    );
+    run(&mut s, "sketch.create", json!({"name": "S"}));
+    let words = common::refused(
+        &mut s,
+        "sketch.slot",
+        json!({"sketch": "S", "centers": [[5, 0], ["20 mm", 10]], "width": "w"}),
+    );
+    let between = |from: &str, to: &str| -> Value {
+        let start = words.find(from).map(|i| i + from.len()).unwrap();
+        let end = start + words[start..].find(to).unwrap();
+        serde_json::from_str(&words[start..end]).unwrap()
+    };
+    let as_numbers = between("as a number, ", ", or every one");
+    let as_lengths = between("as a length, ", " (a plain 0");
+    println!("WORDS in inches: {words}\n  numbers {as_numbers}\n  lengths {as_lengths}");
+    let a = run(
+        &mut s,
+        "sketch.point",
+        json!({"sketch": "S", "at": [5, "0 in"]}),
+    );
+    let b = run(
+        &mut s,
+        "sketch.point",
+        json!({"sketch": "S", "at": ["20 mm", 10]}),
+    );
+    for centers in [as_numbers, as_lengths] {
+        let slot = run(
+            &mut s,
+            "sketch.slot",
+            json!({"sketch": "S", "centers": centers, "width": "w"}),
+        );
+        assert_eq!(slot["status"], "ok", "{centers}: {slot}");
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        for (centre, point) in [
+            (&slot["centers"][0], &a["entity"]),
+            (&slot["centers"][1], &b["entity"]),
+        ] {
+            let (found, want) = (point_at(&inspected, centre), point_at(&inspected, point));
+            assert!(
+                (found.0 - want.0).abs() <= 1e-12 && (found.1 - want.1).abs() <= 1e-12,
+                "{centers}: the centre at {found:?}, the point at {want:?}"
+            );
+        }
+    }
+}
+
 /// Centres that mix plain numbers with written lengths are refused before
 /// anything changes, naming the terms and both ways to write them with the
 /// person's own values (round five: held by themselves, such centres did
