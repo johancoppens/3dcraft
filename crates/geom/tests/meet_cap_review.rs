@@ -23,7 +23,8 @@
     clippy::panic,
     clippy::indexing_slicing,
     clippy::needless_range_loop,
-    clippy::too_many_arguments
+    clippy::too_many_arguments,
+    clippy::neg_cmp_op_on_partial_ord
 )]
 
 use craft3d_geom::intersect::{SurfaceMeeting, meet_surfaces};
@@ -136,7 +137,7 @@ fn dome_meridian(alpha: f64, eps: f64, spans: usize) -> NurbsCurve {
         vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
         vec![
             Vec3::new(eps, 0.0, 1.0),
-            Vec3::new(half.tan(), 0.0, 1.0),
+            Vec3::new(half.ptan(), 0.0, 1.0),
             Vec3::new(alpha.psin(), 0.0, alpha.pcos()),
         ],
         vec![1.0, half.pcos(), 1.0],
@@ -243,7 +244,7 @@ impl Other {
             Other::Cone { r0, h, d } => {
                 let (a, m) = self.cone_axes(h);
                 let c = Vec3::new(0.0, 0.0, d) - m * r0;
-                let apex = c - a * (r0 / h.tan());
+                let apex = c - a * (r0 / h.ptan());
                 let w = p - apex;
                 let along = w.dot(a);
                 let radial = (w - a * along).length();
@@ -432,7 +433,7 @@ fn dome_moved(eps: f64, i: usize, j: usize, dir: Vec3, delta: f64) -> Surface {
     let base = revolved(&dome_meridian(1.0, eps, 8));
     let nv = base.counts().1;
     let mut ctrl = base.control_points().to_vec();
-    ctrl[i * nv + j] = ctrl[i * nv + j] + dir * delta;
+    ctrl[i * nv + j] += dir * delta;
     Surface::Nurbs(
         NurbsSurface::new(
             2,
@@ -567,7 +568,7 @@ fn r12_narrow() {
             let other = Other::Plane(o, normal);
             let moved_by = |delta: f64| {
                 let mut ctrl = base.control_points().to_vec();
-                ctrl[i * nv + j] = ctrl[i * nv + j] + normal * delta;
+                ctrl[i * nv + j] += normal * delta;
                 Surface::Nurbs(
                     NurbsSurface::new(
                         2,
@@ -643,7 +644,7 @@ fn r12_beside() {
             let q = base.eval(u, v);
             let moved_by = |delta: f64| {
                 let mut ctrl = base.control_points().to_vec();
-                ctrl[i * nv + bump_row] = ctrl[i * nv + bump_row] + normal * delta;
+                ctrl[i * nv + bump_row] += normal * delta;
                 Surface::Nurbs(
                     NurbsSurface::new(
                         2,
