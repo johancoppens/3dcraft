@@ -17,6 +17,7 @@ mod local;
 mod replay;
 mod score;
 mod server;
+mod setup;
 mod video;
 
 use args::{Arg, Args};
@@ -77,7 +78,8 @@ Subcommands:
   score      Run a script for a task of the task set and print its scorecard
   check-range  Check a Jig over its parameter range; exit 1 if a point fails
   serve      JSON-lines server on stdin/stdout, for scripts
-  mcp        Model Context Protocol server on stdin/stdout, for agents
+  mcp        Model Context Protocol server on stdin/stdout, for agents;
+             `mcp setup` connects the AI tools on this computer to it
 
 Exit codes: 0 success, 1 failure, 2 usage error (check-range also 3 and 4:
 see its help).";
@@ -414,10 +416,17 @@ Usage: craft3d-cli mcp [--automation-read-root DIR]
                        [--recovery-dir DIR|none] [--autosave-interval SECONDS]
        craft3d-cli mcp --bridge [PORT] [--state-dir DIR]
        craft3d-cli mcp --bridge PORT --control-token-file FILE
+       craft3d-cli mcp setup [--client NAME]... [--dry-run] [--remove]
+                             [--headless DIR]
 
 Serves the Model Context Protocol on stdin and stdout (JSON-RPC 2.0, one
 message per line), for agent clients. Tools:
 {tools}
+
+`mcp setup` writes this server into the MCP configuration of the AI tools
+on this computer (Claude Desktop, Cursor, VS Code and the GitHub Copilot
+CLI, Gemini CLI, Devin Desktop and the Devin CLI, Zed), keeping every other
+entry: see `craft3d-cli mcp setup --help`.
 
 The session reads files only beneath the read root and writes only beneath
 the write root. Each is optional and independent: without one, that
@@ -554,6 +563,17 @@ fn run(mut args: Args) -> Result<(), CliError> {
                 print(&subcommand_help(&topic).ok_or_else(|| unknown_subcommand(&topic))?)
             }
             Some(Arg::Flag { name, .. }) => Err(CliError::Usage(format!("unknown flag `{name}`"))),
+        };
+    }
+    if name == "mcp" && args.take_word("setup") {
+        // `mcp setup` has a help and a usage of its own.
+        return match setup::setup(args) {
+            Ok(Parsed::Run(())) => Ok(()),
+            Ok(Parsed::Help) => print(setup::HELP),
+            Err(CliError::Usage(message)) => Err(CliError::Usage(format!(
+                "mcp setup: {message}\nTry `craft3d-cli mcp setup --help`."
+            ))),
+            Err(other) => Err(other),
         };
     }
     let help = subcommand_help(&name).ok_or_else(|| unknown_subcommand(&name))?;
