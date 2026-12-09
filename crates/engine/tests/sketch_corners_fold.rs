@@ -1031,43 +1031,90 @@ fn a_rectangle_with_a_corner_keeps_the_way_it_was_drawn() {
 
 // ------------------------------------------- back in one step (2026-10-17)
 
-/// A corner shape on the rectangle from (0, 0) to (`w`, `h`), with its
-/// area for sizes it can be drawn at.
+/// A corner shape on a rectangle `w` by `h`, with its area for sizes above
+/// 0 at which it can be drawn.
 struct Cornered {
     name: &'static str,
+    /// Drawn by `sketch.rect` from (0, 0) to (`w`, `h`), whose sides are
+    /// level and upright and keep their way; or tilted 30 degrees and
+    /// written by the coordinates of its corners, no line of it level:
+    /// that one turns half round when both sizes go below 0, with the
+    /// corner the right way round.
+    tilted: bool,
     command: &'static str,
     params: fn() -> Value,
     area: fn(f64, f64) -> Option<f64>,
 }
 
 fn cornered() -> Vec<Cornered> {
+    let mut all = level_cornered();
+    // The single corners again on the tilted rectangle, at its second
+    // point: e2, between the lines e5 and e6.
+    for shape in level_cornered() {
+        fn rounded_at_e2() -> Value {
+            json!({"corners": ["e2"], "radius": "d"})
+        }
+        fn cut_by_two_at_e2() -> Value {
+            json!({"corners": ["e2"], "distance": "d", "second": "e"})
+        }
+        fn cut_by_angle_at_e2() -> Value {
+            json!({"corners": ["e2"], "distance": "d", "angle": "45 deg"})
+        }
+        let (name, params): (&str, fn() -> Value) = match shape.name {
+            "one corner rounded" => ("one corner rounded, tilted", rounded_at_e2 as fn() -> Value),
+            "one corner cut by two distances" => (
+                "one corner cut by two distances, tilted",
+                cut_by_two_at_e2 as fn() -> Value,
+            ),
+            "one corner cut by a distance and an angle" => (
+                "one corner cut by a distance and an angle, tilted",
+                cut_by_angle_at_e2 as fn() -> Value,
+            ),
+            _ => continue,
+        };
+        all.push(Cornered {
+            name,
+            tilted: true,
+            params,
+            ..shape
+        });
+    }
+    all
+}
+
+fn level_cornered() -> Vec<Cornered> {
     vec![
         Cornered {
             name: "one corner rounded",
+            tilted: false,
             command: "sketch.fillet",
             params: || json!({"corners": ["e3"], "radius": "d"}),
             area: |w, h| (w > 3.0 && h > 3.0).then_some(rounded(w, h, 3.0, 1.0)),
         },
         Cornered {
             name: "four corners rounded",
+            tilted: false,
             command: "sketch.fillet",
             params: || json!({"corners": ["e1", "e2", "e3", "e4"], "radius": "d"}),
             area: |w, h| (w > 6.0 && h > 6.0).then_some(rounded(w, h, 3.0, 4.0)),
         },
         Cornered {
             name: "one corner cut by two distances",
+            tilted: false,
             command: "sketch.chamfer",
             params: || json!({"corners": ["e3"], "distance": "d", "second": "e"}),
             area: |w, h| (w > 3.0 && h > 5.0).then_some(w * h - 7.5),
         },
         Cornered {
             name: "one corner cut by a distance and an angle",
+            tilted: false,
             command: "sketch.chamfer",
             params: || json!({"corners": ["e3"], "distance": "d", "angle": "45 deg"}),
             area: |w, h| (w > 3.0 && h > 3.0).then_some(w * h - 4.5),
         },
         Cornered {
             name: "four corners cut",
+            tilted: false,
             command: "sketch.chamfer",
             params: || json!({"corners": ["e1", "e2", "e3", "e4"], "distance": "d"}),
             area: |w, h| (w > 6.0 && h > 6.0).then_some(w * h - 18.0),
@@ -1088,11 +1135,23 @@ fn drawn_cornered(shape: &Cornered) -> Session {
         );
     }
     run(&mut s, "sketch.create", json!({"name": "S"}));
-    run(
-        &mut s,
-        "sketch.rect",
-        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]}),
-    );
+    if shape.tilted {
+        run(
+            &mut s,
+            "sketch.polyline",
+            json!({"sketch": "S", "closed": true, "points": [
+                ["0 mm", "0 mm"],
+                ["w * cos(30 deg)", "w * sin(30 deg)"],
+                ["w * cos(30 deg) - h * sin(30 deg)", "w * sin(30 deg) + h * cos(30 deg)"],
+                ["-h * sin(30 deg)", "h * cos(30 deg)"]]}),
+        );
+    } else {
+        run(
+            &mut s,
+            "sketch.rect",
+            json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]}),
+        );
+    }
     let mut params = (shape.params)();
     params["sketch"] = json!("S");
     run(&mut s, shape.command, params);
@@ -1115,10 +1174,13 @@ fn both_sizes(s: &mut Session, w: f64, h: f64) {
     );
 }
 
-/// The sketch at sizes `w` by `h`: `Some(true)` when it is the shape's
-/// closed form there with nothing left to move, `Some(false)` when it
-/// failed with words and no body; a panic for anything else (a body that
-/// is not the closed form, a sketch ok where nothing can be drawn).
+/// The sketch at sizes `w` by `h`: true when it is the shape's closed form
+/// there with nothing left to move, false when it failed with words and no
+/// body; a panic for anything else: a body that is not the closed form, a
+/// sketch ok where nothing can be drawn, and a failed sketch where the
+/// tilted rectangle can be drawn the right way up (it has no level line
+/// to keep its way: its corner follows it half round, from most places,
+/// and back, always).
 #[track_caller]
 fn right_or_failed(s: &mut Session, shape: &Cornered, w: f64, h: f64, what: &str) -> bool {
     let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
@@ -1127,16 +1189,31 @@ fn right_or_failed(s: &mut Session, shape: &Cornered, w: f64, h: f64, what: &str
         .as_array()
         .and_then(|f| f.iter().find(|f| f["name"] == "Body"))
         .is_some_and(|f| f["status"] == "ok");
+    // A rectangle by two corners keeps the way it was drawn: with a size
+    // below 0 nothing is drawn, and so nothing is ever stored there. The
+    // tilted one is drawn the right way up and half round (both sizes
+    // below 0), never inside out (one).
+    let area = if shape.tilted && w < 0.0 && h < 0.0 {
+        (shape.area)(-w, -h)
+    } else {
+        (shape.area)(w, h)
+    };
     if inspected["status"] == "failed" {
         assert!(
             !inspected["error"].as_str().unwrap_or_default().is_empty() && !built,
             "{what}: failed without words, or with a body: {inspected}"
         );
+        // The right way up it is drawn, always; half round it is drawn or
+        // the sketch fails (the solve turns the corner's pieces half round
+        // in one step from most places, not from all), and from wherever
+        // it was drawn the sizes it was drawn with return it.
+        assert!(
+            !(shape.tilted && area.is_some() && w > 0.0),
+            "{what}: the tilted rectangle can be drawn here, and the sketch fails: {inspected}"
+        );
         return false;
     }
-    // A rectangle with a corner keeps the way it was drawn: with a size
-    // below 0 nothing is drawn, and so nothing is ever stored there.
-    let Some(area) = (shape.area)(w, h) else {
+    let Some(area) = area else {
         panic!("{what}: the sketch ok where nothing can be drawn: {inspected}");
     };
     let volume = document["bodies"]
@@ -1159,8 +1236,10 @@ fn right_or_failed(s: &mut Session, shape: &Cornered, w: f64, h: f64, what: &str
 /// state where the sketch solved (so that it is what the next solve
 /// starts from) back in one step to the sizes the shape was drawn with:
 /// the shape as drawn, always. Every state on the way is the closed form
-/// or a failed sketch, never another body, and no state with a size below
-/// 0 solves (`right_or_failed`).
+/// or a failed sketch, never another body; on the rectangle by two corners
+/// no state with a size below 0 solves; on the tilted rectangle written
+/// by its coordinates every state the right way up solves, and the
+/// half-turned ones solve or fail (`right_or_failed`).
 #[test]
 fn the_drawn_sizes_in_one_step_return_the_corner_from_every_state_stored() {
     const WIDTHS: [f64; 7] = [-400.0, -40.0, -10.0, 4.0, 10.0, 40.0, 400.0];
