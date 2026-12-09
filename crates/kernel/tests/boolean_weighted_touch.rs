@@ -202,6 +202,9 @@ fn probe_weighted_roofs_near_a_touch() {
                 ("touching", 0.0),
                 ("0.5t in", -0.5e-6),
                 ("0.5t out", 0.5e-6),
+                ("1.5t in", -1.5e-6),
+                ("1.5t out", 1.5e-6),
+                ("3t out", 3e-6),
                 ("5t clear", 5e-6),
             ] {
                 for (oname, other) in [("plate", plate()), ("rod", rod())] {
