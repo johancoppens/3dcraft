@@ -84,8 +84,8 @@ struct Walk {
     depth: f64,
     /// The mirror's holds the solver may list as redundant.
     redundant: Vec<Value>,
-    /// The sketch's entities as the last state that could be drawn left
-    /// them.
+    /// The sketch's entities as the document keeps them (where the next
+    /// solve starts), as the last state that could be drawn left them.
     drawn: Option<Value>,
     what: String,
 }
@@ -139,6 +139,17 @@ impl Walk {
         self.run("sketch.inspect", json!({"sketch": "S"}))
     }
 
+    /// The entities of the sketch as the document keeps them: what a
+    /// failed solve must leave alone (`sketch.inspect` shows a failed
+    /// sketch where the failed solve put it).
+    fn stored(&mut self) -> Value {
+        let document = self.run("document.inspect", json!({}));
+        document["features"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["name"] == "S"))
+            .map_or(Value::Null, |f| f["params"]["entities"].clone())
+    }
+
     /// The body `Body`: whether its feature is ok, and its volume and
     /// validity.
     fn body(&mut self) -> (bool, Option<(f64, bool)>) {
@@ -160,6 +171,8 @@ impl Walk {
     fn check(&mut self, want: Want, step: &str) {
         let what = format!("{}, {step}", self.what);
         let inspected = self.inspect();
+        let stored = self.stored();
+        assert!(stored.is_array(), "{what}: no stored sketch");
         let (built, body) = self.body();
         let shown = format!("{what}: sketch {inspected}, body {body:?}");
         let right = |area: f64| -> Result<(), String> {
@@ -201,11 +214,10 @@ impl Walk {
                 }
             }
             if let Some(drawn) = &self.drawn
-                && drawn != &inspected["entities"]
+                && drawn != &stored
             {
                 return Err(format!(
-                    "{what}: the failed sketch moved: {} where it was drawn {drawn}",
-                    inspected["entities"]
+                    "{what}: the failed sketch was stored moved: {stored} where it was drawn {drawn}"
                 ));
             }
             if built {
@@ -219,7 +231,7 @@ impl Walk {
                     panic!("{why}");
                 }
                 println!("FOLD {what}: right");
-                self.drawn = Some(inspected["entities"].clone());
+                self.drawn = Some(stored);
             }
             Want::Fails(names) => {
                 if let Err(why) = fails(names) {
@@ -233,7 +245,7 @@ impl Walk {
             Want::RightOrFails(area, names) => match (right(area), fails(names)) {
                 (Ok(()), _) => {
                     println!("FOLD {what}: right (turned round)");
-                    self.drawn = Some(inspected["entities"].clone());
+                    self.drawn = Some(stored);
                 }
                 (_, Ok(())) => println!(
                     "FOLD {what}: fails (turned round): {}",
@@ -935,6 +947,91 @@ fn a_free_rectangle_with_held_corners_dragged_is_right_or_refused() {
             }
             let inspected = walk.inspect();
             assert_eq!(inspected["status"], "ok", "{}: {inspected}", walk.what);
+        }
+    }
+}
+
+// ----------------------------------------------------------- a half turn
+
+/// Both sizes of the rectangle below 0 turn it half round about its first
+/// corner, with the corner the same way round as drawn: a state that can
+/// be drawn, on the far side of states that cannot (one size below 0
+/// turns the corner inside out). The solve is asked to turn every piece
+/// of the corner half round in one step, which it does from some places
+/// and not from others: such a state is the closed form, or the sketch
+/// fails with words and stores nothing; never another body. The same
+/// holds on the way back while the sketch is stored half turned. (Not
+/// sound yet in this one respect: which of the two it is depends on the
+/// values the walk came from; docs/control-protocol.md says so.)
+#[test]
+fn a_corner_turned_half_round_is_right_or_fails_and_never_another_body() {
+    for k in SCALES {
+        for fillet in [false, true] {
+            let mut walk = Walk::new(
+                k,
+                false,
+                if fillet {
+                    "half turn, fillet"
+                } else {
+                    "half turn, chamfer"
+                },
+            );
+            held_rectangle(&mut walk);
+            walk.set("d", 3.0);
+            walk.set("e", 5.0);
+            if fillet {
+                walk.run(
+                    "sketch.fillet",
+                    json!({"sketch": "S", "corners": ["e3"], "radius": "d"}),
+                );
+            } else {
+                walk.run(
+                    "sketch.chamfer",
+                    json!({"sketch": "S", "corners": ["e3"], "distance": "d", "second": "e"}),
+                );
+            }
+            walk.extrude();
+            let area = |w: f64, h: f64| -> Option<f64> {
+                let (w, h) = (w.abs(), h.abs());
+                if fillet {
+                    (w > 3.0 && h > 3.0).then(|| rounded(w, h, 3.0, 1.0))
+                } else {
+                    (w > 3.0 && h > 5.0).then(|| w * h - 7.5)
+                }
+            };
+            walk.check(Want::Right(area(40.0, 20.0).unwrap()), "drawn");
+            let (mut w, mut h) = (40.0, 20.0);
+            for (name, value) in [
+                ("w", -40.0),
+                ("h", -20.0),
+                ("w", -10.0),
+                ("h", -6.0),
+                ("h", 6.0),
+                ("w", 10.0),
+                ("w", 40.0),
+                ("h", 20.0),
+                ("h", -20.0),
+                ("w", -40.0),
+                ("w", 2.0),
+                ("h", 2.0),
+                ("w", 40.0),
+                ("h", 20.0),
+            ] {
+                if name == "w" {
+                    w = value;
+                } else {
+                    h = value;
+                }
+                walk.set(name, value);
+                let step = format!("w {w} h {h}");
+                let inside_out = (w < 0.0) != (h < 0.0);
+                match area(w, h) {
+                    Some(area) if !inside_out => {
+                        walk.check(Want::RightOrFails(area, &[]), &step);
+                    }
+                    _ => walk.check(Want::Fails(&[]), &step),
+                }
+            }
         }
     }
 }

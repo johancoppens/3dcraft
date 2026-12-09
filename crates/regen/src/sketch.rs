@@ -1274,79 +1274,124 @@ fn measured(sketch: &Sketch, kind: &ConstraintKind) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-/// The dimensions of a failed sketch whose values are no longer what its
-/// stored coordinates have: those that changed since the sketch last
-/// solved, each with what it holds now and what the sketch is drawn at
-/// (". Changed since the sketch last solved: c3 holds the x of e2 at `w`,
-/// now 3 mm (drawn at 10 mm)"). The constraint a failed sketch blames is
-/// often not the one that changed: a tie that keeps a shape (a corner's
-/// arc on its side of a line) fails when a width held long before it is
-/// taken below what the shape allows, and the words then name the tie
-/// and not the variable (the review of the sketch corners, 2026-12-09,
-/// R1-3). In the order of the constraints, [`MAX_CHANGED`] at most and
-/// how many more; those in `named` are said already and left out. Empty
-/// when nothing changed. Only a sketch that fails pays for it: it is
-/// called where a failure's words are made, nowhere else.
-fn changed_since(
+/// What the dimension `constraint` has on the sketch's stored coordinates
+/// (as its words say it: a length in the document's unit, an angle in
+/// degrees), when that is no longer its value: it changed since the sketch
+/// last solved. `None` when it holds there still, is no dimension, or has
+/// no value now.
+fn drawn_otherwise(
     doc: &Document,
     variables: &Evaluation,
     sketch: &Sketch,
-    named: &[ConstraintId],
+    constraint: &craft3d_doc::Constraint,
+) -> Option<String> {
+    let expr = constraint.kind.value()?;
+    let drawn = measured(sketch, &constraint.kind)?;
+    let (off, tolerance, shown) = if matches!(constraint.kind, ConstraintKind::Angle { .. }) {
+        let now = angle(doc, variables, "", expr).ok()?;
+        let turn = (drawn - now).rem_euclid(std::f64::consts::TAU);
+        (
+            turn.min(std::f64::consts::TAU - turn),
+            doc.tolerance.angular,
+            format!("{} deg", said(drawn.to_degrees())),
+        )
+    } else {
+        let now = length(doc, variables, "", expr).ok()?;
+        (
+            (drawn - now).abs(),
+            doc.tolerance.linear,
+            format!("{} {}", said(drawn), doc.units.length.symbol()),
+        )
+    };
+    // A value that is no number is the evaluation's to report; a
+    // tolerance that is none compares as the smallest difference.
+    (off.is_finite() && off > tolerance.max(0.0)).then_some(shown)
+}
+
+/// What the dimensions of a failed sketch hold, for the end of its words:
+/// first those among the `blamed` constraints, ". c28 holds the radius of
+/// e18 at `rr`, now 12 mm" ([`held_at`]), then those that changed since
+/// the sketch last solved, ". Changed since the sketch last solved: c3
+/// holds the x of e2 at `w`, now 3 mm (drawn at 10 mm)": every dimension
+/// whose value is no longer what the stored coordinates have, with what
+/// the sketch is drawn at. The constraint a failed sketch blames is often
+/// not the one that changed: a tie that keeps a shape (a corner's arc on
+/// its side of a line) fails when a width held long before it is taken
+/// below what the shape allows, and the words then named the tie and not
+/// the variable (the review of the sketch corners, 2026-12-09, R1-3).
+///
+/// Each expression is said once, however many constraints are written
+/// with it (the four corners of one call hold one `d`), in the order of
+/// the constraints, [`MAX_CHANGED`] at most in each part and after that
+/// how many more changed. A blamed dimension is said when it is written
+/// with a name (a variable to change) or changed; one written as a plain
+/// number that the sketch last solved with (a tie's `0 deg`) says nothing
+/// a person can act on. Empty when there is nothing to say. Only a sketch
+/// that fails pays for it: it is called where a failure's words are made,
+/// nowhere else.
+fn dimension_words(
+    doc: &Document,
+    variables: &Evaluation,
+    sketch: &Sketch,
+    blamed: &[ConstraintId],
 ) -> String {
-    let (linear, angular) = (doc.tolerance.linear, doc.tolerance.angular);
-    let mut words: Vec<String> = Vec::new();
+    let mut sources: Vec<&str> = Vec::new();
+    let mut held: Vec<String> = Vec::new();
+    for id in blamed {
+        if held.len() >= MAX_CHANGED {
+            break;
+        }
+        let Ok(constraint) = sketch.constraint(*id) else {
+            continue;
+        };
+        let Some(source) = constraint.kind.value().map(|expr| expr.source()) else {
+            continue;
+        };
+        let says = !craft3d_expr::names_in(source).is_empty()
+            || drawn_otherwise(doc, variables, sketch, constraint).is_some();
+        if !says || sources.contains(&source) {
+            continue;
+        }
+        if let Some(words) = held_at(doc, variables, sketch, *id) {
+            sources.push(source);
+            held.push(words);
+        }
+    }
+    let mut changed: Vec<String> = Vec::new();
     let mut more = 0_usize;
     for constraint in &sketch.constraints {
-        if named.contains(&constraint.id) {
+        let Some(source) = constraint.kind.value().map(|expr| expr.source()) else {
+            continue;
+        };
+        if sources.contains(&source) {
             continue;
         }
-        let Some(expr) = constraint.kind.value() else {
+        let Some(drawn) = drawn_otherwise(doc, variables, sketch, constraint) else {
             continue;
         };
-        let Some(drawn) = measured(sketch, &constraint.kind) else {
-            continue;
-        };
-        let is_angle = matches!(constraint.kind, ConstraintKind::Angle { .. });
-        let (now, off, tolerance) = if is_angle {
-            let Ok(now) = angle(doc, variables, "", expr) else {
-                continue;
-            };
-            let turn = (drawn - now).rem_euclid(std::f64::consts::TAU);
-            (now, turn.min(std::f64::consts::TAU - turn), angular)
-        } else {
-            let Ok(now) = length(doc, variables, "", expr) else {
-                continue;
-            };
-            (now, (drawn - now).abs(), linear)
-        };
-        // A value that is no number is the evaluation's to report; a
-        // tolerance that is none compares as the smallest difference.
-        if !now.is_finite() || !off.is_finite() || off <= tolerance.max(0.0) {
-            continue;
-        }
-        if words.len() >= MAX_CHANGED {
+        sources.push(source);
+        if changed.len() >= MAX_CHANGED {
             more = more.saturating_add(1);
             continue;
         }
-        let Some(held) = held_at(doc, variables, sketch, constraint.id) else {
-            continue;
-        };
-        let drawn = if is_angle {
-            format!("{} deg", said(drawn.to_degrees()))
-        } else {
-            format!("{} {}", said(drawn), doc.units.length.symbol())
-        };
-        words.push(format!("{held} (drawn at {drawn})"));
+        if let Some(words) = held_at(doc, variables, sketch, constraint.id) {
+            changed.push(format!("{words} (drawn at {drawn})"));
+        }
     }
-    if words.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    if !held.is_empty() {
+        out.push_str(". ");
+        out.push_str(&held.join("; "));
     }
-    let more = if more > 0 {
-        format!("; and {more} more")
-    } else {
-        String::new()
-    };
-    format!(". {CHANGED_SINCE}{}{more}", words.join("; "))
+    if !changed.is_empty() {
+        out.push_str(". ");
+        out.push_str(CHANGED_SINCE);
+        out.push_str(&changed.join("; "));
+        if more > 0 {
+            out.push_str(&format!("; and {more} more"));
+        }
+    }
+    out
 }
 
 /// A solver error in the document's own ids.
@@ -2083,15 +2128,7 @@ pub(crate) fn solve_sketch(
         Ok(solution) => solution,
         Err(error) => {
             let mut reason = explain(&error, &problem);
-            if let solve::SolveError::InvalidValue { constraint, .. } = &error
-                && let Some(words) = problem
-                    .constraints
-                    .get(*constraint)
-                    .and_then(|id| held_at(doc, variables, sketch, *id))
-            {
-                reason = format!("{reason}. {words}");
-            }
-            let named: Vec<ConstraintId> = match &error {
+            let blamed: Vec<ConstraintId> = match &error {
                 solve::SolveError::InvalidValue { constraint, .. } => problem
                     .constraints
                     .get(*constraint)
@@ -2100,7 +2137,7 @@ pub(crate) fn solve_sketch(
                     .collect(),
                 _ => Vec::new(),
             };
-            reason.push_str(&changed_since(doc, variables, sketch, &named));
+            reason.push_str(&dimension_words(doc, variables, sketch, &blamed));
             return unsolved(reason);
         }
     };
@@ -2254,20 +2291,11 @@ pub(crate) fn solve_sketch(
         .map(|((curve, point), _)| format!("{point} (an end of {curve})"))
         .collect();
     let (curves, unfitted) = fitted_curves(sketch, &fitted, &points);
-    // What the blamed dimensions hold, in the words of their expressions:
-    // a variable taken where the sketch cannot follow is named so.
-    let held_words = |ids: &[ConstraintId]| -> String {
-        let said: Vec<String> = ids
-            .iter()
-            .take(3)
-            .filter_map(|id| held_at(doc, variables, sketch, *id))
-            .collect();
-        if said.is_empty() {
-            String::new()
-        } else {
-            format!(". {}", said.join("; "))
-        }
-    };
+    // What the blamed dimensions hold, in the words of their expressions,
+    // and which dimensions changed since the sketch last solved: a variable
+    // taken where the sketch cannot follow is named so.
+    let held_words =
+        |ids: &[ConstraintId]| -> String { dimension_words(doc, variables, sketch, ids) };
     let status = match conflicting.as_slice() {
         [] if !moved_ends.is_empty() => Status::Failed(format!(
             "the constraints move {} away from where the formulas put it; a point a formula curve ends on is placed by the curve: take those constraints off it, or tie it to the other curve with a coincident constraint",
@@ -2286,21 +2314,18 @@ pub(crate) fn solve_sketch(
         [] => Status::Ok,
         [one] => Status::Failed(match undefined(one) {
             Some(reason) => format!(
-                "constraint {one} has no meaning where the constraints before it put the sketch: {reason}; change or delete it (sketch.edit with a new value, or sketch.delete){}{}",
-                held_words(&[*one]),
-                changed_since(doc, variables, sketch, &[*one])
+                "constraint {one} has no meaning where the constraints before it put the sketch: {reason}; change or delete it (sketch.edit with a new value, or sketch.delete){}",
+                held_words(&[*one])
             ),
             None => format!(
-                "constraint {one} conflicts with the constraints before it; change or delete it (sketch.edit with a new value, or sketch.delete){}{}",
-                held_words(&[*one]),
-                changed_since(doc, variables, sketch, &[*one])
+                "constraint {one} conflicts with the constraints before it; change or delete it (sketch.edit with a new value, or sketch.delete){}",
+                held_words(&[*one])
             ),
         }),
         many => Status::Failed(format!(
-            "constraints {} conflict with the constraints before them; change or delete them (sketch.edit with a new value, or sketch.delete){}{}",
+            "constraints {} conflict with the constraints before them; change or delete them (sketch.edit with a new value, or sketch.delete){}",
             list(many),
-            held_words(many),
-            changed_since(doc, variables, sketch, many.get(..3).unwrap_or(many))
+            held_words(many)
         )),
     };
     let status = match (status, carry_failed) {

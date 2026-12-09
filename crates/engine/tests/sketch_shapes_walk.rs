@@ -1,6 +1,8 @@
 //! Every command that can change a held shape of `sketch.slot`,
-//! `sketch.polygon` or `sketch.rect`, walked against each of them (the
-//! review of 2026-12-08, round three). A shape placed point by point at
+//! `sketch.polygon` or `sketch.rect`, a held corner of `sketch.fillet` or
+//! `sketch.chamfer` or a mirror of `sketch.mirror`, walked against each of
+//! them (the review of 2026-12-08, round three; the corners and mirrors
+//! since the review of 2026-12-09: *The corners and the mirrors* below). A shape placed point by point at
 //! expressions of its values had holds that did not drive it: an edit of
 //! its centre or its width, or a hold deleted and given again, left the
 //! shape where it was or pulled a point off it with the sketch ok, and a
@@ -53,6 +55,9 @@ const WALKED: &[&str] = &[
     "sketch.rect",
     "sketch.slot",
     "sketch.polygon",
+    "sketch.fillet",
+    "sketch.chamfer",
+    "sketch.mirror",
     "sketch.path",
     "sketch.spline",
     "sketch.curve",
@@ -301,6 +306,10 @@ enum Kind {
     Rect,
     Rounded,
     Polygon(u32),
+    /// Corners rounded or cut on a drawing made first (`base`).
+    Corners,
+    /// A half mirrored into its whole.
+    Mirror,
 }
 
 struct Shape {
@@ -385,6 +394,10 @@ fn drawn(shape: &Shape, dir: &std::path::Path) -> (Session, Value) {
         ok(&mut s, "variable.set", json!({"name": name, "expr": expr}));
     }
     ok(&mut s, "sketch.create", json!({"name": "S"}));
+    for (id, mut params) in base(shape) {
+        params["sketch"] = json!("S");
+        ok(&mut s, id, params);
+    }
     let mut params = shape.params.clone();
     params["sketch"] = json!("S");
     let made = ok(&mut s, shape.command, params);
@@ -449,6 +462,9 @@ fn length(a: (f64, f64)) -> f64 {
 /// `inspected`: `None` when one of its entities is gone, else the first
 /// relation that does not hold.
 fn wrong(kind: Kind, made: &Value, inspected: &Value) -> Option<Option<String>> {
+    if matches!(kind, Kind::Corners | Kind::Mirror) {
+        return wrong_corner_or_mirror(kind, made, inspected);
+    }
     let at = points(inspected);
     let p = |id: &Value| id.as_str().and_then(|id| at.get(id)).copied();
     let all = |list: &Value| -> Option<Vec<(f64, f64)>> { ids(list).iter().map(p).collect() };
@@ -576,6 +592,7 @@ fn wrong(kind: Kind, made: &Value, inspected: &Value) -> Option<Option<String>> 
             }
             need(side > tol && turn > 0.0, "a side of length");
         }
+        Kind::Corners | Kind::Mirror => {}
     }
     Some(bad)
 }
@@ -768,6 +785,7 @@ fn every_command_against_every_held_shape() {
     let found: Vec<BTreeSet<String>> = std::thread::scope(|scope| {
         let threads: Vec<_> = shapes()
             .into_iter()
+            .chain(corners_and_mirrors())
             .map(|shape| scope.spawn(move || walk_shape(&shape)))
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
@@ -800,12 +818,8 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
         );
         let constraints = ids(&inspected["constraints"]);
         let shape_points: Vec<Value> = points(&inspected).keys().map(|id| json!(id)).collect();
-        let first = made["points"][0].clone();
-        let centre = made
-            .get("center")
-            .cloned()
-            .unwrap_or_else(|| made["centers"][0].clone());
-        let curve = made["lines"][0].clone();
+        let (first, centre, curve) = handles(shape.kind, &made);
+        let lines = made.get("lines").cloned().unwrap_or(json!([curve]));
         // An edit of the first x the shape holds, as round three's p20
         // made after a unit change.
         let first_x = constraints
@@ -1011,9 +1025,22 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
             ),
             (
                 "sketch.pattern",
-                json!({"sketch": "S", "entities": made["lines"], "count": 2, "step": ["200 mm", 0]}),
+                json!({"sketch": "S", "entities": lines, "count": 2, "step": ["200 mm", 0]}),
             ),
             ("sketch.create", json!({"name": "T"})),
+            // A corner of the shape rounded and cut, the shape mirrored.
+            (
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": [first], "radius": "1 mm"}),
+            ),
+            (
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": [first], "distance": 1}),
+            ),
+            (
+                "sketch.mirror",
+                json!({"sketch": "S", "entities": [curve], "about": "x"}),
+            ),
         ];
         for (id, params) in adders {
             walk(
@@ -1204,6 +1231,318 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
             ],
             &mut walked,
         );
+        if matches!(shape.kind, Kind::Corners | Kind::Mirror) {
+            walk_values(shape, &constraints, &mut walked);
+        }
     }
     walked
+}
+
+// ------------------------------------------- the corners and the mirrors
+
+/// What is drawn before the command of a shape.
+fn base(shape: &Shape) -> Vec<(&'static str, Value)> {
+    let rect = (
+        "sketch.rect",
+        json!({"from": ["x1", "y1"], "to": ["rw", "rh"]}),
+    );
+    let half = (
+        "sketch.polyline",
+        json!({"points": [["x1", "y1"], ["rw", "y1"], ["rw - w", "rh"], ["x1", "rh"]]}),
+    );
+    match (shape.kind, shape.name) {
+        (Kind::Corners, "a corner of a triangle rounded") => vec![(
+            "sketch.polyline",
+            json!({"closed": true, "points": [["x1", "y1"], ["L", "y1"], ["L * cos(ang)", "L * sin(ang)"]]}),
+        )],
+        (Kind::Corners, _) => vec![rect],
+        (Kind::Mirror, "a half mirrored about a turned line") => vec![
+            (
+                "sketch.line",
+                json!({"construction": true,
+                    "from": ["-w * cos(ang + 60 deg)", "-w * sin(ang + 60 deg)"],
+                    "to": ["L * cos(ang + 60 deg)", "L * sin(ang + 60 deg)"]}),
+            ),
+            half,
+        ],
+        (Kind::Mirror, _) => vec![half],
+        _ => Vec::new(),
+    }
+}
+
+/// Held corners and mirrors, each on a drawing held by the variables (the
+/// review of the sketch corners, 2026-12-09). `sketch.rect` by two corners
+/// makes e1 at `from`, e2 at `to`, e3 at (to.x, from.y) and e4, and the
+/// lines e5 to e8 round it from e1 by e3. Every corner here turns left on
+/// the way round its outline, its first line the one that ends at it.
+fn corners_and_mirrors() -> Vec<Shape> {
+    vec![
+        Shape {
+            name: "four rounded corners",
+            kind: Kind::Corners,
+            command: "sketch.fillet",
+            params: json!({"corners": ["e1", "e2", "e3", "e4"], "radius": "rr"}),
+        },
+        Shape {
+            name: "a corner rounded, given by its lines",
+            kind: Kind::Corners,
+            command: "sketch.fillet",
+            params: json!({"corners": [["e5", "e6"]], "radius": "rr"}),
+        },
+        Shape {
+            name: "four corners cut by one distance",
+            kind: Kind::Corners,
+            command: "sketch.chamfer",
+            params: json!({"corners": ["e1", "e2", "e3", "e4"], "distance": "rr"}),
+        },
+        Shape {
+            name: "a corner cut by two distances",
+            kind: Kind::Corners,
+            command: "sketch.chamfer",
+            params: json!({"corners": ["e3"], "distance": "rr", "second": "w"}),
+        },
+        Shape {
+            name: "a corner cut by a distance and an angle",
+            kind: Kind::Corners,
+            command: "sketch.chamfer",
+            params: json!({"corners": ["e2"], "distance": "rr", "angle": "ang"}),
+        },
+        Shape {
+            name: "a corner of a triangle rounded",
+            kind: Kind::Corners,
+            command: "sketch.fillet",
+            params: json!({"corners": ["e1"], "radius": "rr"}),
+        },
+        Shape {
+            name: "a half mirrored about y",
+            kind: Kind::Mirror,
+            command: "sketch.mirror",
+            params: json!({"entities": ["e5", "e6", "e7"], "about": "y"}),
+        },
+        Shape {
+            name: "a half mirrored about a turned line",
+            kind: Kind::Mirror,
+            command: "sketch.mirror",
+            params: json!({"entities": ["e8", "e9", "e10"], "about": "e3"}),
+        },
+    ]
+}
+
+/// A point of the shape to drag and build on, a second one, and one of
+/// its curves.
+fn handles(kind: Kind, made: &Value) -> (Value, Value, Value) {
+    match kind {
+        Kind::Corners => (
+            made["corners"][0].clone(),
+            made.get("centers")
+                .map_or_else(|| made["points"][0][0].clone(), |c| c[0].clone()),
+            made["sides"][0][0].clone(),
+        ),
+        Kind::Mirror => (
+            made["points"][0][0].clone(),
+            made["points"][0][1].clone(),
+            made["images"][0].clone(),
+        ),
+        _ => (
+            made["points"][0].clone(),
+            made.get("center")
+                .cloned()
+                .unwrap_or_else(|| made["centers"][0].clone()),
+            made["lines"][0].clone(),
+        ),
+    }
+}
+
+/// Whether the corners of a fillet's or a chamfer's answer, or the images
+/// of a mirror's, hold their relations on the solved points: each cut
+/// between its line's far end and the corner point, an arc's centre
+/// square to both lines at its ends and inside the corner, the arc the
+/// short way round, the corner turning left as it was drawn; each image
+/// point the reflection of its original, each shared point on the mirror
+/// line. `None` when an entity of the shape is gone.
+fn wrong_corner_or_mirror(kind: Kind, made: &Value, inspected: &Value) -> Option<Option<String>> {
+    let at = points(inspected);
+    let p = |id: &Value| id.as_str().and_then(|id| at.get(id)).copied();
+    let scale = at
+        .values()
+        .map(|&(x, y)| x.abs().max(y.abs()))
+        .fold(1.0, f64::max);
+    let tol = 1e-7 * scale;
+    let mut bad: Option<String> = None;
+    let mut need = |holds: bool, what: &str| {
+        if !holds && bad.is_none() {
+            bad = Some(what.to_string());
+        }
+    };
+    if kind == Kind::Mirror {
+        let line = entity(inspected, &made["about"])?;
+        let (a, b) = (p(&line["start"])?, p(&line["end"])?);
+        let way = sub(b, a);
+        need(length(way) > tol, "a mirror line of length");
+        for pair in ids(&made["points"]) {
+            let (original, image) = (p(&pair[0])?, p(&pair[1])?);
+            let along = dot(sub(original, a), way) / dot(way, way);
+            let foot = (a.0 + way.0 * along, a.1 + way.1 * along);
+            let reflected = (2.0 * foot.0 - original.0, 2.0 * foot.1 - original.1);
+            need(
+                length(sub(reflected, image)) <= tol,
+                "an image the reflection of its original",
+            );
+        }
+        for shared in ids(&made["shared"]) {
+            let q = p(&shared)?;
+            need(
+                cross(sub(q, a), way).abs() <= tol * length(way),
+                "a shared point on the mirror line",
+            );
+        }
+        return Some(bad);
+    }
+    for (i, corner) in ids(&made["corners"]).iter().enumerate() {
+        let here = p(corner)?;
+        // Per side: the cut, and the way from the corner point to the
+        // line's far end.
+        let mut cuts = [here; 2];
+        let mut ways = [here; 2];
+        for side in 0..2 {
+            let line = entity(inspected, &made["sides"][i][side])?;
+            let cut = &made["points"][i][side];
+            let other = if &line["start"] == cut {
+                &line["end"]
+            } else if &line["end"] == cut {
+                &line["start"]
+            } else {
+                return None;
+            };
+            let (cut, far) = (p(cut)?, p(other)?);
+            let (kept, tie) = (sub(cut, far), sub(here, cut));
+            need(length(kept) > tol, "a line of length left");
+            need(length(tie) > tol, "the cut off the corner point");
+            need(
+                cross(kept, tie).abs() <= tol * length(kept).max(length(tie)),
+                "the corner point on its line",
+            );
+            need(dot(kept, tie) > 0.0, "the cut between far end and corner");
+            cuts[side] = cut;
+            ways[side] = sub(far, here);
+        }
+        let [u1, u2] = ways;
+        need(
+            cross(u1, u2) < -tol * tol,
+            "the corner turning left, as it was drawn",
+        );
+        if let Some(arcs) = made.get("arcs") {
+            let arc = entity(inspected, &arcs[i])?;
+            let centre = p(&arc["center"])?;
+            let (r1, r2) = (length(sub(cuts[0], centre)), length(sub(cuts[1], centre)));
+            need((r1 - r2).abs() <= tol, "an arc's ends at one radius");
+            need(r1 > tol, "a radius of length");
+            need(
+                dot(sub(centre, cuts[0]), u1).abs() <= tol * length(u1),
+                "the first line tangent to the arc",
+            );
+            need(
+                dot(sub(centre, cuts[1]), u2).abs() <= tol * length(u2),
+                "the second line tangent to the arc",
+            );
+            need(
+                dot(sub(centre, cuts[0]), u2) > 0.0 && dot(sub(centre, cuts[1]), u1) > 0.0,
+                "the centre inside the corner",
+            );
+            let (start, end) = (p(&arc["start"])?, p(&arc["end"])?);
+            need(
+                cross(sub(start, centre), sub(end, centre)) > 0.0,
+                "the arc the short way round",
+            );
+        } else {
+            let cut = entity(inspected, &made["lines"][i])?;
+            let ends = [&cut["start"], &cut["end"]];
+            need(
+                ends.contains(&&made["points"][i][0]) && ends.contains(&&made["points"][i][1]),
+                "the cut from one line to the other",
+            );
+        }
+    }
+    Some(bad)
+}
+
+/// The walks of a corner's or a mirror's own: its variables taken where it
+/// cannot follow (below 0, past what fits, inside out, the mirror line
+/// turned off its shared points), one after the other without going back,
+/// then all back, where the shape must be whole again; the same after a
+/// save, a close and an open in the middle; and after each tie of the
+/// shape was deleted, which leaves a sketch that is what its constraints
+/// say (the mirror's hold of a shared point on its line among them: the
+/// two halves may then part).
+fn walk_values(shape: &Shape, constraints: &[Value], walked: &mut BTreeSet<String>) {
+    const BAD: &[(&str, &str)] = &[
+        ("rw", "-40 mm"),
+        ("rw", "2 mm"),
+        ("rh", "-20 mm"),
+        ("rr", "0 mm"),
+        ("rr", "30 mm"),
+        ("rr", "-3 mm"),
+        ("w", "0 mm"),
+        ("w", "50 mm"),
+        ("w", "-6 mm"),
+        ("ang", "-30 deg"),
+        ("ang", "120 deg"),
+        ("ang", "0 deg"),
+        ("ang", "180 deg"),
+        ("L", "0 mm"),
+        ("x1", "5 mm"),
+    ];
+    let set = |pairs: &[(&str, &str)], may: May| -> Vec<(&'static str, Value, May)> {
+        pairs
+            .iter()
+            .map(|(name, expr)| ("variable.set", json!({"name": name, "expr": expr}), may))
+            .collect()
+    };
+    // What each step of a walk left.
+    let mut run = |case: &str, steps: &[(&str, Value, May)]| -> Vec<Left> {
+        let dir = workdir(
+            "sketch-shapes-walk",
+            &format!("{}-{case}", shape.name.replace([' ', ','], "-")),
+        );
+        let (mut s, made) = drawn(shape, &dir);
+        steps
+            .iter()
+            .map(|(id, params, may)| step(&mut s, shape, &made, id, params, *may, walked))
+            .collect()
+    };
+
+    let mut steps = set(BAD, May::Hold);
+    steps.extend(set(VARIABLES, May::Hold));
+    let left = run("values", &steps);
+    assert_eq!(
+        left.last(),
+        Some(&Left::Right),
+        "{}: the values back, and the shape is not",
+        shape.name
+    );
+
+    let mut steps = set(BAD.get(..3).unwrap_or(BAD), May::Hold);
+    steps.push(("file.save", json!({"path": "bad.3dcraft"}), May::Hold));
+    steps.push(("file.close", json!({}), May::Go));
+    steps.push(("file.open", json!({"path": "bad.3dcraft"}), May::Hold));
+    steps.extend(set(VARIABLES, May::Hold));
+    let left = run("values-saved", &steps);
+    assert_eq!(
+        left.last(),
+        Some(&Left::Right),
+        "{}: saved where it could not be drawn, opened and the values back, and the shape is not",
+        shape.name
+    );
+
+    for c in constraints.iter().filter(|c| !is_hold(c)) {
+        let mut steps = vec![(
+            "sketch.delete",
+            json!({"sketch": "S", "constraint": c["id"]}),
+            May::Hold,
+        )];
+        steps.extend(set(BAD, May::Edit));
+        steps.extend(set(VARIABLES, May::Edit));
+        let id = c["id"].as_str().unwrap_or_default();
+        run(&format!("untied-{id}-values"), &steps);
+    }
 }
