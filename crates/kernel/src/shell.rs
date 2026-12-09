@@ -7,10 +7,13 @@
 //! cones and spheres about their axes, the edges between them found
 //! again), and every open face moved outward by the same amount, so that
 //! the hollow reaches through it and the opening is as wide as the
-//! hollow is there. The shell is the solid less that body
-//! ([`crate::boolean`]), which crosses the open faces squarely and
-//! touches nothing else. Without open faces the hollow lies inside the
-//! solid and the result has two shells: the skin and a cavity.
+//! hollow is there; or, where an open face meets a face that keeps a
+//! wall at a concave edge, every open face left in its plane (*An open
+//! face with a wall in front of it*, below). The shell is the solid less
+//! that body ([`crate::boolean`]), which crosses the open faces squarely
+//! (or, left in their planes, lies on them) and touches nothing else.
+//! Without open faces the hollow lies inside the solid and the result
+//! has two shells: the skin and a cavity.
 //!
 //! The offset is the local operation, so the hollow has, face for face,
 //! the faces of the solid: a face of the result is a piece of the skin
@@ -21,7 +24,8 @@
 //! refused with the face or the edge and the largest thickness that
 //! fits. After the boolean the result is held against what a shell is:
 //! every face that keeps a wall is there as skin and as a face of the
-//! hollow, and the hollow comes out through every open face.
+//! hollow, the hollow crosses no such face (it crosses open faces only),
+//! and the hollow comes out through every open face.
 //!
 //! **An open face with a blend along it** (a box rounded all round, open
 //! at its top; 2026-10-22). A blend that keeps a wall and is tangent to
@@ -33,6 +37,31 @@
 //! the face's normal, as far past the face as the other open faces are
 //! moved: the lip is the blend's wall, of the thickness all along, ending
 //! square to the open face where the face's rim was.
+//!
+//! **An open face with a wall in front of it** (2026-12-08). Carried
+//! outward, an open face carries the hollow past its own plane, as far as
+//! the inward copies of its neighbours reach: wherever the solid lies
+//! within the thickness in front of the face, the hollow takes it. Where
+//! an open face meets a face that keeps a wall at a concave edge (the top
+//! of a step, the floor of a pocket, the face a boss stands on), that is
+//! the wall behind the other face, along the edge, over the thickness;
+//! elsewhere another part of the body across a gap narrower than the
+//! thickness. So when any open face meets a face that keeps a wall at a
+//! concave edge, every open face stays in its plane: the hollow is the
+//! solid with the faces that keep a wall moved inward and the open faces
+//! where they are, the inner body of a layer `thicken` makes inside those
+//! faces, whose faces in the open faces' planes the boolean takes as lying
+//! on them; the prism of an open face with a blend along it reaches its
+//! plane and no further. A wall that ends at an open face ends in its
+//! plane. Otherwise the open faces are carried outward as before, and
+//! after the boolean no face that keeps a wall may be crossed by the
+//! hollow or gone from the skin: if one is, the shell is built once more
+//! with the open faces in their planes (the part across a narrow gap);
+//! that build's refusal, if it is refused, is the answer, and where it
+//! cuts a wall too the shell is refused naming that face. Until
+//! 2026-12-08 the open faces were always carried outward and such a wall
+//! was cut with no error: a wrong body, not a convention
+//! (docs/design/face-operations.md).
 
 use crate::KernelError;
 use crate::boolean::{
@@ -522,7 +551,7 @@ fn shell_held(
         tolerance,
         loosest,
         sound,
-        |at, snap| shell_at(body, thickness, open, blends, at, snap),
+        |at, snap| shell_at(body, thickness, open, blends, at, snap, true),
         |r| {
             let outer = |skin: Skin| skin == Skin::Outer;
             let sources = crate::loose_op::Sources {
@@ -547,7 +576,33 @@ fn shell_held(
     )
 }
 
-/// The operation itself, at the tolerance given.
+/// The construction that cut kept walls (the open faces carried outward,
+/// no look for a cut wall), kept only as the operand of three boolean tests
+/// (`crates/kernel/tests/boolean_mirrored_tangency.rs`), never a shell; no
+/// source but this file, that test and its review module may name it (held
+/// by that file's `the_old_construction_is_named_by_no_source`;
+/// docs/design/face-operations.md › *A shell's opening carried past its
+/// plane*, *Debt*).
+#[doc(hidden)]
+pub fn carried_out_for_tests(
+    body: &Body,
+    thickness: f64,
+    open: &[FaceId],
+    tolerance: &Tolerance,
+) -> Result<Shelled, KernelError> {
+    shell_at(
+        body,
+        thickness,
+        open,
+        &Blends::default(),
+        tolerance,
+        None,
+        false,
+    )
+}
+
+/// The operation itself, at the tolerance given; `guarded` false for
+/// [`carried_out_for_tests`] alone.
 fn shell_at(
     body: &Body,
     thickness: f64,
@@ -555,6 +610,7 @@ fn shell_at(
     blends: &Blends,
     tolerance: &Tolerance,
     snap: Option<Snap>,
+    guarded: bool,
 ) -> Result<Shelled, KernelError> {
     if !(thickness.is_finite() && thickness > 0.0) {
         return Err(KernelError::InvalidSize {
@@ -656,20 +712,6 @@ fn shell_at(
                 .collect(),
         ),
     };
-    let offsets: Vec<FaceOffset> = inner_faces
-        .iter()
-        .enumerate()
-        .filter_map(|(index, original)| {
-            u32::try_from(index).ok().map(|face| FaceOffset {
-                face: FaceId(face),
-                distance: if outward.contains(original) {
-                    thickness
-                } else {
-                    -thickness
-                },
-            })
-        })
-        .collect();
     let inner_blends = Blends {
         radii: inner_faces
             .iter()
@@ -685,6 +727,197 @@ fn shell_at(
     } else {
         None
     };
+    let plan = Plan {
+        body,
+        thickness,
+        open,
+        lipped: &lipped,
+        outward: &outward,
+        gone: &gone,
+        inner_of,
+        inner_faces: &inner_faces,
+        inner_edges: &inner_edges,
+        inner_vertices: &inner_vertices,
+        inner_blends: &inner_blends,
+        known: &known,
+        tolerance,
+        snap,
+    };
+    // An open face that meets a face keeping a wall at a concave edge (the
+    // top of a step, the floor of a pocket, the face a boss stands on):
+    // carried out of its plane, the hollow would cut that wall open along
+    // the edge, so every open face stays in its plane (see the module
+    // documentation).
+    if !guarded {
+        return match built(&plan, false, false)? {
+            Built::Made(made) => Ok(*made),
+            Built::WallCut(refusal) => Err(refusal),
+        };
+    }
+    let uses = edge_faces(body);
+    let in_plane = open
+        .iter()
+        .any(|face| meets_a_wall_inside(body, &uses, *face, open));
+    match built(&plan, in_plane, true)? {
+        Built::Made(made) => Ok(*made),
+        // Carried out of their planes, the open faces took material of a
+        // wall (another part of the body lies within the thickness in
+        // front of one): built once more with every open face in its
+        // plane. Where that is refused, its own refusal is the answer (a
+        // thickness too far, with what fits); where it cuts a wall too,
+        // the first build's words.
+        Built::WallCut(refusal) if !in_plane => match built(&plan, true, true) {
+            Ok(Built::Made(made)) => Ok(*made),
+            Ok(Built::WallCut(_)) => Err(refusal),
+            Err(error) => Err(error),
+        },
+        Built::WallCut(refusal) => Err(refusal),
+    }
+}
+
+/// What a shell's hollow is built from, worked out once by [`shell_at`]
+/// for one build or two ([`built`]: the open faces carried outward, then
+/// in their planes).
+#[derive(Clone, Copy)]
+struct Plan<'a> {
+    body: &'a Body,
+    thickness: f64,
+    open: &'a [FaceId],
+    /// The open faces with a blend along them, opened by a prism.
+    lipped: &'a BTreeSet<FaceId>,
+    /// The other open faces.
+    outward: &'a [FaceId],
+    /// The faces that keep a wall but have none behind them.
+    gone: &'a BTreeSet<FaceId>,
+    /// The body the hollow is offset from, and per face, edge and vertex of
+    /// it what it is of `body`.
+    inner_of: &'a Body,
+    inner_faces: &'a [FaceId],
+    inner_edges: &'a [Option<EdgeId>],
+    inner_vertices: &'a [Option<VertexId>],
+    inner_blends: &'a Blends,
+    known: &'a Option<BTreeMap<FaceId, Fillet>>,
+    tolerance: &'a Tolerance,
+    snap: Option<Snap>,
+}
+
+/// One build of a shell: the shell, or the refusal of one whose hollow
+/// took material of a wall that stays (a face not left open crossed by the
+/// hollow, or gone from the skin), which a build with the open faces
+/// carried outward tries again with them in their planes.
+enum Built {
+    Made(Box<Shelled>),
+    WallCut(KernelError),
+}
+
+const WALL_CUT: &str = "the hollow cuts into the wall behind this face, which is not left open: another part of the body lies within the thickness in front of an open face";
+const NOT_WHOLE: &str =
+    "the wall behind this face did not come out whole: the hollow cuts through it or misses it";
+
+/// Whether the open face `face` meets a face that keeps a wall (one not in
+/// `open`) at a concave edge, at an end or the middle of an edge they
+/// share (the outward normals' cross product against the way the face's
+/// loop runs along the edge, which is counter-clockwise about its outward
+/// normal; pairs nearer than the sine `TANGENT` are smooth there, neither
+/// kind). `uses` is [`edge_faces`] of `body`.
+fn meets_a_wall_inside(body: &Body, uses: &[Vec<FaceId>], face: FaceId, open: &[FaceId]) -> bool {
+    let Some(f) = body.face(face) else {
+        return false;
+    };
+    for l in f.loops.iter().filter_map(|l| body.loop_(*l)) {
+        for coedge in &l.coedges {
+            let Some(edge) = body.edge(coedge.edge) else {
+                continue;
+            };
+            let walls = uses
+                .get(coedge.edge.0 as usize)
+                .into_iter()
+                .flatten()
+                .filter(|o| **o != face && !open.contains(o));
+            for other in walls {
+                let Some(o) = body.face(*other) else {
+                    continue;
+                };
+                let (a, b) = edge.range;
+                for t in [a, 0.5 * (a + b), b] {
+                    let (at, d) = edge.curve.derivatives(t);
+                    let along = if coedge.reversed { -d } else { d };
+                    let (Some(along), Some(nf), Some(no)) =
+                        (along.normalized(), f.outward(at), o.outward(at))
+                    else {
+                        continue;
+                    };
+                    let cross = nf.cross(no);
+                    if cross.length() > TANGENT && cross.dot(along) < 0.0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a piece of the open face `face` left in `cut` (its skin,
+/// [`Skin::Outer`] in `faces`) is bounded by an edge the hollow made: one
+/// that is no piece of an edge of the solid. With the open faces in their
+/// planes, the hollow's faces end in the plane of the face, so their
+/// edges bound what is left of it, where crossings do with the faces
+/// carried outward.
+fn opened_in_plane(cut: &BooleanResult, faces: &[(Skin, FaceId)], face: FaceId) -> bool {
+    let uses = edge_faces(&cut.body);
+    cut.edges.iter().zip(uses.iter()).any(|(source, on)| {
+        !matches!(
+            source,
+            EdgeSource::Kept {
+                operand: Operand::A,
+                ..
+            }
+        ) && on
+            .iter()
+            .any(|f| faces.get(f.0 as usize) == Some(&(Skin::Outer, face)))
+    })
+}
+
+/// The hollow and the cut, with the open faces without a blend along them
+/// carried outward by the thickness, or with `in_plane` left in their
+/// planes (and the prism of an open face with a blend along it as high as
+/// the thickness, up to the face's plane, instead of twice that); without
+/// `guarded`, no look for a wall the hollow cut (as until 2026-12-08).
+fn built(plan: &Plan<'_>, in_plane: bool, guarded: bool) -> Result<Built, KernelError> {
+    let Plan {
+        body,
+        thickness,
+        open,
+        lipped,
+        outward,
+        gone,
+        inner_of,
+        inner_faces,
+        inner_edges,
+        inner_vertices,
+        inner_blends,
+        known,
+        tolerance,
+        snap,
+    } = *plan;
+    let offsets: Vec<FaceOffset> = inner_faces
+        .iter()
+        .enumerate()
+        .filter_map(|(index, original)| {
+            let distance = if !outward.contains(original) {
+                -thickness
+            } else if in_plane {
+                return None;
+            } else {
+                thickness
+            };
+            u32::try_from(index).ok().map(|face| FaceOffset {
+                face: FaceId(face),
+                distance,
+            })
+        })
+        .collect();
     // A vertex of four or more faces that the moved faces no longer meet in
     // becomes a tree of vertices of three faces joined by new edges
     // (`tweak::Corners::Split`; 2026-11-14): the new ones come after the
@@ -692,8 +925,8 @@ fn shell_at(
     let hollow = offset_for_known(
         inner_of,
         &offsets,
-        &inner_blends,
-        known,
+        inner_blends,
+        known.clone(),
         // The hollow is taken from `body`: where it meets itself outside
         // `body`, nothing of that is in the shell (`tweak::Role`).
         crate::tweak::Role {
@@ -706,7 +939,7 @@ fn shell_at(
     // A vertex that was split is none of the solid's any more (each of its
     // pieces is named by its faces): where the faces round a vertex of the
     // hollow are not those round it in the body it was offset from.
-    let mut inner_vertices = inner_vertices;
+    let mut inner_vertices: Vec<Option<VertexId>> = inner_vertices.to_vec();
     if hollow.vertices.len() > inner_of.vertices.len() {
         let before = faces_round_vertices(inner_of);
         let after = faces_round_vertices(&hollow);
@@ -725,14 +958,17 @@ fn shell_at(
     // per face, edge and vertex of it what it is of `body`: a face of the
     // prism is the hollow behind that open face.
     let mut hollow = hollow;
-    let mut inner_faces: Vec<FaceId> = inner_faces;
-    let mut inner_edges: Vec<Option<EdgeId>> = inner_edges;
-    let mut inner_vertices: Vec<Option<VertexId>> = inner_vertices;
+    let mut inner_faces: Vec<FaceId> = inner_faces.to_vec();
+    let mut inner_edges: Vec<Option<EdgeId>> = inner_edges.to_vec();
     // Every face of the hollow behind an open face with a blend along it
     // (more than one when the face behind came out in pieces) gets its
     // prism, all made from the hollow as offset.
     let mut openings: Vec<(FaceId, Body)> = Vec::new();
-    for open_face in &lipped {
+    // In their planes, the prism reaches the face's plane and no further:
+    // past it, it would reach over a wall that meets the face at a
+    // concave edge.
+    let height = if in_plane { thickness } else { 2.0 * thickness };
+    for open_face in lipped {
         let behind: Vec<FaceId> = inner_faces
             .iter()
             .enumerate()
@@ -756,7 +992,7 @@ fn shell_at(
         for face in behind {
             openings.push((
                 *open_face,
-                prism(&hollow, face, 2.0 * thickness, *open_face, tolerance)?,
+                prism(&hollow, face, height, *open_face, tolerance)?,
             ));
         }
     }
@@ -835,6 +1071,27 @@ fn shell_at(
         };
         faces.push((skin(source.operand), face));
     }
+    // No wall that stays is cut: the hollow crosses only open faces. In
+    // their planes, the hollow's face in the plane of an open face meets a
+    // face beside it, which keeps a wall, along the edge the two share,
+    // which may be read as a crossing; it is none. (Until 2026-12-08 the
+    // open faces were always carried outward, and where another part of
+    // the body lay within the thickness in front of one, as the wall
+    // beside the top of a step or round the floor of a pocket, the hollow
+    // took that wall over the thickness and the body was wrong with no
+    // error: docs/design/face-operations.md, *A shell's opening carried
+    // past its plane*.)
+    if guarded {
+        for source in &cut.edges {
+            let EdgeSource::Intersection { a, b } = source else {
+                continue;
+            };
+            if open.contains(a) || (in_plane && inner(*b).is_some_and(|f| open.contains(&f))) {
+                continue;
+            }
+            return Ok(Built::WallCut(refuse(OPERATION, vec![*a], None, WALL_CUT)));
+        }
+    }
     // What a shell is.
     for index in 0..body.faces.len() {
         let Ok(face) = u32::try_from(index).map(FaceId) else {
@@ -845,12 +1102,15 @@ fn shell_at(
             // The hollow comes out through it: the face is gone, or the
             // hollow cuts a hole in it. (Behind an open face between
             // walls that stand round it, as the floor of a pocket, the
-            // hollow is wider than the opening, and a piece of the face
-            // moved out is the hollow's ceiling there.)
-            let crossed = cut
-                .edges
-                .iter()
-                .any(|source| matches!(source, EdgeSource::Intersection { a, .. } if *a == face));
+            // face stays in its plane and the hollow is wider than the
+            // opening: the piece of the face's copy beyond the opening is
+            // the hollow's ceiling there, which the walls round the
+            // opening stand on, or the end of a wall that meets the face
+            // at a concave edge.)
+            let crossed =
+                cut.edges.iter().any(
+                    |source| matches!(source, EdgeSource::Intersection { a, .. } if *a == face),
+                ) || (in_plane && opened_in_plane(&cut, &faces, face));
             if has(Skin::Outer) && !crossed {
                 return Err(refuse(
                     OPERATION,
@@ -859,13 +1119,16 @@ fn shell_at(
                     "the hollow does not come out through this open face: it is closed off behind it",
                 ));
             }
-        } else if !has(Skin::Outer) || (!has(Skin::Inner) && !gone.contains(&face)) {
-            return Err(refuse(
-                OPERATION,
-                vec![face],
-                None,
-                "the wall behind this face did not come out whole: the hollow cuts through it or misses it",
-            ));
+        } else if !has(Skin::Outer) {
+            // Swallowed whole by the hollow: a wall cut too.
+            let refusal = refuse(OPERATION, vec![face], None, NOT_WHOLE);
+            return if guarded {
+                Ok(Built::WallCut(refusal))
+            } else {
+                Err(refusal)
+            };
+        } else if !has(Skin::Inner) && !gone.contains(&face) {
+            return Err(refuse(OPERATION, vec![face], None, NOT_WHOLE));
         }
     }
     // An edge or a vertex of the hollow is the one of the solid it lies
@@ -909,10 +1172,10 @@ fn shell_at(
             VertexSource::New { .. } => None,
         })
         .collect();
-    Ok(Shelled {
+    Ok(Built::Made(Box::new(Shelled {
         body: cut.body,
         faces,
         edges,
         vertices,
-    })
+    })))
 }

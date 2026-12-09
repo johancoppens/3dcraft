@@ -344,6 +344,104 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
     }
 }
 
+/// An arc the tools refuse at an end (the rim of a rod of radius 4 that a
+/// block cuts off across y = 1, so the rim ends in the block's flat wall
+/// at a slant), built in place two ways: as `blend` builds it since
+/// 2026-12-08, behind the tools' refusal, with the exact face its section
+/// sweeps about the rod's axis (a torus, a cone: `rolling::turning`), and
+/// as the construction in place builds an arc otherwise (`rolling::blend`:
+/// the face fitted through its sections, a spline, which is how an arc
+/// beside a freeform edge is built). The same solid within the tolerance:
+/// both sound, the volumes within twice the tolerance times the area, the
+/// areas within twice the tolerance times the length of the edges, and
+/// the one face a torus or a cone where the other is a spline.
+#[test]
+fn an_arc_built_as_its_rotation_is_the_solid_its_fitted_face_gives() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        let rod = primitives::cylinder(&Frame::WORLD, 4.0 * k, 3.0 * k).unwrap();
+        let corner = Frame::WORLD
+            .at(Vec3::new(-8.0 * k, -8.0 * k, -2.0 * k))
+            .unwrap();
+        let wall = primitives::block(&corner, 16.0 * k, 9.0 * k, 7.0 * k).unwrap();
+        let body = boolean(&rod, &wall, BooleanOp::Union, &tol).unwrap().body;
+        let rim = edge_at(&body, Vec3::new(0.0, 4.0 * k, 3.0 * k));
+        let sizes = [
+            (Size::Radius(k), "torus"),
+            (
+                Size::Chamfer(ChamferSize::Distances {
+                    first: 0.8 * k,
+                    second: 0.5 * k,
+                }),
+                "cone",
+            ),
+        ];
+        for (size, kind) in sizes {
+            let what = format!("scale {k}, {size:?}");
+            let request = Request {
+                edge: rim,
+                first: None,
+                size,
+            };
+            let exact =
+                blend(&body, &[request], &tol, None).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let fitted = rolling::blend(&body, &[request], &tol)
+                .unwrap_or_else(|e| panic!("{what}, fitted: {e:?}"));
+            let face_of = |made: &Blended| {
+                let faces: Vec<usize> = made
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, face)| matches!(face, Face::Blend(_)))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert_eq!(faces.len(), 1, "{what}: one blend face");
+                made.body.faces[faces[0]].surface.kind()
+            };
+            assert_eq!(face_of(&exact), kind, "{what}");
+            assert_eq!(face_of(&fitted), "nurbs surface", "{what}, fitted");
+            assert_eq!(check(&exact.body, &tol), [], "{what}");
+            assert_eq!(check(&fitted.body, &tol), [], "{what}, fitted");
+            let (e, f) = (
+                mass_properties(&exact.body).unwrap(),
+                mass_properties(&fitted.body).unwrap(),
+            );
+            let length = length_of_edges(&exact.body);
+            eprintln!(
+                "{what}: the exact face's body and the fitted one's: volume {:.2e}, area {:.2e} of the bounds apart",
+                (e.volume - f.volume).abs() / (2.0 * tol.linear * e.area),
+                (e.area - f.area).abs() / (2.0 * tol.linear * length)
+            );
+            assert!(
+                (e.volume - f.volume).abs() <= 2.0 * tol.linear * e.area,
+                "{what}: volume {} against {} fitted",
+                e.volume,
+                f.volume
+            );
+            assert!(
+                (e.area - f.area).abs() <= 2.0 * tol.linear * length,
+                "{what}: area {} against {} fitted",
+                e.area,
+                f.area
+            );
+        }
+    }
+}
+
+/// The refusal of an edge that goes on smoothly into an edge that is not
+/// selected speaks of that edge in the words a message puts its name into
+/// ([`crate::GOES_ON_INTO`]), and says what to do without a word about
+/// sizes: no size mends it.
+#[test]
+fn the_refusal_of_an_edge_that_goes_on_speaks_of_the_edge_where_its_name_goes() {
+    for kind in [Kind::Fillet, Kind::Chamfer] {
+        let text = Reason::FreeGoesOn.text(kind);
+        assert!(text.contains(crate::GOES_ON_INTO), "{text}");
+        assert!(text.contains("the edges it continues in as well"), "{text}");
+        assert!(!text.contains("smaller"), "{text}");
+    }
+}
+
 /// The refusal of a blend too wide for the face at an end of its edge
 /// speaks of that face in the words a message puts the face's name into
 /// ([`crate::FACE_AT_END`]).
