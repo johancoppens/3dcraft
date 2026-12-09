@@ -30,6 +30,21 @@
 //! at no angle) of a face that lies on the other body's face, is imprinted
 //! there from itself (`section::fold_edges`).
 //!
+//! Until 2026-12-08 the body was the design's shell. As a shell it was a
+//! wrong one: its open cut face x = 2.5 meets the floor and the rod at
+//! concave edges, and the shell carried it the thickness past its plane,
+//! so the floor's copy ran on to the seam inside the rod's wall, which the
+//! hollow took (464.616 at 1.25 where 507.179 is right). The shell keeps
+//! its open faces in their planes now and refuses this solid above
+//! 1.00982 as too far (docs/design/face-operations.md › *A shell's opening
+//! carried past its plane*). The right body has no floor at the seam (the
+//! rod's wall is there), so no tangency: these tests of the boolean are of
+//! the old body as a solid, built by the old construction kept for them
+//! alone (`shell::carried_out_for_tests`). By booleans it is not the same:
+//! its two hollows united touch along the seam and are refused as zero
+//! thickness; subtracted one after the other they leave one vertex on the
+//! seam where the old body has two.
+//!
 //! Held to, at scales 1e-3, 1, 1e3 and 1e6, as built and turned out of the
 //! axes: the deep check of every body built and the boolean's full check
 //! (its volume rules and seeded points); the identities of sets; and the
@@ -130,15 +145,16 @@ fn open_faces(body: &Body, s: f64) -> Vec<FaceId> {
     open
 }
 
-/// The solid shelled by `t` (at scale 1; `k` tolerances less than 1.25),
-/// turned by `turn`.
+/// The solid less its old shell's hollow at `t` (at scale 1; `k`
+/// tolerances less than 1.25; see the module documentation), turned by
+/// `turn`.
 fn shelled(s: f64, k: f64, mirrored: bool, turn: &Transform) -> Body {
     let tol = tolerance(s);
     let local = solid(s, &tol, mirrored);
     let open = open_faces(&local, s);
     let body = local.transformed(turn).unwrap();
     let t = 1.25 - k * 1e-6;
-    craft3d_kernel::shell::shell(&body, t * s, &open, &tol)
+    craft3d_kernel::shell::carried_out_for_tests(&body, t * s, &open, &tol)
         .unwrap_or_else(|e| panic!("scale {s:e}, k {k}, mirrored {mirrored}: {e}"))
         .body
 }
@@ -348,4 +364,49 @@ fn on_the_seam_the_two_cusps_touch() {
     )
     .unwrap();
     assert!(checked.violations.is_empty(), "{:?}", checked.violations);
+}
+
+/// `shell::carried_out_for_tests`, the construction that cut kept walls,
+/// is the operand of the tests of this file and nothing else: no Rust
+/// source of the workspace (under `crates`, `apps` and `xtask`, tests
+/// included) names it but `crates/kernel/src/shell.rs`, which defines it,
+/// this file and its `review.rs` (docs/design/face-operations.md ›
+/// *Debt*).
+#[test]
+fn the_old_construction_is_named_by_no_source() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<std::path::PathBuf> = entries.map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for top in ["crates", "apps", "xtask"] {
+        sources(&root.join(top), &mut files);
+    }
+    assert!(files.len() > 500, "{} sources", files.len());
+    let allowed = [
+        root.join("crates/kernel/src/shell.rs"),
+        root.join("crates/kernel/tests/boolean_mirrored_tangency.rs"),
+        root.join("crates/kernel/tests/boolean_mirrored_tangency/review.rs"),
+    ];
+    let naming: Vec<_> = files
+        .iter()
+        .filter(|f| !allowed.contains(*f))
+        .filter(|f| {
+            std::fs::read_to_string(f)
+                .unwrap()
+                .contains("carried_out_for_tests")
+        })
+        .collect();
+    assert!(naming.is_empty(), "named elsewhere: {naming:?}");
 }
