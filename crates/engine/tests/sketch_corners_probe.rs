@@ -496,7 +496,7 @@ const TURNED: [(&str, &str, f64, &[f64]); 2] = [
     ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-const CASES: [Case; 28] = [
+const CASES: [Case; 29] = [
     Case {
         name: "a plain rectangle of sketch.rect",
         vars: SIZES,
@@ -608,6 +608,13 @@ const CASES: [Case; 28] = [
     Case {
         name: "BY HAND, tilted rectangle, two distances, the foot of the cut's middle",
         vars: SIZES,
+    },
+    Case {
+        name: "a corner of 120 deg cut by d and 2 d (the middle's foot falls on the corner point)",
+        vars: [
+            ("L", "mm", 20.0, LENGTHS),
+            ("d", "mm", 3.0, &[1.0, 3.0, 5.0]),
+        ],
     },
 ];
 
@@ -765,6 +772,19 @@ fn draw_case(which: usize, s: &mut Session) {
                     json!({"sketch": "S", "corners": ["e2"], "distance": "d", "angle": "45 deg"}),
                 ),
             };
+        }
+        28 => {
+            run(
+                s,
+                "sketch.polyline",
+                json!({"sketch": "S", "closed": true,
+                    "points": [["0 mm", "0 mm"], ["L", "0 mm"], ["L * cos(120 deg)", "L * sin(120 deg)"]]}),
+            );
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e1"], "distance": "d", "second": "2 * d"}),
+            );
         }
         25 => {
             run(
@@ -1107,6 +1127,7 @@ probe_returns! {
     probe_returns_25: 25,
     probe_returns_26: 26,
     probe_returns_27: 27,
+    probe_returns_28: 28,
 }
 
 /// What a person sees of four rounded corners on a rectangle: the sketch

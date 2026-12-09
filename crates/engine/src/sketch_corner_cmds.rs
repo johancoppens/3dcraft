@@ -25,11 +25,12 @@
 //! line is held at no angle from a construction line between its cut end
 //! and the corner point, drawn the way the line runs (`tie_side`): far
 //! end, cut and corner point lie in this order on one ray. An arc's
-//! centre is held by a construction line from each of its ends to it, a
-//! quarter turn from the line there, on the side the corner was drawn
-//! on. A cut by distances lies on its side of the first line by the foot
-//! of its far end on that line, a quarter turn from it; a cut by a
-//! distance and an angle by that angle, which is signed. A `pointOn` and
+//! centre is held by a construction line from its end on the first line
+//! to it, a quarter turn from that line on the side the corner was drawn
+//! on, and by the two ties being equally long. A cut by distances lies on
+//! its side of the first line by the foot of its middle on that line, a
+//! quarter turn from it; a cut by a distance and an angle by that angle,
+//! which is signed. One row carries the side, in each form. A `pointOn` and
 //! a tangency do not know their side: with them a radius or a distance
 //! taken through 0, or past what its line has, left the arc or the cut
 //! on the far side of the corner with the sketch ok, a valid body that
@@ -60,9 +61,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.fillet", "Sketch Fillet", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "radius": number or expr}"#,
-        "Rounds corners of a sketch where two lines meet, in one undo step: each corner gets an arc of radius tangent to both lines, and the lines are cut back to where it begins. The lines keep their ids, so the side faces an extrusion makes of them keep their names (side(e5)); a cap's full name lists the curves of its outline and so gains the arc: name a cap in its short form, endCap(), where a feature has to survive the rounding. A corner is the point where its two lines end (\"e2\"; ends made coincident count as one point; construction lines count only where no profile line ends) or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds several corners with one radius (the four corners of a sketch.rect: its points), 50 at most. Only a corner of two lines is rounded yet: where a line meets an arc or two arcs meet is refused, as are lines in a pattern's seed, lines a text follows and a corner rounded or cut before. The corner point stays where the lines would meet, so a dimension to it keeps its meaning: each line is held at no angle from a construction line between its new end and the corner point (an angle constraint of 0 deg), which keeps that end between the line's far end and the corner point; the arc's centre is held by a construction line from each end of the arc to it, a quarter turn from the line's tie there (an angle of 90 or -90 deg), on the side the corner is drawn on. A constraint that measures a line by its ends is rewired to those ends as they were: its length (a distance of the line) to the distance between its two points, an equal length or a midpoint to a construction line between them; each is listed under rewired, the lines made under construction, and nothing is removed. A radius given as a number is how the arcs are drawn, kept equal to each other: the sketch gains one degree of freedom; given as an expression it is held by a radius constraint on the first arc and follows the variables, and the sketch gains none. A radius the lines are too short for is refused with the largest that fits. A rounded corner keeps the side it was drawn on: when a variable later makes the radius 0 or less or more than a line has room for, or turns the corner inside out (a width below 0, the corner's angle through 0 or half a turn), the sketch fails, saying what changed since it last solved and its value now, nothing moves, and the corner is whole again when the value is back. A line of the corner that is held horizontal or vertical also keeps the way it was drawn: a rectangle by two corners with a rounded or cut corner fails when a size is taken below 0, also when both are, naming the variable, and is right again when the value comes back. One such line per corner is held for that at the angle it is drawn at (0, 90, 180 or -90 deg) from the sketch's x axis line, a construction line held at plain numbers, added when the sketch has none (the one sketch.mirror makes for \"x\"); the sketch lists that constraint as redundant while the line's own horizontal or vertical is there, which is meant: leave it in (with that constraint deleted it keeps the line's direction). The construction lines a corner adds (four for a rounded corner, two or three for a cut one, listed under construction) are its ties, no part of the profile: leave them, a tie deleted leaves the corner free to fold. To take a corner back, undo it (edit.undo); no command joins the two cut lines again yet, so later it is sketch.delete of the arc and its ties and drawing the lines anew. Returns arcs (one per corner, in the order given), centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]: the line that ends at the corner, then the one that starts there, else the lower id first; a pair as given), corners (the corner points), constraints (those added: per corner the two lines' angles to their corner ties, then their angles to the arc's radius lines; then the arcs equal and the radius; last the x axis line's four holds, when it is added, and the kept ways of levelled lines), construction (per corner, after any line made for a rewired constraint: the tie of the first line and of the second, then the radius line at the first and at the second; last the x axis line, when it is added), redundant (the kept ways, as the sketch lists them), and rewired ({constraint, type, was, now}) when there are any. An edge of a body between the two lines' side faces is gone: a feature that named it by those faces fails, saying they no longer meet in an edge. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
+        "Rounds corners of a sketch where two lines meet, in one undo step: each corner gets an arc of radius tangent to both lines, and the lines are cut back to where it begins. The lines keep their ids, so the side faces an extrusion makes of them keep their names (side(e5)); a cap's full name lists the curves of its outline and so gains the arc: name a cap in its short form, endCap(), where a feature has to survive the rounding. A corner is the point where its two lines end (\"e2\"; ends made coincident count as one point; construction lines count only where no profile line ends) or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds several corners with one radius (the four corners of a sketch.rect: its points), 50 at most. Only a corner of two lines is rounded yet: where a line meets an arc or two arcs meet is refused, as are lines in a pattern's seed, lines a text follows and a corner rounded or cut before. The corner point stays where the lines would meet, so a dimension to it keeps its meaning: each line is held at no angle from a construction line between its new end and the corner point (an angle constraint of 0 deg), which keeps that end between the line's far end and the corner point; the arc's centre is held by a construction line from the arc's end on the first line to it, a quarter turn from that line's tie (an angle of 90 or -90 deg) on the side the corner is drawn on, and by the two ties being equally long, which puts the centre on the corner's bisector. A constraint that measures a line by its ends is rewired to those ends as they were: its length (a distance of the line) to the distance between its two points, an equal length or a midpoint to a construction line between them; each is listed under rewired, the lines made under construction, and nothing is removed. A radius given as a number is how the arcs are drawn, kept equal to each other: the sketch gains one degree of freedom; given as an expression it is held by a radius constraint on the first arc and follows the variables, and the sketch gains none. A radius the lines are too short for is refused with the largest that fits. A rounded corner keeps the side it was drawn on: when a variable later makes the radius 0 or less or more than a line has room for, or turns the corner inside out (a width below 0, the corner's angle through 0 or half a turn), the sketch fails, saying what changed since it last solved and its value now, nothing moves, and the corner is whole again when the value is back. A line of the corner that is held horizontal or vertical also keeps the way it was drawn: a rectangle by two corners with a rounded or cut corner fails when a size is taken below 0, also when both are, naming the variable, and is right again when the value comes back. One such line per corner is held for that at the angle it is drawn at (0, 90, 180 or -90 deg) from the sketch's x axis line, a construction line held at plain numbers, added when the sketch has none (the one sketch.mirror makes for \"x\"); the sketch lists that constraint as redundant while the line's own horizontal or vertical is there, which is meant: leave it in (with that constraint deleted it keeps the line's direction). The construction lines a corner adds (three for a rounded corner, two or three for a cut one, listed under construction) are its ties, no part of the profile: leave them, a tie deleted leaves the corner free to fold. To take a corner back, undo it (edit.undo); no command joins the two cut lines again yet, so later it is sketch.delete of the arc and its ties and drawing the lines anew. Returns arcs (one per corner, in the order given), centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]: the line that ends at the corner, then the one that starts there, else the lower id first; a pair as given), corners (the corner points), constraints (those added: per corner the two lines' angles to their corner ties, the first tie's angle to the arc's radius line and the two ties equal; then the arcs equal and the radius; last the x axis line's four holds, when it is added, and the kept ways of levelled lines), construction (per corner, after any line made for a rewired constraint: the tie of the first line and of the second, then the radius line at the first; last the x axis line, when it is added), redundant (the kept ways, as the sketch lists them), and rewired ({constraint, type, was, now}) when there are any. An edge of a body between the two lines' side faces is gone: a feature that named it by those faces fails, saying they no longer meet in an edge. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
     spec!("sketch.chamfer", "Sketch Chamfer", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "distance": number or expr, "second": number or expr, "angle": number or expr}"#,
-        "Cuts corners of a sketch where two lines meet with a straight line, in one undo step, the lines cut back to its ends and keeping their ids (sketch.fillet rounds them; the corners are given as there: the point where two lines end, \"e2\", or the two lines, [\"e5\", \"e6\"], several at once, 50 at most). Three forms, as feature.chamfer has them: distance alone, the same along both lines from the corner; distance and second, distance along the corner's first line and second along the other; distance and angle, distance along the first line and the cut leaving that line at angle, measured inside the corner between the cut and the first line (a bare number is in the document's angle unit; 45 deg at a square corner cuts the same along both). The first line is the one that ends at the corner, then the one that starts there, else the lower id first; a pair is taken as given, and the answer's sides says which. Only a corner of two lines is cut yet; lines in a pattern's seed, lines a text follows and a corner rounded or cut before are refused. The corner point stays, each line held at no angle from a construction line between its new end and the corner point, and constraints that measure a line by its ends are rewired, as for sketch.fillet; the side faces keep their names and a cap's full name gains the cut, as there. Sizes are numbers or expressions in the document's variables: plain numbers alone are a free drawing, two degrees of freedom more per corner; once any value is an expression every value is held (a plain number at that number): distance and second as the distances from the corner point along each line, angle by an angle constraint from the first line's tie (which runs as the line does) to the cut, so the sketch gains none and follows the variables. The cut keeps the side of the corner it was drawn on: by that angle, or, in every other form, by a construction line from the foot of its second end on the first line to that end, a quarter turn from the first line's tie. A size the lines are too short for is refused, with the largest distance that fits where there is one. When a variable later makes a distance 0 or less or more than its line has, an angle 0 or less or so wide that the cut misses the second line, or turns the corner inside out, the sketch fails, saying what changed since it last solved and its value now, nothing moves, and the corner is whole again when the value is back; a line of the corner held horizontal or vertical keeps the way it was drawn, as for sketch.fillet (a constraint listed as redundant, which is meant). The construction lines are the corner's ties, to be left alone, and a corner is taken back by edit.undo, as for sketch.fillet. Returns lines (the cut of each corner, in the order given), points (per corner the cut's ends: [on the first line, on the second]), sides, corners, constraints (those added: per corner the two lines' angles to their corner ties, the foot's two where there is one, then the holds; last the x axis line's holds, when it is added, and the kept ways of levelled lines), construction (per corner, after any line made for a rewired constraint: the tie of the first line and of the second, then the foot's line; last the x axis line, when it is added) and rewired when there are any. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [[\"e5\", \"e6\"]], \"distance\": 4, \"angle\": \"30 deg\"}", doc: true, sketch_chamfer),
+        "Cuts corners of a sketch where two lines meet with a straight line, in one undo step, the lines cut back to its ends and keeping their ids (sketch.fillet rounds them; the corners are given as there: the point where two lines end, \"e2\", or the two lines, [\"e5\", \"e6\"], several at once, 50 at most). Three forms, as feature.chamfer has them: distance alone, the same along both lines from the corner; distance and second, distance along the corner's first line and second along the other; distance and angle, distance along the first line and the cut leaving that line at angle, measured inside the corner between the cut and the first line (a bare number is in the document's angle unit; 45 deg at a square corner cuts the same along both). The first line is the one that ends at the corner, then the one that starts there, else the lower id first; a pair is taken as given, and the answer's sides says which. Only a corner of two lines is cut yet; lines in a pattern's seed, lines a text follows and a corner rounded or cut before are refused. The corner point stays, each line held at no angle from a construction line between its new end and the corner point, and constraints that measure a line by its ends are rewired, as for sketch.fillet; the side faces keep their names and a cap's full name gains the cut, as there. Sizes are numbers or expressions in the document's variables: plain numbers alone are a free drawing, two degrees of freedom more per corner; once any value is an expression every value is held (a plain number at that number): distance and second as the distances from the corner point along each line, angle by an angle constraint from the first line's tie (which runs as the line does) to the cut, so the sketch gains none and follows the variables. The cut keeps the side of the corner it was drawn on: by that angle, or, in every other form, by the middle of the cut (a point held there by a midpoint constraint) and a construction line to it from its foot on the first line, a quarter turn from the first line's tie. A size the lines are too short for is refused, with the largest distance that fits where there is one. When a variable later makes a distance 0 or less or more than its line has, an angle 0 or less or so wide that the cut misses the second line, or turns the corner inside out, the sketch fails, saying what changed since it last solved and its value now, nothing moves, and the corner is whole again when the value is back; a line of the corner held horizontal or vertical keeps the way it was drawn, as for sketch.fillet (a constraint listed as redundant, which is meant). The construction lines are the corner's ties, to be left alone, and a corner is taken back by edit.undo, as for sketch.fillet. Returns lines (the cut of each corner, in the order given), points (per corner the cut's ends: [on the first line, on the second]), sides, corners, constraints (those added: per corner the two lines' angles to their corner ties, where no angle is held the middle of the cut and its foot's two, then the holds; last the x axis line's holds, when it is added, and the kept ways of levelled lines), construction (per corner, after any line made for a rewired constraint: the tie of the first line and of the second, then the line from the foot to the cut's middle; last the x axis line, when it is added) and rewired when there are any. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [[\"e5\", \"e6\"]], \"distance\": 4, \"angle\": \"30 deg\"}", doc: true, sketch_chamfer),
 ];
 
 /// Most corners one command rounds or cuts. A corner costs the solver
@@ -957,28 +958,36 @@ fn round_corners(
         cut_back(s, corner.second, t2, &mut made)?;
         let tie1 = tie_side(s, corner.first, t1, &mut made)?;
         let tie2 = tie_side(s, corner.second, t2, &mut made)?;
-        // Each line a quarter turn from the radius at its cut, toward the
-        // side the centre is on as the corner is drawn: a tangency says
-        // the radius is square to the line and leaves the centre on
-        // either side of it. The quarter turn is held from the line's
-        // tie, which runs as the line does: the corner's own pieces are
-        // then tied among themselves, and to the rest of the sketch by
-        // the two ties alone (see `tie_side`).
-        for (side, tie, cut, at, u) in [
-            (corner.first, tie1, t1, a1, shape.u1),
-            (corner.second, tie2, t2, a2, shape.u2),
-        ] {
-            let way = if runs_toward(s, side, cut)? {
-                (-u.0, -u.1)
-            } else {
-                u
-            };
-            let spoke = s.add_line(cut, center, true)?;
-            made.construction.push(spoke);
-            let value = quarter(way, (c.0 - at.0, c.1 - at.1));
-            made.constraints
-                .push(s.add_constraint(angled(tie, spoke, value))?);
-        }
+        // The first line a quarter turn from the radius at its cut, toward
+        // the side the centre is on as the corner is drawn (a tangency
+        // says the radius is square to the line and leaves the centre on
+        // either side of it), and the two ties equally long: the centre
+        // is then on the bisector of the corner, since the arc's own
+        // equation keeps it as far from one cut as from the other, and the
+        // arc touches the second line as it does the first. One row
+        // carries the side, held from the first tie, which runs as its
+        // line does: the corner's pieces are tied among themselves, and
+        // to the rest of the sketch by the two ties alone (see
+        // `tie_side`). With a second radius line, held from the second
+        // tie, the pieces hung on both lines at once, and a corner whose
+        // lines had jumped half round by their coordinates did not always
+        // follow, or follow back (measured on a rectangle tilted 30
+        // degrees and written by its coordinates: 359 states stored by
+        // two steps of its sizes, 310 returns to the sizes drawn; a cut
+        // by a distance and an angle, which has one such row, 576 of
+        // 576).
+        let way = if runs_toward(s, corner.first, t1)? {
+            (-shape.u1.0, -shape.u1.1)
+        } else {
+            shape.u1
+        };
+        let spoke = s.add_line(t1, center, true)?;
+        made.construction.push(spoke);
+        let value = quarter(way, (c.0 - a1.0, c.1 - a1.1));
+        made.constraints
+            .push(s.add_constraint(angled(tie1, spoke, value))?);
+        made.constraints
+            .push(s.add_constraint(ConstraintKind::Equal { a: tie1, b: tie2 })?);
         record(&mut made, corner, arc, [t1, t2]);
         made.centers.push(center);
     }
@@ -1056,18 +1065,34 @@ fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made
         tie_side(s, corner.second, t2, &mut made)?;
         // The side of the first line the cut lies on, as the corner is
         // drawn: by the held angle from that line to the cut, which is
-        // signed, or else by the foot of the cut's far end on the first
-        // line, held a quarter turn from it on that side. Without it a
-        // corner turned inside out by its variables would be a second
-        // shape the same constraints allow, and a sketch once stored
-        // there would not find its way back. Both are held from the first
-        // line's tie, which lies on that line and runs as it does, so
-        // that the corner's own pieces are tied among themselves (see
-        // `tie_side`).
+        // signed, or else by the middle of the cut (a point held there)
+        // and its foot on the first line, the line from the foot to the
+        // middle held a quarter turn from the first line on that side.
+        // Without it a corner turned inside out by its variables would
+        // be a second shape the same constraints allow, and a sketch once
+        // stored there would not find its way back. Both are held from
+        // the first line's tie, which lies on that line and runs as it
+        // does, so that the corner's own pieces are tied among themselves
+        // (see `tie_side`). The middle and not the cut's far end: at a
+        // right angle the foot of the far end is the corner point itself,
+        // and a corner tied so did not follow its lines half round and
+        // back (on a rectangle tilted 30 degrees and written by its
+        // coordinates, 364 states stored by two steps of its sizes, 242
+        // returns to the sizes drawn; with the middle's foot 576 of 576).
         if !(chamfer.held && matches!(chamfer.second, Second::Angle(_))) {
-            let reach = plan.take.d2 * shape.cos;
-            let foot = new_point(s, along(shape.at, shape.u1, reach))?;
-            let square = s.add_line(foot, t2, true)?;
+            let middle = ((a1.0 + a2.0) / 2.0, (a1.1 + a2.1) / 2.0);
+            let half = new_point(s, middle)?;
+            made.constraints
+                .push(s.add_constraint(ConstraintKind::Midpoint {
+                    point: half,
+                    line: cut,
+                })?);
+            // Along the first line from the corner point: the middle's
+            // own place there.
+            let reach = (plan.take.d1 + plan.take.d2 * shape.cos) / 2.0;
+            let down = along(shape.at, shape.u1, reach);
+            let foot = new_point(s, down)?;
+            let square = s.add_line(foot, half, true)?;
             made.construction.push(square);
             made.constraints
                 .push(s.add_constraint(ConstraintKind::PointOn {
@@ -1079,9 +1104,7 @@ fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made
             } else {
                 shape.u1
             };
-            let across = along((0.0, 0.0), shape.u2, plan.take.d2);
-            let down = along((0.0, 0.0), shape.u1, reach);
-            let value = quarter(way, (across.0 - down.0, across.1 - down.1));
+            let value = quarter(way, (middle.0 - down.0, middle.1 - down.1));
             made.constraints
                 .push(s.add_constraint(angled(tie1, square, value))?);
         }
