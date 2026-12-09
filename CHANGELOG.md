@@ -72,7 +72,7 @@ What 3DCraft answered before can differ now: a measure, a proof, a check, a body
 ### Known limitations
 
 - Where a spline face rests on a plane, a cylinder, a ball or a flat spline face along a line and has a dip through the other face beside that line, a boolean can take minutes before it answers or refuses: up to about three, and several more on a computer busy with other work. Without such a dip, or with the parts moved apart or into each other by more than the tolerance, it is as quick as before.
-- The same shape between other faces (a spline face whose weights differ or that closes on itself, or a cone, a torus or a curved spline face as the other face) can still be built wrong, as in 0.3.
+- The same shape between other faces (a spline face whose weights differ, that closes on itself or that narrows to a point where it touches its axis, or a cone, a torus or a curved spline face as the other face) can still be built wrong, as in 0.3.
 
 ## [0.3.1] - 2026-12-01
 
