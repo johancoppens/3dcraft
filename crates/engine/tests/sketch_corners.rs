@@ -1167,6 +1167,10 @@ fn bad_corners_and_sizes_are_refused() {
         ),
         (fillet(json!([]), json!(1)), "is empty"),
         (
+            fillet(json!(vec!["e2"; 51]), json!(1)),
+            "at most 50 corners at a time, got 51",
+        ),
+        (
             fillet(json!({"a": 1}), json!(1)),
             "must be a list of corners",
         ),
@@ -1348,6 +1352,54 @@ fn bad_mirrors_are_refused() {
 }
 
 // ------------------------------------------- the review of 2026-12-09
+
+/// The most corners one call takes, on a held polygon: drawn, and
+/// following the polygon's size and their own radius (100 in one call
+/// were drawn and no longer followed their radius: the cap is what was
+/// measured to follow).
+#[test]
+fn fifty_corners_in_one_call_follow_their_variables() {
+    let n = 50.0_f64;
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    set(&mut s, "pr", mm(100.0));
+    set(&mut s, "rr", mm(1.0));
+    let polygon = run(
+        &mut s,
+        "sketch.polygon",
+        json!({"sketch": "S", "center": ["0 mm", "0 mm"], "sides": 50, "radius": "pr"}),
+    );
+    assert_eq!(polygon["dof"], 0, "{polygon}");
+    let rounded = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": polygon["points"], "radius": "rr"}),
+        0,
+        "fifty corners",
+    );
+    assert_eq!(rounded["arcs"].as_array().unwrap().len(), 50, "{rounded}");
+    extrude(&mut s, 1.0);
+    // A regular polygon of n sides in a circle of radius R, each corner
+    // (of pi - 2 pi / n) rounded by r: the kite less the sector.
+    let area = |big: f64, r: f64| {
+        n / 2.0 * big * big * (2.0 * PI / n).psin() - n * r * r * ((PI / n).ptan() - PI / n)
+    };
+    close(&body(&mut s, "Body")["volume"], area(100.0, 1.0), "drawn");
+    for (name, value, big, r) in [
+        ("pr", 200.0, 200.0, 1.0),
+        ("rr", 2.0, 200.0, 2.0),
+        ("pr", 50.0, 50.0, 2.0),
+        ("rr", 1.0, 50.0, 1.0),
+    ] {
+        set(&mut s, name, mm(value));
+        clean(&mut s, 0, &format!("{name} {value}"));
+        close(
+            &body(&mut s, "Body")["volume"],
+            area(big, r),
+            &format!("{name} {value}"),
+        );
+    }
+}
 
 #[test]
 fn a_corner_rounded_or_cut_before_is_refused_and_a_cuts_own_corner_is_taken() {

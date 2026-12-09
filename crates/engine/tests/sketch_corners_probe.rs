@@ -418,7 +418,7 @@ fn probe_the_words() {
 /// (the solver's work limit), and how long it takes.
 #[test]
 fn probe_many_corners() {
-    for sides in [50_u32, 100, 250] {
+    for sides in [25_u32, 50] {
         let mut s = common::session();
         run(&mut s, "file.new", json!({"units": "mm"}));
         set(&mut s, "pr", 100.0);

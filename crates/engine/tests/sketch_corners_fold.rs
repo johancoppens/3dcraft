@@ -516,6 +516,7 @@ fn cut_corners_come_back_whatever_their_values_went_through() {
             walk.set_angle("a", 60.0);
             walk.check(Want::Right(800.0 - cut(4.0, 60.0)), "a 60");
             walk.set_angle("a", 30.0);
+            walk.check(right, "a 30 again");
             for (name, bad, good) in [
                 ("d", 0.0, 4.0),
                 ("d", 40.0, 4.0),
