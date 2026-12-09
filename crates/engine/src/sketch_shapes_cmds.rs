@@ -546,29 +546,25 @@ fn slot_middle(
             .filter(|&&(_, plain, _)| !plain)
             .map(|&(source, ..)| format!("`{}`", shown(source)))
             .collect();
-        let pair = |pick: &dyn Fn(&(&str, bool, bool), f64) -> String| {
-            let shown: Vec<String> = terms
-                .iter()
-                .zip([*ax, *ay, *bx, *by])
-                .map(|(term, at)| pick(term, at))
-                .collect();
-            match shown.as_slice() {
-                [a, b, c, d] => format!("[[{a}, {b}], [{c}, {d}]]"),
-                _ => String::new(),
-            }
-        };
-        let as_numbers = pair(&|&(source, plain, _), at| {
-            if plain { shown(source) } else { said(at) }
-        });
-        let as_lengths = pair(&|&(source, plain, zero), _| {
-            if plain && !zero {
-                format!("\"{} {unit}\"", shown(source))
-            } else if plain {
+        // Both ways out, with the person's values: every coordinate as
+        // the number it is now, or every plain one with the unit.
+        let mut as_numbers = Vec::with_capacity(4);
+        let mut as_lengths = Vec::with_capacity(4);
+        for (&(source, plain, zero), at) in terms.iter().zip([*ax, *ay, *bx, *by]) {
+            as_numbers.push(if plain { shown(source) } else { said(at) });
+            as_lengths.push(if !plain {
+                format!("\"{}\"", shown(source))
+            } else if zero {
                 "0".to_string()
             } else {
-                format!("\"{}\"", shown(source))
-            }
-        });
+                format!("\"{} {unit}\"", shown(source))
+            });
+        }
+        let pair = |v: &[String]| match v {
+            [a, b, c, d] => format!("[[{a}, {b}], [{c}, {d}]]"),
+            _ => String::new(),
+        };
+        let (as_numbers, as_lengths) = (pair(&as_numbers), pair(&as_lengths));
         return fail(format!(
             "{COMMAND}: `centers` mixes plain numbers ({}) with written lengths ({}): a plain number is read in the document's unit as it is when read, a length keeps its size, and the slot is held by an expression of all four. Write every coordinate as a number, {as_numbers}, or every one as a length, {as_lengths} (a plain 0 is 0 in any unit and goes with either)",
             plain_numbers
