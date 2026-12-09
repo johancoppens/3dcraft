@@ -92,20 +92,20 @@ type Xy = (f64, f64);
 
 /// A length or an angle as given.
 #[derive(Clone)]
-struct Given {
+pub(crate) struct Given {
     /// Its value now: a length in the document's unit, an angle in
     /// radians.
-    value: f64,
+    pub(crate) value: f64,
     /// The number as written (a length in the document's unit, an angle
     /// in its angle unit), held at itself when the shape is held.
-    written: f64,
+    pub(crate) written: f64,
     /// The expression it was written as; none for a plain number.
-    expr: Option<Expr>,
+    pub(crate) expr: Option<Expr>,
 }
 
 impl Given {
     /// The expression a constraint holds it at.
-    fn held(&self) -> Expr {
+    pub(crate) fn held(&self) -> Expr {
         match &self.expr {
             Some(expr) => expr.clone(),
             None => Expr::new(number_expr(self.written)),
@@ -142,7 +142,7 @@ fn too_long(command: &str, key: &str, text: &str) -> Result<(), CommandError> {
 }
 
 /// A length: a number in the document's unit, or an expression.
-fn length_value(
+pub(crate) fn length_value(
     typed: &Typed<'_>,
     command: &str,
     key: &str,
@@ -179,7 +179,7 @@ fn length_value(
 /// An angle: a number in the document's angle unit, or an expression (an
 /// angle such as `"30 deg"`, or a bare number in that unit), read as
 /// regeneration reads an angle constraint.
-fn angle_value(
+pub(crate) fn angle_value(
     session: &Session,
     command: &str,
     key: &str,
@@ -283,7 +283,7 @@ fn hold_at_numbers(point: &mut PointArg) {
     }
 }
 
-fn the_tolerance(session: &Session) -> Result<f64, CommandError> {
+pub(crate) fn the_tolerance(session: &Session) -> Result<f64, CommandError> {
     let tolerance = session.document()?.history.current().tolerance.linear;
     // A document's tolerance is a positive number; were it not, only a
     // shape of no size at all would be refused.
@@ -333,7 +333,7 @@ fn pin(
     Ok(())
 }
 
-fn new_point(s: &mut Sketch, at: Xy) -> Result<EntityId, SketchError> {
+pub(crate) fn new_point(s: &mut Sketch, at: (f64, f64)) -> Result<EntityId, SketchError> {
     if !(at.0.is_finite() && at.1.is_finite()) {
         return invalid("the shape is too large to draw: a point of it is beyond the numbers");
     }
@@ -1292,6 +1292,14 @@ fn rectangular(
     Ok(())
 }
 
+/// Where the point `id` is stored.
+fn drawn_at_point(s: &Sketch, id: EntityId) -> Result<Xy, SketchError> {
+    match s.entity(id)?.geometry {
+        craft3d_doc::Geometry::Point { x, y } => Ok((x, y)),
+        _ => invalid(format!("{id} is not a point")),
+    }
+}
+
 fn four(list: &[EntityId]) -> Result<[EntityId; 4], SketchError> {
     match list {
         &[a, b, c, d] => Ok([a, b, c, d]),
@@ -1539,7 +1547,36 @@ fn build_rect(s: &mut Sketch, rect: &Rect) -> Result<RectMade, SketchError> {
             ConstraintKind::Equal { a: arc1, b: other },
         )?;
     }
-    rectangular(s, &mut constraints, sides, level)?;
+    // By two corners the first side is held along the sketch's x axis
+    // the way it is drawn, by a signed angle from the sketch's x axis
+    // line (the construction line `sketch.mirror` makes for "x", taken
+    // when the sketch has one), where `horizontal` would leave it free to
+    // run either way: with that, the rectangle turned half round about
+    // its middle (`to` left of and below `from`) satisfied every tie, and
+    // only the solve not reaching it kept a size below 0 from being
+    // stored (0 of 720 tries; the review of the sketch corners,
+    // 2026-12-09). The same row, signed: nothing redundant. The axis
+    // line's own holds come last (`new_axis_ends`).
+    let mut new_axis_ends = None;
+    if matches!(rect.at, RectAt::Corners(..)) {
+        let x = (1.0, 0.0);
+        let (axis, forward) = match crate::sketch_mirror_cmds::axis_line(s, x, 0.0) {
+            Some((axis, from, to)) => {
+                (axis, drawn_at_point(s, to)?.0 >= drawn_at_point(s, from)?.0)
+            }
+            None => {
+                let (axis, ends) = crate::sketch_mirror_cmds::bare_axis(s, x, 2.0 * a)?;
+                made.construction.push(axis);
+                new_axis_ends = Some(ends);
+                (axis, true)
+            }
+        };
+        let way = if forward { "0 deg" } else { "180 deg" };
+        add(s, &mut constraints, turn(axis, l1, way))?;
+        rectangular(s, &mut constraints, sides, false)?;
+    } else {
+        rectangular(s, &mut constraints, sides, level)?;
+    }
     match (&rect.at, made.center, diagonal) {
         (RectAt::Corners(from, to), _, _) => {
             // Each given corner on the two sides that meet there.
@@ -1652,6 +1689,9 @@ fn build_rect(s: &mut Sketch, rect: &Rect) -> Result<RectMade, SketchError> {
                 value: radius.held(),
             },
         )?;
+    }
+    if let Some(ends) = new_axis_ends {
+        crate::sketch_mirror_cmds::hold_axis(s, ends, &mut constraints)?;
     }
     made.points = points;
     made.lines = lines;

@@ -136,8 +136,8 @@ a part from below, a sketch on the `xy` plane is often simpler.
 **Drawing.** Entities are added with `sketch.point`, `sketch.line`, `sketch.polyline`, `sketch.rect`,
 `sketch.circle`, `sketch.arc`, `sketch.path` (lines and arcs end to end), `sketch.slot`, `sketch.polygon`,
 `sketch.spline`, `sketch.curve` (a curve from formulas, [Formulas › Curves from
-formulas](formulas.md#curves-from-formulas)) and `sketch.pattern`. Each gets an id, `e1`, `e2`, …,
-returned by the command.
+formulas](formulas.md#curves-from-formulas)), `sketch.pattern` and `sketch.mirror`, and changed by
+`sketch.fillet` and `sketch.chamfer`. Each gets an id, `e1`, `e2`, …, returned by the command.
 
 **Shapes in one command.** `sketch.slot` draws a straight slot (two half circles joined by two straight
 sides) by the centres of its ends and its width, or by its middle, length, angle and width. Between
@@ -163,6 +163,62 @@ moves the shape:
 
 Each answers with the ids of its points, lines and arcs in an order its summary gives (`command_list`),
 so a later `sketch.constrain` or a fillet can name them.
+
+**Corners and mirrors.** `sketch.fillet` rounds corners where two lines meet, `sketch.chamfer` cuts them
+straight (by one `distance`, by `distance` and `second`, or by `distance` and `angle`), and `sketch.mirror`
+mirrors entities about a line of the sketch or its `"x"` or `"y"` axis. A corner is the point where two lines
+end, or the two lines; one call takes several. The lines keep their ids, so an extrusion's side faces keep
+their names (name a cap in its short form, `endCap()`: its full name lists the outline's curves and gains
+the new one), and the corner point stays where the lines would meet, so a dimension to it still means the
+sharp corner. A mirror's images follow their originals (each point is `symmetric` to its own), and the
+points on the mirror line are shared, so a half profile drawn once closes into the whole:
+
+```json
+[["variable.set", {"name": "w", "expr": "40 mm"}],
+ ["variable.set", {"name": "h", "expr": "20 mm"}],
+ ["sketch.create", {"name": "Plate"}],
+ ["sketch.rect", {"sketch": "Plate", "from": [0, 0], "to": ["w", "h"]}],
+ ["sketch.fillet", {"sketch": "Plate", "corners": ["e1", "e2", "e3"], "radius": "3 mm"}],
+ ["sketch.chamfer", {"sketch": "Plate", "corners": ["e4"], "distance": 2, "angle": "30 deg"}]]
+```
+
+```json
+[["sketch.polyline", {"sketch": "Half", "points": [[0, 0], [20, 0], [20, 10], [0, 15]]}],
+ ["sketch.mirror", {"sketch": "Half", "entities": ["e5", "e6", "e7"], "about": "y"}]]
+```
+
+A size given as a number is how it is drawn; given as an expression it is held and follows the variables.
+Only a corner of two lines is rounded or cut yet.
+
+A corner comes with a few construction lines, its *ties*: from each line's new end to the corner point,
+and from a rounded corner's arc to its centre (or the line from a cut's middle to the first line). They are
+what keeps the corner on its side and no part of the profile; leave them alone. To take a corner back, undo
+it (`edit.undo`): no command joins the two lines again yet.
+
+A rounded corner opened to within a degree of a straight line (179 degrees and more) is drawn, but from
+there a jump of the angle straight back to a sharp corner can fail the sketch: nothing is lost, and it
+follows again when the angle is first taken to 178 degrees or less.
+
+A size too small for a corner (a radius of two tolerances at a corner of 150 degrees) is refused when the
+command is given, with the smallest that works there.
+
+A rounded or cut corner keeps the side it was drawn on. When a variable makes its radius or distance 0 or
+less, or more than a line has room for, or turns the corner inside out (the plate's `w` below 0), the sketch
+fails and says what changed: *"… Changed since the sketch last solved: c3 holds the x of e2 at `w`, now
+3 mm (drawn at 10 mm)"*. Nothing moves, and the corner is right again when the value comes back. A point a
+mirror shares is held on the mirror line even where its coordinates hold it there already; the sketch lists
+that hold as `redundant`, which is meant: it is what fails the sketch when the point or the line is moved
+off the other, where the two halves would otherwise part unnoticed. Leave it in. The same goes for the
+`angle` from the sketch's x axis line that a rounded or cut corner adds to one of its lines when that line
+is level or upright and a value can move it (the sides of `sketch.rect`; a line between two points with
+the same y, or the same x, written with variables): listed `redundant`, and what keeps a rectangle with
+such a corner the way it was drawn, so that a size taken below 0 fails the sketch instead of turning the
+rectangle round. Each answer that lists such a constraint says what it is for under `kept`. Leave it in
+unless you want that line to tilt or turn: if you edit one of its ends so that it tilts, the sketch fails
+and says *"c18 keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt
+or turn, delete c18; without it a size taken below 0 can turn the drawing half round, and the step back may
+then fail until undone"*. A line whose ends are held at plain numbers you wrote (`"5 mm"`, no variable) gets
+no such constraint: change a number and the line tilts.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,
 `parallel`, `perpendicular`, `tangent`, `equal`, `concentric`, `symmetric`, `midpoint`, `fixed`, `x`, `y`,

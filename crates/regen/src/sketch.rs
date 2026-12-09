@@ -1193,6 +1193,260 @@ fn held_at(
     })
 }
 
+/// How the words of a failed sketch begin the dimensions that changed
+/// since it last solved ([`changed_since`]).
+const CHANGED_SINCE: &str = "Changed since the sketch last solved: ";
+
+/// Most dimensions [`changed_since`] names before "and N more".
+const MAX_CHANGED: usize = 3;
+
+/// What the dimension `kind` measures on the sketch's stored coordinates,
+/// in the document's unit or in radians: `None` when it is no dimension,
+/// or its entities are not points, lines, circles and arcs stored in the
+/// sketch (an image point of a pattern is placed by its pattern).
+fn measured(sketch: &Sketch, kind: &ConstraintKind) -> Option<f64> {
+    let point = |id: EntityId| match sketch.entity(id).ok()?.geometry {
+        Geometry::Point { x, y } => Some([x, y]),
+        _ => None,
+    };
+    let line = |id: EntityId| match sketch.entity(id).ok()?.geometry {
+        Geometry::Line { start, end } => Some((point(start)?, point(end)?)),
+        _ => None,
+    };
+    let round = |id: EntityId| match sketch.entity(id).ok()?.geometry {
+        Geometry::Circle { radius, .. } => Some(radius),
+        Geometry::Arc { center, start, .. } => {
+            let ([cx, cy], [sx, sy]) = (point(center)?, point(start)?);
+            Some((sx - cx).phypot(sy - cy))
+        }
+        _ => None,
+    };
+    let between =
+        |[ax, ay]: [f64; 2], [bx, by]: [f64; 2], direction: &DistanceDirection| match direction {
+            DistanceDirection::Direct => (bx - ax).phypot(by - ay),
+            DistanceDirection::Horizontal => (bx - ax).abs(),
+            DistanceDirection::Vertical => (by - ay).abs(),
+        };
+    let value = match kind {
+        ConstraintKind::Radius { curve, .. } => round(*curve)?,
+        ConstraintKind::Diameter { curve, .. } => 2.0 * round(*curve)?,
+        ConstraintKind::X { point: p, .. } => point(*p)?[0],
+        ConstraintKind::Y { point: p, .. } => point(*p)?[1],
+        ConstraintKind::Distance {
+            a,
+            b: None,
+            direction,
+            ..
+        } => {
+            let (start, end) = line(*a)?;
+            between(start, end, direction)
+        }
+        ConstraintKind::Distance {
+            a,
+            b: Some(b),
+            direction,
+            ..
+        } => match (point(*a), point(*b), line(*a), line(*b)) {
+            (Some(from), Some(to), _, _) => between(from, to, direction),
+            (Some([px, py]), None, _, Some(([ax, ay], [bx, by])))
+            | (None, Some([px, py]), Some(([ax, ay], [bx, by])), _) => {
+                let (dx, dy) = (bx - ax, by - ay);
+                let len = dx.phypot(dy);
+                if len.is_nan() || len <= 0.0 {
+                    return None;
+                }
+                ((dx * (py - ay) - dy * (px - ax)) / len).abs()
+            }
+            _ => return None,
+        },
+        ConstraintKind::Angle { a, b, .. } => {
+            let ([ax, ay], [bx, by]) = line(*a)?;
+            let ([cx, cy], [dx, dy]) = line(*b)?;
+            let (from, to) = ((bx - ax, by - ay), (dx - cx, dy - cy));
+            if (from.0 == 0.0 && from.1 == 0.0) || (to.0 == 0.0 && to.1 == 0.0) {
+                return None;
+            }
+            // From the first line to the second, counter-clockwise.
+            (from.0 * to.1 - from.1 * to.0).patan2(from.0 * to.0 + from.1 * to.1)
+        }
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
+/// What the dimension `constraint` has on the sketch's stored coordinates
+/// (as its words say it: a length in the document's unit, an angle in
+/// degrees), when that is no longer its value: it changed since the sketch
+/// last solved. `None` when it holds there still, is no dimension, or has
+/// no value now.
+fn drawn_otherwise(
+    doc: &Document,
+    variables: &Evaluation,
+    sketch: &Sketch,
+    constraint: &craft3d_doc::Constraint,
+) -> Option<String> {
+    let expr = constraint.kind.value()?;
+    let drawn = measured(sketch, &constraint.kind)?;
+    // What a solve left within the tolerance of 0 reads 0, not 2.3e-19.
+    let near_zero = |value: f64, tolerance: f64| {
+        if value.abs() <= tolerance.max(0.0) {
+            0.0
+        } else {
+            value
+        }
+    };
+    let (off, tolerance, shown) = if matches!(constraint.kind, ConstraintKind::Angle { .. }) {
+        let now = angle(doc, variables, "", expr).ok()?;
+        let turn = (drawn - now).rem_euclid(std::f64::consts::TAU);
+        (
+            turn.min(std::f64::consts::TAU - turn),
+            doc.tolerance.angular,
+            format!(
+                "{} deg",
+                said(near_zero(drawn, doc.tolerance.angular).to_degrees())
+            ),
+        )
+    } else {
+        let now = length(doc, variables, "", expr).ok()?;
+        (
+            (drawn - now).abs(),
+            doc.tolerance.linear,
+            format!(
+                "{} {}",
+                said(near_zero(drawn, doc.tolerance.linear)),
+                doc.units.length.symbol()
+            ),
+        )
+    };
+    // A value that is no number is the evaluation's to report; a
+    // tolerance that is none compares as the smallest difference.
+    (off.is_finite() && off > tolerance.max(0.0)).then_some(shown)
+}
+
+/// What the dimensions of a failed sketch hold, for the end of its words:
+/// first those among the `blamed` constraints, ". c28 holds the radius of
+/// e18 at `rr`, now 12 mm" ([`held_at`]), then those that changed since
+/// the sketch last solved, ". Changed since the sketch last solved: c3
+/// holds the x of e2 at `w`, now 3 mm (drawn at 10 mm)": every dimension
+/// whose value is no longer what the stored coordinates have, with what
+/// the sketch is drawn at. The constraint a failed sketch blames is often
+/// not the one that changed: a tie that keeps a shape (a corner's arc on
+/// its side of a line) fails when a width held long before it is taken
+/// below what the shape allows, and the words then named the tie and not
+/// the variable (the review of the sketch corners, 2026-12-09, R1-3).
+///
+/// Each expression is said once, however many constraints are written
+/// with it (the four corners of one call hold one `d`), in the order of
+/// the constraints, [`MAX_CHANGED`] at most in each part and after that
+/// how many more changed. A blamed dimension is said when it is written
+/// with a name (a variable to change) or changed; one written as a plain
+/// number that the sketch last solved with (a tie's `0 deg`) says nothing
+/// a person can act on. Empty when there is nothing to say. Only a sketch
+/// that fails pays for it: it is called where a failure's words are made,
+/// nowhere else.
+fn dimension_words(
+    doc: &Document,
+    variables: &Evaluation,
+    sketch: &Sketch,
+    blamed: &[ConstraintId],
+) -> String {
+    let mut sources: Vec<&str> = Vec::new();
+    let mut held: Vec<String> = Vec::new();
+    // Blamed dimensions that are as they were: said after what changed.
+    let mut same: Vec<String> = Vec::new();
+    // A corner's hold of a line's way among the blamed: what it is, and
+    // that deleting it lets the line tilt (its note says to leave it in,
+    // and the failure's own words say to change or delete it).
+    let mut guards: Vec<String> = Vec::new();
+    for id in blamed {
+        if held.len() + same.len() >= MAX_CHANGED {
+            break;
+        }
+        let Ok(constraint) = sketch.constraint(*id) else {
+            continue;
+        };
+        if let Some(guard) = way_guard(sketch, &constraint.kind) {
+            guards.push(format!(
+                "{id} keeps the line {} the way it was drawn ({}); to let the line tilt or turn, delete {id}; without it a size taken below 0 can turn the drawing half round, and the step back may then fail until undone",
+                guard.line, guard.way
+            ));
+            continue;
+        }
+        let Some(source) = constraint.kind.value().map(|expr| expr.source()) else {
+            continue;
+        };
+        // Written with a variable or a table of the document (a unit or
+        // a function is a name too, and no value a person changes).
+        let names = craft3d_expr::names_in(source);
+        let named = doc
+            .variables
+            .iter()
+            .any(|v| names.contains(&v.name.as_str()))
+            || doc.tables.iter().any(|t| names.contains(&t.name.as_str()));
+        let moved = drawn_otherwise(doc, variables, sketch, constraint).is_some();
+        if !(named || moved) || sources.contains(&source) {
+            continue;
+        }
+        if let Some(words) = held_at(doc, variables, sketch, *id) {
+            sources.push(source);
+            if moved {
+                held.push(words);
+            } else {
+                same.push(words);
+            }
+        }
+    }
+    let mut changed: Vec<String> = Vec::new();
+    let mut more = 0_usize;
+    for constraint in &sketch.constraints {
+        let Some(source) = constraint.kind.value().map(|expr| expr.source()) else {
+            continue;
+        };
+        if sources.contains(&source) {
+            continue;
+        }
+        let Some(drawn) = drawn_otherwise(doc, variables, sketch, constraint) else {
+            continue;
+        };
+        sources.push(source);
+        if changed.len() >= MAX_CHANGED {
+            more = more.saturating_add(1);
+            continue;
+        }
+        if let Some(words) = held_at(doc, variables, sketch, constraint.id) {
+            changed.push(format!("{words} (drawn at {drawn})"));
+        }
+    }
+    // What changed first: the blamed dimensions that changed, then the
+    // others that did; a blamed dimension that is as it was comes last,
+    // said to be so, when something else changed.
+    let mut out = String::new();
+    if !guards.is_empty() {
+        out.push_str(". ");
+        out.push_str(&guards.join("; "));
+    }
+    if changed.is_empty() {
+        held.append(&mut same);
+    }
+    if !held.is_empty() {
+        out.push_str(". ");
+        out.push_str(&held.join("; "));
+    }
+    if !changed.is_empty() {
+        out.push_str(". ");
+        out.push_str(CHANGED_SINCE);
+        out.push_str(&changed.join("; "));
+        if more > 0 {
+            out.push_str(&format!("; and {more} more"));
+        }
+    }
+    if !same.is_empty() {
+        out.push_str(". As before: ");
+        out.push_str(&same.join("; "));
+    }
+    out
+}
+
 /// A solver error in the document's own ids.
 fn explain(error: &solve::SolveError, problem: &Problem) -> String {
     use solve::{Site, SolveError as E};
@@ -1927,14 +2181,16 @@ pub(crate) fn solve_sketch(
         Ok(solution) => solution,
         Err(error) => {
             let mut reason = explain(&error, &problem);
-            if let solve::SolveError::InvalidValue { constraint, .. } = &error
-                && let Some(words) = problem
+            let blamed: Vec<ConstraintId> = match &error {
+                solve::SolveError::InvalidValue { constraint, .. } => problem
                     .constraints
                     .get(*constraint)
-                    .and_then(|id| held_at(doc, variables, sketch, *id))
-            {
-                reason = format!("{reason}. {words}");
-            }
+                    .copied()
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            reason.push_str(&dimension_words(doc, variables, sketch, &blamed));
             return unsolved(reason);
         }
     };
@@ -1970,6 +2226,18 @@ pub(crate) fn solve_sketch(
     radii.sort_by_key(|(id, _)| *id);
     points.sort_by_key(|(id, ..)| *id);
     if let Some(reason) = periodic_run_off(sketch, &points, || solve::asked_size(&problem.input)) {
+        return unsolved(reason);
+    }
+    // A rounded corner collapsed onto one point satisfies its ties; it is
+    // no corner, and the sketch fails (a conflict of the solve's own is
+    // said first, below).
+    if !solution
+        .constraints
+        .iter()
+        .any(|report| report.status == solve::ConstraintStatus::Conflicting)
+        && let Some(mut reason) = collapsed_corner(sketch, &points, doc.tolerance.linear)
+    {
+        reason.push_str(&dimension_words(doc, variables, sketch, &[]));
         return unsolved(reason);
     }
     let state = |report: &solve::ConstraintReport| match report.status {
@@ -2088,20 +2356,11 @@ pub(crate) fn solve_sketch(
         .map(|((curve, point), _)| format!("{point} (an end of {curve})"))
         .collect();
     let (curves, unfitted) = fitted_curves(sketch, &fitted, &points);
-    // What the blamed dimensions hold, in the words of their expressions:
-    // a variable taken where the sketch cannot follow is named so.
-    let held_words = |ids: &[ConstraintId]| -> String {
-        let said: Vec<String> = ids
-            .iter()
-            .take(3)
-            .filter_map(|id| held_at(doc, variables, sketch, *id))
-            .collect();
-        if said.is_empty() {
-            String::new()
-        } else {
-            format!(". {}", said.join("; "))
-        }
-    };
+    // What the blamed dimensions hold, in the words of their expressions,
+    // and which dimensions changed since the sketch last solved: a variable
+    // taken where the sketch cannot follow is named so.
+    let held_words =
+        |ids: &[ConstraintId]| -> String { dimension_words(doc, variables, sketch, ids) };
     let status = match conflicting.as_slice() {
         [] if !moved_ends.is_empty() => Status::Failed(format!(
             "the constraints move {} away from where the formulas put it; a point a formula curve ends on is placed by the curve: take those constraints off it, or tie it to the other curve with a coincident constraint",
@@ -2222,6 +2481,179 @@ pub(crate) fn solve_sketch(
         texts,
     };
     (status, Some(result))
+}
+
+/// A hold of the way a line was drawn: the line, and the way in words.
+pub struct WayGuard {
+    pub line: EntityId,
+    /// "level, running to the right", "upright, running up", ...
+    pub way: &'static str,
+}
+
+/// Whether a constraint is the hold that `sketch.fillet` and
+/// `sketch.chamfer` put on a level line of a corner (their `keep_ways`),
+/// known by what it ties, since a sketch keeps no record of which command
+/// made what: an angle of a whole number of quarter turns, written as a
+/// plain number of degrees (or radians, after a change of unit), from the
+/// sketch's x axis line as the commands make and take it (a construction
+/// line both of whose ends are held, x and y, at plain numbers on the x
+/// axis) to a line. A person's own angle from such a line is the same
+/// thing and is taken for one; an angle from any other reference line (an
+/// end held by an expression, or off the x axis) is not. It keeps that line the way it was
+/// drawn, so that a size taken below 0 fails the sketch rather than turn
+/// the drawing half round; a person who tilts the line meets it too, and
+/// the words of the failure say what it is and that deleting it lets the
+/// line tilt (`dimension_words`).
+pub fn way_guard(sketch: &Sketch, kind: &ConstraintKind) -> Option<WayGuard> {
+    let ConstraintKind::Angle { a, b, value } = kind else {
+        return None;
+    };
+    let axis = sketch.entity(*a).ok()?;
+    let Geometry::Line { start, end } = axis.geometry else {
+        return None;
+    };
+    // The sketch's x axis line as the commands make and take it
+    // (`axis_line` of the engine's sketch commands): a construction line
+    // both of whose ends are held, x and y, at plain numbers, on the x
+    // axis (y at 0), apart.
+    let held = |point: EntityId, x: bool| {
+        sketch.constraints.iter().find_map(|c| match &c.kind {
+            ConstraintKind::X { point: p, value } if x && *p == point => {
+                value.source().trim().parse::<f64>().ok()
+            }
+            ConstraintKind::Y { point: p, value } if !x && *p == point => {
+                value.source().trim().parse::<f64>().ok()
+            }
+            _ => None,
+        })
+    };
+    let (x0, x1) = (held(start, true)?, held(end, true)?);
+    if !(axis.construction && held(start, false)? == 0.0 && held(end, false)? == 0.0 && x0 != x1) {
+        return None;
+    }
+    if !matches!(sketch.entity(*b).ok()?.geometry, Geometry::Line { .. }) {
+        return None;
+    }
+    // The value as the commands write it ("0 deg", "90 deg", "180 deg",
+    // "-90 deg"), or rewritten in radians.
+    let source = value.source().trim();
+    let number =
+        source.trim_end_matches(|c: char| c.is_alphabetic() || c == '°' || c.is_whitespace());
+    let unit = source.get(number.len()..).unwrap_or_default().trim();
+    let turn = number.parse::<f64>().ok()?
+        / if unit == "rad" {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            90.0
+        };
+    let quarters = turn.round();
+    if !(turn.is_finite() && (turn - quarters).abs() < 1e-9 && quarters.abs() <= 3.0) {
+        return None;
+    }
+    let forward = x1 >= x0;
+    // Quarter turns counter-clockwise from the sketch's x direction.
+    let from_x = (quarters as i64 + if forward { 0 } else { 2 }).rem_euclid(4);
+    let way = match from_x {
+        0 => "level, running to the right",
+        1 => "upright, running up",
+        2 => "level, running to the left",
+        _ => "upright, running down",
+    };
+    Some(WayGuard { line: *b, way })
+}
+
+/// A rounded corner whose arc the solve has put with both its ends on one
+/// place, in words; `None` when the sketch has none.
+///
+/// `sketch.fillet` ties a corner's two lines to their new ends (the arc's
+/// ends) by construction lines from those ends to the corner point, each
+/// held by an angle constraint, and the arc's centre by a radius line and
+/// the two ties being equally long. Where the corner's two lines come to
+/// lie on each other (its angle at 0, or within the solve's tolerance of
+/// it) those ties have a solution that is no corner: both new ends on one
+/// place of the two lines, the arc's start on its end. No body can be
+/// made of such a profile, and a sketch stored there did not always come
+/// back when its values did (stored at an angle of 1e-9 rad, three times
+/// of three the sketch failed at the angle it was drawn with). No row
+/// shuts that solution out without steering the solve off its other
+/// returns (measured: `docs/design/document.md`, the corners), so it is
+/// refused here, as a state: the sketch fails, nothing of the solve is
+/// stored, and the corner is whole again when its values are. Only an arc
+/// tied so is looked at (both its ends joined to one point by
+/// construction lines that an angle constraint holds): any other arc with
+/// its ends on one place is left to whoever uses it.
+fn collapsed_corner(sketch: &Sketch, points: &Points, tolerance: f64) -> Option<String> {
+    // Reached only where a solve has succeeded. A sketch without an angle
+    // constraint, or without an arc, is done after one pass over its
+    // constraints or its entities.
+    let held: Vec<EntityId> = sketch
+        .constraints
+        .iter()
+        .filter_map(|c| match c.kind {
+            ConstraintKind::Angle { b, .. } => Some(b),
+            _ => None,
+        })
+        .collect();
+    if held.is_empty()
+        || !sketch
+            .entities
+            .iter()
+            .any(|entity| matches!(entity.geometry, Geometry::Arc { .. }))
+    {
+        return None;
+    }
+    let at = |id: EntityId| match points.binary_search_by_key(&id, |(point, ..)| *point) {
+        Ok(found) => points.get(found).map(|&(_, x, y)| (x, y)),
+        Err(_) => None,
+    };
+    // The construction lines an angle constraint holds, by their ends.
+    let ties: Vec<(EntityId, EntityId)> = sketch
+        .entities
+        .iter()
+        .filter_map(|entity| match entity.geometry {
+            Geometry::Line { start, end } if entity.construction && held.contains(&entity.id) => {
+                Some((start, end))
+            }
+            _ => None,
+        })
+        .collect();
+    if ties.len() < 2 {
+        return None;
+    }
+    // The points such lines join `point` to.
+    let reach = |point: EntityId| -> Vec<EntityId> {
+        ties.iter()
+            .filter_map(|&(p, q)| {
+                if p == point {
+                    Some(q)
+                } else if q == point {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    sketch.entities.iter().find_map(|entity| {
+        let Geometry::Arc { center, start, end } = entity.geometry else {
+            return None;
+        };
+        if start == end {
+            return None;
+        }
+        let from_start = reach(start);
+        let corner = reach(end)
+            .into_iter()
+            .find(|point| *point != center && from_start.contains(point))?;
+        let (a, b) = (at(start)?, at(end)?);
+        let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+        (dx * dx + dy * dy <= tolerance * tolerance).then(|| {
+            format!(
+                "the rounded corner at {corner} has collapsed: the two ends of its arc {} ({start} and {end}) fall on one place, which is where the corner's two lines come to lie on each other; a rounded corner needs two lines that part at its point",
+                entity.id
+            )
+        })
+    })
 }
 
 /// The fitted curves of a solved sketch, in the order of their ids: the

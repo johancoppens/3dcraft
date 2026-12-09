@@ -8,7 +8,7 @@ The full description of any command, with every value it takes and what it refus
 
 ## Commands
 
-3DCraft 0.3.1 has 187 commands. A command's id is its family and its name: `feature.fillet`.
+3DCraft 0.3.1 has 190 commands. A command's id is its family and its name: `feature.fillet`.
 
 ### Documents and files
 
@@ -46,6 +46,8 @@ The full description of any command, with every value it takes and what it refus
 | `sketch.create` | A sketch on a plane, a datum plane or a flat face |
 | `sketch.point`, `sketch.line`, `sketch.polyline`, `sketch.rect`, `sketch.circle`, `sketch.arc`, `sketch.path`, `sketch.spline` | Draw |
 | `sketch.slot`, `sketch.polygon` | A slot and a regular polygon in one command (`sketch.rect` also by its centre, turned or rounded) |
+| `sketch.fillet`, `sketch.chamfer` | Round or cut the corners where two lines meet |
+| `sketch.mirror` | Mirror entities about a line or an axis of the sketch, tied to their originals |
 | `sketch.curve` | A curve from formulas ([Formulas, tables and conditions](formulas.md#curves-from-formulas)) |
 | `sketch.pattern` | Repeat entities in a row, a grid or a circle |
 | `sketch.text`, `sketch.textOnCurve`, `sketch.textEdit` | Text as profiles, straight or along a curve ([Modelling features](features.md#text)) |

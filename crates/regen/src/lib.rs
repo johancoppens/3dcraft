@@ -107,9 +107,9 @@ pub use query::{
 pub use selfcheck::loose_mesh_problem;
 pub use sheetmetal::{SheetMetalPart, sheet_face_name, sheet_metal_part};
 pub use sketch::{
-    ConstraintResult, ConstraintState, FittedCurve, SketchResult, face_changed_since,
+    ConstraintResult, ConstraintState, FittedCurve, SketchResult, WayGuard, face_changed_since,
     fit_formula_curve, image_places_to_record, record_image_places, settle_sketches,
-    settle_sketches_cached,
+    settle_sketches_cached, way_guard,
 };
 pub use sketch_pattern::{MAX_PATTERN_CURVES, PatternResult, Placed};
 pub use split::{

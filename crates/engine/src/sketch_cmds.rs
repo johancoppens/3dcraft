@@ -36,7 +36,7 @@ pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.polyline", "Sketch Polyline", r#"{"sketch": id or name, "points": [point id or [x, y], ...], "closed": boolean = false, "construction": boolean = false}"#,
         "Adds lines through the points in order, sharing the corners; closed joins the last point to the first. With closed, a last point that repeats the first (the same point, or coordinates at its place within the document's tolerance) is left out and the polyline closes on the first, with a warning that says so. Two points in a row at one place, which would make a line of no length, are refused. Returns the points and the lines (and warnings, when the last point was left out).", doc: true, sketch_polyline),
     spec!("sketch.rect", "Sketch Rectangle", r#"{"sketch": id or name, "from": point id or [x, y], "to": point id or [x, y], "center": point id or [x, y], "size": [number or expr, number or expr], "angle": number or expr = 0, "radius": number or expr, "construction": boolean = false}"#,
-        "Adds a rectangle in one undo step: by two opposite corners (from and to) or by its center and size [width, height]; angle turns one given by its center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit), radius rounds its four corners with equal arcs tangent to the sides. From and to alone: four lines kept horizontal and vertical by constraints, the corners held as for sketch.point ([\"-width / 2\", 0] to [\"width / 2\", \"height\"] is fully defined and follows the variables); returns points (from, then the corner at to's x and from's y, to, the corner at from's x and to's y), lines (from points[i] to points[i+1], the last back to from) and constraints. With center, angle or radius, coordinates and sizes are numbers or expressions: plain numbers alone are a free drawing that stays a rectangle (each side a quarter turn counter-clockwise from the one before, level unless turned; with radius each arc tangent to the side before it, its chord an eighth of a turn from that side, the arcs equal) and the solver may move and size it; once any value is an expression every value given is held (a point given by id stays as free as it was), so it is fully defined and follows the variables. These return points (counter-clockwise from the start of the bottom side, in the rectangle's own axes: without radius its corners, lines[i] from points[i] to points[i+1]; with radius eight, lines[i] from points[2i] to points[2i+1] and arcs[i] from points[2i+1] to the next point, about centers[i]), lines, arcs and centers (with radius), center (the middle, given by center), corners (from and to, with radius: each held on the lines of the two sides that meet there), construction (with center: the diagonal whose middle the center is; with angle then the horizontal line ending at the center that the angle is measured from; with radius then the chord of each arc, chord i from points[2i+1] to the next point) and constraints. A radius of half the shorter side or more is refused; a value that later passes through such a radius, or a size of 0 or less, fails the sketch and nothing moves, and back at values that can be drawn the rectangle is whole again. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"size\": [40, 20], \"radius\": 3}", doc: true, sketch_rect),
+        "Adds a rectangle in one undo step: by two opposite corners (from and to) or by its center and size [width, height]; angle turns one given by its center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit), radius rounds its four corners with equal arcs tangent to the sides. From and to alone: four lines kept horizontal and vertical by constraints, the corners held as for sketch.point ([\"-width / 2\", 0] to [\"width / 2\", \"height\"] is fully defined and follows the variables); returns points (from, then the corner at to's x and from's y, to, the corner at from's x and to's y), lines (from points[i] to points[i+1], the last back to from) and constraints. With center, angle or radius, coordinates and sizes are numbers or expressions: plain numbers alone are a free drawing that stays a rectangle (each side a quarter turn counter-clockwise from the one before, level unless turned; with radius each arc tangent to the side before it, its chord an eighth of a turn from that side, the arcs equal) and the solver may move and size it; once any value is an expression every value given is held (a point given by id stays as free as it was), so it is fully defined and follows the variables. These return points (counter-clockwise from the start of the bottom side, in the rectangle's own axes: without radius its corners, lines[i] from points[i] to points[i+1]; with radius eight, lines[i] from points[2i] to points[2i+1] and arcs[i] from points[2i+1] to the next point, about centers[i]), lines, arcs and centers (with radius), center (the middle, given by center), corners (from and to, with radius: each held on the lines of the two sides that meet there), construction (with center: the diagonal whose middle the center is; with angle then the horizontal line ending at the center that the angle is measured from; with radius then the chord of each arc, chord i from points[2i+1] to the next point; by from and to with radius, last, the sketch's x axis line when it is added: a construction line held at plain numbers, from which the bottom side is held at 0 deg, so that the rectangle keeps the way it was drawn and a size taken below 0 fails the sketch) and constraints. A radius of half the shorter side or more is refused; a value that later passes through such a radius, or a size of 0 or less, fails the sketch and nothing moves, and back at values that can be drawn the rectangle is whole again. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"size\": [40, 20], \"radius\": 3}", doc: true, sketch_rect),
     spec!("sketch.circle", "Sketch Circle", r#"{"sketch": id or name, "center": point id or [x, y], "radius": number or expr, "construction": boolean = false}"#,
         "Adds a circle about a point. A radius given as a number is how it is drawn; one given as an expression (a string such as \"bore / 2\") is held by a radius constraint, so it follows the variables. Returns the circle, its center and constraints: the radius constraint, when the radius is an expression (those that hold a center given by expressions are listed by sketch.inspect).", doc: true, sketch_circle),
     spec!("sketch.arc", "Sketch Arc", r#"{"sketch": id or name, "center": point id or [x, y], "start": point id or [x, y], "end": point id or [x, y], "construction": boolean = false}"#,
@@ -534,6 +534,26 @@ fn solve_summary(map: &mut Map<String, Value>, result: &SketchResult) {
     }
 }
 
+/// The constraints the solver lists as redundant that a corner or a
+/// mirror keeps on purpose, each with what it is there for
+/// (`sketch_corner_cmds::kept_note`), under `kept`: an answer that lists
+/// them under `redundant` says beside it that they are no leftovers.
+fn kept_on_purpose(map: &mut Map<String, Value>, sketch: &Sketch, result: &SketchResult) {
+    let kept: Map<String, Value> = result
+        .constraints
+        .iter()
+        .filter(|c| c.state == ConstraintState::Redundant)
+        .filter_map(|c| {
+            let constraint = sketch.constraints.iter().find(|k| k.id == c.id)?;
+            let note = crate::sketch_corner_cmds::kept_note(sketch, &constraint.kind)?;
+            Some((c.id.to_string(), Value::from(note)))
+        })
+        .collect();
+    if !kept.is_empty() {
+        map.insert("kept".into(), kept.into());
+    }
+}
+
 /// What a sketch command returns: the sketch feature, how it regenerated
 /// and solved, and the command's own fields. Given the features that
 /// failed `before` the edit ([`failing`], taken before it), also
@@ -579,6 +599,7 @@ pub(crate) fn sketch_result(
                 if !collapsed.is_empty() {
                     map.insert("collapsed".into(), collapsed.into());
                 }
+                kept_on_purpose(map, sketch, solved);
             }
         }
         if let Value::Object(own) = own {
@@ -1226,10 +1247,35 @@ fn sketch_delete(session: &mut Session, params: &Value) -> Run {
             removal_json(&removal, json!({ "deleted": entity.to_string() }))
         }
         (None, Some(constraint)) => {
-            change(session, COMMAND, "Delete constraint", id, |s| {
-                s.remove_constraint(constraint)
+            let still = change(session, COMMAND, "Delete constraint", id, |s| {
+                // A line's own `horizontal` or `vertical` deleted while a
+                // corner's guard holds its way: the line is still held,
+                // and the answer says by what.
+                let line = match s.constraint(constraint).map(|c| &c.kind) {
+                    Ok(ConstraintKind::Horizontal { a, b: None })
+                    | Ok(ConstraintKind::Vertical { a, b: None }) => Some(*a),
+                    _ => None,
+                };
+                s.remove_constraint(constraint)?;
+                Ok(line.and_then(|line| {
+                    s.constraints.iter().find_map(|c| {
+                        let guard = craft3d_regen::way_guard(s, &c.kind)?;
+                        (guard.line == line).then(|| {
+                            format!(
+                                "{line} is still held {} by {}, the corner's guard of the way it was drawn: delete {} too to let the line tilt or turn",
+                                guard.way.split(',').next().unwrap_or("level"),
+                                c.id,
+                                c.id
+                            )
+                        })
+                    })
+                }))
             })?;
-            json!({ "deleted": constraint.to_string() })
+            let mut own = json!({ "deleted": constraint.to_string() });
+            if let (Some(still), Some(map)) = (still, own.as_object_mut()) {
+                map.insert("warnings".into(), json!([still]));
+            }
+            own
         }
         _ => {
             return fail(format!(
@@ -1451,6 +1497,13 @@ fn sketch_inspect(session: &mut Session, params: &Value) -> Run {
                         map.insert("residual".into(), residual.into());
                     }
                 }
+                // A constraint a corner or a mirror keeps on purpose says
+                // what for, redundant or not (a corner's hold of a line's
+                // way holds the line alone once the line's own
+                // `horizontal` is deleted).
+                if let Some(note) = crate::sketch_corner_cmds::kept_note(sketch, kind) {
+                    map.insert("note".into(), note.into());
+                }
             }
             entry
         })
@@ -1458,6 +1511,7 @@ fn sketch_inspect(session: &mut Session, params: &Value) -> Run {
     if let Some(map) = result.as_object_mut() {
         if let Some(solved) = solved {
             solve_summary(map, solved);
+            kept_on_purpose(map, sketch, solved);
             if let Value::Object(place) = frame_json(solved) {
                 map.extend(place);
             }
