@@ -270,6 +270,7 @@ pub(crate) fn pick(
                 made_by,
             )?,
         };
+        let found_edges: Vec<EdgeId> = found.iter().map(|(edge, _)| *edge).collect();
         for (edge, first_face) in found {
             let members = if chain {
                 tangent_chain(body, edge, first_face)
@@ -288,8 +289,23 @@ pub(crate) fn pick(
                         let _ = earlier;
                     }
                     Some(earlier) => {
+                        // Which to leave out: the earlier one where this
+                        // one takes every edge of it (a plain name that
+                        // takes every piece, after a piece's own name).
+                        let takes_all = picked
+                            .iter()
+                            .filter(|p| p.reference == earlier.reference)
+                            .all(|p| found_edges.contains(&p.edge));
+                        let leave = if takes_all {
+                            format!(
+                                "leave edges.{} out: this one takes its edge as well",
+                                earlier.reference
+                            )
+                        } else {
+                            "leave this one out".to_string()
+                        };
                         return Err(format!(
-                            "{role}: {} is the edge of edges.{} too",
+                            "{role}: {} is the edge of edges.{} too; {leave}",
                             edge_ref.describe(),
                             earlier.reference
                         ));
@@ -306,11 +322,17 @@ pub(crate) fn pick(
     Ok(picked)
 }
 
-/// A blend's refusal `why`, with where a picked edge runs through a point
-/// at which a face beside it closes into a point (its pole: a face a
-/// revolve sweeps where its curve touches the axis, `craft3d_geom::pole`):
-/// the face turns ever more tightly round that point, and no rolling ball
-/// follows it there. `why` as it is when no picked edge does.
+/// A blend's refusal `why`, where a picked edge runs through a point at
+/// which a face beside it closes into a point (its pole: a face a revolve
+/// sweeps where its curve touches the axis, `craft3d_geom::pole`): the
+/// face turns ever more tightly round that point, and no rolling ball
+/// follows it there. The pole is the cause, so it is said first; what the
+/// blend said of going on into the next edge advises a remedy that cannot
+/// work through the pole and is left out, any other reason follows (the
+/// review of 2026-12-09, round nine). Where one pair of plain names takes
+/// this edge and the edges it goes on into ([`plain_pair_for`]), that pair
+/// is said as the one to select once the curve is clear of the axis. `why`
+/// as it is when no picked edge runs through a pole.
 pub(crate) fn at_a_pole(
     why: String,
     edges: &[EdgeRef],
@@ -340,15 +362,105 @@ pub(crate) fn at_a_pole(
                     .faces
                     .get(face.0 as usize)
                     .map_or_else(|| format!("face {}", face.0), ToString::to_string);
-                return format!(
-                    "{why}; {} runs through {}, where the face {name} closes into a point (its pole), as a face a revolve sweeps does where its curve touches the axis: the face turns ever more tightly round that point, and no rolling ball follows it there; keep the curve clear of the axis to round this edge",
+                let into = craft3d_kernel::fillet::goes_on_into(body, pick.edge, pick.first);
+                let pair = plain_pair_for(body, names, picked, (pick.edge, pick.first), &into).map_or_else(
+                    String::new,
+                    |[p, q]| {
+                        format!(
+                            ", and select it by the pair [\"{p}\", \"{q}\"], which takes the whole edge"
+                        )
+                    },
+                );
+                let pole = format!(
+                    "{} runs through {}, where the face {name} closes into a point (its pole), as a face a revolve sweeps does where its curve touches the axis: the face turns ever more tightly round that point, and no rolling ball follows it there; keep the curve clear of the axis to round this edge{pair}",
                     role_of(edges, pick.reference),
                     crate::revolve::point(*at)
                 );
+                // Going on into the next edge, through the pole, is
+                // what the pole forbids: those words only lead on to it.
+                if why.contains("goes on smoothly") {
+                    return pole;
+                }
+                return format!("{pole}; besides, {why}");
             }
         }
     }
     why
+}
+
+/// For the picked edge `refused` (`first`: its face that answers to the
+/// first name of its reference), which goes on smoothly into the edges
+/// `into` (`fillet::goes_on_into`): one pair of face names, in the order
+/// the reference gives its faces, that takes it
+/// and every one of those edges not selected, where the faces they lie
+/// between are pieces of one face on one surface and answer to one plain
+/// name (names A, 2026-12-08: `F2:side(e2)` for `F2:piece(1)/F2:side(e2)`
+/// too). Then that pair, given in place of the reference, takes the whole
+/// edge; the pair of the unselected edge's own names, which
+/// [`goes_on_in`] would advise, takes the selected one too and is refused
+/// as given twice. `None` where the edges lie between faces of the same
+/// own names (main's advice stands there) or no pair takes them all.
+pub(crate) fn plain_pair_for(
+    body: &Body,
+    names: &Names,
+    picked: &[Picked],
+    (refused, first): (EdgeId, FaceId),
+    into: &[(EdgeId, [FaceId; 2])],
+) -> Option<[PersistentName; 2]> {
+    let open: Vec<[FaceId; 2]> = into
+        .iter()
+        .filter(|(next, _)| !picked.iter().any(|pick| pick.edge == *next))
+        .map(|(_, faces)| *faces)
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
+    let users = faces_of_edges(body);
+    let [a, b] = <[FaceId; 2]>::try_from(users.get(refused.0 as usize)?.as_slice()).ok()?;
+    let (f, g) = if b == first { (b, a) } else { (a, b) };
+    let own = |face: FaceId| names.faces.get(face.0 as usize);
+    let (own_f, own_g) = (own(f)?, own(g)?);
+    let same_own = |[a, b]: [FaceId; 2]| {
+        let (x, y) = (own(a), own(b));
+        (x == Some(own_f) && y == Some(own_g)) || (x == Some(own_g) && y == Some(own_f))
+    };
+    if open.iter().all(|faces| same_own(*faces)) {
+        return None;
+    }
+    let answers =
+        |face: FaceId, name: &PersistentName| names.face_answers_to(face.0 as usize, name);
+    for p in names.names_of(f.0 as usize) {
+        for q in names.names_of(g.0 as usize) {
+            if open
+                .iter()
+                .all(|&[a, b]| (answers(a, p) && answers(b, q)) || (answers(a, q) && answers(b, p)))
+            {
+                return Some([p.clone(), q.clone()]);
+            }
+        }
+    }
+    None
+}
+
+/// The words of a blend refused where its edge goes on into the rest of
+/// an edge whose faces are pieces of faces on one surface, when one pair
+/// of plain names takes the whole of it ([`plain_pair_for`]): that pair,
+/// given in place of the reference, in place of the advice to select the
+/// rest as well, which a feature refuses as given twice. `None` otherwise.
+pub(crate) fn in_place_of(
+    noun: &str,
+    body: &Body,
+    names: &Names,
+    picked: &[Picked],
+    refused: EdgeId,
+    first: FaceId,
+    reference: usize,
+) -> Option<String> {
+    let into = craft3d_kernel::fillet::goes_on_into(body, refused, first);
+    let [p, q] = plain_pair_for(body, names, picked, (refused, first), &into)?;
+    Some(format!(
+        "the {noun} cannot stop where this edge goes on smoothly into the rest of the edge between {p} and {q} (the pieces of a face cut on one surface answer to its name): give the pair [\"{p}\", \"{q}\"] in place of edges.{reference}, which takes the whole edge, or leave this one out"
+    ))
 }
 
 /// How a refusal names the edges its edge goes on in smoothly that are

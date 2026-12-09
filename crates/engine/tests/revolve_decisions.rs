@@ -44,7 +44,8 @@ fn session(k: f64) -> Session {
 }
 
 /// Sketch `Profile` (xy, about its y axis) holding `form` at scale `k`:
-/// each touches the axis at the origin, the clear circle does not.
+/// each touches the axis at the origin, the clear circle and the clear
+/// two arcs do not.
 fn profile(s: &mut Session, form: &str, k: f64) {
     run(s, "sketch.create", json!({"name": "Profile"}));
     let p = |s: &mut Session, id: &str, mut v: Value| {
@@ -72,6 +73,18 @@ fn profile(s: &mut Session, form: &str, k: f64) {
                 s,
                 "sketch.arc",
                 json!({"center": [5.0 * k, 0], "start": [10.0 * k, 0], "end": [0, 0]}),
+            );
+        }
+        "clear two arcs" => {
+            p(
+                s,
+                "sketch.arc",
+                json!({"center": [6.0 * k, 0], "start": [1.0 * k, 0], "end": [11.0 * k, 0]}),
+            );
+            p(
+                s,
+                "sketch.arc",
+                json!({"center": [6.0 * k, 0], "start": [11.0 * k, 0], "end": [1.0 * k, 0]}),
             );
         }
         "chord" => {
@@ -995,6 +1008,288 @@ fn a_rim_fillet_by_the_plain_name_takes_the_whole_rim() {
             }
             println!("RIM-FILLET {what}: {status} {}", result["error"]);
         }
+    }
+}
+
+/// One step a person takes on what a blend's refusal advises, read from
+/// its words.
+#[derive(Debug)]
+enum Step {
+    /// "keep the curve clear of the axis": the profile moved off it.
+    Clear,
+    /// The reference at this place given as this pair instead.
+    Replace(usize, Value),
+    /// The reference at this place left out.
+    Drop(usize),
+    /// This pair selected as well.
+    Add(Value),
+}
+
+/// The number written right after the first `lead` in `text`.
+fn place_after(text: &str, lead: &str) -> Option<usize> {
+    let rest = &text[text.find(lead)? + lead.len()..];
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The pair `["…", "…"]` written right after `lead` in `text`.
+fn pair_after(text: &str, lead: &str) -> Option<Value> {
+    let rest = &text[text.find(lead)? + lead.len()..];
+    serde_json::from_str(&rest[..=rest.find(']')?]).ok()
+}
+
+/// What the refusal `why` advises, as the steps a person takes.
+fn advised(why: &str) -> Vec<Step> {
+    if why.contains("keep the curve clear of the axis") {
+        let mut steps = vec![Step::Clear];
+        if let (Some(at), Some(pair)) = (
+            place_after(why, "edges."),
+            pair_after(why, "select it by the pair "),
+        ) {
+            steps.push(Step::Replace(at, pair));
+        }
+        return steps;
+    }
+    if let (Some(pair), Some(at)) = (
+        pair_after(why, "give the pair "),
+        place_after(why, "in place of edges."),
+    ) {
+        return vec![Step::Replace(at, pair)];
+    }
+    if let Some(at) = place_after(why, "; leave edges.") {
+        return vec![Step::Drop(at)];
+    }
+    if why.contains("too; leave this one out")
+        && let Some(at) = place_after(why, "edges.")
+    {
+        return vec![Step::Drop(at)];
+    }
+    let lead = "into the edge between ";
+    if let Some(from) = why.find(lead)
+        && let Some((names, _)) = why[from + lead.len()..].split_once(", which is not selected")
+        && let Some((a, b)) = names.split_once(" and ")
+    {
+        return vec![Step::Add(json!([a, b]))];
+    }
+    Vec::new()
+}
+
+/// The steps `steps` taken on the references `edges` and on whether the
+/// profile is moved clear of the axis.
+fn take(steps: Vec<Step>, edges: &mut Vec<Value>, moved: &mut bool, trail: &[String]) {
+    for step in steps {
+        match step {
+            Step::Clear => *moved = true,
+            Step::Replace(at, pair) => {
+                assert!(at < edges.len(), "no edges.{at}: {trail:#?}");
+                edges[at] = pair;
+            }
+            Step::Drop(at) => {
+                assert!(at < edges.len(), "no edges.{at}: {trail:#?}");
+                edges.remove(at);
+            }
+            Step::Add(pair) => edges.push(pair),
+        }
+    }
+}
+
+/// A fillet of radius 0.3 on the quarter turn of `form` by `edges`, and
+/// what each refusal advises taken as a person takes it (`advised`), the
+/// advice to keep the curve clear of the axis by the profile `clear`,
+/// until the fillet builds a body that passes the deep check: the
+/// refusals met on the way and the references it built from. Fails where
+/// a refusal advises nothing, where the advice goes round, and where it
+/// does not lead to a body in five steps.
+fn follow(form: &str, clear: &str, edges: Value, k: f64) -> (Vec<String>, Vec<Value>) {
+    let mut edges = edges.as_array().unwrap().clone();
+    let mut moved = false;
+    let mut trail: Vec<String> = Vec::new();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let mut s = session(k);
+        profile(&mut s, if moved { clear } else { form }, k);
+        turn(&mut s, "90 deg", None);
+        let before = volume(&mut s, "Turned");
+        let result = run(
+            &mut s,
+            "feature.fillet",
+            json!({"edges": edges, "radius": 0.3 * k, "name": "Round"}),
+        );
+        if result["status"] == "ok" {
+            let after = volume(&mut s, "Round");
+            assert!(after < before, "{after} vs {before}: {trail:#?}");
+            deep(&mut s);
+            return (trail, edges);
+        }
+        let why = result["error"].as_str().unwrap().to_string();
+        let steps = advised(&why);
+        trail.push(why);
+        assert!(!steps.is_empty(), "nothing advised: {trail:#?}");
+        take(steps, &mut edges, &mut moved, &trail);
+        let state = (moved, edges.clone());
+        assert!(!seen.contains(&state), "the advice goes round: {trail:#?}");
+        seen.push(state);
+    }
+    panic!("the advice did not lead to a body: {trail:#?}");
+}
+
+/// The same on the turbofan's spinner (a revolve whose side is cut in two
+/// pieces on one surface, no pole): its rim fillet of 1 mm by `edges`
+/// (`blend_findings` › `the_rim_of_the_spinner`).
+fn follow_on_the_spinner(edges: Value) -> (Vec<String>, Vec<Value>) {
+    let steps: Vec<(String, Value)> =
+        serde_json::from_str(include_str!("blend_findings/turbofan-spinner-rim.json")).unwrap();
+    let (fillet, before) = steps.split_last().unwrap();
+    let mut edges = edges.as_array().unwrap().clone();
+    let mut moved = false;
+    let mut trail: Vec<String> = Vec::new();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let mut s = Session::new(Workspace::none());
+        run(&mut s, "file.new", json!({"units": "mm"}));
+        for (id, params) in before {
+            run(&mut s, id, params.clone());
+        }
+        let mut params = fillet.1.clone();
+        params["edges"] = json!(edges);
+        params["chain"] = json!(false);
+        params["radius"] = json!("1 mm");
+        let result = run(&mut s, &fillet.0, params);
+        if result["status"] == "ok" {
+            deep(&mut s);
+            return (trail, edges);
+        }
+        let why = result["error"].as_str().unwrap().to_string();
+        let steps = advised(&why);
+        trail.push(why);
+        assert!(!steps.is_empty(), "nothing advised: {trail:#?}");
+        take(steps, &mut edges, &mut moved, &trail);
+        assert!(!moved, "no pole on the spinner: {trail:#?}");
+        assert!(!seen.contains(&edges), "the advice goes round: {trail:#?}");
+        seen.push(edges.clone());
+    }
+    panic!("the advice did not lead to a body: {trail:#?}");
+}
+
+/// Round nine of the review (2026-12-09): since names A the first piece's
+/// own name is the plain one and takes every piece, so the advice to
+/// select the rest of an edge "between F2:side(e2) and F2:startCap(e2)"
+/// named the edge already selected and was refused as given twice. Where
+/// the refused edge and the edge it goes on into answer together to one
+/// plain pair, that pair is advised in place of the reference; the
+/// refusal of a reference given twice says which to leave out. Taken as a
+/// person takes them, the words lead to a body: on the spinner straight
+/// to the plain pair, on a quarter turn of a circle touching the axis
+/// (whose rim runs through the pole) by way of moving the circle clear.
+#[test]
+fn the_advice_of_a_refused_rim_fillet_leads_to_a_body() {
+    let plain = json!(["F2:side(e11)", "F2:side(e3)"]);
+    let half = json!(["F2:piece(1)/F2:side(e11)", "F2:side(e3)"]);
+    let (trail, edges) = follow_on_the_spinner(json!([half]));
+    assert_eq!(trail.len(), 1, "{trail:#?}");
+    assert!(
+        trail[0].contains(r#"give the pair ["F2:side(e11)", "F2:side(e3)"] in place of edges.0"#),
+        "{trail:#?}"
+    );
+    assert!(!trail[0].contains("chain selects them"), "{trail:#?}");
+    assert_eq!(edges, vec![plain.clone()]);
+    // The old advice taken (both pairs): told which to leave out.
+    let (trail, edges) = follow_on_the_spinner(json!([half, plain]));
+    assert!(
+        trail[0].ends_with(
+            "is the edge of edges.0 too; leave edges.0 out: this one takes its edge as well"
+        ),
+        "{trail:#?}"
+    );
+    assert_eq!(edges, vec![plain.clone()]);
+    let (trail, edges) = follow_on_the_spinner(json!([plain, half]));
+    assert!(
+        trail[0].ends_with("is the edge of edges.0 too; leave this one out"),
+        "{trail:#?}"
+    );
+    assert_eq!(edges, vec![plain]);
+
+    let cap = "F2:startCap(e2)";
+    let plain = json!(["F2:side(e2)", cap]);
+    let half = json!(["F2:piece(1)/F2:side(e2)", cap]);
+    for k in SCALES {
+        let (trail, edges) = follow("circle", "clear circle", json!([half]), k);
+        assert_eq!(trail.len(), 1, "at {k}: {trail:#?}");
+        let first = &trail[0];
+        assert!(
+            first.starts_with(
+                "edges.0 (between F2:piece(1)/F2:side(e2) and F2:startCap(e2)) runs through "
+            ),
+            "at {k}: {first}"
+        );
+        assert!(
+            first.ends_with(r#"keep the curve clear of the axis to round this edge, and select it by the pair ["F2:side(e2)", "F2:startCap(e2)"], which takes the whole edge"#),
+            "at {k}: {first}"
+        );
+        assert_eq!(edges, vec![plain.clone()], "at {k}");
+        for (given, leave) in [
+            (
+                json!([half, plain]),
+                "leave edges.0 out: this one takes its edge as well",
+            ),
+            (json!([plain, half]), "leave this one out"),
+        ] {
+            let (trail, edges) = follow("circle", "clear circle", given.clone(), k);
+            assert!(trail[0].ends_with(leave), "{given} at {k}: {trail:#?}");
+            assert_eq!(trail.len(), 2, "{given} at {k}: {trail:#?}");
+            assert_eq!(edges, vec![plain.clone()], "{given} at {k}");
+        }
+    }
+}
+
+/// Round nine of the review, item 2: where a fillet's edge both goes on
+/// into an edge that is not selected and runs through a pole, the pole is
+/// the cause: said alone, without the advice to select the next edge as
+/// well (which, taken, was refused again at the pole). Other words follow
+/// the pole's. On a quarter turn of a circle touching the axis drawn as
+/// two arcs; taken as a person takes them, the words lead to a body.
+#[test]
+fn where_a_fillets_edge_runs_through_a_pole_the_pole_is_said_first() {
+    let cap = "F2:startCap(e4,e8)";
+    for k in SCALES {
+        let (trail, edges) = follow(
+            "two arcs",
+            "clear two arcs",
+            json!([["F2:side(e8)", cap]]),
+            k,
+        );
+        let first = &trail[0];
+        assert!(
+            first.starts_with("edges.0 (between F2:side(e8) and F2:startCap(e4,e8)) runs through "),
+            "at {k}: {first}"
+        );
+        assert!(
+            first.ends_with("keep the curve clear of the axis to round this edge"),
+            "at {k}: {first}"
+        );
+        assert!(!first.contains("goes on smoothly"), "at {k}: {first}");
+        // Clear of the axis, the next edge is the one to add.
+        assert!(trail.len() >= 2, "at {k}: {trail:#?}");
+        assert!(!trail[1].contains("pole"), "at {k}: {trail:#?}");
+        assert_eq!(edges.len(), 2, "at {k}: {edges:?}");
+        // Another reason comes after the pole's.
+        let (trail, _) = follow(
+            "two arcs",
+            "clear two arcs",
+            json!([["F2:side(e4)", cap]]),
+            k,
+        );
+        let first = &trail[0];
+        assert!(
+            first.starts_with("edges.0 (between F2:side(e4) and F2:startCap(e4,e8)) runs through "),
+            "at {k}: {first}"
+        );
+        assert!(
+            first.contains("to round this edge; besides, edges.0"),
+            "at {k}: {first}"
+        );
     }
 }
 

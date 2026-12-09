@@ -169,6 +169,25 @@ fn explain(
         ),
         KernelError::Chamfer { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
+            // An edge that goes on smoothly into the rest of an edge whose
+            // faces are pieces on one surface: the pair of plain names that
+            // takes the whole of it, in place of the reference (names A:
+            // the unselected piece's own pair would take this one too).
+            if let Some(edge) = edge
+                && reason.contains(craft3d_kernel::GOES_ON_INTO)
+                && let Some(pick) = reference(edge)
+                && let Some(advice) = blend::in_place_of(
+                    "chamfer",
+                    body,
+                    names,
+                    picked,
+                    edge,
+                    pick.first,
+                    pick.reference,
+                )
+            {
+                return format!("{at}: {advice}");
+            }
             // An edge that goes on smoothly into edges that are not
             // selected: those edges, named as a feature takes them
             // (`blend::goes_on_in`).
