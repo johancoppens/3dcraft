@@ -2179,6 +2179,39 @@ fn walk_values(shape: &Shape, constraints: &[Value], walked: &mut BTreeSet<Strin
         shape.name
     );
 
+    // Both sizes at once, below 0, ten times and a tenth, each time back
+    // at once to the sizes drawn with: the shape (the decision of
+    // 2026-10-17: returning the variables returns the sketch).
+    for (case, rw, rh) in [
+        ("below-0", "-40 mm", "-20 mm"),
+        ("far-below-0", "-400 mm", "-200 mm"),
+        ("ten-times", "400 mm", "200 mm"),
+        ("a-fifth", "8 mm", "7 mm"),
+        ("one-below-0", "-40 mm", "20 mm"),
+    ] {
+        let steps = vec![
+            ("variable.publish", json!({"name": "rw"}), May::Hold),
+            ("variable.publish", json!({"name": "rh"}), May::Hold),
+            (
+                "param.set",
+                json!({"values": {"rw": rw, "rh": rh}}),
+                May::Hold,
+            ),
+            (
+                "param.set",
+                json!({"values": {"rw": "40 mm", "rh": "20 mm"}}),
+                May::Hold,
+            ),
+        ];
+        let left = run(&format!("sizes-at-once-{case}"), &steps);
+        assert_eq!(
+            left.last(),
+            Some(&Left::Right),
+            "{}: both sizes to {rw}, {rh} and back at once, and the shape is not",
+            shape.name
+        );
+    }
+
     for c in constraints.iter().filter(|c| !is_hold(c)) {
         let mut steps = vec![(
             "sketch.delete",
