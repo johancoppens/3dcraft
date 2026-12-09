@@ -188,6 +188,11 @@ points on the mirror line are shared, so a half profile drawn once closes into t
 A size given as a number is how it is drawn; given as an expression it is held and follows the variables.
 Only a corner of two lines is rounded or cut yet.
 
+A corner comes with a few construction lines, its *ties*: from each line's new end to the corner point,
+and from the ends of a rounded corner's arc to its centre. They are what keeps the corner on its side and
+no part of the profile; leave them alone. To take a corner back, undo it (`edit.undo`): no command joins
+the two lines again yet.
+
 A rounded or cut corner keeps the side it was drawn on. When a variable makes its radius or distance 0 or
 less, or more than a line has room for, or turns the corner inside out (the plate's `w` below 0), the sketch
 fails and says what changed: *"… Changed since the sketch last solved: c3 holds the x of e2 at `w`, now

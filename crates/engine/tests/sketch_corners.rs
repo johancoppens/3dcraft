@@ -1880,3 +1880,110 @@ fn a_corners_plain_and_held_sizes_follow_a_change_of_unit() {
         );
     }
 }
+
+/// What a corner adds beside its arc is construction geometry, marked so
+/// in `sketch.inspect`, and no part of the profile: the body of a rounded
+/// and cut rectangle is the same, to the last bit, with the kept way of
+/// its levelled lines and the sketch's x axis line taken away again.
+#[test]
+fn a_corners_ties_are_construction_and_leave_the_profile_as_it_is() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    made(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["40 mm", "20 mm"]}),
+        0,
+        "the rectangle",
+    );
+    let rounded = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e3"], "radius": "3 mm"}),
+        0,
+        "a corner rounded",
+    );
+    let cut = made(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e4"], "distance": "2 mm", "second": "5 mm"}),
+        0,
+        "a corner cut",
+    );
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    // Every line the commands list under construction is one, and every
+    // line they made that is not the cut itself is listed there.
+    let listed: Vec<Value> = [&rounded, &cut]
+        .iter()
+        .flat_map(|made| made["construction"].as_array().unwrap().clone())
+        .collect();
+    for id in &listed {
+        let line = entity(&inspected, id.as_str().unwrap());
+        assert_eq!(line["type"], "line", "{line}");
+        assert_eq!(line["construction"], true, "{line}");
+    }
+    let lines_of_the_profile: Vec<&Value> = inspected["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "line" && e["construction"] != true)
+        .map(|e| &e["id"])
+        .collect();
+    // The rectangle's four sides and the cut.
+    assert_eq!(
+        lines_of_the_profile,
+        [
+            &json!("e5"),
+            &json!("e6"),
+            &json!("e7"),
+            &json!("e8"),
+            &cut["lines"][0]
+        ],
+        "{inspected}"
+    );
+    extrude(&mut s, 2.0);
+    let with = body(&mut s, "Body");
+    close(
+        &with["volume"],
+        2.0 * (800.0 - (1.0 - PI / 4.0) * 9.0 - 5.0),
+        "rounded and cut",
+    );
+    // The kept ways (listed redundant) and the axis line taken away: the
+    // same sketch but for them, and the same body.
+    let kept = kept_ways(&inspected);
+    assert_eq!(kept.len(), 2, "{inspected}");
+    for constraint in &kept {
+        run(
+            &mut s,
+            "sketch.delete",
+            json!({"sketch": "S", "constraint": constraint}),
+        );
+    }
+    let axis = rounded["construction"].as_array().unwrap().last().unwrap();
+    run(
+        &mut s,
+        "sketch.delete",
+        json!({"sketch": "S", "entity": axis}),
+    );
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    assert_eq!(inspected["status"], "ok", "{inspected}");
+    assert_eq!(inspected["dof"], 0, "{inspected}");
+    assert!(inspected.get("redundant").is_none(), "{inspected}");
+    let without = body(&mut s, "Body");
+    assert_eq!(names_of(&with), names_of(&without));
+    assert_eq!(without["valid"], true, "{without}");
+    for key in ["volume", "area"] {
+        let (a, b) = (with[key].as_f64().unwrap(), without[key].as_f64().unwrap());
+        // The same number: the kept ways hold nothing the sketch did not
+        // hold already, so taking them away moves no point.
+        println!(
+            "TIES {key}: {a} with the kept ways, {b} without ({})",
+            if a.to_bits() == b.to_bits() {
+                "the same bits"
+            } else {
+                "not the same bits"
+            }
+        );
+        assert!((a - b).abs() <= 1e-12 * a.abs(), "{key}: {a} and {b}");
+    }
+}
