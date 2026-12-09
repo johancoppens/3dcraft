@@ -81,24 +81,118 @@ fn ring_below(h: f64) -> f64 {
     PI / 2.0 * 2.5 * segment(2.5, h - 7.5)
 }
 
+/// The area of the quarter ring below y = h, every face: the ring's face
+/// (Pappus: a quarter turn of the arc below h, whose points lie 2.5 from
+/// the axis on average weighted by length), the cut (a quarter of an
+/// annulus) and the two ends (the disc below h, twice).
+fn ring_area_below(h: f64) -> f64 {
+    let d = (7.5 - h).clamp(-2.5, 2.5);
+    let w = (6.25 - d * d).max(0.0).sqrt();
+    PI / 2.0 * 6.25 * (PI - 2.0 * (d / 2.5).pasin()) + PI / 2.0 * 5.0 * w + 2.0 * segment(2.5, -d)
+}
+
 /// The volume and its bound, by `document.measure`.
-fn measured(s: &mut Session, feature: &str) -> Result<(f64, f64), String> {
+/// The volume, the area and their bounds, by `document.measure`, without
+/// the inertia (`mass_properties`) or with it (`mass_and_inertia`).
+fn measured(s: &mut Session, feature: &str, inertia: bool) -> Result<[f64; 4], String> {
     let m = run(
         s,
         "document.measure",
-        json!({"feature": feature, "inertia": false, "bound": true}),
+        json!({"feature": feature, "inertia": inertia, "bound": true}),
     )?;
-    Ok((
+    Ok([
         m["volume"].as_f64().unwrap(),
         m["volumeBound"].as_f64().unwrap(),
-    ))
+        m["area"].as_f64().unwrap(),
+        m["areaBound"].as_f64().unwrap(),
+    ])
 }
 
-/// Within the integrator's own account of itself, or a millionth of a
-/// unit of volume (the rounding of a closed form evaluated in floating
-/// point is far below either).
+/// Within the integrator's own account of itself, and the rounding of the
+/// closed form (Pappus and the segment agree with an independent
+/// quadrature to 2e-13 of the volume: the review of 2026-12-09, M1-8).
 fn near(got: f64, want: f64, bound: f64) -> bool {
-    (got - want).abs() <= bound.max(1e-6)
+    (got - want).abs() <= bound + 1e-14 * want.abs()
+}
+
+/// The quarter ring cut below y = h, measured: the cut's volume and area
+/// against their closed forms within their bounds, `measure.below` of the
+/// uncut ring within the cut's bound, the deep check clean, and the
+/// volume with the inertia (`mass_and_inertia`, a session of its own, so
+/// that nothing remembered answers for it) the very value without it.
+fn ring_cut(arcs: bool, d: f64, failures: &mut Vec<String>) {
+    let h = 7.5 - d;
+    let what = format!(
+        "{} cut {d} below its pole",
+        if arcs {
+            "the two arcs' ring"
+        } else {
+            "the ring"
+        }
+    );
+    let cut = |s: &mut Session| {
+        ring(s, arcs);
+        let made = run(
+            s,
+            "feature.planeCut",
+            json!({"keep": true, "name": "C", "target": "N0", "planes": [
+                {"offset": h, "plane": "zx", "side": "below"}]}),
+        )
+        .unwrap();
+        assert_ne!(made["status"], "failed", "{what}: {made}");
+    };
+    let (volume, area) = (ring_below(h), ring_area_below(h));
+    let mut s = session();
+    cut(&mut s);
+    let Ok([got, bound, got_area, area_bound]) = measured(&mut s, "C", false)
+        .map_err(|e| failures.push(format!("{what}: not measured: {e}")))
+    else {
+        return;
+    };
+    println!(
+        "{what}: volume {got} (bound {bound:e}, closed form {volume}), area {got_area} (bound {area_bound:e}, closed form {area})"
+    );
+    if !near(got, volume, bound) {
+        failures.push(format!(
+            "{what}: volume {got} (bound {bound:e}), closed form {volume}"
+        ));
+    }
+    if !near(got_area, area, area_bound) {
+        failures.push(format!(
+            "{what}: area {got_area} (bound {area_bound:e}), closed form {area}"
+        ));
+    }
+    match run(
+        &mut s,
+        "measure.below",
+        json!({"of": "N0", "plane": "zx", "offset": h}),
+    ) {
+        Ok(below) => {
+            let below = below["volume"].as_f64().unwrap();
+            if !near(below, volume, bound) {
+                failures.push(format!(
+                    "{what}: measure.below {below} (the cut's bound {bound:e}), closed form {volume}"
+                ));
+            }
+        }
+        Err(e) => failures.push(format!("{what}: measure.below refused: {e}")),
+    }
+    let check = run(
+        &mut s,
+        "document.check",
+        json!({"deep": true, "feature": "C"}),
+    )
+    .unwrap();
+    if check["problems"].as_array().is_some_and(|p| !p.is_empty()) {
+        failures.push(format!("{what}: {}", check["problems"]));
+    }
+    let mut with = session();
+    cut(&mut with);
+    match measured(&mut with, "C", true) {
+        Ok([v, ..]) if v.to_bits() == got.to_bits() => {}
+        Ok([v, ..]) => failures.push(format!("{what}: with the inertia {v}, without it {got}")),
+        Err(e) => failures.push(format!("{what}: with the inertia not measured: {e}")),
+    }
 }
 
 #[test]
@@ -106,59 +200,7 @@ fn a_ring_cut_short_of_its_pole_is_measured() {
     let mut failures = Vec::new();
     for arcs in [false, true] {
         for d in [0.005, 0.0127, 0.03, 0.1] {
-            let h = 7.5 - d;
-            let what = format!(
-                "{} cut {d} below its pole",
-                if arcs {
-                    "the two arcs' ring"
-                } else {
-                    "the ring"
-                }
-            );
-            let mut s = session();
-            ring(&mut s, arcs);
-            let want = ring_below(h);
-            match run(
-                &mut s,
-                "measure.below",
-                json!({"of": "N0", "plane": "zx", "offset": h}),
-            ) {
-                Ok(below) => {
-                    let got = below["volume"].as_f64().unwrap();
-                    if !near(got, want, 0.0) {
-                        failures.push(format!("{what}: measure.below {got}, closed form {want}"));
-                    }
-                }
-                Err(e) => failures.push(format!("{what}: measure.below refused: {e}")),
-            }
-            let cut = run(
-                &mut s,
-                "feature.planeCut",
-                json!({"keep": true, "name": "C", "target": "N0", "planes": [
-                    {"offset": h, "plane": "zx", "side": "below"}]}),
-            )
-            .unwrap();
-            assert_ne!(cut["status"], "failed", "{what}: {cut}");
-            match measured(&mut s, "C") {
-                Ok((got, bound)) => {
-                    println!("{what}: {got} (bound {bound:e}), closed form {want}");
-                    if !near(got, want, bound) {
-                        failures.push(format!(
-                            "{what}: measured {got} (bound {bound:e}), closed form {want}"
-                        ));
-                    }
-                }
-                Err(e) => failures.push(format!("{what}: not measured: {e}")),
-            }
-            let check = run(
-                &mut s,
-                "document.check",
-                json!({"deep": true, "feature": "C"}),
-            )
-            .unwrap();
-            if check["problems"].as_array().is_some_and(|p| !p.is_empty()) {
-                failures.push(format!("{what}: {}", check["problems"]));
-            }
+            ring_cut(arcs, d, &mut failures);
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
@@ -166,7 +208,8 @@ fn a_ring_cut_short_of_its_pole_is_measured() {
 
 /// Random design 20842083 itself: the ring joined with a cylinder clear of
 /// it, `measure.below` by the plane the cut's first plane is (0.0127 below
-/// the ring's pole), against the closed forms of both.
+/// the ring's pole), against the closed forms of both, within the bound of
+/// the same part cut off and measured.
 #[test]
 fn the_ring_and_the_cylinder_below_the_plane_of_random_design_20842083() {
     let mut s = session();
@@ -192,5 +235,22 @@ fn the_ring_and_the_cylinder_below_the_plane_of_random_design_20842083() {
     .unwrap_or_else(|e| panic!("measure.below refused: {e}"));
     let got = below["volume"].as_f64().unwrap();
     let want = ring_below(h) + 10.0 * segment(10.0, h);
-    assert!(near(got, want, 0.0), "{got} against {want}");
+    let made = run(
+        &mut s,
+        "feature.planeCut",
+        json!({"keep": true, "name": "C", "target": "N4", "planes": [
+            {"offset": h, "plane": "zx", "side": "below"}]}),
+    )
+    .unwrap();
+    assert_ne!(made["status"], "failed", "{made}");
+    let [cut, bound, ..] = measured(&mut s, "C", false).unwrap();
+    println!("below {got}, the cut {cut} (bound {bound:e}), closed form {want}");
+    assert!(
+        near(got, want, bound),
+        "{got} against {want}, bound {bound:e}"
+    );
+    assert!(
+        near(cut, want, bound),
+        "{cut} against {want}, bound {bound:e}"
+    );
 }

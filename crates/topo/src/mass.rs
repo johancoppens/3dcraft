@@ -839,10 +839,16 @@ thread_local! {
     /// For the face being measured on this thread: whether the inner
     /// integrals on a spline surface with a pole on a border of constant v
     /// run from that pole where the boundary neither passes through it nor
-    /// goes around it ([`plan`]). Set for the second try of a face whose
-    /// sums from a point of its boundary did not settle
-    /// ([`face_integrals`]); off everywhere else.
+    /// goes around it, and the parameters' roles are not exchanged ([`plan`];
+    /// not read for a boundary through a pole, `Plan::Poles`). Set for the
+    /// last try of a face whose sums from a point of its boundary did not
+    /// settle ([`face_integrals`]); off everywhere else.
     static FROM_POLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether [`plan`] came, for the face being measured on this thread, to
+    /// where [`FROM_POLE`] would take its inner integrals from a pole: a
+    /// face's last try is made only then, as elsewhere it would be its
+    /// first again, to the same refusal (the review of 2026-12-09, M1-4).
+    static POLE_WOULD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The border of constant v of a Bézier or NURBS surface that is one point
@@ -3660,10 +3666,13 @@ fn plan(
                 // point of the boundary each carries an inner integral
                 // across the whole face; from the pole, one across what
                 // lies between the pole and it.
-                if FROM_POLE.with(std::cell::Cell::get) {
-                    pole_border_v(surface, samples).unwrap_or(first_v)
-                } else {
-                    first_v
+                let pole = pole_border_v(surface, samples);
+                if pole.is_some() {
+                    POLE_WOULD.with(|would| would.set(true));
+                }
+                match pole {
+                    Some(pole) if FROM_POLE.with(std::cell::Cell::get) => pole,
+                    _ => first_v,
                 }
             } else if turns.abs() == 1.0 {
                 let end = if turns > 0.0 { v_max } else { v_min };
@@ -4274,6 +4283,7 @@ fn face_integrals(
     let mut work = Work::about(surface, middle, second);
     let mut first = None;
     BORDERS.with(|borders| borders.set((true, false, false)));
+    POLE_WOULD.with(|would| would.set(false));
     let mut all = integrals_in(
         (body, face, surface, index),
         rule,
@@ -4319,11 +4329,14 @@ fn face_integrals(
     // A face of a spline surface with a pole on a border of constant v
     // whose sums from a point of its boundary still do not settle is
     // measured once more with its inner integrals from the pole
-    // ([`FROM_POLE`]); what settled is not touched. Its work is the face's.
-    // (2026-12-09, random design 20842083: a quarter of the ring a circle
-    // touching its axis sweeps, cut 0.005 to 0.1 below its pole, measured
-    // by its mesh and in closed form and declined here.)
-    if all.as_ref().err() == Some(&unsettled(index)) && pole_border_v(surface, &[]).is_some() {
+    // ([`FROM_POLE`]), where its plan would take them so ([`POLE_WOULD`]);
+    // what settled is not touched. Its work is the face's. (2026-12-09,
+    // random design 20842083: a quarter of the ring a circle touching its
+    // axis sweeps, cut 0.005 to 0.1 below its pole, measured by its mesh
+    // and in closed form and declined here.)
+    let would = POLE_WOULD.with(std::cell::Cell::get);
+    POLE_WOULD.with(|would| would.set(false));
+    if all.as_ref().err() == Some(&unsettled(index)) && would {
         BORDERS.with(|borders| borders.set((true, false, false)));
         FROM_POLE.with(|from| from.set(true));
         let mut again = Work::about(surface, middle, second);
@@ -4339,10 +4352,13 @@ fn face_integrals(
         BORDERS.with(|borders| borders.set((false, false, false)));
         WORK_SPENT.fetch_add(again.spent, Ordering::Relaxed);
         MEASURED_AGAIN.fetch_add(1, Ordering::Relaxed);
+        // The sums without the second moments as `Wanted::First`'s last try
+        // gives them, whether the second moments settled or not (the
+        // review's M1-3: `mass_and_inertia`'s mass is `mass_properties`').
+        if !matches!(first, Some(Ok(_))) && matches!(first_again, Some(Ok(_))) {
+            first = first_again;
+        }
         if from_pole.is_ok() {
-            if !matches!(first, Some(Ok(_))) {
-                first = first_again;
-            }
             all = from_pole;
             work.held = again.held;
         }
@@ -4428,10 +4444,11 @@ static FACES_INTEGRATED: AtomicU64 = AtomicU64::new(0);
 static WORK_SPENT: AtomicU64 = AtomicU64::new(0);
 static MEASURED_AGAIN: AtomicU64 = AtomicU64::new(0);
 
-/// How many faces were measured once more with the search's feet since
-/// the process started, their sums not settling with feet along their
-/// surface's borders ([`face_integrals`]): for the tests that hold what
-/// such a face gives.
+/// How many faces were measured once more since the process started: with
+/// the search's feet, their sums not settling with feet along their
+/// surface's borders, and with their inner integrals from a pole, their
+/// sums not settling from a point of their boundary ([`face_integrals`]):
+/// for the tests that hold what such a face gives.
 pub fn measured_again() -> u64 {
     MEASURED_AGAIN.load(Ordering::Relaxed)
 }
