@@ -1214,10 +1214,13 @@ struct Cornered {
     area: fn(f64, f64) -> Option<f64>,
 }
 
+/// A way of writing the level rectangle's corners: its name and the points.
+type Spelling = (&'static str, fn() -> Value);
+
 /// The level rectangle's corners written apart, four ways: the reviewer's
 /// (a bare 0 beside `0 mm`, `w + 0 mm` beside `w`), a product by 1,
 /// brackets, and a cell of a table (0) added.
-fn spellings() -> [(&'static str, fn() -> Value); 4] {
+fn spellings() -> [Spelling; 4] {
     [
         ("w + 0 mm", || {
             json!([["0 mm", "0 mm"], ["w", "0"], ["w + 0 mm", "h"], ["0", "h"]])
