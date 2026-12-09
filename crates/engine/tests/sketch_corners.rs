@@ -1558,8 +1558,14 @@ fn corners_in_further_calls_follow_up_to_what_the_solve_carries() {
                 );
             }
         }
-        set(&mut s, "pr", mm(100.0));
-        set(&mut s, "rr", mm(1.0));
+        // (Not `set`: with one of the two back the sketch may still fail.)
+        for (name, value) in [("pr", 100.0), ("rr", 1.0)] {
+            run(
+                &mut s,
+                "variable.set",
+                json!({"name": name, "expr": mm(value)}),
+            );
+        }
         clean(
             &mut s,
             0,
