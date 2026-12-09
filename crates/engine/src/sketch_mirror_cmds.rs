@@ -57,8 +57,45 @@ struct Mirrored {
     shared: Vec<EntityId>,
     construction: Vec<EntityId>,
     constraints: Vec<ConstraintId>,
-    /// The holds of shared points on the line, added last.
-    ties: Vec<ConstraintId>,
+    /// The symmetric holds of the control points of periodic splines'
+    /// images: a periodic spline places some of its own points (it is
+    /// smooth where it closes), so the solver finds as many of these
+    /// redundant, and the caller takes those out.
+    wraps: Vec<ConstraintId>,
+}
+
+/// A coordinate held at a plain number: that number.
+fn held_number(s: &Sketch, point: EntityId, x: bool) -> Option<f64> {
+    s.constraints.iter().find_map(|c| match &c.kind {
+        ConstraintKind::X { point: p, value } if x && *p == point => {
+            value.source().trim().parse::<f64>().ok()
+        }
+        ConstraintKind::Y { point: p, value } if !x && *p == point => {
+            value.source().trim().parse::<f64>().ok()
+        }
+        _ => None,
+    })
+}
+
+/// The construction line an earlier mirror about this axis made (or one
+/// drawn like it): both its ends held at plain numbers on the axis.
+/// Mirroring about "x" again takes it, so that the sketch gets one axis
+/// line and a second mirror of the same entities is seen to be one.
+fn axis_line(s: &Sketch, way: Xy, tolerance: f64) -> Option<(EntityId, EntityId, EntityId)> {
+    s.entities.iter().find_map(|entity| {
+        let Geometry::Line { start, end } = entity.geometry else {
+            return None;
+        };
+        if !entity.construction {
+            return None;
+        }
+        let held = |p: EntityId| Some((held_number(s, p, true)?, held_number(s, p, false)?));
+        let (a, b) = (held(start)?, held(end)?);
+        let off = |q: Xy| (q.0 * way.1 - q.1 * way.0).abs();
+        let along = (b.0 - a.0) * way.0 + (b.1 - a.1) * way.1;
+        (off(a) == 0.0 && off(b) == 0.0 && along.abs() > tolerance)
+            .then_some((entity.id, start, end))
+    })
 }
 
 /// Where a point is stored.
@@ -160,8 +197,8 @@ fn mirror(
             }
             (a, (dx / len, dy / len), Some((m, start, end)))
         }
-        About::X => ((0.0, 0.0), (1.0, 0.0), None),
-        About::Y => ((0.0, 0.0), (0.0, 1.0), None),
+        About::X => ((0.0, 0.0), (1.0, 0.0), axis_line(s, (1.0, 0.0), tolerance)),
+        About::Y => ((0.0, 0.0), (0.0, 1.0), axis_line(s, (0.0, 1.0), tolerance)),
     };
     let reflect = |p: Xy| -> Xy {
         let along = (p.0 - origin.0) * way.0 + (p.1 - origin.1) * way.1;
@@ -208,6 +245,44 @@ fn mirror(
         }
     }
 
+    // Mirrored about this line before: an image made again would lie on
+    // the one there is, curve over curve.
+    if let Some((m, _, _)) = line {
+        for &(point, _) in &moved {
+            let before = s.constraints.iter().find_map(|c| match c.kind {
+                ConstraintKind::Symmetric { a, b, about } if about == m && a == point => Some(b),
+                ConstraintKind::Symmetric { a, b, about } if about == m && b == point => Some(a),
+                _ => None,
+            });
+            if let Some(image) = before {
+                return invalid(format!(
+                    "{point} is mirrored about {m} already: {image} is its image, and a second one would lie on it; mirror only what has no image yet"
+                ));
+            }
+        }
+    }
+    // A mirror line of the profile that a mirrored curve of the profile
+    // ends on would lie inside the whole: three curves in one point, and
+    // no profile.
+    if let Some((m, _, _)) = line
+        && !s.entity(m)?.construction
+    {
+        for &id in given {
+            let entity = s.entity(id)?;
+            if entity.construction {
+                continue;
+            }
+            let Some((start, end)) = entity.geometry.ends() else {
+                continue;
+            };
+            if let Some(on) = [start, end].into_iter().find(|p| shared.contains(p)) {
+                return invalid(format!(
+                    "the mirror line {m} is a line of the profile, and {id} ends on it at {on}: mirrored, the line would lie inside the whole, three curves meeting in one point; make {m} a construction line first (sketch.edit with entity {m} and construction: true), then mirror"
+                ));
+            }
+        }
+    }
+
     let mut constraints = Vec::new();
     let mut construction = Vec::new();
     let about_line = match line {
@@ -243,19 +318,37 @@ fn mirror(
         }
     };
 
+    // The control points of the periodic splines among the entities.
+    let mut wrapped: BTreeSet<EntityId> = BTreeSet::new();
+    for &id in given {
+        if let Geometry::Spline {
+            control,
+            periodic: true,
+            ..
+        } = &s.entity(id)?.geometry
+        {
+            wrapped.extend(control.iter().copied());
+        }
+    }
+
     // The image points, each tied to its original.
     let mut image_of: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+    let mut wraps = Vec::new();
     for &point in &shared {
         image_of.insert(point, point);
     }
     for &(point, image) in &moved {
         let new = new_point(s, image)?;
         image_of.insert(point, new);
-        constraints.push(s.add_constraint(ConstraintKind::Symmetric {
+        let tie = s.add_constraint(ConstraintKind::Symmetric {
             a: point,
             b: new,
             about: about_line,
-        })?);
+        })?;
+        constraints.push(tie);
+        if wrapped.contains(&point) {
+            wraps.push(tie);
+        }
     }
     let img = |p: EntityId| {
         image_of
@@ -335,9 +428,12 @@ fn mirror(
         images.push(image);
     }
 
-    // The points on the line held there, last: the caller takes out those
-    // the solver finds the sketch implies already.
-    let mut ties = Vec::new();
+    // The points on the line held there, last. Every one, also where the
+    // sketch holds the point there already (by its coordinates, say): the
+    // solver then lists the hold as redundant, and it is what fails the
+    // sketch when the line or the point is moved off the other later,
+    // where without it the two halves would no longer be mirror images
+    // with the sketch ok (the review of 2026-12-09, R1-5).
     for &point in &shared {
         let held = is_end(point)
             || s.constraints.iter().any(|c| {
@@ -347,7 +443,7 @@ fn mirror(
                     if p == point && on == about_line)
             });
         if !held {
-            ties.push(s.add_constraint(ConstraintKind::PointOn {
+            constraints.push(s.add_constraint(ConstraintKind::PointOn {
                 point,
                 curve: about_line,
             })?);
@@ -365,7 +461,7 @@ fn mirror(
         shared,
         construction,
         constraints,
-        ties,
+        wraps,
     })
 }
 
@@ -421,14 +517,15 @@ fn sketch_mirror(session: &mut Session, params: &Value) -> Run {
     }
     let tolerance = the_tolerance(session)?;
     let before = failing(session)?;
-    // The holds of the points on the line that the solver finds redundant
-    // are taken out by a second edit under the same key, folded into the
-    // first one's undo step.
+    // The symmetric holds of a periodic spline's image points that the
+    // solver finds redundant (the spline places as many of its points
+    // itself, always) are taken out by a second edit under the same key,
+    // folded into the first one's undo step.
     let key = format!("{COMMAND} {id}");
     let made = edit_merging(session, COMMAND, "Mirror", Some(&key), false, |doc| {
         doc.edit_sketch(id, |s| mirror(s, &given, about, tolerance))
     })?;
-    let redundant: Vec<ConstraintId> = if made.ties.is_empty() {
+    let redundant: Vec<ConstraintId> = if made.wraps.is_empty() {
         Vec::new()
     } else {
         let regen = session.document_mut()?.regen();
@@ -439,7 +536,7 @@ fn sketch_mirror(session: &mut Session, params: &Value) -> Run {
                 solved
                     .constraints
                     .iter()
-                    .filter(|c| c.state == ConstraintState::Redundant && made.ties.contains(&c.id))
+                    .filter(|c| c.state == ConstraintState::Redundant && made.wraps.contains(&c.id))
                     .map(|c| c.id)
                     .collect()
             })
@@ -458,7 +555,7 @@ fn sketch_mirror(session: &mut Session, params: &Value) -> Run {
     let constraints: Vec<String> = made
         .constraints
         .iter()
-        .chain(made.ties.iter().filter(|c| !redundant.contains(c)))
+        .filter(|c| !redundant.contains(c))
         .map(ToString::to_string)
         .collect();
     let pairs: Vec<Vec<String>> = made

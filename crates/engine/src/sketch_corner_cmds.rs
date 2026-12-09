@@ -64,6 +64,15 @@ pub(crate) fn a_kind(type_name: &str) -> String {
     format!("{article} {name}")
 }
 
+/// Up to ten ids, for a message.
+fn list(ids: &[EntityId]) -> String {
+    let mut shown: Vec<String> = ids.iter().take(10).map(ToString::to_string).collect();
+    if ids.len() > shown.len() {
+        shown.push("…".into());
+    }
+    shown.join(", ")
+}
+
 // ---------------------------------------------------------------- corners
 
 /// A corner as a command names it.
@@ -209,6 +218,9 @@ fn corner_at(s: &Sketch, point: EntityId) -> Result<Corner, SketchError> {
     }
     let mut profile = Vec::new();
     let mut guides = Vec::new();
+    // The ties of corners rounded or cut before (`tie_side`) are no
+    // sides of a corner.
+    let mut ties = Vec::new();
     for entity in &s.entities {
         let Some((start, end)) = entity.geometry.ends() else {
             continue;
@@ -220,13 +232,22 @@ fn corner_at(s: &Sketch, point: EntityId) -> Result<Corner, SketchError> {
         if ends.is_empty() {
             continue;
         }
-        if entity.construction {
+        if is_tie(s, entity.id) {
+            ties.push(entity.id);
+        } else if entity.construction {
             guides.push((entity.id, ends));
         } else {
             profile.push((entity.id, ends));
         }
     }
     let chosen = if profile.is_empty() { guides } else { profile };
+    if chosen.is_empty() && !ties.is_empty() {
+        return invalid(format!(
+            "the corner at {point} is rounded or cut already ({} hold{} it on its lines): delete that arc or cut to make the corner anew",
+            list(&ties),
+            if ties.len() == 1 { "s" } else { "" }
+        ));
+    }
     let [(a, ends_a), (b, ends_b)] = chosen.as_slice() else {
         let named: Vec<String> = chosen
             .iter()
@@ -271,6 +292,11 @@ fn corner_of(s: &Sketch, a: EntityId, b: EntityId) -> Result<Corner, SketchError
     }
     let (a0, a1) = line_ends(s, a)?;
     let (b0, b1) = line_ends(s, b)?;
+    if let Some(tie) = [a, b].into_iter().find(|line| is_tie(s, *line)) {
+        return invalid(format!(
+            "{tie} holds the point of a corner rounded or cut before on its line: it is no side of a corner"
+        ));
+    }
     let mut shared = Vec::new();
     for p in [a0, a1] {
         for q in [b0, b1] {
@@ -620,18 +646,89 @@ fn cut_back(s: &mut Sketch, side: Side, to: EntityId, made: &mut Made) -> Result
     Ok(())
 }
 
-/// Holds the corner point on both lines, where it was their end.
-fn hold_on_lines(s: &mut Sketch, corner: &Corner, made: &mut Made) -> Result<(), SketchError> {
-    for side in [corner.first, corner.second] {
-        let kind = ConstraintKind::PointOn {
-            point: side.at,
-            curve: side.line,
-        };
-        if !s.constraints.iter().any(|c| c.kind == kind) {
-            made.constraints.push(s.add_constraint(kind)?);
-        }
+/// The value of the angle that ties a cut's end to its corner point.
+const SAME_WAY: &str = "0 deg";
+
+fn turn(a: EntityId, b: EntityId, value: &str) -> ConstraintKind {
+    ConstraintKind::Angle {
+        a,
+        b,
+        value: Expr::new(value),
     }
-    Ok(())
+}
+
+/// A quarter turn from a line running along `way` to the side `to` lies
+/// on: counter-clockwise or clockwise, as the corner is drawn.
+fn quarter(way: Xy, to: Xy) -> &'static str {
+    if way.0 * to.1 - way.1 * to.0 < 0.0 {
+        "-90 deg"
+    } else {
+        "90 deg"
+    }
+}
+
+/// Whether the line of `side`, cut back, runs toward its corner (it ends
+/// at the cut) or away from it (it starts there).
+fn runs_toward(s: &Sketch, side: Side, cut: EntityId) -> Result<bool, SketchError> {
+    let (_, end) = line_ends(s, side.line)?;
+    Ok(end == cut)
+}
+
+/// Ties the corner point to the line of `side`, now cut back to `cut`: a
+/// construction line between the cut and the corner point, drawn the way
+/// the line runs and held at no angle from it. The far end, the cut and
+/// the corner point then lie in this order on one ray: a cut that would
+/// pass the corner point or the line's far end (a size too large for the
+/// line, or below 0) turns one of the two round, which no solution of the
+/// angle allows, so the sketch fails rather than fold over. A `pointOn`
+/// would hold the corner point on the line and leave the cut free on
+/// either side of it (the review of 2026-12-09, R1-1 to R1-3).
+fn tie_side(
+    s: &mut Sketch,
+    side: Side,
+    cut: EntityId,
+    made: &mut Made,
+) -> Result<EntityId, SketchError> {
+    let tie = if runs_toward(s, side, cut)? {
+        s.add_line(cut, side.at, true)?
+    } else {
+        s.add_line(side.at, cut, true)?
+    };
+    made.construction.push(tie);
+    made.constraints
+        .push(s.add_constraint(turn(side.line, tie, SAME_WAY))?);
+    Ok(tie)
+}
+
+/// Whether an angle is written as plain zero ("0 deg", also after its
+/// unit was rewritten: "0", "0 rad").
+fn is_no_angle(value: &Expr) -> bool {
+    let number = value
+        .source()
+        .trim()
+        .trim_end_matches(|c: char| c.is_alphabetic() || c == '°' || c.is_whitespace());
+    number.parse::<f64>().is_ok_and(|v| v == 0.0)
+}
+
+/// Whether `line` is the tie of a corner already rounded or cut: a
+/// construction line held at no angle from a line it shares an end with
+/// (`tie_side`).
+fn is_tie(s: &Sketch, line: EntityId) -> bool {
+    let Ok(entity) = s.entity(line) else {
+        return false;
+    };
+    let Geometry::Line { start, end } = entity.geometry else {
+        return false;
+    };
+    entity.construction
+        && s.constraints.iter().any(|c| match &c.kind {
+            ConstraintKind::Angle { a, b, value } if *b == line && is_no_angle(value) => {
+                matches!(s.entity(*a).map(|e| &e.geometry),
+                    Ok(Geometry::Line { start: p, end: q })
+                        if [*p, *q].iter().any(|x| *x == start || *x == end))
+            }
+            _ => false,
+        })
 }
 
 fn along(at: Xy, u: Xy, d: f64) -> Xy {
@@ -684,14 +781,27 @@ fn round_corners(
         };
         cut_back(s, corner.first, t1, &mut made)?;
         cut_back(s, corner.second, t2, &mut made)?;
-        for side in [corner.first, corner.second] {
+        tie_side(s, corner.first, t1, &mut made)?;
+        tie_side(s, corner.second, t2, &mut made)?;
+        // Each line a quarter turn from the radius at its cut, toward the
+        // side the centre is on as the corner is drawn: a tangency says
+        // the radius is square to the line and leaves the centre on
+        // either side of it.
+        for (side, cut, at, u) in [
+            (corner.first, t1, a1, shape.u1),
+            (corner.second, t2, a2, shape.u2),
+        ] {
+            let way = if runs_toward(s, side, cut)? {
+                (-u.0, -u.1)
+            } else {
+                u
+            };
+            let spoke = s.add_line(cut, center, true)?;
+            made.construction.push(spoke);
+            let value = quarter(way, (c.0 - at.0, c.1 - at.1));
             made.constraints
-                .push(s.add_constraint(ConstraintKind::Tangent {
-                    a: side.line,
-                    b: arc,
-                })?);
+                .push(s.add_constraint(turn(side.line, spoke, value))?);
         }
-        hold_on_lines(s, corner, &mut made)?;
         record(&mut made, corner, arc, [t1, t2]);
         made.centers.push(center);
     }
@@ -764,7 +874,36 @@ fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made
         };
         cut_back(s, corner.first, t1, &mut made)?;
         cut_back(s, corner.second, t2, &mut made)?;
-        hold_on_lines(s, corner, &mut made)?;
+        tie_side(s, corner.first, t1, &mut made)?;
+        tie_side(s, corner.second, t2, &mut made)?;
+        // The side of the first line the cut lies on, as the corner is
+        // drawn: by the held angle from that line to the cut, which is
+        // signed, or else by the foot of the cut's far end on the first
+        // line, held a quarter turn from it on that side. Without it a
+        // corner turned inside out by its variables would be a second
+        // shape the same constraints allow, and a sketch once stored
+        // there would not find its way back.
+        if !(chamfer.held && matches!(chamfer.second, Second::Angle(_))) {
+            let reach = plan.take.d2 * shape.cos;
+            let foot = new_point(s, along(shape.at, shape.u1, reach))?;
+            let square = s.add_line(foot, t2, true)?;
+            made.construction.push(square);
+            made.constraints
+                .push(s.add_constraint(ConstraintKind::PointOn {
+                    point: foot,
+                    curve: corner.first.line,
+                })?);
+            let way = if runs_toward(s, corner.first, t1)? {
+                (-shape.u1.0, -shape.u1.1)
+            } else {
+                shape.u1
+            };
+            let across = along((0.0, 0.0), shape.u2, plan.take.d2);
+            let down = along((0.0, 0.0), shape.u1, reach);
+            let value = quarter(way, (across.0 - down.0, across.1 - down.1));
+            made.constraints
+                .push(s.add_constraint(turn(corner.first.line, square, value))?);
+        }
         if chamfer.held {
             made.constraints
                 .push(s.add_constraint(ConstraintKind::Distance {
