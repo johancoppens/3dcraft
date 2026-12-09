@@ -6,6 +6,7 @@
 //! from a Check's log.
 
 #![allow(
+    clippy::type_complexity,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -414,11 +415,11 @@ fn probe_the_words() {
     }
 }
 
-/// Many corners in one call: whether the sketch still follows a variable
-/// (the solver's work limit), and how long it takes.
+/// Many corners on one sketch, 50 a call: whether the sketch still follows
+/// its variables (the solver's work limit), and how long it takes.
 #[test]
 fn probe_many_corners() {
-    for sides in [25_u32, 50] {
+    for sides in [25_usize, 50, 60, 75, 100, 150] {
         let mut s = common::session();
         run(&mut s, "file.new", json!({"units": "mm"}));
         set(&mut s, "pr", 100.0);
@@ -431,21 +432,27 @@ fn probe_many_corners() {
             json!({"sketch": "S", "center": ["0 mm", "0 mm"], "sides": sides, "radius": "pr"}),
         );
         let drawn = started.elapsed();
-        let corners = polygon["points"].clone();
-        let started = std::time::Instant::now();
-        let rounded = run(
-            &mut s,
-            "sketch.fillet",
-            json!({"sketch": "S", "corners": corners, "radius": "rr"}),
-        );
-        let filleted = started.elapsed();
+        let corners = polygon["points"].as_array().cloned().unwrap_or_default();
         println!(
-            "PROBE MANY {sides} corners: polygon {} in {drawn:?}; fillet status {} dof {} in {filleted:?} :: {}",
-            polygon["status"],
-            rounded["status"],
-            rounded["dof"],
-            cut(rounded["error"].as_str().unwrap_or(""), 200)
+            "PROBE MANY {sides} corners: polygon {} in {drawn:?}",
+            polygon["status"]
         );
+        for (call, chunk) in corners.chunks(50).enumerate() {
+            let started = std::time::Instant::now();
+            let rounded = run(
+                &mut s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": chunk, "radius": "rr"}),
+            );
+            println!(
+                "PROBE MANY {sides} corners: call {call} of {} corners: status {} dof {} in {:?} :: {}",
+                chunk.len(),
+                rounded["status"],
+                rounded["dof"],
+                started.elapsed(),
+                cut(rounded["error"].as_str().unwrap_or(""), 200)
+            );
+        }
         for (name, value) in [
             ("pr", 200.0),
             ("rr", 2.0),
@@ -466,159 +473,101 @@ fn probe_many_corners() {
     }
 }
 
-/// The decision of 2026-10-17, measured: from every state a walk of the
-/// sizes stores, all variables set back in one step to the values the
-/// shape was drawn with must give the shape. For each shape, every state
-/// of a grid of sizes (both signs, a tenth to ten times) reached from the
-/// drawn state in one step, and every such state reached from each of
-/// those in one more step: where the sketch solved there (so the state is
-/// stored), the return in one step, held to the closed form. Printed:
-/// states tried, stored, returns right; every return that is not right.
-fn returns_from_every_stored_state(which: usize) {
-    const WIDTHS: [f64; 8] = [-400.0, -40.0, -10.0, -4.0, 4.0, 10.0, 40.0, 400.0];
-    const HEIGHTS: [f64; 6] = [-200.0, -20.0, -6.0, 6.0, 20.0, 200.0];
-    let (name, area) = RETURN_SHAPES[which];
-    // The shape drawn at 40 by 20 and extruded, its sizes published so
-    // that both change in one step.
-    let drawn = || -> Session {
-        let mut s = common::session();
-        new_document(&mut s);
-        draw_return_shape(which, &mut s);
-        extrude(&mut s);
-        for name in ["w", "h"] {
-            run(&mut s, "variable.publish", json!({"name": name}));
-        }
-        s
-    };
-    let both = |s: &mut Session, w: f64, h: f64| {
-        run(
-            s,
-            "param.set",
-            json!({"values": {"w": format!("{w} mm"), "h": format!("{h} mm")}}),
-        );
-    };
-    let ok = |s: &mut Session| -> bool {
-        run(s, "sketch.inspect", json!({"sketch": "S"}))["status"] == "ok"
-    };
-    // Whether the sketch is the shape as drawn: ok, nothing left to move,
-    // the body the closed form.
-    let right = |s: &mut Session, area: f64| -> bool {
-        let ins = run(s, "sketch.inspect", json!({"sketch": "S"}));
-        let doc = run(s, "document.inspect", json!({}));
-        let volume = doc["bodies"]
-            .as_array()
-            .and_then(|b| b.iter().find(|b| b["name"] == "Body"))
-            .filter(|b| b["valid"] == true)
-            .and_then(|b| b["volume"].as_f64());
-        ins["status"] == "ok"
-            && ins["dof"] == 0
-            && volume.is_some_and(|v| (v - area).abs() <= 1e-9 * area)
-    };
-    {
-        let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
-        let mut first: Vec<(f64, f64)> = Vec::new();
-        for w in WIDTHS {
-            for h in HEIGHTS {
-                let mut s = drawn();
-                both(&mut s, w, h);
-                tried += 1;
-                if !ok(&mut s) {
-                    continue;
-                }
-                stored += 1;
-                first.push((w, h));
-                both(&mut s, 40.0, 20.0);
-                if right(&mut s, area) {
-                    returned += 1;
-                } else {
-                    println!("PROBE RETURN {name}: NOT BACK from ({w}, {h})");
-                }
-            }
-        }
-        println!(
-            "PROBE RETURN {name}: one step from the drawn state: {tried} states, {stored} stored, {returned} returns right"
-        );
-        let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
-        for &(aw, ah) in &first {
-            for w in WIDTHS {
-                for h in HEIGHTS {
-                    let mut s = drawn();
-                    both(&mut s, aw, ah);
-                    both(&mut s, w, h);
-                    tried += 1;
-                    if !ok(&mut s) {
-                        continue;
-                    }
-                    stored += 1;
-                    both(&mut s, 40.0, 20.0);
-                    if right(&mut s, area) {
-                        returned += 1;
-                    } else {
-                        println!("PROBE RETURN {name}: NOT BACK from ({aw}, {ah}) then ({w}, {h})");
-                    }
-                }
-            }
-        }
-        println!(
-            "PROBE RETURN {name}: two steps from the drawn state: {tried} states, {stored} stored, {returned} returns right"
-        );
-        // One size at a time, as a person changes them: every stored state
-        // of every path of four changes among these, returned in one step.
-        let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
-        let changes: [(&str, f64); 6] = [
-            ("w", -40.0),
-            ("w", -10.0),
-            ("w", 10.0),
-            ("h", -20.0),
-            ("h", -6.0),
-            ("h", 6.0),
-        ];
-        for a in changes {
-            for b in changes {
-                for c in changes {
-                    if a.0 == b.0 && b.0 == c.0 {
-                        continue;
-                    }
-                    let mut s = drawn();
-                    for (name, value) in [a, b, c] {
-                        set(&mut s, name, value);
-                    }
-                    tried += 1;
-                    if !ok(&mut s) {
-                        continue;
-                    }
-                    stored += 1;
-                    both(&mut s, 40.0, 20.0);
-                    if right(&mut s, area) {
-                        returned += 1;
-                    } else {
-                        println!("PROBE RETURN {name}: NOT BACK after {a:?}, {b:?}, {c:?}");
-                    }
-                }
-            }
-        }
-        println!(
-            "PROBE RETURN {name}: three changes of one size: {tried} ends, {stored} stored, {returned} returns right"
-        );
-    }
+/// A shape drawn with two published variables, walked over a grid of
+/// their values.
+struct Case {
+    name: &'static str,
+    /// Two variables: name, unit, the value it is drawn with, the grid.
+    vars: [(&'static str, &'static str, f64, &'static [f64]); 2],
 }
 
-const RETURN_SHAPES: [(&str, f64); 7] = [
-    ("a plain rectangle of sketch.rect", 800.0),
-    (
-        "step 1's rounded rectangle by two corners",
-        800.0 - (4.0 - PI) * 9.0,
-    ),
-    ("one corner cut by two distances", 800.0 - 7.5),
-    ("one corner cut by a distance and an angle", 800.0 - 4.5),
-    ("one corner rounded", 800.0 - (1.0 - PI / 4.0) * 9.0),
-    ("four corners rounded", 800.0 - (4.0 - PI) * 9.0),
-    ("four corners cut", 800.0 - 18.0),
+const WIDTHS: &[f64] = &[-400.0, -40.0, -10.0, -4.0, 4.0, 10.0, 40.0, 400.0];
+const HEIGHTS: &[f64] = &[-200.0, -20.0, -6.0, 6.0, 20.0, 200.0];
+const TURNS: &[f64] = &[
+    -150.0, -90.0, -60.0, -20.0, 20.0, 60.0, 120.0, 170.0, 200.0, 240.0, 300.0, 420.0,
+];
+const LENGTHS: &[f64] = &[10.0, 20.0, 200.0];
+const SIZES: [(&str, &str, f64, &[f64]); 2] =
+    [("w", "mm", 40.0, WIDTHS), ("h", "mm", 20.0, HEIGHTS)];
+const ANGLED: [(&str, &str, f64, &[f64]); 2] =
+    [("t", "deg", 60.0, TURNS), ("L", "mm", 20.0, LENGTHS)];
+const TURNED: [(&str, &str, f64, &[f64]); 2] = [
+    ("t", "deg", 60.0, TURNS),
+    ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-fn draw_return_shape(which: usize, s: &mut Session) {
+const CASES: [Case; 15] = [
+    Case {
+        name: "a plain rectangle of sketch.rect",
+        vars: SIZES,
+    },
+    Case {
+        name: "step 1's rounded rectangle by two corners",
+        vars: SIZES,
+    },
+    Case {
+        name: "one corner cut by two distances",
+        vars: SIZES,
+    },
+    Case {
+        name: "one corner cut by a distance and an angle",
+        vars: SIZES,
+    },
+    Case {
+        name: "one corner rounded",
+        vars: SIZES,
+    },
+    Case {
+        name: "four corners rounded",
+        vars: SIZES,
+    },
+    Case {
+        name: "four corners cut",
+        vars: SIZES,
+    },
+    Case {
+        name: "a corner of angle t rounded",
+        vars: ANGLED,
+    },
+    Case {
+        name: "a corner of angle t cut by a distance and an angle",
+        vars: ANGLED,
+    },
+    Case {
+        name: "a corner of angle t cut by two distances",
+        vars: ANGLED,
+    },
+    Case {
+        name: "a turned rectangle of step 1, a corner rounded",
+        vars: TURNED,
+    },
+    Case {
+        name: "a turned rectangle of step 1, a corner cut by two distances",
+        vars: TURNED,
+    },
+    Case {
+        name: "a turned rectangle of step 1 alone",
+        vars: TURNED,
+    },
+    Case {
+        name: "a half mirrored about y",
+        vars: SIZES,
+    },
+    Case {
+        name: "a half mirrored about a line turned by t (drawn at 60 + 30)",
+        vars: TURNED,
+    },
+];
+
+fn draw_case(which: usize, s: &mut Session) {
     let rect = json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["w", "h"]});
     let all = json!(["e1", "e2", "e3", "e4"]);
+    let triangle = json!({"sketch": "S", "closed": true,
+        "points": [["0 mm", "0 mm"], ["L", "0 mm"], ["L * cos(t)", "L * sin(t)"]]});
+    let turned =
+        json!({"sketch": "S", "center": ["5 mm", "-3 mm"], "size": ["w", "20 mm"], "angle": "t"});
+    let half = json!({"sketch": "S",
+        "points": [["0 mm", "0 mm"], ["w", "0 mm"], ["w", "h"], ["0 mm", "h"]]});
     match which {
         0 => {
             run(s, "sketch.rect", rect);
@@ -662,7 +611,7 @@ fn draw_return_shape(which: usize, s: &mut Session) {
                 json!({"sketch": "S", "corners": all, "radius": "r"}),
             );
         }
-        _ => {
+        6 => {
             run(s, "sketch.rect", rect);
             run(
                 s,
@@ -670,40 +619,259 @@ fn draw_return_shape(which: usize, s: &mut Session) {
                 json!({"sketch": "S", "corners": all, "distance": "d"}),
             );
         }
+        7 => {
+            run(s, "sketch.polyline", triangle);
+            run(
+                s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e1"], "radius": "r"}),
+            );
+        }
+        8 => {
+            run(s, "sketch.polyline", triangle);
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e1"], "distance": "d", "angle": "40 deg"}),
+            );
+        }
+        9 => {
+            run(s, "sketch.polyline", triangle);
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e1"], "distance": "d", "second": "e"}),
+            );
+        }
+        10 => {
+            let made = run(s, "sketch.rect", turned);
+            run(
+                s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": [made["points"][0]], "radius": "r"}),
+            );
+        }
+        11 => {
+            let made = run(s, "sketch.rect", turned);
+            run(
+                s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": [made["points"][0]], "distance": "d", "second": "e"}),
+            );
+        }
+        12 => {
+            run(s, "sketch.rect", turned);
+        }
+        13 => {
+            let made = run(s, "sketch.polyline", half);
+            run(
+                s,
+                "sketch.mirror",
+                json!({"sketch": "S", "entities": made["lines"], "about": "y"}),
+            );
+        }
+        _ => {
+            // The mirror line through the origin at t + 30 degrees (the y
+            // axis as drawn), the half's ends on it at 0 and 20.
+            let line = run(
+                s,
+                "sketch.line",
+                json!({"sketch": "S", "construction": true,
+                    "from": ["-5 mm * cos(t + 30 deg)", "-5 mm * sin(t + 30 deg)"],
+                    "to": ["50 mm * cos(t + 30 deg)", "50 mm * sin(t + 30 deg)"]}),
+            );
+            let made = run(
+                s,
+                "sketch.polyline",
+                json!({"sketch": "S",
+                    "points": [["0 mm", "0 mm"], ["w", "0 mm"], ["w", "20 mm"], ["0 mm", "20 mm"]]}),
+            );
+            run(
+                s,
+                "sketch.mirror",
+                json!({"sketch": "S", "entities": made["lines"], "about": line["entity"]}),
+            );
+        }
     }
 }
 
-#[test]
-fn probe_returns_0() {
-    returns_from_every_stored_state(0);
+/// The decision of 2026-10-17, measured: from every state a walk of two
+/// variables stores, both set back in one step to the values the shape
+/// was drawn with must give the shape as drawn (the sketch ok, nothing
+/// left to move, the body's volume the one it was drawn with). Every
+/// state of the grid reached from the drawn state in one step, every
+/// such state reached from each stored one in one more step, and the
+/// ends of every path of three changes of one variable: where the sketch
+/// solved (so the state is stored), the return in one step. Printed:
+/// states tried, stored, returns right; every return that is not right.
+fn returns_from_every_stored_state(which: usize) {
+    let case = &CASES[which];
+    let [a, b] = case.vars;
+    let drawn = || -> Session {
+        let mut s = common::session();
+        new_document(&mut s);
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": "t", "expr": "60 deg"}),
+        );
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": "L", "expr": "20 mm"}),
+        );
+        draw_case(which, &mut s);
+        extrude(&mut s);
+        for (name, ..) in case.vars {
+            run(&mut s, "variable.publish", json!({"name": name}));
+        }
+        s
+    };
+    let both = |s: &mut Session, x: f64, y: f64| {
+        let mut values = serde_json::Map::new();
+        values.insert(a.0.into(), json!(format!("{x} {}", a.1)));
+        values.insert(b.0.into(), json!(format!("{y} {}", b.1)));
+        run(s, "param.set", json!({"values": values}));
+    };
+    let one = |s: &mut Session, var: (&str, &str, f64, &[f64]), value: f64| {
+        run(
+            s,
+            "variable.set",
+            json!({"name": var.0, "expr": format!("{value} {}", var.1)}),
+        );
+    };
+    let ok = |s: &mut Session| -> bool {
+        run(s, "sketch.inspect", json!({"sketch": "S"}))["status"] == "ok"
+    };
+    let volume = |s: &mut Session| -> Option<f64> {
+        let doc = run(s, "document.inspect", json!({}));
+        doc["bodies"]
+            .as_array()
+            .and_then(|b| b.iter().find(|b| b["name"] == "Body"))
+            .filter(|b| b["valid"] == true)
+            .and_then(|b| b["volume"].as_f64())
+    };
+    let Some(as_drawn) = volume(&mut drawn()) else {
+        println!("PROBE RETURN {}: NOT DRAWN", case.name);
+        return;
+    };
+    let right = |s: &mut Session| -> bool {
+        let ins = run(s, "sketch.inspect", json!({"sketch": "S"}));
+        ins["status"] == "ok"
+            && ins["dof"] == 0
+            && volume(s).is_some_and(|v| (v - as_drawn).abs() <= 1e-9 * as_drawn)
+    };
+    let name = case.name;
+    let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
+    let mut first: Vec<(f64, f64)> = Vec::new();
+    for &x in a.3 {
+        for &y in b.3 {
+            let mut s = drawn();
+            both(&mut s, x, y);
+            tried += 1;
+            if !ok(&mut s) {
+                continue;
+            }
+            stored += 1;
+            first.push((x, y));
+            both(&mut s, a.2, b.2);
+            if right(&mut s) {
+                returned += 1;
+            } else {
+                println!("PROBE RETURN {name}: NOT BACK from ({x}, {y})");
+            }
+        }
+    }
+    println!(
+        "PROBE RETURN {name}: one step from the drawn state ({as_drawn}): {tried} states, {stored} stored, {returned} returns right; stored at {first:?}"
+    );
+    let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
+    for &(ax, ay) in &first {
+        for &x in a.3 {
+            for &y in b.3 {
+                let mut s = drawn();
+                both(&mut s, ax, ay);
+                both(&mut s, x, y);
+                tried += 1;
+                if !ok(&mut s) {
+                    continue;
+                }
+                stored += 1;
+                both(&mut s, a.2, b.2);
+                if right(&mut s) {
+                    returned += 1;
+                } else {
+                    println!("PROBE RETURN {name}: NOT BACK from ({ax}, {ay}) then ({x}, {y})");
+                }
+            }
+        }
+    }
+    println!(
+        "PROBE RETURN {name}: two steps from the drawn state: {tried} states, {stored} stored, {returned} returns right"
+    );
+    // One variable at a time, as a person changes them: the end of every
+    // path of three changes among the first values of each grid.
+    let (mut tried, mut stored, mut returned) = (0_u32, 0_u32, 0_u32);
+    let mut changes: Vec<(usize, f64)> = Vec::new();
+    for (i, var) in case.vars.iter().enumerate() {
+        for &value in var.3.iter().filter(|v| (**v - var.2).abs() > 0.0).take(4) {
+            changes.push((i, value));
+        }
+    }
+    for &p in &changes {
+        for &q in &changes {
+            for &r in &changes {
+                if p.0 == q.0 && q.0 == r.0 {
+                    continue;
+                }
+                let mut s = drawn();
+                for (i, value) in [p, q, r] {
+                    one(&mut s, case.vars[i], value);
+                }
+                tried += 1;
+                if !ok(&mut s) {
+                    continue;
+                }
+                stored += 1;
+                both(&mut s, a.2, b.2);
+                if right(&mut s) {
+                    returned += 1;
+                } else {
+                    println!("PROBE RETURN {name}: NOT BACK after {p:?}, {q:?}, {r:?}");
+                }
+            }
+        }
+    }
+    println!(
+        "PROBE RETURN {name}: three changes of one variable: {tried} ends, {stored} stored, {returned} returns right"
+    );
 }
 
-#[test]
-fn probe_returns_1() {
-    returns_from_every_stored_state(1);
+macro_rules! probe_returns {
+    ($($name:ident: $which:expr,)*) => {
+        $(
+            #[test]
+            fn $name() {
+                returns_from_every_stored_state($which);
+            }
+        )*
+    };
 }
 
-#[test]
-fn probe_returns_2() {
-    returns_from_every_stored_state(2);
-}
-
-#[test]
-fn probe_returns_3() {
-    returns_from_every_stored_state(3);
-}
-
-#[test]
-fn probe_returns_4() {
-    returns_from_every_stored_state(4);
-}
-
-#[test]
-fn probe_returns_5() {
-    returns_from_every_stored_state(5);
-}
-
-#[test]
-fn probe_returns_6() {
-    returns_from_every_stored_state(6);
+probe_returns! {
+    probe_returns_00: 0,
+    probe_returns_01: 1,
+    probe_returns_02: 2,
+    probe_returns_03: 3,
+    probe_returns_04: 4,
+    probe_returns_05: 5,
+    probe_returns_06: 6,
+    probe_returns_07: 7,
+    probe_returns_08: 8,
+    probe_returns_09: 9,
+    probe_returns_10: 10,
+    probe_returns_11: 11,
+    probe_returns_12: 12,
+    probe_returns_13: 13,
+    probe_returns_14: 14,
 }
