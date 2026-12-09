@@ -2609,20 +2609,51 @@ pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
     !craft3d_geom::pole::poles(a).is_empty() && !craft3d_geom::pole::poles(b).is_empty()
 }
 
+/// Whether both faces pinch to a point and at least one of them pinches
+/// in a cusp (`craft3d_geom::pole::cusp`: it leaves its pole along one
+/// line: the halves of a circle that touches the axis, revolved since
+/// 2026-12-07, and an arc that ends on the axis along it or a spline that
+/// leaves the axis along it, revolved before). Such a pair is held to a
+/// bound of its own ([`POLE_PAIR_WORK`]) and left to the section by the
+/// helpers.
+///
+/// **The invariant.** Where neither face of a pair has a cusp, the pair is
+/// met as `main` meets it, with no bound of its own and met ahead by the
+/// helpers, to the bit and to the unit; but where the two are proven one
+/// surface of revolution ([`one_surface`]) or a plane through the axis
+/// meets such a face only at its pole ([`pole_touch`]), which `main`
+/// marches for minutes and refuses. Held by
+/// `boolean_pole_pairs.rs` › `domes_tilted_as_main_builds_them` (the units
+/// `main` prints) and the probe beside it; measured by one probe file on
+/// both, the same 52 lines for the domes (docs/design/booleans.md › *Fifty
+/// million, on pairs with a cusp only*). Until 2026-12-08 every pair of
+/// faces that both pinch was held to a bound, which refused domes and
+/// itself tilted a degree or two that `main` builds (135 million units, the
+/// review's round seven).
+pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
+    both_poles(a, b) && (craft3d_geom::pole::has_cusp(a) || craft3d_geom::pole::has_cusp(b))
+}
+
 /// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
-/// two faces which both have a pole ([`both_poles`]) may ask for: fifty
-/// million units, some five seconds of a march in release. Measured on
-/// 2026-12-08 (release, docs/design/booleans.md › *Two faces that both
-/// have a pole*): the dearest such pair in 4 000 random designs asked
-/// 0.70 million (apart from one that asked 3.9 billion over 87 s and was
-/// refused), in the kernel's tests of revolutions, poles and rings 0.72
-/// million, in the boolean corpus, the engine's tests that revolve, the
-/// benchmark's models and the guide's and examples' documents less than
-/// one million; two copies of a horn sector turned about another axis
-/// asked 437 million over 43 s before they were refused (random design
-/// 20809961). The bound is seventy times the dearest pair measured, and a
-/// ninth of that.
-pub(super) const POLE_PAIR_WORK: u64 = 50_000_000;
+/// two faces which both pinch to a point, one of them in a cusp
+/// ([`cusp_pair`]), may ask for: fifty million units, counted in the
+/// pair's meet. What it stands on (release, the Strix, 2026-12-08;
+/// docs/design/booleans.md › *Fifty million, on pairs with a cusp only*):
+/// the design's horn sector joined with itself tilted about a line through
+/// its base is built at 3° to 10°, its meet asking 36.9 million at 3° down
+/// to 20.8 million at 10° (`boolean_pole_pairs.rs` › `horns_tilted_probe`),
+/// as `main` (573ed8b9) builds the same sector drawn as two arcs, to the
+/// bit. Tilted 0.5° to 2.5° it is refused at the bound in 7 to 10 s, where
+/// `main` refuses it after 450 million units and more and 30 to 56 s; about
+/// its pole every tilt from 1° is refused at the bound, where `main`
+/// refuses it after billions of units and minutes. So the bound is a
+/// third over the dearest horn pair that builds, and a pair with a cusp
+/// that would need more is refused, where `main` goes on. The meet stops
+/// within a few hundred units of the bound (the march's polls, and the
+/// charts' before they are drawn). Pairs of faces with no cusp (domes,
+/// spheres, lemons, cones' tips) have no bound of their own and are met as
+/// on `main`.
+pub const POLE_PAIR_WORK: u64 = 50_000_000;
 
 /// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
 /// not met.
@@ -3132,15 +3163,17 @@ fn section_with(
             };
             let (met, by_samples) = if let Some(same_normal) = one {
                 (SurfaceMeeting::Coincident { same_normal }, false)
-            } else if both_poles(&oa.surface, &ob.surface) {
-                // Two faces that each pinch to a point: held to
-                // [`POLE_PAIR_WORK`], and refused in their own words where
-                // they reach it, whatever was found (a search cut short is
-                // not believed). (Two freeform faces: never held to each
+            } else if cusp_pair(&oa.surface, &ob.surface) {
+                // Two faces that each pinch to a point, one of them in a cusp
+                // ([`cusp_pair`]): held to [`POLE_PAIR_WORK`], and refused
+                // in their own words where they reach it, whatever was found
+                // (a search cut short is not believed). (Two freeform faces: never held to each
                 // other sample by sample below, `held_to_faces`.)
                 let start = craft3d_geom::allowance::asked();
                 let met = craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, meet);
-                if craft3d_geom::allowance::asked().saturating_sub(start) >= POLE_PAIR_WORK {
+                let asked = craft3d_geom::allowance::asked().saturating_sub(start);
+                crate::work::pole_pair_asked(asked);
+                if asked >= POLE_PAIR_WORK {
                     return Err(Stop::of(POLES_DEAR).at(&named));
                 }
                 met?
@@ -3864,12 +3897,11 @@ impl Ahead {
                         && (is_freeform(&pair.oa.surface) || is_freeform(&pair.ob.surface))
                         // (Faces on one surface are not met: `one_surface`.)
                         && one_surface(&pair.oa.surface, &pair.ob.surface, tol).is_none()
-                        // (Nor two faces that both have a pole, which the
-                        // section meets under a bound of their own: cut
-                        // short there, a pair met ahead is kept nowhere and
-                        // met again; such pairs that are answered are cheap,
-                        // `POLE_PAIR_WORK`.)
-                        && !both_poles(&pair.oa.surface, &pair.ob.surface)
+                        // (Nor two faces that both have a pole, one of them in
+                        // a cusp, which the section meets under a bound of
+                        // their own: cut short there, a pair met ahead is
+                        // kept nowhere and met again, `cusp_pair`.)
+                        && !cusp_pair(&pair.oa.surface, &pair.ob.surface)
                     {
                         // Kept on the shelf; the section takes it from
                         // there, and its question is the one counted

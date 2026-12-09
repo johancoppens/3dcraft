@@ -96,6 +96,70 @@ pub fn poles(surface: &Surface) -> Vec<Pole> {
     poles
 }
 
+/// Whether `surface` leaves its pole `pole` along one line whichever way
+/// round it is left: the control points of the row next to the pole all
+/// lie on one line through it (within [`SAME`] of the net's size), so the
+/// tangent of every curve across the pole's border is that line there. A
+/// cusp: the pole of a face turned from a curve that reaches the axis along
+/// it (a circle that touches the axis, an arc that touches it, cut there),
+/// whose halves leave the pole along the axis. A dome's, a sphere's, a
+/// lemon's or a cone's tip leaves it at an angle to the axis, its next row
+/// round the pole. `false` where it cannot tell (a row next to the pole
+/// that is the pole itself, numbers that are not numbers, a net that is no
+/// net): whoever asks does then what it does for any pole.
+pub fn cusp(surface: &Surface, pole: &Pole) -> bool {
+    let (points, count_v): (&[Vec3], usize) = match surface {
+        Surface::Bezier(patch) => (patch.control_points(), patch.degree_v() + 1),
+        Surface::Nurbs(s) => (s.control_points(), s.counts().1),
+        _ => return false,
+    };
+    if count_v < 2 || !points.len().is_multiple_of(count_v) || points.len() < 2 * count_v {
+        return false;
+    }
+    let count_u = points.len() / count_v;
+    let same = SAME * Bbox3::from_points(points.iter().copied()).diagonal();
+    if !(same.is_finite() && pole.point.is_finite()) {
+        return false;
+    }
+    let next: Vec<usize> = match pole.border {
+        Border::UStart => (0..count_v).map(|j| count_v + j).collect(),
+        Border::UEnd => (0..count_v).map(|j| (count_u - 2) * count_v + j).collect(),
+        Border::VStart => (0..count_u).map(|i| i * count_v + 1).collect(),
+        Border::VEnd => (0..count_u).map(|i| i * count_v + count_v - 2).collect(),
+    };
+    let mut line: Option<Vec3> = None;
+    for index in next {
+        let Some(&p) = points.get(index) else {
+            return false;
+        };
+        let d = p - pole.point;
+        let length = d.length();
+        if !length.is_finite() {
+            return false;
+        }
+        if length <= same {
+            continue;
+        }
+        let along = d * (1.0 / length);
+        match line {
+            None => line = Some(along),
+            // The point's distance from the line through the pole.
+            Some(l) => {
+                let off = l.cross(d).length();
+                if off.is_nan() || off > same {
+                    return false;
+                }
+            }
+        }
+    }
+    line.is_some()
+}
+
+/// Whether any pole of `surface` is a [`cusp`].
+pub fn has_cusp(surface: &Surface) -> bool {
+    poles(surface).iter().any(|pole| cusp(surface, pole))
+}
+
 /// How much shorter than the row next to it a border row of control points
 /// may reach and the border still be squeezed into a point ([`squeezed`]).
 const SQUEEZED: f64 = 1e-4;
@@ -994,6 +1058,91 @@ impl<'a> BorderFeet<'a> {
 mod tests {
     use super::*;
     use crate::{BezierPatch, NurbsSurface};
+
+    /// A quarter turn about z of the profile `(ρ, z, w)` (a rational
+    /// quadratic, its first point on the axis): u around, v along the
+    /// profile; the pole at v = 0.
+    fn turned(profile: [(f64, f64, f64); 3]) -> Surface {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = [(1.0, 0.0, 1.0), (1.0, 1.0, s), (0.0, 1.0, 1.0)];
+        let mut ctrl = Vec::new();
+        let mut weights = Vec::new();
+        for (x, y, w) in ring {
+            for (rho, z, wp) in profile {
+                ctrl.push(Vec3::new(x * rho, y * rho, z));
+                weights.push(w * wp);
+            }
+        }
+        Surface::Nurbs(
+            NurbsSurface::new(
+                2,
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                3,
+                3,
+                ctrl,
+                weights,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_horn_pole_is_a_cusp_and_a_dome_a_sphere_a_lemon_and_a_cone_are_not() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        // The quarter of the circle about (5, 5) of radius 5 from where it
+        // touches the axis: it leaves (0, 5) along the axis.
+        let horn = turned([(0.0, 5.0, 1.0), (0.0, 10.0, s), (5.0, 10.0, 1.0)]);
+        let dome = turned([(0.0, 2.0, 1.0), (5.0, 2.0, s), (5.0, 0.0, 1.0)]);
+        let sphere = turned([(0.0, 5.0, 1.0), (5.0, 5.0, s), (5.0, 0.0, 1.0)]);
+        // An arc whose circle crosses the axis, ending on it at an angle.
+        let lemon = turned([(0.0, 4.0, 1.0), (3.0, 4.0, 0.9), (3.0, 0.0, 1.0)]);
+        let cone = turned([(0.0, 5.0, 1.0), (2.5, 2.5, 1.0), (5.0, 0.0, 1.0)]);
+        for (name, surface, expected) in [
+            ("horn", &horn, true),
+            ("dome", &dome, false),
+            ("sphere", &sphere, false),
+            ("lemon", &lemon, false),
+            ("cone", &cone, false),
+        ] {
+            let found = poles(surface);
+            assert_eq!(found.len(), 1, "{name}");
+            assert_eq!(cusp(surface, &found[0]), expected, "{name}");
+            assert_eq!(has_cusp(surface), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_cusp_is_not_said_where_it_cannot_be_told() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        // The row next to the pole is the pole itself.
+        let flat = turned([(0.0, 5.0, 1.0), (0.0, 5.0, s), (5.0, 10.0, 1.0)]);
+        // Every point one point.
+        let point = turned([(0.0, 5.0, 1.0), (0.0, 5.0, 1.0), (0.0, 5.0, 1.0)]);
+        for surface in [&flat, &point] {
+            assert!(!has_cusp(surface));
+            for pole in poles(surface) {
+                assert!(!cusp(surface, &pole));
+            }
+        }
+        // A pole asked of a surface it is not on, or with no numbers.
+        let horn = turned([(0.0, 5.0, 1.0), (0.0, 10.0, s), (5.0, 10.0, 1.0)]);
+        let nan = Pole {
+            border: Border::VStart,
+            point: Vec3::new(f64::NAN, 0.0, 5.0),
+        };
+        assert!(!cusp(&horn, &nan));
+        for border in [Border::UStart, Border::UEnd, Border::VStart, Border::VEnd] {
+            let _ = cusp(
+                &horn,
+                &Pole {
+                    border,
+                    point: Vec3::new(0.0, 0.0, 5.0),
+                },
+            );
+        }
+    }
 
     /// A cone of half-angle `alpha` about z with its apex at the origin,
     /// a quarter turn of it: u around the axis, v from the apex out.

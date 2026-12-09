@@ -549,6 +549,15 @@ fn numeric(
                    small: bool,
                    checked: Option<(&Meeting, &[(Vec3, f64)])>|
      -> Result<Marched, GeomError> {
+        // Past a bound in force on the work (`crate::allowance::exhausted`)
+        // no chart is drawn: a chart of a spline surface is dear (a horn
+        // sector's, 6.7 million units) and asks for no bound itself, and
+        // the march would refuse at its first step. Until 2026-12-08 both
+        // charts were drawn past the bound, and a pair of faces with a pole
+        // held to 5 million units asked 27 (random design 20809961).
+        if crate::allowance::exhausted() {
+            return Err(super::march::out_of_work());
+        }
         let (field, back) = (Field::new(other)?, Field::new(walked)?);
         let Some(chart) = Chart::new(walked, within, tol, &field)? else {
             return Ok(Marched::nothing());
@@ -576,6 +585,9 @@ fn numeric(
         // A freeform surface the other is measured against has borders
         // that are edges: where they cross the walked surface a piece of
         // the curve may end. (Without a chart of it, nothing is added.)
+        if crate::allowance::exhausted() {
+            return Err(super::march::out_of_work());
+        }
         if matches!(other, Surface::Bezier(_) | Surface::Nurbs(_))
             && let Ok(Some(edges)) = Chart::new(other, within, tol, &back)
         {

@@ -87,7 +87,7 @@ pub use freeform::{
 pub(crate) use hits::speed_bound;
 pub use knit::sew_sheets;
 pub(crate) use section::Halt;
-pub use section::SelfMeet;
+pub use section::{POLE_PAIR_WORK, SelfMeet};
 pub use verify::{Verification, VerifyOptions, Violation, VolumeRule, Volumes, verify};
 
 use crate::{KernelError, MAX_REPORTED};
