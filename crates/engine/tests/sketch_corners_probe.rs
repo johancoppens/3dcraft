@@ -515,6 +515,10 @@ fn rounded_by_hand(
     tie(s, "angle", &[&k1, &spoke], Some("90 deg"));
     match variant {
         b'E' => tie(s, "equal", &[&k1, &k2], None),
+        b'T' => {
+            let second = line(s, &t2, &centre, true);
+            tie(s, "angle", &[&k2, &second], Some("90 deg"));
+        }
         b'S' => {
             let bisector = line(s, &points[1], &centre, true);
             tie(s, "symmetric", &[&t1, &t2, &bisector], None);
@@ -727,6 +731,100 @@ fn probe_collapse() {
                     } else {
                         "NOT BACK"
                     }
+                );
+            }
+        }
+    }
+}
+
+/// The corner of angle t all but flat (t toward 180 degrees, where the
+/// arc and its ties shrink to nothing), reached by a jump from 60 degrees,
+/// and from there t back at 60 degrees in one step, and by way of 120
+/// degrees: for the command's fillet (`C`), the same by hand (`E`), two
+/// radius lines by hand (`T`) and the command's cut by one distance
+/// (`K`).
+#[test]
+fn probe_flat() {
+    let places = |ins: &Value| -> Vec<(String, f64, f64)> {
+        ins["entities"]
+            .as_array()
+            .map(|e| {
+                e.iter()
+                    .filter(|e| e["type"] == "point")
+                    .map(|e| {
+                        (
+                            e["id"].as_str().unwrap_or("?").to_string(),
+                            e["x"].as_f64().unwrap_or(f64::NAN),
+                            e["y"].as_f64().unwrap_or(f64::NAN),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for variant in [b'C', b'E', b'T', b'K'] {
+        let name = variant as char;
+        for far in [
+            "120", "150", "160", "170", "175", "178", "179", "179.5", "179.9", "179.99",
+        ] {
+            for way in [&["60 deg"][..], &["120 deg", "60 deg"][..]] {
+                let mut s = common::session();
+                new_document(&mut s);
+                for (var, expr) in [("t", "60 deg"), ("L", "20 mm")] {
+                    run(&mut s, "variable.set", json!({"name": var, "expr": expr}));
+                }
+                if variant == b'C' || variant == b'K' {
+                    run(
+                        &mut s,
+                        "sketch.polyline",
+                        json!({"sketch": "S", "closed": true,
+                            "points": [["0 mm", "0 mm"], ["L", "0 mm"], ["L * cos(t)", "L * sin(t)"]]}),
+                    );
+                    if variant == b'C' {
+                        run(
+                            &mut s,
+                            "sketch.fillet",
+                            json!({"sketch": "S", "corners": ["e1"], "radius": "r"}),
+                        );
+                    } else {
+                        run(
+                            &mut s,
+                            "sketch.chamfer",
+                            json!({"sketch": "S", "corners": ["e1"], "distance": "d"}),
+                        );
+                    }
+                } else {
+                    triangle_by_hand(&mut s, variant);
+                }
+                extrude(&mut s);
+                let drawn = places(&run(&mut s, "sketch.inspect", json!({"sketch": "S"})));
+                run(
+                    &mut s,
+                    "variable.set",
+                    json!({"name": "t", "expr": format!("{far} deg")}),
+                );
+                let there = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+                let mut last = Value::Null;
+                for step in way {
+                    run(&mut s, "variable.set", json!({"name": "t", "expr": step}));
+                    last = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+                }
+                let back = places(&last);
+                let same = back.len() == drawn.len()
+                    && back
+                        .iter()
+                        .zip(&drawn)
+                        .all(|(a, b)| (a.1 - b.1).hypot(a.2 - b.2) < 1e-6);
+                println!(
+                    "PROBE FLAT {name} t {far} deg: sketch {}; then {way:?}: sketch {}; {} :: {}",
+                    there["status"],
+                    last["status"],
+                    if last["status"] == "ok" && same {
+                        "BACK"
+                    } else {
+                        "NOT BACK"
+                    },
+                    cut(last["error"].as_str().unwrap_or(""), 160)
                 );
             }
         }
