@@ -216,6 +216,17 @@ fn backup(target: &Path, bytes: &[u8], meta: &fs::Metadata) -> Result<PathBuf, S
     keep_mode(&mut options, Some(meta));
     let mut file = match options.open(&path) {
         Ok(file) => file,
+        // Made since it was looked at: by another run of `mcp setup` at
+        // the same time, from the same file as planned. A plain file (not
+        // a link) there is that copy: kept, never written through, never
+        // overwritten. Anything else there stops the change, as before.
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return match fs::symlink_metadata(&path) {
+                Ok(there) if there.file_type().is_file() => Ok(path),
+                _ => backup_room(target)
+                    .and_then(|()| Err(format!("cannot make the backup {shown}: {e}"))),
+            };
+        }
         Err(e) => return Err(format!("cannot make the backup {shown}: {e}")),
     };
     let written = file.write_all(bytes).and_then(|()| file.sync_all());

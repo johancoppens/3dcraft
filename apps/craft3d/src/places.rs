@@ -533,6 +533,8 @@ mod tests {
         let program = mount.join("usr").join("bin").join("craft3d");
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::write(&program, b"").unwrap();
+        // Every AppImage's mount has an AppRun at its top.
+        std::fs::write(mount.join("AppRun"), b"").unwrap();
         let appdir = mount.to_str().unwrap().to_string();
         let own = |name: &str| match name {
             "APPDIR" => Some(appdir.clone()),

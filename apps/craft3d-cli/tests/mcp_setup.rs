@@ -50,7 +50,12 @@ impl Ran {
 
 /// `craft3d-cli mcp setup ARGS` in `cwd` with only the variables `env`.
 fn setup(cwd: &Path, args: &[&str], env: &[(&str, &Path)]) -> Ran {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_craft3d-cli"));
+    setup_as(Path::new(env!("CARGO_BIN_EXE_craft3d-cli")), cwd, args, env)
+}
+
+/// [`setup`] run by the program at `program`.
+fn setup_as(program: &Path, cwd: &Path, args: &[&str], env: &[(&str, &Path)]) -> Ran {
+    let mut command = Command::new(program);
     command
         .args(["mcp", "setup"])
         .args(args)
@@ -97,6 +102,23 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         }
     }
     found
+}
+
+/// This test's program in a folder laid out as an AppImage's mount (an
+/// `AppRun` at its top), linked rather than copied where it can be; the
+/// mount and the program. Kept apart from the folders whose files the
+/// tests compare.
+#[cfg(target_os = "linux")]
+fn mounted_program(name: &str) -> (PathBuf, PathBuf) {
+    let mount = folder(name).join(".mount_3DCraftTest");
+    let program = mount.join("usr/bin/craft3d-cli");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(mount.join("AppRun"), b"").unwrap();
+    let built = env!("CARGO_BIN_EXE_craft3d-cli");
+    if fs::hard_link(built, &program).is_err() {
+        fs::copy(built, &program).unwrap();
+    }
+    (mount, program)
 }
 
 /// The program the entries name: this test's binary, as the running
@@ -463,18 +485,23 @@ fn headless_and_the_appimage_are_written_as_such() {
     assert_eq!(files(&dir), before);
 
     // An AppImage: ours when this program runs from beneath its mount
-    // (APPDIR, here the folder this test's program is in), else another
-    // program's, inherited from a terminal opened inside it.
+    // (APPDIR: here a folder laid out as one, this test's program linked
+    // into it), else another program's, inherited from a terminal opened
+    // inside it.
     let appimage = dir.join("3DCraft-x86_64.AppImage");
     fs::write(&appimage, b"").unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
-    let mount = Path::new(&program()).parent().unwrap().to_path_buf();
-    let claude = |env: &[(&str, &Path)]| {
-        setup(&dir, &["--dry-run", "--client", "claude-code"], env)
-            .ok()
-            .stdout
-    };
-    let ours = claude(&[("HOME", &home), ("APPIMAGE", &appimage), ("APPDIR", &mount)]);
+    let (mount, mounted) = mounted_program("headless-mount");
+    let dry = ["--dry-run", "--client", "claude-code"];
+    let claude = |env: &[(&str, &Path)]| setup(&dir, &dry, env).ok().stdout;
+    let ours = setup_as(
+        &mounted,
+        &dir,
+        &dry,
+        &[("HOME", &home), ("APPIMAGE", &appimage), ("APPDIR", &mount)],
+    )
+    .ok()
+    .stdout;
     assert!(
         ours.contains(&format!(
             "claude mcp add --scope user 3dcraft -- {} cli mcp --bridge",
@@ -483,12 +510,29 @@ fn headless_and_the_appimage_are_written_as_such() {
         "{ours}"
     );
     let shell_word = |path: &str| craft3d_automation::setup::shell_word(path, false);
+    // The program's own folder has no AppRun: no AppImage's mount (R2-1).
+    let own_folder = Path::new(&program()).parent().unwrap().to_path_buf();
     for borrowed in [
         vec![("HOME", home.as_path()), ("APPIMAGE", appimage.as_path())],
         vec![
             ("HOME", home.as_path()),
             ("APPIMAGE", appimage.as_path()),
             ("APPDIR", home.as_path()),
+        ],
+        vec![
+            ("HOME", home.as_path()),
+            ("APPIMAGE", appimage.as_path()),
+            ("APPDIR", mount.as_path()),
+        ],
+        vec![
+            ("HOME", home.as_path()),
+            ("APPIMAGE", appimage.as_path()),
+            ("APPDIR", own_folder.as_path()),
+        ],
+        vec![
+            ("HOME", home.as_path()),
+            ("APPIMAGE", appimage.as_path()),
+            ("APPDIR", Path::new("/")),
         ],
     ] {
         let theirs = claude(&borrowed);
@@ -507,7 +551,8 @@ fn headless_and_the_appimage_are_written_as_such() {
     let odd = dir.join(std::ffi::OsStr::from_bytes(b"3DCraft-\xff.AppImage"));
     fs::write(&odd, b"").unwrap();
     let before = files(&dir);
-    let ran = setup(
+    let ran = setup_as(
+        &mounted,
         &dir,
         &[],
         &[("HOME", &home), ("APPIMAGE", &odd), ("APPDIR", &mount)],

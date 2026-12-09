@@ -183,7 +183,13 @@ pub(super) fn claude_package_file(places: &Places) -> Option<PathBuf> {
 /// (`$APPDIR`, the AppImage's mount), all three absolute and there. The
 /// AppImage runtime hands both variables to every program started from an
 /// AppImage, so in a terminal opened inside another program's AppImage they
-/// name that program: never ours unless we run from its mount. One rule for
+/// name that program: never ours unless we run from its mount. And the
+/// mount must look like one: not the root of the file system, and with an
+/// `AppRun` at its top ("MUST contain a file named `AppRun` in its root
+/// directory", the AppImage specification,
+/// https://github.com/AppImage/AppImageSpec/blob/master/draft.md), so an
+/// `APPDIR` naming a folder above this program that is no AppImage's
+/// (`/`, the home folder) does not make any `APPIMAGE` ours. One rule for
 /// `craft3d-cli mcp setup` and the window's panel (`apps/craft3d`).
 pub fn own_appimage(
     appimage: Option<&Path>,
@@ -194,9 +200,10 @@ pub fn own_appimage(
     let appdir = appdir.filter(|path| path.is_absolute() && path.is_dir())?;
     let exe = exe.filter(|path| path.is_absolute() && path.exists())?;
     let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    resolved(exe)
-        .starts_with(resolved(appdir))
-        .then(|| appimage.to_path_buf())
+    let mount = resolved(appdir);
+    let a_mount =
+        mount.parent().is_some() && std::fs::symlink_metadata(mount.join("AppRun")).is_ok();
+    (a_mount && resolved(exe).starts_with(&mount)).then(|| appimage.to_path_buf())
 }
 
 /// Where one tool keeps its MCP servers.

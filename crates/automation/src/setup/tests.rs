@@ -882,6 +882,67 @@ fn the_backup_is_made_once_and_kept() {
     assert_eq!(fs::read(&file).unwrap(), first);
 }
 
+/// Runs at once on one file (R2-2): every run ends connected or already
+/// connected (after "run again" when another changed the file between its
+/// plan and its writing, as a person would), the file holds our entry and
+/// the other server, and there is one backup, with the original bytes.
+#[test]
+fn runs_at_once_end_connected_with_one_backup() {
+    let root = root("at-once");
+    let places = linux(&root);
+    let original = b"{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}".to_vec();
+    for round in 0..20 {
+        let file = write_config(&places, Client::Cursor, &original);
+        let backup = file.with_file_name("mcp.json.before-3dcraft");
+        let _ = fs::remove_file(&backup);
+        let start = std::sync::Barrier::new(4);
+        let outcomes: Vec<Outcome> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let mut outcome = None;
+                        for _ in 0..50 {
+                            let (_, applied) = run(&places, Client::Cursor, Mode::Connect);
+                            let again = matches!(&applied.outcome, Outcome::Failed { why } if why.contains("changed since it was read"));
+                            outcome = Some(applied.outcome);
+                            if !again {
+                                break;
+                            }
+                        }
+                        outcome.unwrap()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for outcome in &outcomes {
+            assert!(
+                matches!(
+                    outcome,
+                    Outcome::Connect { new_file: false } | Outcome::AlreadyConnected
+                ),
+                "round {round}: {outcomes:?}"
+            );
+        }
+        assert_eq!(fs::read(&backup).unwrap(), original, "round {round}");
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(value["mcpServers"]["other"]["command"], "x");
+        assert_eq!(value["mcpServers"]["3dcraft"]["command"], CLI);
+        // Nothing else in the folder: no second backup, no temporary file.
+        let mut names: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["mcp.json", "mcp.json.before-3dcraft"],
+            "round {round}"
+        );
+    }
+}
+
 /// The owner check that keeps a run under sudo from leaving files another
 /// user owns: its rule (a run as another user cannot be made in a test).
 #[cfg(unix)]
@@ -1324,10 +1385,27 @@ fn an_appimage_is_ours_only_when_we_run_from_its_mount() {
     fs::write(&exe, b"").unwrap();
     let other = root.join(".mount_Cursor");
     fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("AppRun"), b"").unwrap();
     let elsewhere = root.join("bin").join("craft3d-cli");
     fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
     fs::write(&elsewhere, b"").unwrap();
     let a = Some(appimage.as_path());
+    // A folder without the AppRun every AppImage has at its top is no
+    // AppImage's mount, though the program lies beneath it (the test's
+    // own folder); nor is the root of the file system (R2-1).
+    assert_eq!(
+        own_appimage(a, Some(mount.as_path()), Some(exe.as_path())),
+        None
+    );
+    assert_eq!(
+        own_appimage(a, Some(root.as_path()), Some(exe.as_path())),
+        None
+    );
+    assert_eq!(
+        own_appimage(a, Some(Path::new("/")), Some(exe.as_path())),
+        None
+    );
+    fs::write(mount.join("AppRun"), b"").unwrap();
     // Our own: the program beneath the mount.
     assert_eq!(
         own_appimage(a, Some(mount.as_path()), Some(exe.as_path())),

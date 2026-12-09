@@ -243,8 +243,10 @@ With the steps below, **the agent models in the window you are watching**. That 
 
    On Windows, Claude Desktop from claude.ai/download is a Store (MSIX) package, which reads a copy of
    its file in its own folder under `%LOCALAPPDATA%\Packages`. Where that folder is there, `mcp setup`
-   writes neither file: it names both and prints the entry to paste into the one your Claude Desktop
-   reads. None of this has been tried yet on a real Windows or Mac. If 3DCraft does not show up in a tool
+   writes neither file: it names both and prints the entry to paste. Paste it into the second, the copy,
+   if your Claude Desktop came from claude.ai/download or the Microsoft Store (Settings › Developer › Edit
+   Config opens the first); into the first only if it was installed another way. None of this has been
+   tried yet on a real Windows or Mac. If 3DCraft does not show up in a tool
    after a restart, paste the entry by hand as below.
 
    Or copy it from the panel: with the switch on, the panel shows what to copy, under **Connect**:

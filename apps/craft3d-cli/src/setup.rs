@@ -384,18 +384,18 @@ impl Report<'_> {
                 paste,
             } => {
                 lines.push(format!(
-                    "{label}: not changed: its file may be in two places, and which one this Claude Desktop reads cannot be told from here."
+                    "{label}: not changed: its file is in two places here, and 3DCraft writes neither."
                 ));
                 lines.push(format!(
-                    "  The file Claude's documentation names: {}",
+                    "  1. The file Claude's documentation names: {}",
                     shown(documented)
                 ));
                 lines.push(format!(
-                    "  The copy the Store (MSIX) build reads, the installer from claude.ai/download (Anthropic's bug report anthropics/claude-code#26073): {}",
+                    "  2. The copy in Claude Desktop's MSIX package folder: {}",
                     shown(packaged)
                 ));
                 lines.push(format!(
-                    "  Put this entry into \"{key}\" in the one your Claude Desktop reads (in Settings › Developer › Edit Config it may open the other); this was not tried on a real Windows:"
+                    "  If your Claude Desktop came from claude.ai/download or the Microsoft Store, put this entry into \"{key}\" in the second: those are MSIX packages, and the one from claude.ai/download reads that copy (Anthropic's bug report anthropics/claude-code#26073), while Settings › Developer › Edit Config opens the first. Put it in the first only if your Claude Desktop was installed another way. This was not tried on a real Windows:"
                 ));
                 lines.push(indented(paste));
             }
