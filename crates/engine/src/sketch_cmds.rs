@@ -1247,10 +1247,35 @@ fn sketch_delete(session: &mut Session, params: &Value) -> Run {
             removal_json(&removal, json!({ "deleted": entity.to_string() }))
         }
         (None, Some(constraint)) => {
-            change(session, COMMAND, "Delete constraint", id, |s| {
-                s.remove_constraint(constraint)
+            let still = change(session, COMMAND, "Delete constraint", id, |s| {
+                // A line's own `horizontal` or `vertical` deleted while a
+                // corner's guard holds its way: the line is still held,
+                // and the answer says by what.
+                let line = match s.constraint(constraint).map(|c| &c.kind) {
+                    Ok(ConstraintKind::Horizontal { a, b: None })
+                    | Ok(ConstraintKind::Vertical { a, b: None }) => Some(*a),
+                    _ => None,
+                };
+                s.remove_constraint(constraint)?;
+                Ok(line.and_then(|line| {
+                    s.constraints.iter().find_map(|c| {
+                        let guard = craft3d_regen::way_guard(s, &c.kind)?;
+                        (guard.line == line).then(|| {
+                            format!(
+                                "{line} is still held {} by {}, the corner's guard of the way it was drawn: delete {} too to let the line tilt or turn",
+                                guard.way.split(',').next().unwrap_or("level"),
+                                c.id,
+                                c.id
+                            )
+                        })
+                    })
+                }))
             })?;
-            json!({ "deleted": constraint.to_string() })
+            let mut own = json!({ "deleted": constraint.to_string() });
+            if let (Some(still), Some(map)) = (still, own.as_object_mut()) {
+                map.insert("warnings".into(), json!([still]));
+            }
+            own
         }
         _ => {
             return fail(format!(
@@ -1471,13 +1496,13 @@ fn sketch_inspect(session: &mut Session, params: &Value) -> Run {
                     if let Some(residual) = outcome.residual {
                         map.insert("residual".into(), residual.into());
                     }
-                    // A redundant constraint that is kept on purpose
-                    // says what for.
-                    if outcome.state == ConstraintState::Redundant
-                        && let Some(note) = crate::sketch_corner_cmds::kept_note(sketch, kind)
-                    {
-                        map.insert("note".into(), note.into());
-                    }
+                }
+                // A constraint a corner or a mirror keeps on purpose says
+                // what for, redundant or not (a corner's hold of a line's
+                // way holds the line alone once the line's own
+                // `horizontal` is deleted).
+                if let Some(note) = crate::sketch_corner_cmds::kept_note(sketch, kind) {
+                    map.insert("note".into(), note.into());
                 }
             }
             entry

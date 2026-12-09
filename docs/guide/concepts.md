@@ -197,6 +197,9 @@ A rounded corner opened to within a degree of a straight line (179 degrees and m
 there a jump of the angle straight back to a sharp corner can fail the sketch: nothing is lost, and it
 follows again when the angle is first taken to 178 degrees or less.
 
+A size too small for a corner (a radius of two tolerances at a corner of 150 degrees) is refused when the
+command is given, with the smallest that works there.
+
 A rounded or cut corner keeps the side it was drawn on. When a variable makes its radius or distance 0 or
 less, or more than a line has room for, or turns the corner inside out (the plate's `w` below 0), the sketch
 fails and says what changed: *"… Changed since the sketch last solved: c3 holds the x of e2 at `w`, now
@@ -205,9 +208,14 @@ mirror shares is held on the mirror line even where its coordinates hold it ther
 that hold as `redundant`, which is meant: it is what fails the sketch when the point or the line is moved
 off the other, where the two halves would otherwise part unnoticed. Leave it in. The same goes for the
 `angle` from the sketch's x axis line that a rounded or cut corner adds to one of its lines when that line
-is held `horizontal` or `vertical` (the sides of `sketch.rect`): listed `redundant`, and what keeps a
-rectangle with such a corner the way it was drawn, so that a size taken below 0 fails the sketch instead
-of turning the rectangle round.
+is level or upright and a value can move it (the sides of `sketch.rect`; a line between two points with
+the same y, or the same x, written with variables): listed `redundant`, and what keeps a rectangle with
+such a corner the way it was drawn, so that a size taken below 0 fails the sketch instead of turning the
+rectangle round. Each answer that lists such a constraint says what it is for under `kept`. Leave it in
+unless you want that line to tilt or turn: if you edit one of its ends so that it tilts, the sketch fails
+and says *"c18 keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt
+or turn, delete c18"*. A line whose ends are held at plain numbers you wrote (`"5 mm"`, no variable) gets
+no such constraint: change a number and the line tilts.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,
 `parallel`, `perpendicular`, `tangent`, `equal`, `concentric`, `symmetric`, `midpoint`, `fixed`, `x`, `y`,

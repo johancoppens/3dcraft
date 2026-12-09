@@ -1767,9 +1767,10 @@ fn every_example_in_the_sketch_summaries_runs() {
             assert!(made.get("warnings").is_none(), "{what}: {made}");
             assert!(made.get("conflicting").is_none(), "{what}: {made}");
             // Nothing redundant, but for what a rounded or cut corner adds
-            // on purpose, an angle from a construction line the command
-            // lists: from the sketch's x axis line to a side that is held
-            // horizontal or vertical already (the way it was drawn).
+            // on purpose and says so under `kept`: an angle from the
+            // sketch's x axis line (a construction line the command
+            // lists) to a side that is held horizontal or vertical
+            // already (the way it was drawn).
             if let Some(listed) = made.get("redundant") {
                 assert!(
                     matches!(command.id, "sketch.fillet" | "sketch.chamfer"),
@@ -1788,6 +1789,11 @@ fn every_example_in_the_sketch_summaries_runs() {
                     assert!(
                         lines.contains(&constraint["entities"][0]),
                         "{what}: {constraint}"
+                    );
+                    // And the answer says what it is kept for.
+                    assert!(
+                        made["kept"].get(id.as_str().unwrap()).is_some(),
+                        "{what}: {id} is redundant and not listed under kept: {made}"
                     );
                 }
             }

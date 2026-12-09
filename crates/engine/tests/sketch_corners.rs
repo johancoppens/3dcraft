@@ -43,6 +43,9 @@ fn mm(v: f64) -> String {
     format!("{v} mm")
 }
 
+/// What an answer says of a corner's hold of a level line's way.
+const KEPT_WAY: &str = "kept to hold the way this level line was drawn: leave it in unless you want the line to tilt or turn";
+
 /// The constraints of the sketch that keep a levelled line of a corner
 /// the way it was drawn: an angle from the sketch's x axis line (a
 /// construction line both of whose ends are held by x and y) to a line
@@ -279,7 +282,7 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         assert_eq!(rounded["redundant"], json!(["c28", "c29"]), "{rounded}");
         // Of each the answer says what it is there for, and the sketch
         // says the same of the constraint: none is a leftover to delete.
-        const WAY: &str = "kept to hold the way the corner's level line was drawn: leave it in";
+        const WAY: &str = KEPT_WAY;
         assert_eq!(
             rounded["kept"],
             json!({"c28": WAY, "c29": WAY}),
@@ -1710,6 +1713,381 @@ fn only_an_arc_tied_as_a_corner_with_its_ends_within_the_tolerance_is_refused() 
             }
         }
     }
+}
+
+// ------------------------------------------ the review's round two
+
+/// What a fillet of radius `r` takes from a corner of angle `theta`.
+fn rounded_off(r: f64, theta: f64) -> f64 {
+    r * r * (1.0 / (theta / 2.0).ptan() - (PI - theta) / 2.0)
+}
+
+/// R2-1 (a). A line whose two points are held at numbers a person wrote
+/// (no variable or table in any of the four coordinates) is turned by
+/// nothing but an edit of those numbers, so its corner puts no guard on
+/// it: a person who tilts it tilts it. The bottom of a rectangle written
+/// at `5 mm` twice, its right end taken to `8 mm`: the quadrilateral, with
+/// its corner rounded or cut, against the closed form.
+#[test]
+fn a_line_held_at_plain_numbers_has_no_guard_and_tilts() {
+    for form in ["rounded", "cut"] {
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        let drawn = run(
+            &mut s,
+            "sketch.polyline",
+            json!({"sketch": "S", "closed": true, "points": [
+                ["0 mm", "5 mm"], ["40 mm", "5 mm"], ["40 mm", "25 mm"], ["0 mm", "25 mm"]]}),
+        );
+        assert_eq!(drawn["dof"], 0, "{drawn}");
+        let cornered = if form == "rounded" {
+            made(
+                &mut s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+                0,
+                form,
+            )
+        } else {
+            made(
+                &mut s,
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": ["e2"], "distance": "3 mm"}),
+                0,
+                form,
+            )
+        };
+        // No guard, no axis line: the corner's three ties alone.
+        assert!(cornered.get("redundant").is_none(), "{form}: {cornered}");
+        assert!(cornered.get("kept").is_none(), "{form}: {cornered}");
+        assert_eq!(
+            cornered["construction"].as_array().unwrap().len(),
+            3,
+            "{form}: {cornered}"
+        );
+        extrude(&mut s, 1.0);
+        // The y of e2 (c4) from 5 to 8 mm.
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "S", "constraint": "c4", "value": "8 mm"}),
+        );
+        clean(&mut s, 0, &format!("{form}, tilted"));
+        // (0, 5), (40, 8), (40, 25), (0, 25): 740, less the corner at
+        // (40, 8), whose angle is a quarter turn and atan(3 / 40).
+        let theta = PI / 2.0 + 3.0_f64.patan2(40.0);
+        let taken = if form == "rounded" {
+            rounded_off(3.0, theta)
+        } else {
+            4.5 * theta.psin()
+        };
+        close(&body(&mut s, "Body")["volume"], 740.0 - taken, form);
+        // And back.
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "S", "constraint": "c4", "value": "5 mm"}),
+        );
+        clean(&mut s, 0, &format!("{form}, level again"));
+    }
+}
+
+/// R2-1 (b). Where the guard stays (a rectangle written with `w` and `h`:
+/// a size below 0 would flip its lines) and a person tilts the guarded
+/// line by hand, the sketch fails, and its words say what the blamed
+/// constraint is and that deleting it lets the line tilt; the guard's
+/// note says the same. With the guard deleted the corner follows the
+/// tilt, the sizes, and comes back from half round as the tilted
+/// rectangle does.
+#[test]
+fn a_guarded_line_tilted_by_hand_names_its_guard_and_follows_once_it_is_deleted() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    set(&mut s, "w", mm(40.0));
+    set(&mut s, "h", mm(20.0));
+    run(
+        &mut s,
+        "sketch.polyline",
+        json!({"sketch": "S", "closed": true, "points": [
+            ["0 mm", "0 mm"], ["w", "0 mm"], ["w", "h"], ["0 mm", "h"]]}),
+    );
+    let rounded = run(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+    );
+    assert_eq!(rounded["status"], "ok", "{rounded}");
+    assert_eq!(rounded["dof"], 0, "{rounded}");
+    // One guard, on the bottom (e5, the line that ends at the corner).
+    let kept = rounded["kept"].as_object().unwrap();
+    assert_eq!(kept.len(), 1, "{rounded}");
+    let (guard, note) = kept.iter().next().unwrap();
+    assert_eq!(note, KEPT_WAY, "{rounded}");
+    assert_eq!(rounded["redundant"], json!([guard]), "{rounded}");
+    extrude(&mut s, 1.0);
+    for name in ["w", "h"] {
+        run(&mut s, "variable.publish", json!({"name": name}));
+    }
+    // The y of e2 (c4) to 8 mm: the bottom tilted by hand.
+    run(
+        &mut s,
+        "sketch.edit",
+        json!({"sketch": "S", "constraint": "c4", "value": "8 mm"}),
+    );
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    assert_eq!(inspected["status"], "failed", "{inspected}");
+    let words = str_of(&inspected["error"]);
+    assert!(
+        words.contains(&format!(
+            ". {guard} keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt or turn, delete {guard}"
+        )),
+        "{words}"
+    );
+    assert!(
+        words.contains("c4 holds the y of e2 at `8 mm`, now 8 mm"),
+        "{words}"
+    );
+    let entry = inspected["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == guard.as_str())
+        .unwrap();
+    assert_eq!(entry["note"], KEPT_WAY, "{entry}");
+    // The guard deleted: the tilt is drawn.
+    let deleted = run(
+        &mut s,
+        "sketch.delete",
+        json!({"sketch": "S", "constraint": guard}),
+    );
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+    assert_eq!(deleted["dof"], 0, "{deleted}");
+    assert!(deleted.get("redundant").is_none(), "{deleted}");
+    // (0, 0), (w, 8), (w, h), (0, h): w (2 h - 8) / 2, less the corner
+    // at (w, 8), a quarter turn and atan(8 / w).
+    let right =
+        |w: f64, h: f64| w * (2.0 * h - 8.0) / 2.0 - rounded_off(3.0, PI / 2.0 + 8.0_f64.patan2(w));
+    close(&body(&mut s, "Body")["volume"], right(40.0, 20.0), "tilted");
+    run(
+        &mut s,
+        "variable.set",
+        json!({"name": "w", "expr": "30 mm"}),
+    );
+    clean(&mut s, 0, "tilted, w 30");
+    close(
+        &body(&mut s, "Body")["volume"],
+        right(30.0, 20.0),
+        "tilted, w 30",
+    );
+    // Both sizes below 0 in one step, and back in one step: drawn there
+    // or failed, and back as it was.
+    for (w, h) in [
+        (-40.0, -20.0),
+        (-400.0, -200.0),
+        (400.0, 200.0),
+        (-10.0, -20.0),
+    ] {
+        run(
+            &mut s,
+            "param.set",
+            json!({"values": {"w": mm(w), "h": mm(h)}}),
+        );
+        let there = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        println!(
+            "TILTED without its guard at ({w}, {h}): {}",
+            there["status"]
+        );
+        run(
+            &mut s,
+            "param.set",
+            json!({"values": {"w": "40 mm", "h": "20 mm"}}),
+        );
+        clean(&mut s, 0, &format!("back from ({w}, {h})"));
+        close(
+            &body(&mut s, "Body")["volume"],
+            right(40.0, 20.0),
+            &format!("back from ({w}, {h})"),
+        );
+    }
+}
+
+/// R2-2. A rectangle whose lines are level only by the values of their
+/// ends, written apart (`"w"` and `"w + 0 mm"`, `"0"` and `"0 mm"`), is
+/// guarded as one written alike: both sizes below 0 in one step fail the
+/// sketch naming the size, nothing is stored half round, and the sizes
+/// back are the rectangle (the review's round two: without a guard it was
+/// stored half round at (-400, -200) and the step back failed). The grid
+/// of `sketch_corners_fold.rs` walks these and their kin.
+#[test]
+fn a_rectangle_level_by_values_written_apart_is_guarded() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    set(&mut s, "w", mm(40.0));
+    set(&mut s, "h", mm(20.0));
+    run(
+        &mut s,
+        "sketch.polyline",
+        json!({"sketch": "S", "closed": true, "points": [
+            ["0 mm", "0 mm"], ["w", "0"], ["w + 0 mm", "h"], ["0", "h"]]}),
+    );
+    let rounded = run(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+    );
+    assert_eq!(rounded["status"], "ok", "{rounded}");
+    let kept = rounded["kept"].as_object().unwrap();
+    assert_eq!(kept.len(), 1, "{rounded}");
+    assert!(kept.values().all(|note| note == KEPT_WAY), "{rounded}");
+    extrude(&mut s, 1.0);
+    let right = 800.0 - (1.0 - PI / 4.0) * 9.0;
+    close(&body(&mut s, "Body")["volume"], right, "drawn");
+    for name in ["w", "h"] {
+        run(&mut s, "variable.publish", json!({"name": name}));
+    }
+    for (w, h) in [(-400.0, -200.0), (-40.0, -20.0), (-40.0, 20.0)] {
+        run(
+            &mut s,
+            "param.set",
+            json!({"values": {"w": mm(w), "h": mm(h)}}),
+        );
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        assert_eq!(inspected["status"], "failed", "({w}, {h}): {inspected}");
+        let words = str_of(&inspected["error"]);
+        assert!(words.contains("`w`, now "), "({w}, {h}): {words}");
+        run(
+            &mut s,
+            "param.set",
+            json!({"values": {"w": "40 mm", "h": "20 mm"}}),
+        );
+        close(
+            &body(&mut s, "Body")["volume"],
+            right,
+            &format!("back from ({w}, {h})"),
+        );
+    }
+}
+
+/// R2-3. A size whose cut would be shorter than the document's tolerance
+/// is refused at the command, with the smallest that works: a corner's
+/// ties are lines from its cuts to the corner point, and a line no longer
+/// than the tolerance has no direction for the solve (the sketch was left
+/// failed on its own ties). A corner of 150 degrees at a tolerance of
+/// 1e-6: a radius of two tolerances begins 0.54 of a tolerance from the
+/// corner point; a cut by a distance of two tolerances has its middle
+/// half a tolerance above the first line.
+#[test]
+fn a_cut_shorter_than_the_tolerance_is_refused_with_the_smallest_that_works() {
+    let drawn = || -> Session {
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        // The corner at e2 = (20, 0): the way turns left by 30 degrees
+        // there, so its angle is 150.
+        let (c, sn) = (30.0_f64.to_radians().pcos(), 30.0_f64.to_radians().psin());
+        run(
+            &mut s,
+            "sketch.polyline",
+            json!({"sketch": "S", "closed": true, "points": [
+                [0, 0], [20, 0], [20.0 + 20.0 * c, 20.0 * sn], [0, 30]]}),
+        );
+        s
+    };
+    let mut s = drawn();
+    refused(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": 2e-6}),
+        "is too small for the corner at e2: what it cuts from e5 would be",
+    );
+    refused(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": 2e-6}),
+        "the smallest radius that works there is more than 0.00000373",
+    );
+    // Five tolerances: 1.34 of a tolerance along each line, drawn.
+    let rounded = run(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e2"], "radius": 5e-6}),
+    );
+    assert_eq!(rounded["status"], "ok", "{rounded}");
+    let mut s = drawn();
+    refused(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e2"], "distance": 2e-6}),
+        "is too small for the corner at e2: the middle of its cut above e5 would be",
+    );
+    refused(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e2"], "distance": 2e-6}),
+        "the smallest distance that works there is more than 0.00000",
+    );
+    let cut = run(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e2"], "distance": 8e-6}),
+    );
+    assert_eq!(cut["status"], "ok", "{cut}");
+}
+
+/// A person who deletes the `horizontal` of a line whose corner guards
+/// its way is told that the line is still held, and by what; the guard
+/// keeps its note when it is no longer redundant.
+#[test]
+fn a_lines_own_level_deleted_says_the_guard_still_holds_it() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    made(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["40 mm", "20 mm"]}),
+        0,
+        "the rectangle",
+    );
+    let rounded = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e3"], "radius": "3 mm"}),
+        0,
+        "rounded",
+    );
+    let kept = rounded["kept"].as_object().unwrap();
+    assert_eq!(kept.len(), 1, "{rounded}");
+    let guard = kept.keys().next().unwrap().clone();
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let level = inspected["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "horizontal" && c["entities"] == json!(["e5"]))
+        .unwrap()["id"]
+        .clone();
+    let deleted = run(
+        &mut s,
+        "sketch.delete",
+        json!({"sketch": "S", "constraint": level}),
+    );
+    assert_eq!(deleted["dof"], 0, "{deleted}");
+    let warning = str_of(&deleted["warnings"][0]);
+    assert!(
+        warning.starts_with(&format!(
+            "e5 is still held level by {guard}, the corner's guard of the way it was drawn"
+        )),
+        "{warning}"
+    );
+    assert!(deleted.get("redundant").is_none(), "{deleted}");
+    let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let entry = inspected["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == guard.as_str())
+        .unwrap();
+    assert_eq!(entry["state"], "satisfied", "{entry}");
+    assert_eq!(entry["note"], KEPT_WAY, "{entry}");
 }
 
 #[test]

@@ -1352,13 +1352,26 @@ fn dimension_words(
 ) -> String {
     let mut sources: Vec<&str> = Vec::new();
     let mut held: Vec<String> = Vec::new();
+    // Blamed dimensions that are as they were: said after what changed.
+    let mut same: Vec<String> = Vec::new();
+    // A corner's hold of a line's way among the blamed: what it is, and
+    // that deleting it lets the line tilt (its note says to leave it in,
+    // and the failure's own words say to change or delete it).
+    let mut guards: Vec<String> = Vec::new();
     for id in blamed {
-        if held.len() >= MAX_CHANGED {
+        if held.len() + same.len() >= MAX_CHANGED {
             break;
         }
         let Ok(constraint) = sketch.constraint(*id) else {
             continue;
         };
+        if let Some(guard) = way_guard(sketch, &constraint.kind) {
+            guards.push(format!(
+                "{id} keeps the line {} the way it was drawn ({}); to let the line tilt or turn, delete {id}",
+                guard.line, guard.way
+            ));
+            continue;
+        }
         let Some(source) = constraint.kind.value().map(|expr| expr.source()) else {
             continue;
         };
@@ -1370,13 +1383,17 @@ fn dimension_words(
             .iter()
             .any(|v| names.contains(&v.name.as_str()))
             || doc.tables.iter().any(|t| names.contains(&t.name.as_str()));
-        let says = named || drawn_otherwise(doc, variables, sketch, constraint).is_some();
-        if !says || sources.contains(&source) {
+        let moved = drawn_otherwise(doc, variables, sketch, constraint).is_some();
+        if !(named || moved) || sources.contains(&source) {
             continue;
         }
         if let Some(words) = held_at(doc, variables, sketch, *id) {
             sources.push(source);
-            held.push(words);
+            if moved {
+                held.push(words);
+            } else {
+                same.push(words);
+            }
         }
     }
     let mut changed: Vec<String> = Vec::new();
@@ -1400,7 +1417,17 @@ fn dimension_words(
             changed.push(format!("{words} (drawn at {drawn})"));
         }
     }
+    // What changed first: the blamed dimensions that changed, then the
+    // others that did; a blamed dimension that is as it was comes last,
+    // said to be so, when something else changed.
     let mut out = String::new();
+    if !guards.is_empty() {
+        out.push_str(". ");
+        out.push_str(&guards.join("; "));
+    }
+    if changed.is_empty() {
+        held.append(&mut same);
+    }
     if !held.is_empty() {
         out.push_str(". ");
         out.push_str(&held.join("; "));
@@ -1412,6 +1439,10 @@ fn dimension_words(
         if more > 0 {
             out.push_str(&format!("; and {more} more"));
         }
+    }
+    if !same.is_empty() {
+        out.push_str(". As before: ");
+        out.push_str(&same.join("; "));
     }
     out
 }
@@ -2450,6 +2481,79 @@ pub(crate) fn solve_sketch(
         texts,
     };
     (status, Some(result))
+}
+
+/// A hold of the way a line was drawn: the line, and the way in words.
+pub struct WayGuard {
+    pub line: EntityId,
+    /// "level, running to the right", "upright, running up", ...
+    pub way: &'static str,
+}
+
+/// Whether a constraint is the hold that `sketch.fillet` and
+/// `sketch.chamfer` put on a level line of a corner (their `keep_ways`),
+/// known by what it ties, since a sketch keeps no record of which command
+/// made what: an angle of a whole number of quarter turns from a
+/// construction line both of whose ends are held by x and by y (the
+/// sketch's x axis line) to a line. It keeps that line the way it was
+/// drawn, so that a size taken below 0 fails the sketch rather than turn
+/// the drawing half round; a person who tilts the line meets it too, and
+/// the words of the failure say what it is and that deleting it lets the
+/// line tilt (`dimension_words`).
+pub fn way_guard(sketch: &Sketch, kind: &ConstraintKind) -> Option<WayGuard> {
+    let ConstraintKind::Angle { a, b, value } = kind else {
+        return None;
+    };
+    let axis = sketch.entity(*a).ok()?;
+    let Geometry::Line { start, end } = axis.geometry else {
+        return None;
+    };
+    let held = |point: EntityId| {
+        let by = |x: bool| {
+            sketch.constraints.iter().any(|c| match c.kind {
+                ConstraintKind::X { point: p, .. } => x && p == point,
+                ConstraintKind::Y { point: p, .. } => !x && p == point,
+                _ => false,
+            })
+        };
+        by(true) && by(false)
+    };
+    if !(axis.construction && held(start) && held(end)) {
+        return None;
+    }
+    if !matches!(sketch.entity(*b).ok()?.geometry, Geometry::Line { .. }) {
+        return None;
+    }
+    // The value as the commands write it ("0 deg", "90 deg", "180 deg",
+    // "-90 deg"), or rewritten in radians.
+    let source = value.source().trim();
+    let number =
+        source.trim_end_matches(|c: char| c.is_alphabetic() || c == '°' || c.is_whitespace());
+    let unit = source.get(number.len()..).unwrap_or_default().trim();
+    let turn = number.parse::<f64>().ok()?
+        / if unit == "rad" {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            90.0
+        };
+    let quarters = turn.round();
+    if !(turn.is_finite() && (turn - quarters).abs() < 1e-9 && quarters.abs() <= 3.0) {
+        return None;
+    }
+    let x_of = |point: EntityId| match sketch.entity(point).map(|e| &e.geometry) {
+        Ok(Geometry::Point { x, .. }) => Some(*x),
+        _ => None,
+    };
+    let forward = x_of(end)? >= x_of(start)?;
+    // Quarter turns counter-clockwise from the sketch's x direction.
+    let from_x = (quarters as i64 + if forward { 0 } else { 2 }).rem_euclid(4);
+    let way = match from_x {
+        0 => "level, running to the right",
+        1 => "upright, running up",
+        2 => "level, running to the left",
+        _ => "upright, running down",
+    };
+    Some(WayGuard { line: *b, way })
 }
 
 /// A rounded corner whose arc the solve has put with both its ends on one

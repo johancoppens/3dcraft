@@ -62,9 +62,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.fillet", "Sketch Fillet", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "radius": number or expr}"#,
-        "Rounds corners of a sketch where two lines meet, in one undo step: each corner gets an arc of radius tangent to both lines, and the lines are cut back to where it begins. The lines keep their ids, so the side faces an extrusion makes of them keep their names (side(e5)); a cap's full name lists the curves of its outline and so gains the arc: name a cap in its short form, endCap(), where a feature has to survive the rounding. A corner is the point where its two lines end (\"e2\"; ends made coincident count as one point; construction lines count only where no profile line ends) or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds several corners with one radius (the four corners of a sketch.rect: its points), 50 at most. Only a corner of two lines is rounded yet: where a line meets an arc or two arcs meet is refused, as are lines in a pattern's seed, lines a text follows and a corner rounded or cut before. The corner point stays where the lines would meet, so a dimension to it keeps its meaning: each line is held at no angle from a construction line between its new end and the corner point (an angle constraint of 0 deg), which keeps that end between the line's far end and the corner point; the arc's centre is held by a construction line from the arc's end on the first line to it, a quarter turn from that line's tie (an angle of 90 or -90 deg) on the side the corner is drawn on, and by the two ties being equally long, which puts the centre on the corner's bisector. A constraint that measures a line by its ends is rewired to those ends as they were: its length (a distance of the line) to the distance between its two points, an equal length or a midpoint to a construction line between them; each is listed under rewired, the lines made under construction, and nothing is removed. A radius given as a number is how the arcs are drawn, kept equal to each other: the sketch gains one degree of freedom; given as an expression it is held by a radius constraint on the first arc and follows the variables, and the sketch gains none. A radius the lines are too short for is refused with the largest that fits. A rounded corner keeps the side it was drawn on: when a variable later makes the radius 0 or less or more than a line has room for, or turns the corner inside out (a width below 0, the corner's angle through 0 or half a turn), or lays its two lines on each other (the rounded corner has collapsed: the two ends of its arc fall on one place), the sketch fails, saying what changed since it last solved and its value now, nothing moves, and the corner is whole again when the value is back. A rounded corner opened to within a degree of a straight line (179 degrees and more) is drawn, but from there a jump of the angle straight back to a sharp corner can fail the sketch: nothing is lost, and it follows again when the angle is first taken to 178 degrees or less. A line of the corner that is held horizontal or vertical also keeps the way it was drawn: a rectangle by two corners with a rounded or cut corner fails when a size is taken below 0, also when both are, naming the variable, and is right again when the value comes back. One such line per corner is held for that at the angle it is drawn at (0, 90, 180 or -90 deg) from the sketch's x axis line, a construction line held at plain numbers, added when the sketch has none (the one sketch.mirror makes for \"x\"); the sketch lists that constraint as redundant while the line's own horizontal or vertical is there, which is meant: leave it in (with that constraint deleted it keeps the line's direction). The construction lines a corner adds (three for a rounded corner, two or three for a cut one, listed under construction) are its ties, no part of the profile: leave them, a tie deleted leaves the corner free to fold. To take a corner back, undo it (edit.undo); no command joins the two cut lines again yet, so later it is sketch.delete of the arc and its ties and drawing the lines anew. Returns arcs (one per corner, in the order given), centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]: the line that ends at the corner, then the one that starts there, else the lower id first; a pair as given), corners (the corner points), constraints (those added: per corner the two lines' angles to their corner ties, the first tie's angle to the radius line and the two ties equal; then the arcs equal and the radius; last the x axis line's four holds, when it is added, and the kept ways of levelled lines), construction (per corner, after any line made for a rewired constraint: the tie of the first line and of the second, then the radius line at the first; last the x axis line, when it is added), redundant (the kept ways, as the sketch lists them) with kept (for each of them what it is there for, {\"c28\": \"kept to hold the way the corner's level line was drawn: leave it in\"}: they are no leftovers to clean up), and rewired ({constraint, type, was, now}) when there are any. An edge of a body between the two lines' side faces is gone: a feature that named it by those faces fails, saying they no longer meet in an edge. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
+        "Rounds corners of a sketch where two lines meet, in one undo step: an arc of radius tangent to both lines, the lines cut back to it and keeping their ids (an extrusion's side faces keep their names; name a cap endCap(), its full name gains the arc). A corner is the point where its two lines end (\"e2\") or the two lines ([\"e5\", \"e6\"], needed where more than two curves end at the point); one call rounds up to 50 corners with one radius. radius as a number is how the arcs are drawn (one degree of freedom more); as an expression it is held and follows the variables. The corner keeps the side and the way it was drawn: a value that cannot be drawn (the radius 0 or less or too large for a line, the corner turned inside out or its two lines laid on each other, a size below 0 of a level rectangle written with variables) fails the sketch saying what changed, nothing moves, and the corner is whole again when the value is back. Refused at the command: a radius too large or too small for a corner (with the largest or the smallest that works), a corner of a line and an arc, a corner rounded or cut before, lines in a pattern's seed or under a text. Limit: a rounded corner opened to 179 degrees or flatter is drawn, but a jump of the angle from there straight back to a sharp corner can fail the sketch; take the angle to 178 degrees or less first. The construction lines it adds are the corner's ties: leave them, and take a corner back with edit.undo. Returns arcs, centers, points (per corner the arc's ends: [on the first line, on the second]), sides (per corner [first line, second line]), corners, constraints, construction, rewired (constraints moved from a line onto its ends) and, beside redundant, kept: what each constraint listed there is kept for (a level line's way; leave it in unless the line is to tilt). More: docs/guide/concepts.md, Corners and mirrors. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [\"e1\", \"e2\", \"e3\", \"e4\"], \"radius\": 3}", doc: true, sketch_fillet),
     spec!("sketch.chamfer", "Sketch Chamfer", r#"{"sketch": id or name, "corners": [point id or [line id, line id], ...], "distance": number or expr, "second": number or expr, "angle": number or expr}"#,
-        "Cuts corners of a sketch where two lines meet with a straight line, in one undo step, the lines cut back to its ends and keeping their ids (sketch.fillet rounds them; the corners are given as there: the point where two lines end, \"e2\", or the two lines, [\"e5\", \"e6\"], several at once, 50 at most). Three forms, as feature.chamfer has them: distance alone, the same along both lines from the corner; distance and second, distance along the corner's first line and second along the other; distance and angle, distance along the first line and the cut leaving that line at angle, measured inside the corner between the cut and the first line (a bare number is in the document's angle unit; 45 deg at a square corner cuts the same along both). The first line is the one that ends at the corner, then the one that starts there, else the lower id first; a pair is taken as given, and the answer's sides says which. Only a corner of two lines is cut yet; lines in a pattern's seed, lines a text follows and a corner rounded or cut before are refused. The corner point stays, each line held at no angle from a construction line between its new end and the corner point, and constraints that measure a line by its ends are rewired, as for sketch.fillet; the side faces keep their names and a cap's full name gains the cut, as there. Sizes are numbers or expressions in the document's variables: plain numbers alone are a free drawing, two degrees of freedom more per corner; once any value is an expression every value is held (a plain number at that number): distance and second as the distances from the corner point along each line, angle by an angle constraint from the first line's tie (which runs as the line does) to the cut, so the sketch gains none and follows the variables. The cut keeps the side of the corner it was drawn on: by that angle, or, in every other form, by the middle of the cut (a point held there by a midpoint constraint) and a construction line to it from its foot on the first line, a quarter turn from the first line's tie. A size the lines are too short for is refused, with the largest distance that fits where there is one. When a variable later makes a distance 0 or less or more than its line has, an angle 0 or less or so wide that the cut misses the second line, or turns the corner inside out, the sketch fails, saying what changed since it last solved and its value now, nothing moves, and the corner is whole again when the value is back; a line of the corner held horizontal or vertical keeps the way it was drawn, as for sketch.fillet (a constraint listed as redundant, which is meant: the answer says what it is there for under kept). The construction lines are the corner's ties, to be left alone, and a corner is taken back by edit.undo, as for sketch.fillet. Returns lines (the cut of each corner, in the order given), points (per corner the cut's ends: [on the first line, on the second]), sides, corners, constraints (those added: per corner the two lines' angles to their corner ties, where no angle is held the middle of the cut and its foot's two, then the holds; last the x axis line's holds, when it is added, and the kept ways of levelled lines), construction (per corner, after any line made for a rewired constraint: the tie of the first line and of the second, then the line from the foot to the cut's middle; last the x axis line, when it is added) and rewired when there are any. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [[\"e5\", \"e6\"]], \"distance\": 4, \"angle\": \"30 deg\"}", doc: true, sketch_chamfer),
+        "Cuts corners of a sketch where two lines meet with a straight line, in one undo step, the lines cut back to its ends and keeping their ids; corners as for sketch.fillet (the point where two lines end, \"e2\", or the two lines, [\"e5\", \"e6\"]; up to 50 a call). Three forms: distance alone, the same along both lines; distance and second, along the corner's first line and along the other; distance and angle, the cut leaving the first line at angle inside the corner (45 deg at a square corner cuts the same along both). The first line is the one that ends at the corner, then the one that starts there, else the lower id; a pair is taken as given, and sides in the answer says which. Plain numbers are a free drawing (two degrees of freedom more per corner); once any value is an expression every value is held and follows the variables. The cut keeps the side and the way it was drawn: a value that cannot be drawn (a distance 0 or less or longer than its line, an angle whose cut misses the second line, the corner turned inside out, a size below 0 of a level rectangle written with variables) fails the sketch saying what changed, nothing moves, and the corner is whole again when the value is back. Refused at the command: a size too large or too small for a corner (with the largest or the smallest distance that works where there is one), a corner of a line and an arc, a corner rounded or cut before, lines in a pattern's seed or under a text. The construction lines it adds are the corner's ties: leave them, and take a corner back with edit.undo. Returns lines (the cuts), points (per corner the cut's ends: [on the first line, on the second]), sides, corners, constraints, construction, rewired and, beside redundant, kept (as for sketch.fillet). More: docs/guide/concepts.md, Corners and mirrors. Example, after sketch.rect {\"sketch\": \"S\", \"from\": [0, 0], \"to\": [40, 20]}: {\"sketch\": \"S\", \"corners\": [[\"e5\", \"e6\"]], \"distance\": 4, \"angle\": \"30 deg\"}", doc: true, sketch_chamfer),
 ];
 
 /// Most corners one command rounds or cuts. A corner costs the solver
@@ -572,6 +572,101 @@ fn fits(plans: &[Plan], tolerance: f64, what: &str, name: &str) -> Result<(), Sk
     Ok(())
 }
 
+/// Refuses cuts too small to be drawn. A corner's ties are lines from
+/// its cuts to the corner point, held by angles, and a line no longer
+/// than the document's tolerance has no direction for the solve: such a
+/// corner was made and left the sketch failed on its own ties (a corner
+/// of 150 degrees rounded by two tolerances begins 0.54 of a tolerance
+/// from its point; the review's round two). So what a corner cuts from
+/// each line, the cut from one line to the other and, where the cut's
+/// side is carried by the foot of its middle (`foot`), the middle's
+/// height above the first line must each be more than the tolerance.
+/// `what` and `name` as for `fits`; the smallest size that works is said
+/// where the command has one size.
+fn reaches(
+    plans: &[Plan],
+    tolerance: f64,
+    what: &str,
+    name: &str,
+    foot: bool,
+) -> Result<(), SketchError> {
+    for plan in plans {
+        let (shape, take) = (&plan.shape, &plan.take);
+        let across = |d1: f64, d2: f64| {
+            (d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * shape.cos)
+                .max(0.0)
+                .sqrt()
+        };
+        let both = take.per1.zip(take.per2);
+        let mut pieces = vec![
+            (
+                format!("what it cuts from {}", plan.corner.first.line),
+                take.d1,
+                take.per1,
+            ),
+            (
+                format!("what it cuts from {}", plan.corner.second.line),
+                take.d2,
+                take.per2,
+            ),
+            (
+                "its cut from one line to the other".to_string(),
+                across(take.d1, take.d2),
+                both.map(|(a, b)| across(a, b)),
+            ),
+        ];
+        if foot {
+            pieces.push((
+                format!("the middle of its cut above {}", plan.corner.first.line),
+                take.d2 * shape.sin / 2.0,
+                take.per2.map(|per| per * shape.sin / 2.0),
+            ));
+        }
+        let Some((piece, length, _)) = pieces
+            .iter()
+            .find(|(_, length, _)| !(length.is_finite() && *length > tolerance))
+        else {
+            continue;
+        };
+        let smallest = pieces
+            .iter()
+            .map(|(_, _, per)| per.map(|per| tolerance / per))
+            .collect::<Option<Vec<f64>>>()
+            .and_then(|each| each.into_iter().reduce(f64::max))
+            .filter(|min| min.is_finite());
+        return invalid(format!(
+            "{what} is too small for the corner at {}: {piece} would be {length} long, not more than the document's tolerance ({tolerance}), and the corner could not be held{}",
+            plan.corner.point,
+            match smallest {
+                Some(min) => format!("; the smallest {name} that works there is more than {min}"),
+                None => String::new(),
+            }
+        ));
+    }
+    Ok(())
+}
+
+/// What `keep_ways` asks of the document: the names of its variables and
+/// tables (an expression written with one can change by a value), and its
+/// tolerance.
+struct Ways {
+    names: Vec<String>,
+    tolerance: f64,
+}
+
+fn ways(session: &Session, tolerance: f64) -> Result<Ways, CommandError> {
+    let doc = session.document()?.history.current();
+    Ok(Ways {
+        names: doc
+            .variables
+            .iter()
+            .map(|v| v.name.clone())
+            .chain(doc.tables.iter().map(|t| t.name.clone()))
+            .collect(),
+        tolerance,
+    })
+}
+
 // ---------------------------------------------------------------- making
 
 /// What a command made, for its answer.
@@ -749,7 +844,7 @@ fn tie_side(
 }
 
 /// What the hold of a levelled line's way is there for (`keep_ways`).
-const KEPT_WAY: &str = "kept to hold the way the corner's level line was drawn: leave it in";
+const KEPT_WAY: &str = "kept to hold the way this level line was drawn: leave it in unless you want the line to tilt or turn";
 /// What a mirror's hold of a shared point on its line is there for.
 const KEPT_ON_MIRROR: &str = "kept to hold the mirror's shared point on its line: leave it in";
 
@@ -764,11 +859,11 @@ const KEPT_ON_MIRROR: &str = "kept to hold the mirror's shared point on its line
 /// otherwise go wrong with the sketch ok. Found by what the constraint
 /// ties, since a sketch keeps no record of which command made what.
 pub(crate) fn kept_note(s: &Sketch, kind: &ConstraintKind) -> Option<&'static str> {
-    const X: Xy = (1.0, 0.0);
     match *kind {
-        ConstraintKind::Angle { a, b, .. } => (levelled(s, b)
-            && axis_line(s, X, 0.0).is_some_and(|(axis, _, _)| axis == a))
-        .then_some(KEPT_WAY),
+        // Known as regeneration knows it, which names it where it fails
+        // the sketch; also when the line's own `horizontal` is gone and
+        // the guard alone holds it.
+        ConstraintKind::Angle { .. } => craft3d_regen::way_guard(s, kind).map(|_| KEPT_WAY),
         ConstraintKind::PointOn { point, curve } => {
             let mut mirrors = false;
             for c in &s.constraints {
@@ -841,13 +936,53 @@ fn drawn_end(s: &Sketch, line: EntityId, end: EntityId) -> EntityId {
         .unwrap_or(end)
 }
 
-/// Whether `line` can only lie along one axis of the sketch: held level
-/// or upright by a constraint of its own, or drawn between two points
-/// whose y (or whose x) is held at one and the same expression (a
-/// rectangle drawn as a polyline from `w` and `h`: its bottom runs from
-/// `["0 mm", "0 mm"]` to `["w", "0 mm"]`). Such a line cannot turn, it
-/// can only flip.
-fn levelled(s: &Sketch, line: EntityId) -> bool {
+/// Whether an expression is written with a variable or a table of the
+/// document (a unit or a function is a name too, and no value that
+/// changes).
+fn names_a_value(expr: &Expr, names: &[String]) -> bool {
+    craft3d_expr::names_in(expr.source())
+        .iter()
+        .any(|name| names.iter().any(|known| known == name))
+}
+
+/// Whether `line` lies along one axis of the sketch and a value can flip
+/// it: held level or upright by a constraint of its own, or drawn between
+/// two points whose y (or whose x) are both held and are the same value
+/// now, within the tolerance (a rectangle drawn as a polyline from `w`
+/// and `h`: its bottom runs from `["0 mm", "0 mm"]` to `["w", "0"]`; the
+/// values are compared, not how they are written, the review's round two:
+/// `"w"` and `"w + 0 mm"` are one upright line). Such a line cannot turn
+/// by a value, it can only flip. Not a line whose two points are held, all
+/// four coordinates, at numbers a person wrote (no variable or table in
+/// any of them): only an edit of those numbers moves it, and an edit that
+/// tilts it is a person tilting it, which a guard would refuse.
+fn levelled(s: &Sketch, line: EntityId, names: &[String], tolerance: f64) -> bool {
+    let Ok((start, end)) = line_ends(s, line) else {
+        return false;
+    };
+    let (from, to) = (drawn_end(s, line, start), drawn_end(s, line, end));
+    if from == to {
+        return false;
+    }
+    let held = |point: EntityId, x: bool| {
+        s.constraints.iter().find_map(|c| match &c.kind {
+            ConstraintKind::X { point: p, value } if x && *p == point => Some(value),
+            ConstraintKind::Y { point: p, value } if !x && *p == point => Some(value),
+            _ => None,
+        })
+    };
+    let coordinates = [
+        held(from, true),
+        held(from, false),
+        held(to, true),
+        held(to, false),
+    ];
+    if coordinates
+        .iter()
+        .all(|at| at.is_some_and(|expr| !names_a_value(expr, names)))
+    {
+        return false;
+    }
     if s.constraints.iter().any(|c| {
         matches!(c.kind,
             ConstraintKind::Horizontal { a, b: None } | ConstraintKind::Vertical { a, b: None }
@@ -855,25 +990,14 @@ fn levelled(s: &Sketch, line: EntityId) -> bool {
     }) {
         return true;
     }
-    let Ok((start, end)) = line_ends(s, line) else {
+    let (Ok(a), Ok(b)) = (place_of(s, from), place_of(s, to)) else {
         return false;
     };
-    let (from, to) = (drawn_end(s, line, start), drawn_end(s, line, end));
-    let held = |point: EntityId, x: bool| {
-        s.constraints.iter().find_map(|c| match &c.kind {
-            ConstraintKind::X { point: p, value } if x && *p == point => {
-                Some(value.source().trim())
-            }
-            ConstraintKind::Y { point: p, value } if !x && *p == point => {
-                Some(value.source().trim())
-            }
-            _ => None,
+    [(true, a.0, b.0), (false, a.1, b.1)]
+        .into_iter()
+        .any(|(x, p, q)| {
+            held(from, x).is_some() && held(to, x).is_some() && (p - q).abs() <= tolerance
         })
-    };
-    from != to
-        && [true, false]
-            .into_iter()
-            .any(|x| held(from, x).is_some_and(|at| held(to, x) == Some(at)))
 }
 
 /// A level line keeps its way. A line that can only lie along an axis
@@ -896,7 +1020,12 @@ fn levelled(s: &Sketch, line: EntityId) -> bool {
 /// that level it, are there the solver lists this hold as redundant,
 /// which is meant; with those deleted it keeps the line's direction. A corner one of whose levelled
 /// lines is held so already (by a corner at its other end) gets none.
-fn keep_ways(s: &mut Sketch, plans: &[Plan], made: &mut Made) -> Result<(), SketchError> {
+fn keep_ways(
+    s: &mut Sketch,
+    plans: &[Plan],
+    made: &mut Made,
+    ways: &Ways,
+) -> Result<(), SketchError> {
     const X: Xy = (1.0, 0.0);
     let kept = |s: &Sketch, line: EntityId| {
         s.constraints.iter().any(|c| match c.kind {
@@ -908,7 +1037,10 @@ fn keep_ways(s: &mut Sketch, plans: &[Plan], made: &mut Made) -> Result<(), Sket
     };
     for plan in plans {
         let lines = [plan.corner.first.line, plan.corner.second.line];
-        let level: Vec<EntityId> = lines.into_iter().filter(|l| levelled(s, *l)).collect();
+        let level: Vec<EntityId> = lines
+            .into_iter()
+            .filter(|l| levelled(s, *l, &ways.names, ways.tolerance))
+            .collect();
         let Some(&line) = level.first() else {
             continue;
         };
@@ -964,6 +1096,7 @@ fn round_corners(
     plans: &[Plan],
     radius: &Given,
     held: bool,
+    ways: &Ways,
 ) -> Result<Made, SketchError> {
     let mut made = Made::default();
     let r = radius.value;
@@ -1063,7 +1196,7 @@ fn round_corners(
                 })?);
         }
     }
-    keep_ways(s, plans, &mut made)?;
+    keep_ways(s, plans, &mut made, ways)?;
     Ok(made)
 }
 
@@ -1095,7 +1228,12 @@ fn signed(angle: &Given, negative: bool) -> Expr {
     }
 }
 
-fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made, SketchError> {
+fn cut_corners(
+    s: &mut Sketch,
+    plans: &[Plan],
+    chamfer: &Chamfer,
+    ways: &Ways,
+) -> Result<Made, SketchError> {
     let mut made = Made::default();
     for plan in plans {
         let (corner, shape) = (&plan.corner, &plan.shape);
@@ -1202,7 +1340,7 @@ fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made
         }
         record(&mut made, corner, cut, [t1, t2]);
     }
-    keep_ways(s, plans, &mut made)?;
+    keep_ways(s, plans, &mut made, ways)?;
     Ok(made)
 }
 
@@ -1287,6 +1425,7 @@ fn sketch_fillet(session: &mut Session, params: &Value) -> Run {
     };
     let held = radius.expr.is_some();
     let r = radius.value;
+    let ways = ways(session, tolerance)?;
     let label = if corners.len() == 1 {
         "Round corner"
     } else {
@@ -1305,8 +1444,10 @@ fn sketch_fillet(session: &mut Session, params: &Value) -> Run {
                 per2: Some(per),
             })
         })?;
-        fits(&plans, tolerance, &format!("a radius of {r}"), "radius")?;
-        round_corners(s, &plans, &radius, held)
+        let what = format!("a radius of {r}");
+        fits(&plans, tolerance, &what, "radius")?;
+        reaches(&plans, tolerance, &what, "radius", false)?;
+        round_corners(s, &plans, &radius, held, &ways)
     })?;
     sketch_result(session, id, Some(&before), answer(&made, "arcs"))
 }
@@ -1365,6 +1506,10 @@ fn sketch_chamfer(session: &mut Session, params: &Value) -> Run {
         second,
         held,
     };
+    // The cut's side is carried by the foot of its middle on the first
+    // line, but where its angle is held (`cut_corners`).
+    let foot = !(chamfer.held && matches!(chamfer.second, Second::Angle(_)));
+    let ways = ways(session, tolerance)?;
     let label = if corners.len() == 1 {
         "Chamfer corner"
     } else {
@@ -1417,7 +1562,8 @@ fn sketch_chamfer(session: &mut Session, params: &Value) -> Run {
             })
         })?;
         fits(&plans, tolerance, &what, "distance")?;
-        cut_corners(s, &plans, &chamfer)
+        reaches(&plans, tolerance, &what, "distance", foot)?;
+        cut_corners(s, &plans, &chamfer, &ways)
     })?;
     sketch_result(session, id, Some(&before), answer(&made, "lines"))
 }
