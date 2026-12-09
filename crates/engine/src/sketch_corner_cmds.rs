@@ -649,7 +649,7 @@ fn cut_back(s: &mut Sketch, side: Side, to: EntityId, made: &mut Made) -> Result
 /// The value of the angle that ties a cut's end to its corner point.
 const SAME_WAY: &str = "0 deg";
 
-fn turn(a: EntityId, b: EntityId, value: &str) -> ConstraintKind {
+fn angled(a: EntityId, b: EntityId, value: &str) -> ConstraintKind {
     ConstraintKind::Angle {
         a,
         b,
@@ -696,7 +696,7 @@ fn tie_side(
     };
     made.construction.push(tie);
     made.constraints
-        .push(s.add_constraint(turn(side.line, tie, SAME_WAY))?);
+        .push(s.add_constraint(angled(side.line, tie, SAME_WAY))?);
     Ok(tie)
 }
 
@@ -800,7 +800,7 @@ fn round_corners(
             made.construction.push(spoke);
             let value = quarter(way, (c.0 - at.0, c.1 - at.1));
             made.constraints
-                .push(s.add_constraint(turn(side.line, spoke, value))?);
+                .push(s.add_constraint(angled(side.line, spoke, value))?);
         }
         record(&mut made, corner, arc, [t1, t2]);
         made.centers.push(center);
@@ -902,7 +902,7 @@ fn cut_corners(s: &mut Sketch, plans: &[Plan], chamfer: &Chamfer) -> Result<Made
             let down = along((0.0, 0.0), shape.u1, reach);
             let value = quarter(way, (across.0 - down.0, across.1 - down.1));
             made.constraints
-                .push(s.add_constraint(turn(corner.first.line, square, value))?);
+                .push(s.add_constraint(angled(corner.first.line, square, value))?);
         }
         if chamfer.held {
             made.constraints
