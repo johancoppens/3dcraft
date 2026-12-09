@@ -2473,6 +2473,25 @@ pub(crate) fn solve_sketch(
 /// construction lines that an angle constraint holds): any other arc with
 /// its ends on one place is left to whoever uses it.
 fn collapsed_corner(sketch: &Sketch, points: &Points, tolerance: f64) -> Option<String> {
+    // Reached only where a solve has succeeded. A sketch without an angle
+    // constraint, or without an arc, is done after one pass over its
+    // constraints or its entities.
+    let held: Vec<EntityId> = sketch
+        .constraints
+        .iter()
+        .filter_map(|c| match c.kind {
+            ConstraintKind::Angle { b, .. } => Some(b),
+            _ => None,
+        })
+        .collect();
+    if held.is_empty()
+        || !sketch
+            .entities
+            .iter()
+            .any(|entity| matches!(entity.geometry, Geometry::Arc { .. }))
+    {
+        return None;
+    }
     let at = |id: EntityId| match points.binary_search_by_key(&id, |(point, ..)| *point) {
         Ok(found) => points.get(found).map(|&(_, x, y)| (x, y)),
         Err(_) => None,
@@ -2482,17 +2501,15 @@ fn collapsed_corner(sketch: &Sketch, points: &Points, tolerance: f64) -> Option<
         .entities
         .iter()
         .filter_map(|entity| match entity.geometry {
-            Geometry::Line { start, end }
-                if entity.construction
-                    && sketch.constraints.iter().any(
-                        |c| matches!(c.kind, ConstraintKind::Angle { b, .. } if b == entity.id),
-                    ) =>
-            {
+            Geometry::Line { start, end } if entity.construction && held.contains(&entity.id) => {
                 Some((start, end))
             }
             _ => None,
         })
         .collect();
+    if ties.len() < 2 {
+        return None;
+    }
     // The points such lines join `point` to.
     let reach = |point: EntityId| -> Vec<EntityId> {
         ties.iter()

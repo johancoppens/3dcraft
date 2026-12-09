@@ -1500,6 +1500,208 @@ fn fifty_corners_in_one_call_follow_their_variables() {
     }
 }
 
+/// More corners than one call takes, in further calls on the same
+/// polygon: 75 (50 and 25) follow the polygon's size and their radius as
+/// 50 do; 100 (50 and 50) are drawn, and a change of a variable then
+/// either follows or fails the sketch saying that the solve exceeded its
+/// work limit (measured: it fails), with the sketch right again at the
+/// values it was drawn with. Where that stops is the sketch's solve, not
+/// the command.
+#[test]
+fn corners_in_further_calls_follow_up_to_what_the_solve_carries() {
+    for (sides, must_follow) in [(75_usize, true), (100, false)] {
+        let n = sides as f64;
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        set(&mut s, "pr", mm(100.0));
+        set(&mut s, "rr", mm(1.0));
+        let polygon = run(
+            &mut s,
+            "sketch.polygon",
+            json!({"sketch": "S", "center": ["0 mm", "0 mm"], "sides": sides, "radius": "pr"}),
+        );
+        assert_eq!(polygon["dof"], 0, "{polygon}");
+        let corners = polygon["points"].as_array().unwrap().clone();
+        for chunk in corners.chunks(50) {
+            // Each call with a radius of its own, held at the same
+            // variable.
+            let rounded = run(
+                &mut s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": chunk, "radius": "rr"}),
+            );
+            assert_eq!(rounded["status"], "ok", "{sides}: {rounded}");
+            assert_eq!(rounded["dof"], 0, "{sides}: {rounded}");
+        }
+        extrude(&mut s, 1.0);
+        let area = |big: f64, r: f64| {
+            n / 2.0 * big * big * (2.0 * PI / n).psin() - n * r * r * ((PI / n).ptan() - PI / n)
+        };
+        close(&body(&mut s, "Body")["volume"], area(100.0, 1.0), "drawn");
+        for (name, value, big, r) in [("pr", 200.0, 200.0, 1.0), ("rr", 2.0, 200.0, 2.0)] {
+            set(&mut s, name, mm(value));
+            let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+            let what = format!("{sides} corners, {name} {value}");
+            if inspected["status"] == "ok" {
+                close(&body(&mut s, "Body")["volume"], area(big, r), &what);
+            } else {
+                assert!(!must_follow, "{what}: {}", inspected["error"]);
+                let words = inspected["error"].as_str().unwrap();
+                assert!(words.contains("exceeded its work limit"), "{what}: {words}");
+                assert!(
+                    words.contains(&format!("`{name}`, now ")),
+                    "{what}: {words}"
+                );
+            }
+        }
+        set(&mut s, "pr", mm(100.0));
+        set(&mut s, "rr", mm(1.0));
+        clean(
+            &mut s,
+            0,
+            &format!("{sides} corners, the values drawn with"),
+        );
+        close(
+            &body(&mut s, "Body")["volume"],
+            area(100.0, 1.0),
+            &format!("{sides} corners, the values drawn with"),
+        );
+    }
+}
+
+/// The check of the solved state that refuses a collapsed rounded corner
+/// (`collapsed_corner` in `crates/regen/src/sketch.rs`), met by a drawing
+/// made by hand of raw sketch commands: an arc whose two ends are joined
+/// to one point by construction lines, each held by an angle constraint
+/// (here from a free construction line, so that the sketch keeps two
+/// degrees of freedom and nothing is held twice). Every point of the arc
+/// is held by its coordinates, the ends 0, a half, 2, 10 and 100
+/// tolerances apart and a quarter turn apart: the sketch fails only where
+/// the ends lie within the document's tolerance of each other, at every
+/// tolerance and scale, and an arc however small beside that solves as
+/// it would without the check. The same arc with its ends on one place
+/// and one of the two lines held by no angle constraint (a person's own
+/// drawing, no corner's ties) is not looked at: it solves, as the solve
+/// alone says it does.
+#[test]
+fn only_an_arc_tied_as_a_corner_with_its_ends_within_the_tolerance_is_refused() {
+    for (tolerance, k) in [
+        (1e-9, 1e-3),
+        (1e-9, 1.0),
+        (1e-9, 1e3),
+        (1e-6, 1e-3),
+        (1e-6, 1.0),
+        (1e-6, 1e3),
+        (1e-3, 1.0),
+        (1e-3, 1e3),
+    ] {
+        for (apart, tied, collapsed) in [
+            (Some(0.0), true, true),
+            (Some(0.5), true, true),
+            (Some(2.0), true, false),
+            (Some(10.0), true, false),
+            (Some(100.0), true, false),
+            (None, true, false),
+            (Some(0.0), false, false),
+        ] {
+            let what = format!(
+                "tolerance {tolerance}, scale {k}, ends {apart:?} tolerances apart, tied {tied}"
+            );
+            let mut s = session();
+            run(
+                &mut s,
+                "file.new",
+                json!({"units": "mm", "tolerance": tolerance}),
+            );
+            run(&mut s, "sketch.create", json!({"name": "S"}));
+            let r = 10.0 * k;
+            // The arc from (r, 0) counter-clockwise about the origin: its
+            // chord is `apart` tolerances long (2 r sin(turn / 2), which
+            // is r turn to twelve digits at these sizes).
+            let turn = apart.map_or(PI / 2.0, |m| m * tolerance / r);
+            let held = |s: &mut Session, x: f64, y: f64| {
+                let made = run(
+                    s,
+                    "sketch.point",
+                    json!({"sketch": "S", "at": [mm(x), mm(y)]}),
+                );
+                made["entity"].as_str().unwrap().to_string()
+            };
+            let free = |s: &mut Session, x: f64, y: f64| {
+                let made = run(s, "sketch.point", json!({"sketch": "S", "at": [x, y]}));
+                made["entity"].as_str().unwrap().to_string()
+            };
+            let line = |s: &mut Session, from: &str, to: &str| {
+                let made = run(
+                    s,
+                    "sketch.line",
+                    json!({"sketch": "S", "from": from, "to": to, "construction": true}),
+                );
+                made["entity"].as_str().unwrap().to_string()
+            };
+            let center = held(&mut s, 0.0, 0.0);
+            let start = held(&mut s, r, 0.0);
+            // The end drawn a quarter turn on and then held where it is
+            // wanted, so that the arc is drawn as an arc.
+            let end = free(&mut s, 0.0, r);
+            let corner = held(&mut s, 2.0 * r, 0.0);
+            run(
+                &mut s,
+                "sketch.arc",
+                json!({"sketch": "S", "center": center, "start": start, "end": end}),
+            );
+            for (kind, value) in [("x", r * turn.pcos()), ("y", r * turn.psin())] {
+                run(
+                    &mut s,
+                    "sketch.constrain",
+                    json!({"sketch": "S", "type": kind, "entities": [end], "value": mm(value)}),
+                );
+            }
+            let tie1 = line(&mut s, &start, &corner);
+            let tie2 = line(&mut s, &corner, &end);
+            // Each tie held 30 degrees from a free line at its end of the
+            // arc.
+            let (down, up) = (-PI / 6.0, 5.0 * PI / 6.0);
+            let q1 = free(&mut s, r + r * down.pcos(), r * down.psin());
+            let q2 = free(
+                &mut s,
+                r * turn.pcos() + r * up.pcos(),
+                r * turn.psin() + r * up.psin(),
+            );
+            let from1 = line(&mut s, &start, &q1);
+            let from2 = line(&mut s, &end, &q2);
+            let mut pairs = vec![(from1, tie1)];
+            if tied {
+                pairs.push((from2, tie2));
+            }
+            for (from, tie) in pairs {
+                run(
+                    &mut s,
+                    "sketch.constrain",
+                    json!({"sketch": "S", "type": "angle", "entities": [from, tie], "value": "30 deg"}),
+                );
+            }
+            let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+            if collapsed {
+                assert_eq!(inspected["status"], "failed", "{what}: {inspected}");
+                let words = inspected["error"].as_str().unwrap();
+                assert!(
+                    words.starts_with(&format!(
+                        "the rounded corner at {corner} has collapsed: the two ends of its arc"
+                    )),
+                    "{what}: {words}"
+                );
+            } else {
+                assert_eq!(inspected["status"], "ok", "{what}: {inspected}");
+                assert!(
+                    inspected.get("conflicting").is_none(),
+                    "{what}: {inspected}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_corner_rounded_or_cut_before_is_refused_and_a_cuts_own_corner_is_taken() {
     let mut s = session();
