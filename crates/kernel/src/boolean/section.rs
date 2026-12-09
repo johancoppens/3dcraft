@@ -3196,8 +3196,8 @@ fn section_with(
             // apart over the rest: a ridge between the grid's samples would
             // be taken as lying on the other face (docs/design/booleans.md
             // › *A band within the tolerance hid the crossings beside it*,
-            // › *The cost of the band's mend*); and where holding them gave
-            // no evidence either way (`held_answer`).
+            // › *The cost of the band's mend*); where holding them gave no
+            // evidence either way, the grid's word stands (`held_answer`).
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && held_to_faces(&oa.surface, &ob.surface, band.same())

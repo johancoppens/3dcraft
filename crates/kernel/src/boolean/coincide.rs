@@ -98,29 +98,29 @@ pub(super) const PARTLY: Reason = "two faces lie on one another over part of whe
 /// faces between half and twice the tolerance apart get.
 pub(super) const NEARLY_ON: Reason = "two faces lie on one another over part of where one is over the other and between half and twice the tolerance apart over the rest: neither one surface there nor safely two (at the edge of tolerance)";
 
-/// Why two faces the intersection took as one surface from a grid of
-/// samples, held to each other ([`held_to_faces`]), are refused where
-/// holding them gave no evidence either way ([`held_answer`]).
-pub(super) const HELD_UNSURE: Reason = "two faces taken as lying on one another could not be held to each other point by point: too few of the points looked at could be compared with the other face, or what they read there could not be told, so whether the faces part between the points looked at first is not known";
-
 /// What a pair of faces held to each other ([`held_to_faces`]) gives for
 /// what [`coincide_within`] found: on, or refused in the words of what was
-/// found. No evidence either way is refused too ([`HELD_UNSURE`]).
+/// found. No evidence either way leaves the grid's word, as before the
+/// pair was held (and as for a freeform face held to an analytic one).
 ///
-/// **Why** (2026-12-08, the review of spline-on-spline: the answers of a
-/// held pair that leave the grid's word standing): until then no evidence
-/// left the faces taken as one, as the grid had them, and a ridge the
-/// samples did not compare would have been built as if it were not there.
-/// Counted at each place `coincide_within` answers no evidence (feet not
-/// placed, fewer samples near the other face than make an area, the
-/// normals agreeing one way and not the other, a sample not read, too
-/// little evidence, a sample far from the other face's box not told) over
-/// the review's 726 booleans, the family in `boolean_spline_on_spline.rs`,
-/// `boolean_coincident_band.rs`, the boolean corpus, the engine's
-/// benchmark and the repository's models (probe
-/// `check/spline-on-spline-unknown-probe`, never merged; Checks
-/// 48152551699 and 48152561615): never, for any kind. So none is known to
-/// be right or wrong, and none is left open.
+/// **Why** (2026-12-09, the trial Gate of spline-on-spline). For a day no
+/// evidence was refused, in words of its own: an answer that leaves the
+/// grid's word could build a ridge the samples did not compare as if it
+/// were not there, and over the review's 726 booleans, the family in
+/// `boolean_spline_on_spline.rs`, `boolean_coincident_band.rs`, the
+/// corpus, the engine's benchmark and the repository's models no pair gave
+/// it (probe `check/spline-on-spline-unknown-probe`, never merged). The
+/// Gate found it on the kayak's plates (`kayak_findings.rs`: the sheer
+/// plate against the deck over it, whose rim lies on the plate's outer
+/// skin): two faces on one surface that share no area, so that no sample
+/// of either is over the other (evidence 0, probe
+/// `check/spline-kayak-probe`), where the grid's word gives the right
+/// answer (no volume in common, a touch). The other kinds of no evidence
+/// (feet not placed, fewer samples near the other face than make an area,
+/// the normals agreeing one way and not the other, a sample not read, a
+/// sample far from the other face's box not told) are owed
+/// (docs/design/booleans.md › *Two spline faces taken as one, held to each
+/// other*).
 pub(super) fn held_answer(found: Coincidence) -> Result<(), Reason> {
     match found {
         Coincidence::Faces(_) => Ok(()),
@@ -128,7 +128,7 @@ pub(super) fn held_answer(found: Coincidence) -> Result<(), Reason> {
         // (Within twice the tolerance where they part: the words of the
         // edge of tolerance, with what to do.)
         Coincidence::NearlyOn => Err(NEARLY_ON),
-        Coincidence::Unknown => Err(HELD_UNSURE),
+        Coincidence::Unknown => Ok(()),
     }
 }
 
@@ -2008,18 +2008,19 @@ mod thin_review {
 
 #[cfg(test)]
 mod held_answers {
-    use super::{Coincidence, HELD_UNSURE, NEARLY_ON, PARTLY, held_answer};
+    use super::{Coincidence, NEARLY_ON, PARTLY, held_answer};
 
     /// A pair held to its faces is on where it lies on the other face
-    /// wherever one is over the other, and refused otherwise: where it
-    /// parts, where it parts by less than twice the tolerance, and where
-    /// holding it gave no evidence either way.
+    /// wherever one is over the other, and refused where it parts, or
+    /// parts by less than twice the tolerance; where holding it gave no
+    /// evidence either way the grid's word stands (the kayak's plates,
+    /// `kayak_findings.rs`).
     #[test]
-    fn a_held_pair_without_evidence_is_refused() {
+    fn a_held_pair_without_evidence_keeps_the_grids_word() {
         assert_eq!(held_answer(Coincidence::Faces(true)), Ok(()));
         assert_eq!(held_answer(Coincidence::Faces(false)), Ok(()));
         assert_eq!(held_answer(Coincidence::Partly), Err(PARTLY));
         assert_eq!(held_answer(Coincidence::NearlyOn), Err(NEARLY_ON));
-        assert_eq!(held_answer(Coincidence::Unknown), Err(HELD_UNSURE));
+        assert_eq!(held_answer(Coincidence::Unknown), Ok(()));
     }
 }
