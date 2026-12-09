@@ -34,7 +34,10 @@
 mod common;
 
 use common::{session_in, workdir};
+use craft3d_doc::{AngleUnit, Document};
 use craft3d_engine::Session;
+use craft3d_expr::{Dimension, Quantity};
+use craft3d_math::Portable;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -89,6 +92,9 @@ const WALKED: &[&str] = &[
     "file.save",
     "file.close",
     "file.open",
+    "file.export",
+    "file.import",
+    "font.add",
 ];
 
 /// Commands that change no sketch's entities or constraints and no
@@ -161,7 +167,7 @@ const UNCHANGING: &[(&str, &[&str])] = &[
     ),
     (
         "write files under the write root and change nothing in the document",
-        &["file.export", "cut.export", "jig.export"],
+        &["cut.export", "jig.export"],
     ),
     (
         "add or change a datum or a modelling feature after the sketches: such a feature reads a sketch's profiles or a body and stores nothing in a sketch",
@@ -212,7 +218,7 @@ const UNCHANGING: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "set what is shown, a look, a material, a note, an assertion, a named set of faces or edges, an output computed after regeneration from the bodies, the gallery's information, a font, the selection or a baked motion: none of them is an entity, a constraint or a variable a sketch reads",
+        "set what is shown, a look, a material, a note, an assertion, a named set of faces or edges, an output computed after regeneration from the bodies, the gallery's information, the selection or a baked motion: none of them is an entity, a constraint or a variable a sketch reads",
         &[
             "assert.add",
             "assert.delete",
@@ -222,7 +228,6 @@ const UNCHANGING: &[(&str, &[&str])] = &[
             "document.info",
             "face.appearance",
             "feature.visible",
-            "font.add",
             "material.preset",
             "motion.bake",
             "note.add",
@@ -259,11 +264,10 @@ const UNCHANGING: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "make, open or prove another document (a new one, an import, a recovered file, samples of a copy) and change no sketch of the active one",
+        "make, open or prove another document (a new one, a recovered file, samples of a copy) and change no sketch of the active one",
         &[
             "document.sample",
             "file.activate",
-            "file.import",
             "file.new",
             "recovery.discard",
             "recovery.open",
@@ -597,6 +601,544 @@ fn wrong(kind: Kind, made: &Value, inspected: &Value) -> Option<Option<String>> 
     Some(bad)
 }
 
+// ------------------------------------- the holds against the shape's size
+
+/// The document as the session holds it, read back from its bytes.
+fn document(s: &Session) -> Option<Document> {
+    craft3d_format::from_bytes(&s.document_bytes()?).ok()
+}
+
+/// What expression `source` evaluates to in `doc` now, as regeneration
+/// reads a hold: a length in the document's unit (a plain number in it as
+/// it stands), an angle in radians (a plain number in the document's
+/// angle unit). `None` for one that does not evaluate.
+fn value_of(doc: &Document, source: &str, angle: bool) -> Option<f64> {
+    let q = doc
+        .variable_table()
+        .ok()?
+        .evaluate()
+        .evaluate(source)
+        .ok()?;
+    if angle {
+        if q.dimension == Dimension::ANGLE {
+            Some(q.value)
+        } else if q.dimension.is_dimensionless() {
+            Some(match doc.units.angle {
+                AngleUnit::Degree => q.value.to_radians(),
+                AngleUnit::Radian => q.value,
+            })
+        } else {
+            None
+        }
+    } else if q.dimension == Dimension::LENGTH {
+        let per_mm = Quantity::new(1.0, Dimension::LENGTH)
+            .to_unit(doc.units.length.as_expr_unit())
+            .ok()?;
+        Some(q.value * per_mm)
+    } else if q.dimension.is_dimensionless() {
+        Some(q.value)
+    } else {
+        None
+    }
+}
+
+fn line_of(inspected: &Value, id: &Value) -> Option<((f64, f64), (f64, f64))> {
+    let at = points(inspected);
+    let l = entity(inspected, id)?;
+    if l["type"] != "line" {
+        return None;
+    }
+    let p = |v: &Value| v.as_str().and_then(|v| at.get(v)).copied();
+    Some((p(&l["start"])?, p(&l["end"])?))
+}
+
+fn radius_of(inspected: &Value, id: &Value) -> Option<f64> {
+    let at = points(inspected);
+    let e = entity(inspected, id)?;
+    let p = |v: &Value| v.as_str().and_then(|v| at.get(v)).copied();
+    match e["type"].as_str()? {
+        "arc" => Some(length(sub(p(&e["start"])?, p(&e["center"])?))),
+        "circle" => e["radius"].as_f64(),
+        _ => None,
+    }
+}
+
+/// The direction of a line, as an angle.
+fn way(line: ((f64, f64), (f64, f64))) -> f64 {
+    let d = sub(line.1, line.0);
+    d.1.patan2(d.0)
+}
+
+/// `a - b` as an angle, into (-pi, pi].
+fn turn_between(a: f64, b: f64) -> f64 {
+    let full = 2.0 * std::f64::consts::PI;
+    let d = a - b;
+    d - full * (d / full).round()
+}
+
+/// What a hold of type `kind` on `entities` measures on the solved
+/// points: `None` for one this test does not measure.
+fn measured(
+    inspected: &Value,
+    kind: &str,
+    entities: &[Value],
+    direction: Option<&str>,
+) -> Option<f64> {
+    let at = points(inspected);
+    let p = |v: &Value| v.as_str().and_then(|v| at.get(v)).copied();
+    let first = entities.first()?;
+    match (kind, entities.len()) {
+        ("x", 1) => p(first).map(|q| q.0),
+        ("y", 1) => p(first).map(|q| q.1),
+        ("radius", 1) => radius_of(inspected, first),
+        ("diameter", 1) => radius_of(inspected, first).map(|r| 2.0 * r),
+        ("distance", 1) => line_of(inspected, first).map(|(a, b)| length(sub(b, a))),
+        ("distance", 2) => {
+            let second = entities.get(1)?;
+            match (
+                p(first),
+                p(second),
+                line_of(inspected, first),
+                line_of(inspected, second),
+            ) {
+                (Some(a), Some(b), _, _) => {
+                    let d = sub(b, a);
+                    Some(match direction {
+                        Some("horizontal") => d.0.abs(),
+                        Some("vertical") => d.1.abs(),
+                        _ => length(d),
+                    })
+                }
+                (Some(q), None, _, Some(l)) | (None, Some(q), Some(l), _) => {
+                    let d = sub(l.1, l.0);
+                    Some(cross(d, sub(q, l.0)).abs() / length(d))
+                }
+                (None, None, Some(a), Some(b)) => {
+                    let d = sub(b.1, b.0);
+                    Some(cross(d, sub(a.0, b.0)).abs() / length(d))
+                }
+                _ => None,
+            }
+        }
+        ("angle", 2) => {
+            let (a, b) = (
+                line_of(inspected, first)?,
+                line_of(inspected, entities.get(1)?)?,
+            );
+            Some(turn_between(way(b), way(a)))
+        }
+        _ => None,
+    }
+}
+
+/// The first hold of the sketch whose value, as its expression has it
+/// now, the solved points do not measure: every hold binds the geometry
+/// it names.
+fn unbound(inspected: &Value, doc: &Document) -> Option<String> {
+    let scale = points(inspected)
+        .values()
+        .map(|&(x, y)| x.abs().max(y.abs()))
+        .fold(1.0, f64::max);
+    for c in ids(&inspected["constraints"]) {
+        let (Some(kind), Some(source)) = (c["type"].as_str(), c["value"].as_str()) else {
+            continue;
+        };
+        let angle = kind == "angle";
+        let (Some(want), Some(found)) = (
+            value_of(doc, source, angle),
+            measured(
+                inspected,
+                kind,
+                &ids(&c["entities"]),
+                c["direction"].as_str(),
+            ),
+        ) else {
+            continue;
+        };
+        let off = if angle {
+            turn_between(found, want).abs() > 1e-7
+        } else {
+            (found - want.abs()).abs() > 1e-7 * scale.max(want.abs())
+                && (found - want).abs() > 1e-7 * scale.max(want.abs())
+        };
+        if off {
+            return Some(format!(
+                "{} {kind} `{source}` holds {want}, the points measure {found}",
+                c["id"]
+            ));
+        }
+    }
+    None
+}
+
+/// The holds of the shape `made` of kind `kind` in `inspected` that hold
+/// its measures on its outline (the slot's centres, length, width and
+/// angle; the rectangle's centre and sizes; the polygon's centre, radius
+/// and first corner's direction): each with what the outline measures.
+/// A hold not there (deleted) is not in the list.
+fn outline_holds(kind: Kind, made: &Value, inspected: &Value) -> Vec<(Value, f64)> {
+    let at = points(inspected);
+    let p = |v: &Value| v.as_str().and_then(|v| at.get(v)).copied();
+    let holds = ids(&inspected["constraints"]);
+    let on = |kind: &str, entities: Value| -> Option<Value> {
+        holds
+            .iter()
+            .find(|c| c["type"] == kind && c["entities"] == entities)
+            .cloned()
+    };
+    let mut out = Vec::new();
+    match kind {
+        Kind::Slot => {
+            let (Some(c1), Some(c2), Some(p1), Some(p4)) = (
+                p(&made["centers"][0]),
+                p(&made["centers"][1]),
+                p(&made["points"][0]),
+                p(&made["points"][3]),
+            ) else {
+                return out;
+            };
+            if let Some(c) = on("diameter", json!([made["arcs"][0]])) {
+                out.push((c, length(sub(p1, p4))));
+            }
+            let middle = ((c1.0 + c2.0) / 2.0, (c1.1 + c2.1) / 2.0);
+            if let Some(m) = made.get("center") {
+                if let Some(c) = on("x", json!([m])) {
+                    out.push((c, middle.0));
+                }
+                if let Some(c) = on("y", json!([m])) {
+                    out.push((c, middle.1));
+                }
+            }
+        }
+        Kind::Rect => {
+            if let (Some(a), Some(b), Some(m)) = (
+                p(&made["points"][0]),
+                p(&made["points"][2]),
+                made.get("center"),
+            ) {
+                let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                if let Some(c) = on("x", json!([m])) {
+                    out.push((c, middle.0));
+                }
+                if let Some(c) = on("y", json!([m])) {
+                    out.push((c, middle.1));
+                }
+            }
+        }
+        Kind::Rounded => {
+            let centres: Option<Vec<(f64, f64)>> = ids(&made["centers"]).iter().map(&p).collect();
+            if let (Some(centres), Some(m)) = (centres, made.get("center"))
+                && !centres.is_empty()
+            {
+                let n = centres.len() as f64;
+                let middle = (
+                    centres.iter().map(|c| c.0).sum::<f64>() / n,
+                    centres.iter().map(|c| c.1).sum::<f64>() / n,
+                );
+                if let Some(c) = on("x", json!([m])) {
+                    out.push((c, middle.0));
+                }
+                if let Some(c) = on("y", json!([m])) {
+                    out.push((c, middle.1));
+                }
+            }
+        }
+        Kind::Polygon(_) => {
+            let corners: Option<Vec<(f64, f64)>> = ids(&made["points"]).iter().map(&p).collect();
+            let Some(corners) = corners.filter(|c| !c.is_empty()) else {
+                return out;
+            };
+            let n = corners.len() as f64;
+            let middle = (
+                corners.iter().map(|c| c.0).sum::<f64>() / n,
+                corners.iter().map(|c| c.1).sum::<f64>() / n,
+            );
+            let m = &made["center"];
+            if let Some(c) = on("x", json!([m])) {
+                out.push((c, middle.0));
+            }
+            if let Some(c) = on("y", json!([m])) {
+                out.push((c, middle.1));
+            }
+            if let Some(c) = on("radius", json!([made["construction"][0]])) {
+                out.push((c, length(sub(corners[0], middle))));
+            }
+            // The first corner's direction from the middle, from the line
+            // the angle is measured from.
+            if let Some(c) = holds.iter().find(|c| {
+                c["type"] == "angle" && c["entities"].get(1) == made["construction"].get(1)
+            }) && let Some(from) = c["entities"].get(0).and_then(|e| line_of(inspected, e))
+            {
+                let spoke = sub(corners[0], middle);
+                out.push((c.clone(), turn_between(spoke.1.patan2(spoke.0), way(from))));
+            }
+        }
+        Kind::Corners => corner_holds(made, inspected, &holds, &mut out),
+        // A mirror's ties have no values: its images are measured against
+        // their originals in `wrong_corner_or_mirror`.
+        Kind::Mirror => {}
+    }
+    out
+}
+
+/// The first outline measure that is not what its hold holds now.
+fn off_outline(kind: Kind, made: &Value, inspected: &Value, doc: &Document) -> Option<String> {
+    let scale = points(inspected)
+        .values()
+        .map(|&(x, y)| x.abs().max(y.abs()))
+        .fold(1.0, f64::max);
+    for (c, found) in outline_holds(kind, made, inspected) {
+        let (Some(kind), Some(source)) = (c["type"].as_str(), c["value"].as_str()) else {
+            continue;
+        };
+        let angle = kind == "angle";
+        let Some(want) = value_of(doc, source, angle) else {
+            continue;
+        };
+        let off = if angle {
+            turn_between(found, want).abs() > 1e-7
+        } else {
+            (found - want).abs() > 1e-7 * scale.max(want.abs())
+        };
+        if off {
+            return Some(format!(
+                "the shape's {kind} held by {} at `{source}` is {want}, its outline measures {found}",
+                c["id"]
+            ));
+        }
+    }
+    None
+}
+
+/// The holds a held shape of kind `kind` must have when drawn, on its own
+/// outline or the points it is placed by: their roles, any missing.
+fn missing_holds(kind: Kind, made: &Value, inspected: &Value) -> Vec<&'static str> {
+    let holds = ids(&inspected["constraints"]);
+    let has = |kind: &str, entities: Value| {
+        holds
+            .iter()
+            .any(|c| c["type"] == kind && c["entities"] == entities)
+    };
+    let mut missing = Vec::new();
+    let mut need = |there: bool, role: &'static str| {
+        if !there {
+            missing.push(role);
+        }
+    };
+    match kind {
+        Kind::Slot => {
+            need(
+                has("diameter", json!([made["arcs"][0]])),
+                "the width, the diameter of arcs[0]",
+            );
+            match made.get("center") {
+                Some(m) => {
+                    need(
+                        has("x", json!([m])) && has("y", json!([m])),
+                        "the middle's x and y",
+                    );
+                    need(
+                        has("distance", json!([made["construction"][0]])),
+                        "the length of the centre line",
+                    );
+                }
+                None => {
+                    for c in ids(&made["centers"]) {
+                        need(
+                            has("x", json!([c])) && has("y", json!([c])),
+                            "a centre's x and y",
+                        );
+                    }
+                }
+            }
+        }
+        Kind::Rect | Kind::Rounded => {
+            match made.get("center") {
+                Some(m) => need(
+                    has("x", json!([m])) && has("y", json!([m])),
+                    "the centre's x and y",
+                ),
+                None => {
+                    for c in ids(&made["corners"]) {
+                        need(
+                            has("x", json!([c])) && has("y", json!([c])),
+                            "a corner's x and y",
+                        );
+                    }
+                }
+            }
+            if kind == Kind::Rounded {
+                need(
+                    has("radius", json!([made["arcs"][0]])),
+                    "the radius of arcs[0]",
+                );
+            }
+        }
+        Kind::Polygon(_) => {
+            let m = &made["center"];
+            need(
+                has("x", json!([m])) && has("y", json!([m])),
+                "the centre's x and y",
+            );
+            need(
+                has("radius", json!([made["construction"][0]])),
+                "the radius of the circle through the corners",
+            );
+        }
+        Kind::Corners => {
+            if let Some(arcs) = made.get("arcs") {
+                need(has("radius", json!([arcs[0]])), "the radius of arcs[0]");
+            } else {
+                for (i, corner) in ids(&made["corners"]).iter().enumerate() {
+                    need(
+                        has("distance", json!([corner, made["points"][i][0]])),
+                        "a cut's distance along its first line",
+                    );
+                    let cut = &made["lines"][i];
+                    need(
+                        has("distance", json!([corner, made["points"][i][1]]))
+                            || holds
+                                .iter()
+                                .any(|c| c["type"] == "angle" && &c["entities"][1] == cut),
+                        "a cut's second distance or its angle",
+                    );
+                }
+            }
+        }
+        Kind::Mirror => {
+            let about = &made["about"];
+            for pair in ids(&made["points"]) {
+                need(
+                    holds.iter().any(|c| {
+                        c["type"] == "symmetric"
+                            && ids(&c["entities"]).contains(&pair[0])
+                            && ids(&c["entities"]).contains(&pair[1])
+                            && ids(&c["entities"]).contains(about)
+                    }),
+                    "an image point symmetric to its original",
+                );
+            }
+            let line = entity(inspected, about);
+            for shared in ids(&made["shared"]) {
+                let end = line.is_some_and(|l| l["start"] == shared || l["end"] == shared);
+                need(
+                    end || has("pointOn", json!([shared, about])),
+                    "a shared point held on the mirror line",
+                );
+            }
+        }
+    }
+    missing
+}
+
+/// The area the sketch's outline (its lines and arcs that are not
+/// construction) bounds, when they make one closed loop: by Green's
+/// theorem, each line from `p` to `q` adding `(p x q) / 2` and each arc
+/// its sector's share, the loop followed from curve to curve by their
+/// shared points. `None` for curves that are not one loop.
+fn profile_area(inspected: &Value) -> Option<f64> {
+    let at = points(inspected);
+    let p = |v: &Value| v.as_str().and_then(|v| at.get(v)).copied();
+    // Each curve as (start, end, its share of the area run forward).
+    let mut curves: Vec<(String, String, f64)> = Vec::new();
+    for e in ids(&inspected["entities"]) {
+        if e["construction"] == true {
+            continue;
+        }
+        let (Some(start), Some(end)) = (e["start"].as_str(), e["end"].as_str()) else {
+            continue;
+        };
+        let (a, b) = (p(&e["start"])?, p(&e["end"])?);
+        let share = match e["type"].as_str() {
+            Some("line") => cross(a, b) / 2.0,
+            Some("arc") => {
+                let c = p(&e["center"])?;
+                let r = length(sub(a, c));
+                let (t0, t1) = ((a.1 - c.1).patan2(a.0 - c.0), (b.1 - c.1).patan2(b.0 - c.0));
+                let full = 2.0 * std::f64::consts::PI;
+                let mut sweep = t1 - t0;
+                while sweep <= 0.0 {
+                    sweep += full;
+                }
+                let t1 = t0 + sweep;
+                (r * r * sweep + c.0 * r * (t1.psin() - t0.psin())
+                    - c.1 * r * (t1.pcos() - t0.pcos()))
+                    / 2.0
+            }
+            _ => continue,
+        };
+        curves.push((start.to_string(), end.to_string(), share));
+    }
+    let (first_start, mut at_point, mut area) = {
+        let (s, e, a) = curves.first()?;
+        (s.clone(), e.clone(), *a)
+    };
+    let mut used = vec![false; curves.len()];
+    *used.first_mut()? = true;
+    while at_point != first_start {
+        let (i, forward) = curves
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !used[*i])
+            .find_map(|(i, (s, e, _))| {
+                if *s == at_point {
+                    Some((i, true))
+                } else if *e == at_point {
+                    Some((i, false))
+                } else {
+                    None
+                }
+            })?;
+        used[i] = true;
+        let (s, e, share) = &curves[i];
+        area += if forward { *share } else { -*share };
+        at_point = if forward { e.clone() } else { s.clone() };
+    }
+    used.iter().all(|&u| u).then_some(area.abs())
+}
+
+/// After a tie's own value is edited, the body: built and valid, its
+/// volume the area the solved outline bounds times its depth (2), or the
+/// body failed in words.
+fn judge_body(s: &mut Session, inspected: &Value, what: &str) {
+    let Ok(document) = s.execute("document.inspect", &json!({})) else {
+        return;
+    };
+    let Some(feature) = document["features"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["name"] == "Body"))
+    else {
+        return;
+    };
+    match feature["status"].as_str() {
+        Some("ok") => {
+            let body = document["bodies"]
+                .as_array()
+                .and_then(|b| b.iter().find(|b| b["name"] == "Body"));
+            assert!(
+                body.is_some_and(|b| b["valid"] == true),
+                "{what}: the body of the edited shape is not valid: {body:?}"
+            );
+            if let (Some(area), Some(volume)) = (
+                profile_area(inspected),
+                body.and_then(|b| b["volume"].as_f64()),
+            ) {
+                assert!(
+                    (volume - 2.0 * area).abs() <= 1e-6 * volume.max(1.0),
+                    "{what}: the body's volume {volume}, the outline bounds {area} at a depth of 2"
+                );
+            }
+        }
+        Some("failed") => {
+            assert!(
+                feature["error"].as_str().is_some_and(|e| !e.is_empty()),
+                "{what}: the body failed with no words: {feature}"
+            );
+        }
+        _ => {}
+    }
+}
+
 /// What a step left.
 #[derive(Debug, PartialEq)]
 enum Left {
@@ -719,7 +1261,25 @@ fn step(
             }
             _ => match wrong(shape.kind, made, inspected) {
                 None => Left::Gone,
-                Some(None) => Left::Right,
+                Some(None) => {
+                    // Its form, and its size, place and angle as its holds
+                    // hold them now (the review's round four): every hold
+                    // binds the points it names, and, unless a tie or a
+                    // piece of the shape has been taken away (a midpoint
+                    // deleted frees the slot from its middle's hold), the
+                    // outline measures what the shape's own holds say.
+                    if let Some(doc) = document(s) {
+                        if let Some(bad) = unbound(inspected, &doc) {
+                            panic!("{what}: right in form, but {bad}");
+                        }
+                        if may == May::Hold
+                            && let Some(bad) = off_outline(shape.kind, made, inspected, &doc)
+                        {
+                            panic!("{what}: right in form, but {bad}");
+                        }
+                    }
+                    Left::Right
+                }
                 Some(Some(relation)) => {
                     let dof = inspected["dof"].as_u64().unwrap_or(0);
                     let left = if dof > 0 { Left::Untied } else { Left::Edited };
@@ -732,6 +1292,14 @@ fn step(
                         allowed,
                         "{what}: the sketch ok at {dof} degrees of freedom and not the shape ({relation} does not hold): {inspected}"
                     );
+                    if let Some(doc) = document(s)
+                        && let Some(bad) = unbound(inspected, &doc)
+                    {
+                        panic!("{what}: {left:?}, and {bad}");
+                    }
+                    if left == Left::Edited {
+                        judge_body(s, inspected, &what);
+                    }
                     left
                 }
             },
@@ -814,6 +1382,12 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
             wrong(shape.kind, &made, &inspected),
             Some(None),
             "{}",
+            shape.name
+        );
+        let missing = missing_holds(shape.kind, &made, &inspected);
+        assert!(
+            missing.is_empty(),
+            "{}: drawn without its own holds of {missing:?}",
             shape.name
         );
         let constraints = ids(&inspected["constraints"]);
@@ -1169,6 +1743,28 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
                 &mut walked,
             );
         }
+        // The body written to a STEP file and read back into the
+        // document: a feature of its own beside the sketch.
+        walk(
+            shape,
+            "export-import",
+            &[
+                ("file.export", json!({"path": "body.step"}), May::Hold),
+                ("file.import", json!({"path": "body.step"}), May::Hold),
+            ],
+            &mut walked,
+        );
+        // A font added: texts set in it change, the shapes have none.
+        walk(
+            shape,
+            "font",
+            &[(
+                "font.add",
+                json!({"builtin": "mono", "name": "Mono"}),
+                May::Hold,
+            )],
+            &mut walked,
+        );
         walk(
             shape,
             "tolerance",
@@ -1350,6 +1946,55 @@ fn handles(kind: Kind, made: &Value) -> (Value, Value, Value) {
                 .unwrap_or_else(|| made["centers"][0].clone()),
             made["lines"][0].clone(),
         ),
+    }
+}
+
+/// The holds of the corners of a fillet's or a chamfer's answer, each with
+/// what the outline measures for it: the radius of every arc for the
+/// fillet's one radius hold; per cut its distance from the corner point
+/// along the first line and along the second, and its angle from the
+/// first line (the line itself, not the tie the constraint is written
+/// from), signed as the constraint is.
+fn corner_holds(made: &Value, inspected: &Value, holds: &[Value], out: &mut Vec<(Value, f64)>) {
+    let at = points(inspected);
+    let p = |v: &Value| v.as_str().and_then(|v| at.get(v)).copied();
+    let on = |kind: &str, entities: Value| -> Option<Value> {
+        holds
+            .iter()
+            .find(|c| c["type"] == kind && c["entities"] == entities)
+            .cloned()
+    };
+    if let Some(arcs) = made.get("arcs") {
+        if let Some(c) = on("radius", json!([arcs[0]])) {
+            for arc in ids(arcs) {
+                if let Some(r) = radius_of(inspected, &arc) {
+                    out.push((c.clone(), r));
+                }
+            }
+        }
+        return;
+    }
+    for (i, corner) in ids(&made["corners"]).iter().enumerate() {
+        let Some(here) = p(corner) else {
+            continue;
+        };
+        for side in 0..2 {
+            let cut = &made["points"][i][side];
+            if let (Some(c), Some(q)) = (on("distance", json!([corner, cut])), p(cut)) {
+                out.push((c, length(sub(q, here))));
+            }
+        }
+        let cut = &made["lines"][i];
+        let held = holds
+            .iter()
+            .find(|c| c["type"] == "angle" && &c["entities"][1] == cut);
+        if let (Some(c), Some(first), Some(line)) = (
+            held,
+            line_of(inspected, &made["sides"][i][0]),
+            line_of(inspected, cut),
+        ) {
+            out.push((c.clone(), turn_between(way(line), way(first))));
+        }
     }
 }
 

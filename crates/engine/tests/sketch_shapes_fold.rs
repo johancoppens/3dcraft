@@ -512,6 +512,119 @@ fn a_slot_held_by_two_written_centres_comes_back_whole() {
     }
 }
 
+/// A slot between written centres follows `document.setUnit` as a point
+/// and the corners of a `sketch.rect` given the same numbers do (the
+/// review's round four): plain numbers, lengths and a mix of the two in a
+/// pair, through millimetres to inches keeping sizes, to inches keeping
+/// numbers (a plain number stays that number in the new unit, a length
+/// keeps its size), and to centimetres keeping numbers, each back to
+/// millimetres the same way. After every change the slot's centres sit
+/// where the points and the rectangle's corners sit, and where the rule
+/// puts them.
+#[test]
+fn a_slot_between_written_centres_changes_unit_as_points_and_rectangles_do() {
+    let variants = [
+        ("plain", json!([5, 0]), json!([20, 10]), true),
+        (
+            "written",
+            json!(["5 mm", "0 mm"]),
+            json!(["20 mm", "10 mm"]),
+            true,
+        ),
+        ("mixed", json!([5, 0]), json!(["20 mm", 10]), false),
+    ];
+    let mm_of = |unit: &str| match unit {
+        "in" => 25.4,
+        "cm" => 10.0,
+        _ => 1.0,
+    };
+    let changes: [[(&str, &str); 2]; 3] = [
+        [("in", "sizes"), ("mm", "sizes")],
+        [("in", "numbers"), ("mm", "numbers")],
+        [("cm", "numbers"), ("mm", "numbers")],
+    ];
+    for (name, a, b, by_middle) in &variants {
+        for there_and_back in &changes {
+            let what = format!("{name} centres, {there_and_back:?}");
+            let mut s = session();
+            run(&mut s, "file.new", json!({"units": "mm"}));
+            set(&mut s, "w", 2.0);
+            run(&mut s, "sketch.create", json!({"name": "S"}));
+            let slot = run(
+                &mut s,
+                "sketch.slot",
+                json!({"sketch": "S", "centers": [a, b], "width": "w"}),
+            );
+            assert_eq!(slot["status"], "ok", "{what}: {slot}");
+            assert_eq!(
+                slot.get("center").is_some(),
+                *by_middle,
+                "{what}: held by its middle, or by its centres: {slot}"
+            );
+            let points: Vec<Value> = [a, b]
+                .into_iter()
+                .map(|at| {
+                    run(&mut s, "sketch.point", json!({"sketch": "S", "at": at}))["entity"].clone()
+                })
+                .collect();
+            let rect = run(
+                &mut s,
+                "sketch.rect",
+                json!({"sketch": "S", "from": a, "to": b}),
+            );
+            let corners = [rect["points"][0].clone(), rect["points"][2].clone()];
+            // Each written coordinate: a plain number (`Some(number)`)
+            // until sizes are kept, then a size in millimetres.
+            let mut terms: Vec<(Option<f64>, f64)> = [a, b]
+                .into_iter()
+                .flat_map(|pair| [pair[0].clone(), pair[1].clone()])
+                .map(|term| match term {
+                    Value::Number(n) => (n.as_f64(), 0.0),
+                    Value::String(text) => {
+                        (None, text.trim_end_matches(" mm").parse::<f64>().unwrap())
+                    }
+                    _ => panic!("{term}"),
+                })
+                .collect();
+            let mut unit = "mm";
+            for &(to, keep) in there_and_back {
+                if keep == "sizes" {
+                    for term in &mut terms {
+                        if let (Some(number), _) = *term {
+                            *term = (None, number * mm_of(unit));
+                        }
+                    }
+                }
+                unit = to;
+                run(
+                    &mut s,
+                    "document.setUnit",
+                    json!({"units": to, "keep": keep}),
+                );
+                let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+                assert_eq!(inspected["status"], "ok", "{what}: {inspected}");
+                let value =
+                    |(number, size): (Option<f64>, f64)| number.unwrap_or(size / mm_of(unit));
+                for i in 0..2 {
+                    let want = (value(terms[2 * i]), value(terms[2 * i + 1]));
+                    for (id, of) in [
+                        (&slot["centers"][i], "the slot's centre"),
+                        (&points[i], "the point"),
+                        (&corners[i], "the rectangle's corner"),
+                    ] {
+                        let found = point_at(&inspected, id);
+                        assert!(
+                            (found.0 - want.0).abs() <= 1e-9 * 30.0
+                                && (found.1 - want.1).abs() <= 1e-9 * 30.0,
+                            "{what}, in {unit}: {of} {i} at {found:?}, not {want:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ----------------------------------------------------------------- polygon
 
 fn polygon_area(n: u32, r: f64) -> f64 {
@@ -702,6 +815,57 @@ fn a_held_polygon_at_the_cap_follows_its_radius() {
     );
     for wanted in ["from 3 to 250", "got 251", "a circle", "sketch.pattern"] {
         assert!(words.contains(wanted), "{wanted} in {words}");
+    }
+}
+
+/// What a held polygon of 100 and of 250 sides (the cap) costs at its
+/// worst, for the record (`--release --ignored --nocapture`, on a quiet
+/// machine): one regeneration, timed around `variable.set`, of its radius
+/// set to 0 (the sketch fails), back, its centre moved 1e4 away, and back;
+/// three times each. For the developer's decision on the cap (the
+/// coordinator, 2026-12-09).
+#[test]
+#[ignore = "a measurement in seconds, for the record"]
+fn the_time_of_a_held_polygon_at_its_worst() {
+    for n in [100_u32, 250] {
+        for round in 0..3 {
+            let mut s = session();
+            new_document(&mut s, 1.0, false);
+            set(&mut s, "cx", -3.0);
+            set(&mut s, "cy", 7.0);
+            set(&mut s, "pr", 10.0);
+            let made = s
+                .execute(
+                    "sketch.polygon",
+                    &json!({"sketch": "S", "center": ["cx", "cy"], "sides": n, "radius": "pr"}),
+                )
+                .unwrap();
+            assert_eq!(made["status"], "ok", "{made}");
+            s.execute(
+                "feature.extrude",
+                &json!({"sketch": "S", "distance": 2, "name": "Body"}),
+            )
+            .unwrap();
+            for (name, value, step) in [
+                ("pr", 0.0, "radius 0"),
+                ("pr", 10.0, "radius back"),
+                ("cx", 1e4, "centre 1e4 away"),
+                ("cx", -3.0, "centre back"),
+            ] {
+                let start = std::time::Instant::now();
+                s.execute(
+                    "variable.set",
+                    &json!({"name": name, "expr": format!("{value} mm")}),
+                )
+                .unwrap();
+                let seconds = start.elapsed().as_secs_f64();
+                let status = s
+                    .execute("sketch.inspect", &json!({"sketch": "S"}))
+                    .map(|i| i["status"].clone())
+                    .unwrap_or_default();
+                println!("TIME {n} sides, round {round}, {step}: {seconds:.3} s, sketch {status}");
+            }
+        }
     }
 }
 

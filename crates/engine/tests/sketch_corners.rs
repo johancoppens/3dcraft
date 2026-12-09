@@ -1669,3 +1669,146 @@ fn a_mirrored_closed_spline_has_no_redundant_constraint() {
         );
     }
 }
+
+/// Sizes written as plain numbers follow `document.setUnit` as any plain
+/// hold does: with `keep: "sizes"` the drawing is as large as it was, with
+/// `keep: "numbers"` a plain number is of the new unit and a size written
+/// with its unit stays that size; held corners and a free drawing alike.
+#[test]
+fn a_corners_plain_and_held_sizes_follow_a_change_of_unit() {
+    // Held, every size written bare but one cut's distance, written "2 mm":
+    // a cut by a distance and an angle, a rounded corner, a cut by two
+    // distances.
+    let held = |s: &mut Session| {
+        new_document(s, 1.0);
+        made(
+            s,
+            "sketch.rect",
+            json!({"sketch": "S", "from": ["0", "0"], "to": ["40", "20"]}),
+            0,
+            "the rectangle",
+        );
+        made(
+            s,
+            "sketch.chamfer",
+            json!({"sketch": "S", "corners": ["e3"], "distance": 2, "angle": "30 deg"}),
+            0,
+            "a cut by a distance and an angle",
+        );
+        made(
+            s,
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": ["e1"], "radius": "3"}),
+            0,
+            "a rounded corner",
+        );
+        made(
+            s,
+            "sketch.chamfer",
+            json!({"sketch": "S", "corners": ["e2"], "distance": "2 mm", "second": 4}),
+            0,
+            "a cut by two distances",
+        );
+        extrude(s, 1.0);
+    };
+    // The volume with plain numbers of `unit` millimetres each.
+    let volume = |unit: f64| {
+        let angled = 2.0 * 2.0 * 30.0_f64.to_radians().ptan() / 2.0;
+        let round = (1.0 - PI / 4.0) * 9.0;
+        let two = (2.0 / unit) * 4.0 / 2.0;
+        800.0 - angled - round - two
+    };
+    // (To the seven digits a converted number is written with.)
+    let close = |actual: &Value, expected: f64, what: &str| {
+        let found = actual
+            .as_f64()
+            .unwrap_or_else(|| panic!("{what}: {actual}"));
+        assert!(
+            (found - expected).abs() <= 1e-7 * expected,
+            "{what}: {found}, expected {expected}"
+        );
+    };
+    let mut s = session();
+    held(&mut s);
+    close(&body(&mut s, "Body")["volume"], volume(1.0), "drawn in mm");
+    // The sizes kept: the same drawing, measured in inches.
+    run(
+        &mut s,
+        "document.setUnit",
+        json!({"units": "in", "keep": "sizes"}),
+    );
+    clean(&mut s, 0, "in, the sizes kept");
+    close(
+        &body(&mut s, "Body")["volume"],
+        volume(1.0) / 25.4_f64.ppowi(3),
+        "in, the sizes kept",
+    );
+    run(
+        &mut s,
+        "document.setUnit",
+        json!({"units": "mm", "keep": "sizes"}),
+    );
+    clean(&mut s, 0, "back in mm");
+    close(&body(&mut s, "Body")["volume"], volume(1.0), "back in mm");
+    // The numbers kept: every plain number a centimetre now, the cut
+    // written "2 mm" still 2 mm.
+    run(
+        &mut s,
+        "document.setUnit",
+        json!({"units": "cm", "keep": "numbers"}),
+    );
+    clean(&mut s, 0, "cm, the numbers kept");
+    close(
+        &body(&mut s, "Body")["volume"],
+        volume(10.0),
+        "cm, the numbers kept",
+    );
+    run(
+        &mut s,
+        "document.setUnit",
+        json!({"units": "mm", "keep": "numbers"}),
+    );
+    clean(&mut s, 0, "mm again, the numbers kept");
+    close(&body(&mut s, "Body")["volume"], volume(1.0), "mm again");
+
+    // A free drawing: nothing held, the sizes how it is drawn (the
+    // rectangle's four degrees of freedom, a radius, two for a cut).
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    run(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": [0, 0], "to": [40, 20]}),
+    );
+    run(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e1"], "radius": 3}),
+    );
+    run(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e2"], "distance": 2, "second": 4}),
+    );
+    extrude(&mut s, 1.0);
+    let free = 800.0 - (1.0 - PI / 4.0) * 9.0 - 4.0;
+    close(&body(&mut s, "Body")["volume"], free, "free, drawn");
+    for (units, keep, expected) in [
+        ("in", "sizes", free / 25.4_f64.ppowi(3)),
+        ("mm", "sizes", free),
+        ("cm", "numbers", free),
+        ("mm", "numbers", free),
+    ] {
+        run(
+            &mut s,
+            "document.setUnit",
+            json!({"units": units, "keep": keep}),
+        );
+        clean(&mut s, 7, &format!("free, {units}, {keep} kept"));
+        close(
+            &body(&mut s, "Body")["volume"],
+            expected,
+            &format!("free, {units}, {keep} kept"),
+        );
+    }
+}

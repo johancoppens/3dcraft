@@ -486,7 +486,7 @@ const HEIGHTS: &[f64] = &[-200.0, -20.0, -6.0, 6.0, 20.0, 200.0];
 const TURNS: &[f64] = &[
     -150.0, -90.0, -60.0, -20.0, 20.0, 60.0, 120.0, 170.0, 200.0, 240.0, 300.0, 420.0,
 ];
-const LENGTHS: &[f64] = &[10.0, 20.0, 200.0];
+const LENGTHS: &[f64] = &[-200.0, -20.0, 10.0, 20.0, 200.0];
 const SIZES: [(&str, &str, f64, &[f64]); 2] =
     [("w", "mm", 40.0, WIDTHS), ("h", "mm", 20.0, HEIGHTS)];
 const ANGLED: [(&str, &str, f64, &[f64]); 2] =
@@ -496,7 +496,7 @@ const TURNED: [(&str, &str, f64, &[f64]); 2] = [
     ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-const CASES: [Case; 15] = [
+const CASES: [Case; 18] = [
     Case {
         name: "a plain rectangle of sketch.rect",
         vars: SIZES,
@@ -556,6 +556,18 @@ const CASES: [Case; 15] = [
     Case {
         name: "a half mirrored about a line turned by t (drawn at 60 + 30)",
         vars: TURNED,
+    },
+    Case {
+        name: "a rectangle drawn as a polyline by its coordinates, one corner rounded",
+        vars: SIZES,
+    },
+    Case {
+        name: "a rectangle drawn as a polyline by its coordinates, one corner cut by two distances",
+        vars: SIZES,
+    },
+    Case {
+        name: "two opposite corners of a rectangle rounded",
+        vars: SIZES,
     },
 ];
 
@@ -661,6 +673,36 @@ fn draw_case(which: usize, s: &mut Session) {
         }
         12 => {
             run(s, "sketch.rect", turned);
+        }
+        15 | 16 => {
+            // (0, 0), (w, 0), (w, h), (0, h): e1 to e4, the lines e5 to e8.
+            run(
+                s,
+                "sketch.polyline",
+                json!({"sketch": "S", "closed": true,
+                    "points": [["0 mm", "0 mm"], ["w", "0 mm"], ["w", "h"], ["0 mm", "h"]]}),
+            );
+            if which == 15 {
+                run(
+                    s,
+                    "sketch.fillet",
+                    json!({"sketch": "S", "corners": ["e2"], "radius": "r"}),
+                );
+            } else {
+                run(
+                    s,
+                    "sketch.chamfer",
+                    json!({"sketch": "S", "corners": ["e2"], "distance": "d", "second": "e"}),
+                );
+            }
+        }
+        17 => {
+            run(s, "sketch.rect", rect);
+            run(
+                s,
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": ["e1", "e2"], "radius": "r"}),
+            );
         }
         13 => {
             let made = run(s, "sketch.polyline", half);
@@ -874,4 +916,7 @@ probe_returns! {
     probe_returns_12: 12,
     probe_returns_13: 13,
     probe_returns_14: 14,
+    probe_returns_15: 15,
+    probe_returns_16: 16,
+    probe_returns_17: 17,
 }
