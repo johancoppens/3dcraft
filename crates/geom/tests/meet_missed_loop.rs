@@ -838,3 +838,35 @@ fn a_closed_curve_inside_one_span_of_high_degree() {
         }
     }
 }
+
+/// PROBE (ignored): the bowl touching a cone and a torus (its lowest point
+/// on them) with the dip beside it, three scales, given and turned: what
+/// each meeting gives, counted (`TOUCHFAM` lines).
+#[test]
+#[ignore = "probe: cargo test --release -- --ignored --nocapture"]
+fn probe_a_dip_beside_a_touch_over_round_faces() {
+    for (name, other) in [
+        ("cone", Other::Cone(5.0, 1e-7)),
+        ("torus", Other::Torus(5.0, 2.0)),
+    ] {
+        let mut verdicts = Vec::new();
+        for k in [1e-3, 1.0, 1e3] {
+            for r in [0.0875, 0.3] {
+                let roof = Roof::new(1e-3, 1e-3, 0.0, (r, 0.0125), 0.025, 19.0, other);
+                verdicts.extend(ask(
+                    &format!("touching bowl over a {name} at={r}"),
+                    &roof,
+                    k,
+                ));
+            }
+        }
+        let count = |f: &dyn Fn(&Verdict) -> bool| verdicts.iter().filter(|v| f(v)).count();
+        println!(
+            "TOUCHFAM touching bowl over a {name}: {} asked, {} found, {} missed, {} refused",
+            verdicts.len(),
+            count(&|v| matches!(v, Verdict::Found)),
+            count(&|v| matches!(v, Verdict::Missed(..))),
+            count(&|v| matches!(v, Verdict::Refused(..)))
+        );
+    }
+}

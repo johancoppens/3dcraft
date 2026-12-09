@@ -751,3 +751,35 @@ fn r9_one_sided() {
         "beside a touch along a line: a closed curve missed"
     );
 }
+
+/// PROBE (ignored): the review's cap families with the bowl touching the
+/// other face (its lowest point on it) instead of 5 tolerances clear: over
+/// a torus, and a rational bowl on a plane, the dip 20 tolerances through
+/// beside it (`R9 touchcap` lines).
+#[test]
+#[ignore = "probe: cargo test --release -- --ignored --nocapture"]
+fn probe_touch_cap() {
+    for (p, n) in [(2, 80), (2, 16), (7, 1)] {
+        for &(x0, y0) in &AT {
+            let mut s = Spec::new(p, n, 1e-3, 1e-3, 0.0);
+            s.dips = vec![(x0, y0, 20.0)];
+            both(
+                &format!("touchcap bowl torus p={p} n={n} dip=({x0},{y0})"),
+                &s,
+                Other::Torus {
+                    big: 10.0,
+                    small: 2.0,
+                    d: 0.0,
+                },
+            );
+            let mut s = Spec::new(p, n, 1e-3, 1e-3, 0.0);
+            s.rational = true;
+            s.dips = vec![(x0, y0, 20.0)];
+            both(
+                &format!("touchcap bowl rational-plane p={p} n={n} dip=({x0},{y0})"),
+                &s,
+                Other::Plane { d: 0.0 },
+            );
+        }
+    }
+}

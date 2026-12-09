@@ -236,7 +236,7 @@ impl Marcher {
         let spans = match spans_of(&c.surface) {
             Spans::Of(spans) => spans,
             Spans::Unknown => return 0.0,
-            Spans::Analytic if self.pinched() => return f64::INFINITY,
+            Spans::Analytic if touching || self.pinched() => return f64::INFINITY,
             Spans::Analytic => return field_cap,
         };
         let (form, form_cap) = match self.form(s) {
@@ -248,9 +248,13 @@ impl Marcher {
         });
         let Some(form) = proven else {
             // The cap: the distance to the edge of the span the point lies
-            // in, of the chart and of a spline field; none where either
-            // pinches to a pole (`pinched`).
-            if self.pinched() {
+            // in, of the chart and of a spline field; none at a touch (the
+            // point within the tolerance of the other face: there `main`'s
+            // disc settles the cells about it, and the cap's left them to
+            // run out: weighted bowls touching a plate or a rod, the twelfth
+            // review's R12-1), nor where either pinches to a pole
+            // (`pinched`).
+            if touching || self.pinched() {
                 return form_cap;
             }
             return own_cap(&spans, s).min(field_cap).min(form_cap);
