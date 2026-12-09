@@ -1206,9 +1206,12 @@ fn bad_paths_are_refused_with_a_reason_and_change_nothing() {
                    "segments": [{"line": [5, 5]}, {"line": [5, 9]}, {"line": "start"}]}),
             "the path already ends at its start",
         ),
+        // A last end at the start's place given as coordinates closes on
+        // the start, with a warning (since 2026-12-08, tests/sketch_shapes.rs);
+        // another point there that is not the start is refused still.
         (
-            json!({"sketch": "P", "start": [0, 5], "closed": true,
-                   "segments": [{"line": [5, 5]}, {"line": [5, 9]}, {"line": [0, 5]}]}),
+            json!({"sketch": "P", "start": [0, 0], "closed": true,
+                   "segments": [{"line": [5, 5]}, {"line": [5, 9]}, {"line": "e1"}]}),
             "`closed` would add a line of no length",
         ),
         (

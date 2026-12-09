@@ -217,8 +217,39 @@ With the steps below, **the agent models in the window you are watching**. That 
    scroll down to it, and **Help › Connect an AI agent…** opens it too.) 3DCraft remembers your choice
    for the next start. The pill now says **Waiting for an agent**. (**How it works**, in the panel, opens
    this section of the guide.)
-2. **Add 3DCraft to your AI tool, once.** With the switch on, the panel shows what to copy, under
-   **Connect**:
+2. **Add 3DCraft to your AI tool, once.** The quickest way is one command in a terminal (write the full
+   path of `craft3d-cli` from the table below when it is not on your `PATH`; with the AppImage it is the
+   AppImage followed by `cli`):
+
+   ```sh
+   craft3d-cli mcp setup --dry-run    # shows what it would write, and changes nothing
+   craft3d-cli mcp setup
+   ```
+
+   It looks for the AI tools on your computer and writes the `3dcraft` entry into each one's MCP
+   configuration file: **Claude Desktop**, **Cursor** (now Grok Build), **VS Code** and the **GitHub
+   Copilot CLI** (through GitHub Copilot's file, `~/.copilot/mcp-config.json`, which VS Code reads from
+   version 1.143 on), **Gemini CLI**, **Devin Desktop** (formerly Windsurf) with the **Devin CLI**, and
+   **Zed**. Only that entry changes, with the object of servers it goes in when the file has none (taking
+   the entry out leaves that object, empty): every other server and setting in the file stays exactly as
+   it was, and so does anything you set in the entry besides its `command` and `args`. Before the first
+   change the file is copied beside it as `<file>.before-3dcraft`; where that copy cannot be made, the
+   file is not changed. A file it cannot change safely (with comments its tool does not document, or not
+   valid JSON) it leaves alone, and it prints the entry for you to paste; Zed's `//` comments are kept.
+   For **Claude Code** and **Codex** it prints the line to run (Claude Code's with `--scope user`: for
+   every folder, not only the one you type it in). `--client cursor` does one tool; `--remove` takes the
+   entry out again; `craft3d-cli mcp setup --help` lists where each tool's file is. Run it as yourself,
+   not with `sudo`.
+
+   On Windows, Claude Desktop from claude.ai/download is a Store (MSIX) package, which reads a copy of
+   its file in its own folder under `%LOCALAPPDATA%\Packages`. Where that folder is there, `mcp setup`
+   writes neither file: it names both and prints the entry to paste. Paste it into the second, the copy,
+   if your Claude Desktop came from claude.ai/download or the Microsoft Store (Settings › Developer › Edit
+   Config opens the first); into the first only if it was installed another way. None of this has been
+   tried yet on a real Windows or Mac. If 3DCraft does not show up in a tool
+   after a restart, paste the entry by hand as below.
+
+   Or copy it from the panel: with the switch on, the panel shows what to copy, under **Connect**:
    - For **Claude Code**, click **Copy command** and paste the line into a terminal:
 
      ```sh
@@ -344,12 +375,15 @@ craft3d-cli mcp --automation-read-root /path/to/work --automation-write-root /pa
 ```
 
 In the client's configuration, write `"args": ["mcp", "--automation-read-root", "/path/to/work",
-"--automation-write-root", "/path/to/work"]`. This is useful on a server, or to let the agent work while
-you do something else. Open the file it saved in the window afterwards.
+"--automation-write-root", "/path/to/work"]`, or let `craft3d-cli mcp setup --headless /path/to/work`
+write it into your AI tools. This is useful on a server, or to let the agent work while you do something
+else. Open the file it saved in the window afterwards.
 
 **In Claude Desktop.** Each release also has `3dcraft-<version>.mcpb`: open it in Claude Desktop, choose a
 work folder (a folder of its own, such as `3DCraft` in your documents; it is made when it does not exist
-yet), and this headless server is installed with it. Tried in a Linux build of Claude Desktop; on Windows and macOS it has not been
+yet), and this headless server is installed with it. The bundle gives this headless server, not the
+window: for an agent that models in the window you watch, use `craft3d-cli mcp setup` or the panel
+(above). Tried in a Linux build of Claude Desktop; on Windows and macOS it has not been
 tried yet, and on a Mac it needs Apple Silicon.
 
 ### What the agent gets
