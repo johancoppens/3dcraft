@@ -440,6 +440,21 @@ fn headless_and_the_appimage_are_written_as_such() {
         "{}",
         ran.stdout
     );
+
+    // A program whose path is not Unicode cannot be written into JSON:
+    // said, and nothing written.
+    use std::os::unix::ffi::OsStrExt;
+    let odd = dir.join(std::ffi::OsStr::from_bytes(b"3DCraft-\xff.AppImage"));
+    fs::write(&odd, b"").unwrap();
+    let before = files(&dir);
+    let ran = setup(&dir, &[], &[("HOME", &home), ("APPIMAGE", &odd)]).failed(1);
+    assert!(
+        ran.stderr.contains("is not valid Unicode"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(ran.stdout, "");
+    assert_eq!(files(&dir), before);
 }
 
 /// Without a home folder nothing is looked for, and nothing fails unless

@@ -127,7 +127,7 @@ fn object_text(fields: &[(&str, Field)], style: &Style) -> Result<String, String
             let inner = Style::Pretty {
                 indent: format!("{indent}{unit}"),
                 unit: unit.clone(),
-                nl: *nl,
+                nl,
             };
             format!(
                 "{{{nl}{indent}{unit}{}{nl}{indent}}}",
@@ -163,7 +163,7 @@ fn servers_member(
             let inner = Style::Pretty {
                 indent: format!("{indent}{unit}"),
                 unit: unit.clone(),
-                nl: *nl,
+                nl,
             };
             format!(
                 "{}: {{{nl}{indent}{unit}{}{nl}{indent}}}",
