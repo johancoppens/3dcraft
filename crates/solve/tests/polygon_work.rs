@@ -4,15 +4,17 @@
 //! 2026-12-08, R1-4: 1000 sides drew in about half a minute and failed at
 //! ten times its radius on the work limit).
 //!
-//! Two ways of keeping it regular are measured. *Shared*, as first built:
-//! every corner on the circle through them and every side as long as the
-//! first, so that every row shares the circle's three unknowns or the first
-//! side's four with all the others and the factorisation fills in to the
-//! cube of the sides. *Chained*, as built since: each side as long as the
-//! next and turned from it by a whole turn over the number of sides, round
-//! the polygon but for the last two, and three corners on the circle:
-//! neighbours only, the square of the sides. The work of one solve is
-//! found by halving the limit until it no longer solves.
+//! Three ways of holding it are measured. *Shared*, as first built: every
+//! corner on the circle through them and every side as long as the first.
+//! *Chained*, as built since: each side as long as the next and turned
+//! from it by a whole turn over the number of sides, round the polygon but
+//! for the last two, and three corners on the circle. Both cost the cube
+//! of the sides: the factorisation takes every row against every row
+//! before it. *Placed*: each corner by x and y, the square of the sides,
+//! but such holds do not drive the polygon (an edit of its centre or its
+//! radius alone moves nothing; the review's rounds two and three), so
+//! `sketch.polygon` chains its sides and takes at most 250. The work of
+//! one solve is found by halving the limit until it no longer solves.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,8 +33,8 @@ enum Ties {
     Shared,
     Chained,
     /// Every corner held at its place by x and y (expressions of the
-    /// variables in a document), the circle by its radius: what
-    /// `sketch.polygon` makes of a polygon held about a written centre.
+    /// variables in a document), the circle by its radius: measured, not
+    /// built (see the file's comment).
     Placed,
 }
 
@@ -208,33 +210,26 @@ fn the_work_of_a_held_polygon_by_its_sides() {
     }
 }
 
-/// A held polygon placed outright, as `sketch.polygon` places one about a
-/// written centre, costs the solve the square of its sides (each row is
-/// taken against every row before it, though none shares an unknown with
-/// another), far below the work limit: measured (2026-12-09, Check
-/// 48181878019) 100 sides 41 500 / 83 000, 1000 sides 4.0e6 / 8.1e6,
-/// draw / radius ten times, where tied 1000 sides needed more than 5e9 to
-/// follow. Held here: 1000 sides follow at under a hundredth of the limit,
-/// and at most 150 times what 100 sides cost (the square of ten times the
-/// sides, with room for iterations). The polygon tied as a free one is
-/// (50 and 100 sides, printed beside it) costs the cube of its sides.
+/// A polygon at `sketch.polygon`'s cap of 250 sides, chained as it
+/// builds one, draws and follows ten times its radius at the default work
+/// limit (measured with the ignored probe above: 4.4e7 and 1.3e8
+/// multiply-adds, under a thirtieth of the limit). Past some 600 sides it
+/// would not (1000 sides: more than the limit), which is why the cap is
+/// 250 (the coordinator's decision of 2026-12-09). One solve each, no
+/// search for the least work.
 #[test]
-fn a_held_polygon_placed_outright_costs_far_below_the_limit() {
-    let limit = SolveOptions::new(Tolerance::default()).work_limit;
-    let (small_draw, small_follow) = draw_and_follow(100, Ties::Placed);
-    let (large_draw, large_follow) = draw_and_follow(1000, Ties::Placed);
-    let (Some(small_draw), Some(small_follow), Some(large_draw), Some(large_follow)) =
-        (small_draw, small_follow, large_draw, large_follow)
-    else {
-        panic!("a placed polygon does not solve");
+fn a_polygon_at_the_cap_follows_ten_times_its_radius() {
+    let options = SolveOptions::new(Tolerance::default());
+    let holds = |solution: &Solution| {
+        solution
+            .constraints
+            .iter()
+            .all(|c| c.status != ConstraintStatus::Conflicting)
     };
-    assert!(large_follow < limit / 100, "1000 sides cost {large_follow}");
-    assert!(
-        large_draw <= 150 * small_draw.max(1) && large_follow <= 150 * small_follow.max(1),
-        "1000 sides cost {large_draw} / {large_follow}, 100 sides {small_draw} / {small_follow}"
-    );
-    for n in [50, 100] {
-        let (draw, follow) = draw_and_follow(n, Ties::Chained);
-        assert!(draw.is_some() && follow.is_some(), "{n} sides tied");
-    }
+    let (sketch, _) = polygon(250, 10.0, Ties::Chained);
+    let drawn = solve(&sketch, &options).expect("250 sides draw");
+    assert!(holds(&drawn), "250 sides drawn");
+    let larger = ten_times(&drawn, 250, 10.0, Ties::Chained);
+    let followed = solve(&larger, &options).expect("250 sides follow ten times their radius");
+    assert!(holds(&followed), "250 sides at ten times their radius");
 }

@@ -1050,22 +1050,22 @@ fn bad_shapes_are_refused_with_what_to_give_and_change_nothing() {
         (
             "sketch.polygon",
             slot(json!({"center": [0, 0], "sides": 2, "radius": 5})),
-            "`sides` must be a whole number from 3 to 1000",
+            "`sides` must be a whole number from 3 to 250",
         ),
         (
             "sketch.polygon",
-            slot(json!({"center": [0, 0], "sides": 1001, "radius": 5})),
-            "`sides` must be a whole number from 3 to 1000",
+            slot(json!({"center": [0, 0], "sides": 251, "radius": 5})),
+            "`sides` must be a whole number from 3 to 250",
         ),
         (
             "sketch.polygon",
             slot(json!({"center": [0, 0], "sides": 6.5, "radius": 5})),
-            "`sides` must be a whole number from 3 to 1000",
+            "`sides` must be a whole number from 3 to 250",
         ),
         (
             "sketch.polygon",
             slot(json!({"center": [0, 0], "sides": "6", "radius": 5})),
-            "`sides` must be a whole number from 3 to 1000",
+            "`sides` must be a whole number from 3 to 250",
         ),
         (
             "sketch.polygon",
