@@ -2197,6 +2197,18 @@ pub(crate) fn solve_sketch(
     if let Some(reason) = periodic_run_off(sketch, &points, || solve::asked_size(&problem.input)) {
         return unsolved(reason);
     }
+    // A rounded corner collapsed onto one point satisfies its ties; it is
+    // no corner, and the sketch fails (a conflict of the solve's own is
+    // said first, below).
+    if !solution
+        .constraints
+        .iter()
+        .any(|report| report.status == solve::ConstraintStatus::Conflicting)
+        && let Some(mut reason) = collapsed_corner(sketch, &points, doc.tolerance.linear)
+    {
+        reason.push_str(&dimension_words(doc, variables, sketch, &[]));
+        return unsolved(reason);
+    }
     let state = |report: &solve::ConstraintReport| match report.status {
         solve::ConstraintStatus::Satisfied => ConstraintState::Satisfied,
         solve::ConstraintStatus::Redundant => ConstraintState::Redundant,
@@ -2438,6 +2450,83 @@ pub(crate) fn solve_sketch(
         texts,
     };
     (status, Some(result))
+}
+
+/// A rounded corner whose arc the solve has put with both its ends on one
+/// place, in words; `None` when the sketch has none.
+///
+/// `sketch.fillet` ties a corner's two lines to their new ends (the arc's
+/// ends) by construction lines from those ends to the corner point, each
+/// held by an angle constraint, and the arc's centre by a radius line and
+/// the two ties being equally long. Where the corner's two lines come to
+/// lie on each other (its angle at 0, or within the solve's tolerance of
+/// it) those ties have a solution that is no corner: both new ends on one
+/// place of the two lines, the arc's start on its end. No body can be
+/// made of such a profile, and a sketch stored there did not always come
+/// back when its values did (stored at an angle of 1e-9 rad, three times
+/// of three the sketch failed at the angle it was drawn with). No row
+/// shuts that solution out without steering the solve off its other
+/// returns (measured: `docs/design/document.md`, the corners), so it is
+/// refused here, as a state: the sketch fails, nothing of the solve is
+/// stored, and the corner is whole again when its values are. Only an arc
+/// tied so is looked at (both its ends joined to one point by
+/// construction lines that an angle constraint holds): any other arc with
+/// its ends on one place is left to whoever uses it.
+fn collapsed_corner(sketch: &Sketch, points: &Points, tolerance: f64) -> Option<String> {
+    let at = |id: EntityId| match points.binary_search_by_key(&id, |(point, ..)| *point) {
+        Ok(found) => points.get(found).map(|&(_, x, y)| (x, y)),
+        Err(_) => None,
+    };
+    // The construction lines an angle constraint holds, by their ends.
+    let ties: Vec<(EntityId, EntityId)> = sketch
+        .entities
+        .iter()
+        .filter_map(|entity| match entity.geometry {
+            Geometry::Line { start, end }
+                if entity.construction
+                    && sketch.constraints.iter().any(
+                        |c| matches!(c.kind, ConstraintKind::Angle { b, .. } if b == entity.id),
+                    ) =>
+            {
+                Some((start, end))
+            }
+            _ => None,
+        })
+        .collect();
+    // The points such lines join `point` to.
+    let reach = |point: EntityId| -> Vec<EntityId> {
+        ties.iter()
+            .filter_map(|&(p, q)| {
+                if p == point {
+                    Some(q)
+                } else if q == point {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    sketch.entities.iter().find_map(|entity| {
+        let Geometry::Arc { center, start, end } = entity.geometry else {
+            return None;
+        };
+        if start == end {
+            return None;
+        }
+        let from_start = reach(start);
+        let corner = reach(end)
+            .into_iter()
+            .find(|point| *point != center && from_start.contains(point))?;
+        let (a, b) = (at(start)?, at(end)?);
+        let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+        (dx * dx + dy * dy <= tolerance * tolerance).then(|| {
+            format!(
+                "the rounded corner at {corner} has collapsed: the two ends of its arc {} ({start} and {end}) fall on one place, which is where the corner's two lines come to lie on each other; a rounded corner needs two lines that part at its point",
+                entity.id
+            )
+        })
+    })
 }
 
 /// The fitted curves of a solved sketch, in the order of their ids: the
