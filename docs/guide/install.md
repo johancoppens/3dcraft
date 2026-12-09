@@ -217,8 +217,29 @@ With the steps below, **the agent models in the window you are watching**. That 
    scroll down to it, and **Help › Connect an AI agent…** opens it too.) 3DCraft remembers your choice
    for the next start. The pill now says **Waiting for an agent**. (**How it works**, in the panel, opens
    this section of the guide.)
-2. **Add 3DCraft to your AI tool, once.** With the switch on, the panel shows what to copy, under
-   **Connect**:
+2. **Add 3DCraft to your AI tool, once.** The quickest way is one command in a terminal (write the full
+   path of `craft3d-cli` from the table below when it is not on your `PATH`; with the AppImage it is the
+   AppImage followed by `cli`):
+
+   ```sh
+   craft3d-cli mcp setup --dry-run    # shows what it would write, and changes nothing
+   craft3d-cli mcp setup
+   ```
+
+   It looks for the AI tools on your computer and writes the `3dcraft` entry into each one's MCP
+   configuration file: **Claude Desktop**, **Cursor**, **VS Code** (through GitHub Copilot's file,
+   `~/.copilot/mcp-config.json`), **Gemini CLI**, **Windsurf** and **Zed**. Only that entry changes: every
+   other server and setting in the file stays exactly as it was, and before the first change the file is
+   copied beside it as `<file>.before-3dcraft`. A file it cannot change safely (one with comments, or that
+   is not valid JSON) it leaves alone, and it prints the entry for you to paste. For **Claude Code** and
+   **Codex** it prints the line to run (Claude Code's with `--scope user`: for every folder, not only the
+   one you type it in). `--client cursor` does one tool; `--remove` takes the entry out again;
+   `craft3d-cli mcp setup --help` lists where each tool's file is. Two things it cannot promise: on
+   Windows the Store (MSIX) build of Claude Desktop may read another copy of its file, and an older VS
+   Code may not read GitHub Copilot's file; neither has been tried yet on a real Windows or Mac. If 3DCraft
+   does not show up in the tool after a restart, paste the entry by hand as below.
+
+   Or copy it from the panel: with the switch on, the panel shows what to copy, under **Connect**:
    - For **Claude Code**, click **Copy command** and paste the line into a terminal:
 
      ```sh
@@ -344,12 +365,15 @@ craft3d-cli mcp --automation-read-root /path/to/work --automation-write-root /pa
 ```
 
 In the client's configuration, write `"args": ["mcp", "--automation-read-root", "/path/to/work",
-"--automation-write-root", "/path/to/work"]`. This is useful on a server, or to let the agent work while
-you do something else. Open the file it saved in the window afterwards.
+"--automation-write-root", "/path/to/work"]`, or let `craft3d-cli mcp setup --headless /path/to/work`
+write it into your AI tools. This is useful on a server, or to let the agent work while you do something
+else. Open the file it saved in the window afterwards.
 
 **In Claude Desktop.** Each release also has `3dcraft-<version>.mcpb`: open it in Claude Desktop, choose a
 work folder (a folder of its own, such as `3DCraft` in your documents; it is made when it does not exist
-yet), and this headless server is installed with it. Tried in a Linux build of Claude Desktop; on Windows and macOS it has not been
+yet), and this headless server is installed with it. The bundle gives this headless server, not the
+window: for an agent that models in the window you watch, use `craft3d-cli mcp setup` or the panel
+(above). Tried in a Linux build of Claude Desktop; on Windows and macOS it has not been
 tried yet, and on a Mac it needs Apple Silicon.
 
 ### What the agent gets
