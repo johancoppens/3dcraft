@@ -236,6 +236,7 @@ impl Marcher {
         let spans = match spans_of(&c.surface) {
             Spans::Of(spans) => spans,
             Spans::Unknown => return 0.0,
+            Spans::Analytic if self.pinched() => return f64::INFINITY,
             Spans::Analytic => return field_cap,
         };
         let (form, form_cap) = match self.form(s) {
@@ -247,7 +248,11 @@ impl Marcher {
         });
         let Some(form) = proven else {
             // The cap: the distance to the edge of the span the point lies
-            // in, of the chart and of a spline field.
+            // in, of the chart and of a spline field; none where either
+            // pinches to a pole (`pinched`).
+            if self.pinched() {
+                return form_cap;
+            }
             return own_cap(&spans, s).min(field_cap).min(form_cap);
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
@@ -628,6 +633,20 @@ impl Marcher {
             }
         }
         reach_c
+    }
+
+    /// Whether the chart or a spline field pinches to a pole (a border
+    /// that is one point: a face revolved from a curve that reaches the
+    /// axis). The cap is not taken there: near a pole the span the point
+    /// lies in narrows to nothing, and its cap held the discs of revolve's
+    /// horn sectors (two arcs touching the axis, half a turn, joined with
+    /// themselves tilted) so small that unions `main` builds at 3° to 6°
+    /// were refused as tangent over too large an area after some 400
+    /// million units, and the one at 10° cost a third more; the disc there
+    /// is `main`'s, its rings alone (owed, as the cap itself is).
+    fn pinched(&self) -> bool {
+        !crate::pole::poles(&self.chart.surface).is_empty()
+            || matches!(&self.field, Field::Free(p) if !crate::pole::poles(p.surface()).is_empty())
     }
 
     /// The cap a spline field sets (the distance from the foot of the point
