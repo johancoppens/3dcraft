@@ -1287,20 +1287,35 @@ fn drawn_otherwise(
 ) -> Option<String> {
     let expr = constraint.kind.value()?;
     let drawn = measured(sketch, &constraint.kind)?;
+    // What a solve left within the tolerance of 0 reads 0, not 2.3e-19.
+    let near_zero = |value: f64, tolerance: f64| {
+        if value.abs() <= tolerance.max(0.0) {
+            0.0
+        } else {
+            value
+        }
+    };
     let (off, tolerance, shown) = if matches!(constraint.kind, ConstraintKind::Angle { .. }) {
         let now = angle(doc, variables, "", expr).ok()?;
         let turn = (drawn - now).rem_euclid(std::f64::consts::TAU);
         (
             turn.min(std::f64::consts::TAU - turn),
             doc.tolerance.angular,
-            format!("{} deg", said(drawn.to_degrees())),
+            format!(
+                "{} deg",
+                said(near_zero(drawn, doc.tolerance.angular).to_degrees())
+            ),
         )
     } else {
         let now = length(doc, variables, "", expr).ok()?;
         (
             (drawn - now).abs(),
             doc.tolerance.linear,
-            format!("{} {}", said(drawn), doc.units.length.symbol()),
+            format!(
+                "{} {}",
+                said(near_zero(drawn, doc.tolerance.linear)),
+                doc.units.length.symbol()
+            ),
         )
     };
     // A value that is no number is the evaluation's to report; a

@@ -1969,3 +1969,89 @@ fn a_corners_ties_are_construction_and_leave_the_profile_as_it_is() {
         assert!((a - b).abs() <= 1e-12 * a.abs(), "{key}: {a} and {b}");
     }
 }
+
+/// What a failed sketch says of its dimensions (the review of 2026-12-09,
+/// R1-3): the constraint blamed is often a tie of a corner, made after
+/// the hold that changed, so the words end with every dimension whose
+/// value is no longer what the sketch was last solved with, each
+/// expression once, three at most and how many more.
+#[test]
+fn a_failed_sketch_says_which_dimensions_changed_since_it_last_solved() {
+    let error = |s: &mut Session| -> String {
+        let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+        assert_eq!(inspected["status"], "failed", "{inspected}");
+        str_of(&inspected["error"])
+    };
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    for (name, value) in [
+        ("w", 40.0),
+        ("h", 20.0),
+        ("d", 3.0),
+        ("x0", 0.0),
+        ("y0", 0.0),
+    ] {
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": name, "expr": mm(value)}),
+        );
+    }
+    made(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["x0", "y0"], "to": ["w", "h"]}),
+        0,
+        "the rectangle",
+    );
+    made(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e1", "e2", "e3", "e4"], "distance": "d"}),
+        0,
+        "four corners cut",
+    );
+    // The width below what the cuts leave: a tie is blamed, the width is
+    // named, with its value now and the one the sketch is drawn at; the
+    // ties themselves (written `0 deg`, `90 deg`) are not described.
+    run(&mut s, "variable.set", json!({"name": "w", "expr": "2 mm"}));
+    let words = error(&mut s);
+    assert!(
+        words.ends_with(
+            ". Changed since the sketch last solved: c3 holds the x of e2 at `w`, now 2 mm (drawn at 40 mm)"
+        ),
+        "{words}"
+    );
+    assert!(!words.contains("deg`"), "{words}");
+    // Four values at once: three named in the order of the constraints,
+    // and how many more.
+    for (name, value) in [("x0", 50.0), ("y0", 50.0), ("h", -20.0)] {
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": name, "expr": mm(value)}),
+        );
+    }
+    let words = error(&mut s);
+    assert!(
+        words.ends_with(
+            ". Changed since the sketch last solved: c1 holds the x of e1 at `x0`, now 50 mm (drawn at 0 mm); c2 holds the y of e1 at `y0`, now 50 mm (drawn at 0 mm); c3 holds the x of e2 at `w`, now 2 mm (drawn at 40 mm); and 1 more"
+        ),
+        "{words}"
+    );
+    // Back: the sketch as drawn.
+    for (name, value) in [("x0", 0.0), ("y0", 0.0), ("h", 20.0), ("w", 40.0)] {
+        run(
+            &mut s,
+            "variable.set",
+            json!({"name": name, "expr": mm(value)}),
+        );
+    }
+    clean(&mut s, 0, "back");
+    // The cuts' own distance at 0: one expression holds all eight, and is
+    // said once.
+    run(&mut s, "variable.set", json!({"name": "d", "expr": "0 mm"}));
+    let words = error(&mut s);
+    assert_eq!(words.matches("at `d`, now 0 mm").count(), 1, "{words}");
+    assert!(!words.contains("more"), "{words}");
+}
