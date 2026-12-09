@@ -162,7 +162,10 @@
 //! (further than [`AT_APEX`] of its reach from it) is measured as on any
 //! other spline surface, from a point of the boundary itself: its sums
 //! have a peak as narrow as the boundary is close, and settle or are
-//! declined.
+//! declined. A face so declined, on a surface with a pole on a border of
+//! constant v, is measured once more with its inner integrals from that
+//! pole, as a cone's face near its apex is from the apex (`FROM_POLE`,
+//! 2026-12-09).
 //!
 //! **Nothing is taken on trust.** The boundary integral of a face is
 //! computed twice, first with half the panels its edges need and then with
@@ -830,6 +833,43 @@ thread_local! {
     /// alone (2026-11-15: a fresh thread said "allowed", so work handed
     /// to one would have taken feet along borders unseen).
     static BORDERS: std::cell::Cell<(bool, bool, bool)> = const { std::cell::Cell::new((false, false, false)) };
+}
+
+thread_local! {
+    /// For the face being measured on this thread: whether the inner
+    /// integrals on a spline surface with a pole on a border of constant v
+    /// run from that pole where the boundary neither passes through it nor
+    /// goes around it ([`plan`]). Set for the second try of a face whose
+    /// sums from a point of its boundary did not settle
+    /// ([`face_integrals`]); off everywhere else.
+    static FROM_POLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The border of constant v of a Bézier or NURBS surface that is one point
+/// (a pole): the one nearer `samples` in v where both are. `None` on any
+/// other surface.
+fn pole_border_v(surface: &Surface, samples: &[Sample]) -> Option<f64> {
+    if !matches!(surface, Surface::Bezier(_) | Surface::Nurbs(_)) {
+        return None;
+    }
+    let ((u_min, u_max), (v_min, v_max)) = surface.domain();
+    let is_pole = |v: f64| {
+        (0..=8).all(|k| {
+            let u = u_min + (u_max - u_min) * f64::from(k) / 8.0;
+            let (_, su, sv) = surface.derivatives(u, v);
+            su.length() <= 1e-9 * (su.length() + sv.length())
+        })
+    };
+    let nearest = |v: f64| {
+        samples
+            .iter()
+            .map(|s| (s.v - v).abs())
+            .fold(f64::INFINITY, f64::min)
+    };
+    [v_min, v_max]
+        .into_iter()
+        .filter(|&v| v.is_finite() && is_pole(v))
+        .min_by(|&a, &b| nearest(a).total_cmp(&nearest(b)))
 }
 
 /// A foot was taken along a border or a line of the surface for the face
@@ -3611,7 +3651,20 @@ fn plan(
                         at: samples.first().map_or(0.0, |s| s.u),
                     });
                 }
-                first_v
+                // On the second try of a face whose sums from a point of
+                // its boundary did not settle ([`FROM_POLE`]): from a pole
+                // of the surface, where `G` is nothing, as from a cone's
+                // apex below. A boundary near the pole (a cut a little
+                // short of it) has samples there whose u the surface's
+                // collapsing parametrisation hardly fixes, and from a
+                // point of the boundary each carries an inner integral
+                // across the whole face; from the pole, one across what
+                // lies between the pole and it.
+                if FROM_POLE.with(std::cell::Cell::get) {
+                    pole_border_v(surface, samples).unwrap_or(first_v)
+                } else {
+                    first_v
+                }
             } else if turns.abs() == 1.0 {
                 let end = if turns > 0.0 { v_max } else { v_min };
                 let pole = (0..=8).all(|k| {
@@ -4260,6 +4313,37 @@ fn face_integrals(
         }
         if searched.is_ok() {
             all = searched;
+            work.held = again.held;
+        }
+    }
+    // A face of a spline surface with a pole on a border of constant v
+    // whose sums from a point of its boundary still do not settle is
+    // measured once more with its inner integrals from the pole
+    // ([`FROM_POLE`]); what settled is not touched. Its work is the face's.
+    // (2026-12-09, random design 20842083: a quarter of the ring a circle
+    // touching its axis sweeps, cut 0.005 to 0.1 below its pole, measured
+    // by its mesh and in closed form and declined here.)
+    if all.as_ref().err() == Some(&unsettled(index)) && pole_border_v(surface, &[]).is_some() {
+        BORDERS.with(|borders| borders.set((true, false, false)));
+        FROM_POLE.with(|from| from.set(true));
+        let mut again = Work::about(surface, middle, second);
+        let mut first_again = None;
+        let from_pole = integrals_in(
+            (body, face, surface, index),
+            rule,
+            size,
+            &mut again,
+            (sums == Wanted::Both).then_some(&mut first_again),
+        );
+        FROM_POLE.with(|from| from.set(false));
+        BORDERS.with(|borders| borders.set((false, false, false)));
+        WORK_SPENT.fetch_add(again.spent, Ordering::Relaxed);
+        MEASURED_AGAIN.fetch_add(1, Ordering::Relaxed);
+        if from_pole.is_ok() {
+            if !matches!(first, Some(Ok(_))) {
+                first = first_again;
+            }
+            all = from_pole;
             work.held = again.held;
         }
     }
