@@ -189,7 +189,7 @@ A size given as a number is how it is drawn; given as an expression it is held a
 Only a corner of two lines is rounded or cut yet.
 
 A corner comes with a few construction lines, its *ties*: from each line's new end to the corner point,
-a rounded corner's chord and its bisector to the centre (or the line from a cut's middle to the first line). They are what keeps the corner on its side and
+from a rounded corner's arc to its centre, its chord with a small stub on it (or the line from a cut's middle to the first line). They are what keeps the corner on its side and
 no part of the profile; leave them alone. To take a corner back, undo it (`edit.undo`): no command joins
 the two lines again yet.
 
