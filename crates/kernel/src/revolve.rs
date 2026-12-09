@@ -31,9 +31,37 @@
 //! made as a spline is: the arc as an exact rational quadratic B-spline,
 //! swept into a rational B-spline surface of revolution, and in two halves
 //! in a full revolution. Such an arc, like a spline, may reach the axis at
-//! an end only; a whole circle that touches the axis pinches there and is
-//! an error that names it. A profile with points on both sides of the
-//! axis is an error too; touching the axis is fine.
+//! an end only. A partial turn of a whole circle that touches the axis, or
+//! of an arc that reaches it between its ends, is made of the curve's two
+//! halves either side of the point nearest the axis, each ending there as
+//! an arc drawn to end on the axis does (`Builder::split_at_axis`); in a
+//! full turn the halves would meet in that point from either side, the
+//! body touching itself, and [`revolve`] refuses such a curve by name
+//! ([`revolve_feature`] cuts it all the same and says where the body
+//! touches itself, for the feature to decide). A profile with points on
+//! both sides of the axis is an error too; touching the axis is fine.
+//!
+//! **Where a full turn touches itself.** A corner of a loop on the axis at
+//! which neither curve is a line along the axis is, in a full turn, a
+//! point where the body's boundary meets itself: two cones apex to apex,
+//! the two cusps of a horn torus, a cone with a needle-shaped hollow along
+//! its axis to its apex (decisions.md 2026-10-18 refuses such zero
+//! thickness). The corners of a circle or an arc cut at the axis are such
+//! corners. A partial turn has none: there the solid at the corner is the
+//! wedge the turn sweeps. [`revolve_feature`] reports each such point
+//! ([`Pinch`]); [`revolve`] builds them as it always has (the blends' ring
+//! tools turn a triangle with a foot on the axis, and keep only what lies
+//! away from that foot).
+//!
+//! **Pieces on one surface.** Where one curve gives several faces on one
+//! surface (the halves of a full turn of a spline or of an arc on a
+//! rational surface, the halves of a curve cut at the axis), every face
+//! after the first also answers to the first's name, and so does every
+//! piece of an edge cut so (the half rims of a curve cut at the axis, the
+//! half circles about the axis of a full turn in halves):
+//! [`Revolved::faces_whole`], [`Revolved::edges_whole`]
+//! (`docs/design/names.md`: a face cut in pieces shares its name where the
+//! pieces lie on one surface; the developer's decision of 2026-12-08).
 //!
 //! A partial revolution is built like an extrusion bent around the axis:
 //! per profile one shell with the profile as a planar cap at each end, per
@@ -198,10 +226,47 @@ struct Generatrix {
     weights: Vec<f64>,
 }
 
+/// A point of the axis where the body of a full turn touches itself
+/// (module documentation, *Where a full turn touches itself*).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pinch {
+    /// The point, in the plane's space.
+    pub at: Vec3,
+    /// The curves that meet there: the one the loop arrives by and the
+    /// one it leaves by (the same curve twice where a curve was cut at the
+    /// axis).
+    pub curves: [u64; 2],
+}
+
+/// A revolution with what [`revolve`] does not report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revolved {
+    pub made: OpResult,
+    /// Where the body touches itself, in the order the loops were swept:
+    /// none for a partial turn.
+    pub pinches: Vec<Pinch>,
+    /// Per face (as `made.origins.faces`): for a face that is a further
+    /// piece of a face cut in pieces on one surface, the piece number of
+    /// the one whose name it also answers to (same role and sources); its
+    /// own piece number stays its own name's.
+    pub faces_whole: Vec<Option<u32>>,
+    /// The same per edge.
+    pub edges_whole: Vec<Option<u32>>,
+}
+
 /// The body under construction, with an origin for everything added.
 struct Builder {
     body: Body,
     origins: Origins,
+    /// Per face and per edge added: the piece of the same role and sources
+    /// it also answers to ([`Revolved::faces_whole`]).
+    faces_whole: Vec<Option<u32>>,
+    edges_whole: Vec<Option<u32>>,
+    /// In a full turn, cut a whole circle that touches the axis, or an arc
+    /// that reaches it between its ends, as a partial turn does, and
+    /// report where the halves meet ([`revolve_feature`]); refuse it
+    /// otherwise ([`revolve`]).
+    cut_full: bool,
     /// About the axis: z along it, x towards the profile where the
     /// revolution starts.
     frame: Frame,
@@ -251,6 +316,7 @@ impl Builder {
         ends: (VertexId, VertexId),
         origin: Origin,
     ) -> EdgeId {
+        self.edges_whole.push(None);
         self.origins.edges.push(origin);
         self.body.add_edge(curve, range, ends.0, ends.1)
     }
@@ -262,8 +328,30 @@ impl Builder {
         loops: Vec<LoopId>,
         origin: Origin,
     ) -> FaceId {
+        self.faces_whole.push(None);
         self.origins.faces.push(origin);
         self.body.add_face(surface, reversed, loops)
+    }
+
+    /// The last face added also answers to the name of piece `whole` of
+    /// its role and sources, when that is not its own piece.
+    fn last_face_whole(&mut self, whole: u32) {
+        let own = self.origins.faces.last().map(|o| o.piece);
+        if let Some(slot) = self.faces_whole.last_mut()
+            && own != Some(whole)
+        {
+            *slot = Some(whole);
+        }
+    }
+
+    /// [`Builder::last_face_whole`] for the last edge added.
+    fn last_edge_whole(&mut self, whole: u32) {
+        let own = self.origins.edges.last().map(|o| o.piece);
+        if let Some(slot) = self.edges_whole.last_mut()
+            && own != Some(whole)
+        {
+            *slot = Some(whole);
+        }
     }
 
     /// A sketch point in the turning half-plane. What is within tolerance
@@ -294,13 +382,14 @@ impl Builder {
     }
 
     /// The segment between `start` and `end` in the half-plane, and the
-    /// surface it sweeps.
+    /// surface it sweeps. `half` is a half of a curve cut at the axis
+    /// ([`Builder::split_at_axis`]).
     fn part<'a>(
         &self,
         axis: &Axis,
         segment: &'a Segment,
-        start: Rz,
-        end: Rz,
+        (start, end): (Rz, Rz),
+        half: bool,
     ) -> Result<Part<'a>, KernelError> {
         let unsupported = |reason: &'static str| KernelError::UnsupportedCurve {
             id: segment.source,
@@ -392,7 +481,8 @@ impl Builder {
                     // itself sweeps a surface of revolution that a
                     // rational B-spline is exactly.
                     centre = Rz { rho, z: along };
-                    let curve = self.arc_generatrix(axis, segment, center, radius, start, end)?;
+                    let curve =
+                        self.arc_generatrix(axis, segment, center, radius, (start, end), half)?;
                     let surface = self.spline_surface(&curve, 0.0, turn)?;
                     generatrix = Some(curve);
                     // As for a spline: the curve runs its own way.
@@ -520,8 +610,8 @@ impl Builder {
         segment: &Segment,
         center: P2,
         radius: f64,
-        start: Rz,
-        end: Rz,
+        (start, end): (Rz, Rz),
+        half: bool,
     ) -> Result<Generatrix, KernelError> {
         let (begin, sweep) = segment.angles().unwrap_or((0.0, TAU));
         if !(sweep > 0.0 && sweep < TAU) {
@@ -534,24 +624,13 @@ impl Builder {
         } else {
             (start, end)
         };
-        // Nearest the axis is the point of the circle towards it, when the
-        // arc runs through it (as in `Axis::reach`).
-        let (left, along) = axis.coordinates(center);
-        let nearest = self.side * left - radius;
-        let towards = (-self.side * axis.left[1]).patan2(-self.side * axis.left[0]);
-        let inside = wrap(towards - begin);
-        if nearest <= self.linear && inside > 0.0 && inside < sweep {
-            let at_end = [first, last]
-                .iter()
-                .any(|c| c.rho == 0.0 && (c.z - along).abs() <= self.linear);
-            if !at_end {
-                return Err(KernelError::UnsupportedCurve {
-                    id: segment.source,
-                    reason: "the arc reaches the axis between its ends, where the surface \
-                             it sweeps would pinch into a point; keep it clear of the axis, \
-                             or end it there",
-                });
-            }
+        if self.touches_between(axis, center, radius, (begin, sweep), [first, last]) {
+            return Err(KernelError::UnsupportedCurve {
+                id: segment.source,
+                reason: "the arc reaches the axis between its ends, where the surface \
+                         it sweeps would pinch into a point; keep it clear of the axis, \
+                         or end it there",
+            });
         }
         let ring = arcs_about(begin, sweep);
         let mut net: Vec<(f64, f64)> = ring
@@ -572,12 +651,226 @@ impl Builder {
         if !net.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
             return Err(degenerate_frame());
         }
+        // A half of a curve cut at the axis (`split_at_axis`) ends at the
+        // cut, on the axis, where the tangent of its circle runs along the
+        // axis: the control point next to that end lies on that tangent,
+        // as far from the axis as the circle's nearest point, within the
+        // tolerance of it on either side. Put on the axis, it makes the
+        // half meet the axis along it, as a circle that touches it exactly
+        // does (the face's pole a cusp, which is measured: one that leaves
+        // the axis at a hair's angle instead is a cone too thin for the
+        // measure to settle on), and moves the half by no more than it
+        // moves. Every other control point lies further out; none is left
+        // across the axis, so the half stays on its side (a rational curve
+        // with positive weights lies in the hull of its control points)
+        // and the face it sweeps does not pass through the axis.
+        if half {
+            let next = if first.rho == 0.0 {
+                1
+            } else {
+                net.len().saturating_sub(2)
+            };
+            if let Some(point) = net.get_mut(next)
+                && point.0.abs() <= self.linear
+            {
+                point.0 = 0.0;
+            }
+            for point in &mut net {
+                if point.0 < -self.linear {
+                    return Err(KernelError::CrossesAxis {
+                        curves: vec![segment.source],
+                    });
+                }
+                point.0 = point.0.max(0.0);
+            }
+        }
         Ok(Generatrix {
             degree: 2,
             knots: ring.knots,
             weights: ring.points.iter().map(|p| p.2).collect(),
             net,
         })
+    }
+
+    /// Whether an arc or circle about `center` of `radius` lies on a
+    /// circle that reaches the axis without being centred on it (a spindle
+    /// or horn torus would be its surface): neither the ball nor the torus
+    /// of [`Builder::part`], which makes such an arc a rational surface and
+    /// refuses such a whole circle.
+    fn reaches_axis(&self, axis: &Axis, center: P2, radius: f64) -> bool {
+        let rho = self.side * axis.coordinates(center).0;
+        !(rho.abs() <= self.linear || rho - radius > self.linear)
+    }
+
+    /// Whether the arc about `center` that runs counter-clockwise from the
+    /// angle `begin` through `sweep`, from the corner `first` to `last`,
+    /// comes within the tolerance of the axis between its ends: the point
+    /// of its circle towards the axis is inside it (as in `Axis::reach`),
+    /// within the tolerance of the axis, and no end of the arc is on the
+    /// axis level with it.
+    fn touches_between(
+        &self,
+        axis: &Axis,
+        center: P2,
+        radius: f64,
+        (begin, sweep): (f64, f64),
+        ends: [Rz; 2],
+    ) -> bool {
+        let (left, along) = axis.coordinates(center);
+        let nearest = self.side * left - radius;
+        let towards = (-self.side * axis.left[1]).patan2(-self.side * axis.left[0]);
+        let inside = wrap(towards - begin);
+        nearest <= self.linear
+            && inside > 0.0
+            && inside < sweep
+            && !ends
+                .iter()
+                .any(|c| c.rho == 0.0 && (c.z - along).abs() <= self.linear)
+    }
+
+    /// Where each segment starts in the half-plane. Where an arc about a
+    /// point of the axis ends on the axis, that is the pole of its sphere,
+    /// exactly: the two meridians a partial turn makes of the arc can only
+    /// meet there, however loosely the sketch put the arc's end on the
+    /// axis.
+    fn corners(&self, axis: &Axis, segments: &[Segment]) -> Vec<Rz> {
+        let mut corners: Vec<Rz> = segments.iter().map(|s| self.place(axis, s.start)).collect();
+        let before = segments
+            .iter()
+            .cycle()
+            .skip(segments.len().saturating_sub(1));
+        for ((corner, arriving), leaving) in corners.iter_mut().zip(before).zip(segments) {
+            if corner.rho == 0.0
+                && let Some(z) = [leaving, arriving]
+                    .into_iter()
+                    .find_map(|s| self.pole(axis, s, corner.z))
+            {
+                corner.z = z;
+            }
+        }
+        corners
+    }
+
+    /// For a partial turn: the loop with its circle that touches the axis,
+    /// or each arc of it that reaches the axis between its ends, cut in
+    /// two at the point of its circle nearest the axis, with which
+    /// segments are such halves; `None` when there is none. The face of
+    /// the whole curve would hold that point inside it, a pole no face can
+    /// have; each half ends there, on the axis, and sweeps a face whose
+    /// border there is that point, as an arc drawn to end on the axis
+    /// does. A full turn is cut only for [`revolve_feature`]: both halves
+    /// meet in that point from either side, the body touching itself there
+    /// (a [`Pinch`]), as the same curve drawn as two arcs does.
+    ///
+    /// The halves keep the curve's source and are its pieces `2p` and
+    /// `2p + 1` (it was piece `p`) in its own direction: for a circle,
+    /// counter-clockwise from the point nearest the axis to the one
+    /// furthest from it and back; for an arc, from its start to the cut
+    /// and on to its end. So the first half's face is named as the whole
+    /// curve's is, `side(e…)`, and the second's `piece(1)/side(e…)`
+    /// (`docs/design/sweeps.md`).
+    ///
+    /// A circle within the tolerance of touching is made to touch exactly,
+    /// its radius the distance of its centre from the axis (it moves by no
+    /// more than the tolerance); an arc, whose ends are its neighbours'
+    /// too, keeps its circle, and each half meets the axis along it at the
+    /// cut, held there in [`Builder::arc_generatrix`].
+    fn split_at_axis(
+        &self,
+        axis: &Axis,
+        segments: &[Segment],
+        corners: &[Rz],
+    ) -> Option<(Vec<Segment>, Vec<bool>)> {
+        // The unit vector from a centre towards the axis.
+        let towards = [-self.side * axis.left[0], -self.side * axis.left[1]];
+        let n = segments.len();
+        let mut cut = false;
+        let mut out = Vec::with_capacity(n + 2);
+        let mut halves = Vec::with_capacity(n + 2);
+        for (i, segment) in segments.iter().enumerate() {
+            // The two halves in the curve's own direction, each as its
+            // piece and its own start and end.
+            let own = match segment.shape {
+                Shape::Circle { center, radius }
+                    if n == 1 && self.reaches_axis(axis, center, radius) =>
+                {
+                    let rho = self.side * axis.coordinates(center).0;
+                    let at = |s: f64| {
+                        [
+                            center[0] + s * rho * towards[0],
+                            center[1] + s * rho * towards[1],
+                        ]
+                    };
+                    let (touch, far) = (at(1.0), at(-1.0));
+                    Some((
+                        Shape::Arc {
+                            center,
+                            radius: rho,
+                        },
+                        [(touch, far), (far, touch)],
+                    ))
+                }
+                Shape::Arc { center, radius } if self.reaches_axis(axis, center, radius) => {
+                    let (Some(&start), Some(&end)) = (corners.get(i), corners.get((i + 1) % n))
+                    else {
+                        return None;
+                    };
+                    let ends = if segment.reversed {
+                        [end, start]
+                    } else {
+                        [start, end]
+                    };
+                    let (from, to) = if segment.reversed {
+                        (segment.end, segment.start)
+                    } else {
+                        (segment.start, segment.end)
+                    };
+                    let touch = [
+                        center[0] + radius * towards[0],
+                        center[1] + radius * towards[1],
+                    ];
+                    // An arc that touches the axis meets it nowhere else,
+                    // but for an end within the tolerance of it near the
+                    // touch: a half between two points of the axis that
+                    // lies along it, which no face can sweep. Not cut.
+                    let ends_off = ends.iter().all(|c| c.rho > 0.0);
+                    segment
+                        .angles()
+                        .filter(|_| ends_off)
+                        .filter(|&(_, sweep)| sweep > 0.0 && sweep < TAU)
+                        .filter(|&angles| self.touches_between(axis, center, radius, angles, ends))
+                        .map(|_| (segment.shape.clone(), [(from, touch), (touch, to)]))
+                }
+                _ => None,
+            };
+            let Some((shape, own)) = own else {
+                out.push(segment.clone());
+                halves.push(false);
+                continue;
+            };
+            cut = true;
+            let first = segment.piece.saturating_mul(2);
+            let mut made: Vec<Segment> = own
+                .iter()
+                .zip([first, first.saturating_add(1)])
+                .map(|(&(from, to), piece)| Segment {
+                    source: segment.source,
+                    piece,
+                    reversed: segment.reversed,
+                    start: if segment.reversed { to } else { from },
+                    end: if segment.reversed { from } else { to },
+                    shape: shape.clone(),
+                })
+                .collect();
+            // Run against its own direction, the loop meets the second
+            // half first.
+            if segment.reversed {
+                made.reverse();
+            }
+            halves.extend([true; 2]);
+            out.extend(made);
+        }
+        cut.then_some((out, halves))
     }
 
     /// The edge of `part` in the half-plane at `angle`, between the
@@ -700,25 +993,31 @@ impl Builder {
                 ));
             }
         }
-        // Where each segment starts. Where an arc about a point of the
-        // axis ends on the axis, that is the pole of its sphere, exactly:
-        // the two meridians a partial turn makes of the arc can only meet
-        // there, however loosely the sketch put the arc's end on the axis.
-        let mut corners: Vec<Rz> = segments.iter().map(|s| self.place(axis, s.start)).collect();
-        let before = segments.iter().cycle().skip(n - 1);
-        for ((corner, arriving), leaving) in corners.iter_mut().zip(before).zip(segments) {
-            if corner.rho == 0.0
-                && let Some(z) = [leaving, arriving]
-                    .into_iter()
-                    .find_map(|s| self.pole(axis, s, corner.z))
-            {
-                corner.z = z;
+        let mut corners = self.corners(axis, segments);
+        // A partial turn of a circle that touches the axis, or of an arc
+        // that reaches it between its ends, is the turn of its two halves
+        // either side of that point (`split_at_axis`); a full turn of one
+        // is refused in `part`, unless the caller takes where the halves
+        // meet (`revolve_feature`).
+        let split = if self.full && !self.cut_full {
+            None
+        } else {
+            self.split_at_axis(axis, segments, &corners)
+        };
+        let (segments, whole_circle, halves) = match &split {
+            Some((pieces, halves)) => {
+                corners = self.corners(axis, pieces);
+                (pieces.as_slice(), false, halves.clone())
             }
-        }
+            None => (segments.as_slice(), whole_circle, vec![false; n]),
+        };
+        let n = segments.len();
         let mut parts = Vec::with_capacity(n);
         let after = corners.iter().cycle().skip(1);
-        for (segment, (&start, &end)) in segments.iter().zip(corners.iter().zip(after)) {
-            parts.push(self.part(axis, segment, start, end)?);
+        for ((segment, (&start, &end)), &half) in
+            segments.iter().zip(corners.iter().zip(after)).zip(&halves)
+        {
+            parts.push(self.part(axis, segment, (start, end), half)?);
         }
         // Vertex i is where segment i starts: the loop arrives by the
         // segment before it and leaves by segment i.
@@ -739,6 +1038,30 @@ impl Builder {
                 piece
             }
         };
+        // The piece of the curve's first half, for a half of a curve cut
+        // at the axis (pieces `2p` and `2p + 1`): the faces and the rims
+        // of both lie on one surface and one curve, and answer to the
+        // first's name (module documentation, *Pieces on one surface*).
+        let whole_of = |i: usize, piece: u32| {
+            if halves.get(i).copied().unwrap_or(false) {
+                piece & !1
+            } else {
+                piece
+            }
+        };
+        // Where a full turn touches itself: a corner on the axis with no
+        // line along the axis on either side.
+        let mut pinches = Vec::new();
+        if full {
+            for (part, arriving) in parts.iter().zip(parts.iter().cycle().skip(n - 1)) {
+                if part.start.rho == 0.0 && part.face.is_some() && arriving.face.is_some() {
+                    pinches.push(Pinch {
+                        at: self.point(part.start, 0.0),
+                        curves: [arriving.segment.source, part.segment.source],
+                    });
+                }
+            }
+        }
         // The corners at an end of a spline: there the halves meet in a
         // vertex, and the circle about the axis is two arcs.
         let is_spline: Vec<bool> = parts.iter().map(|p| p.generatrix.is_some()).collect();
@@ -834,7 +1157,9 @@ impl Builder {
                             &[part.segment.source],
                             numbered(part.segment.piece, 0),
                         );
-                        Some(self.profile_edge(part, angle, (here, there), origin)?)
+                        let made = self.profile_edge(part, angle, (here, there), origin)?;
+                        self.last_edge_whole(numbered(whole_of(i, part.segment.piece), 0));
+                        Some(made)
                     }
                 });
             }
@@ -866,6 +1191,9 @@ impl Builder {
                 for &(range, ends, half) in stretches {
                     let origin = Origin::of_piece(Role::LateralEdge, name, numbered(*piece, half));
                     made.push(self.edge(circle.clone(), range, ends, origin));
+                    // The second half of the circle a vertex sweeps answers
+                    // to the first's name: one circle.
+                    self.last_edge_whole(numbered(*piece, 0));
                 }
             }
             arcs.push(made);
@@ -927,6 +1255,7 @@ impl Builder {
                 ] {
                     let origin = Origin::of_piece(Role::Side, &[source], numbered(piece, half));
                     made.push(self.face(surface, reversed, vec![ring], origin));
+                    self.last_face_whole(numbered(whole_of(i, piece), 0));
                 }
             } else {
                 let mut loops = Vec::new();
@@ -964,6 +1293,7 @@ impl Builder {
                 }
                 let origin = Origin::of_piece(Role::Side, &[source], numbered(piece, 0));
                 made.push(self.face(surface, reversed, loops, origin));
+                self.last_face_whole(numbered(whole_of(i, piece), 0));
             }
             // Faces either side of a vertex on the axis share no edge.
             match groups.last_mut() {
@@ -986,10 +1316,22 @@ impl Builder {
                 .map(|&(edge, against)| coedge(edge, against))
                 .collect()
         };
+        let mut on_axis = Vec::new();
+        for part in &parts {
+            if part.start.rho == 0.0 {
+                on_axis.push(((part.start.z, part.start.z), part.segment.source));
+            }
+            if part.face.is_none() {
+                let (a, b) = (part.start.z, part.end.z);
+                on_axis.push(((a.min(b), a.max(b)), part.segment.source));
+            }
+        }
         Ok(Swept {
             groups,
             start: in_loop_order(&bottom),
             end: in_loop_order(&top),
+            axis: on_axis,
+            pinches,
         })
     }
 }
@@ -1046,6 +1388,11 @@ struct Swept {
     /// The loop's coedges at the start and at the end, in its direction.
     start: Vec<Coedge>,
     end: Vec<Coedge>,
+    /// Where the loop is on the axis: its corners there (a height twice)
+    /// and its lines along it (their two heights), each with the curve.
+    axis: Vec<((f64, f64), u64)>,
+    /// Where a full turn of the loop touches itself.
+    pinches: Vec<Pinch>,
 }
 
 /// A loop run the other way.
@@ -1087,6 +1434,11 @@ fn backwards(coedges: &[Coedge]) -> Vec<Coedge> {
 /// The profiles are trusted not to overlap each other, as those of
 /// [`crate::profile::detect_profiles`] do not, and must all be on the same
 /// side of the axis; curve ids must be unique across them.
+///
+/// A full turn of a whole circle that touches the axis, or of an arc that
+/// reaches it between its ends, is refused (`UnsupportedCurve`); a full
+/// turn with a corner on the axis that no line along the axis meets is
+/// built, touching itself there ([`revolve_feature`] says where).
 pub fn revolve(
     profiles: &[Profile],
     plane: &Frame,
@@ -1096,6 +1448,52 @@ pub fn revolve(
     to: f64,
     tolerance: &Tolerance,
 ) -> Result<OpResult, KernelError> {
+    revolve_with(
+        profiles,
+        plane,
+        (axis_point, axis_direction),
+        (from, to),
+        tolerance,
+        false,
+    )
+    .map(|revolved| revolved.made)
+}
+
+/// [`revolve`] for the revolve feature: a full turn of a whole circle
+/// that touches the axis, or of an arc that reaches it between its ends,
+/// is cut there as a partial turn's is and built (the body the same curve
+/// drawn as two arcs that meet on the axis gives), and every point where
+/// the body of a full turn touches itself is reported, for the feature to
+/// refuse it or to take the body as a tool whose result leaves that point
+/// out; with which faces and edges also answer to the name of another
+/// piece of theirs (module documentation).
+pub fn revolve_feature(
+    profiles: &[Profile],
+    plane: &Frame,
+    axis_point: [f64; 2],
+    axis_direction: [f64; 2],
+    from: f64,
+    to: f64,
+    tolerance: &Tolerance,
+) -> Result<Revolved, KernelError> {
+    revolve_with(
+        profiles,
+        plane,
+        (axis_point, axis_direction),
+        (from, to),
+        tolerance,
+        true,
+    )
+}
+
+fn revolve_with(
+    profiles: &[Profile],
+    plane: &Frame,
+    (axis_point, axis_direction): ([f64; 2], [f64; 2]),
+    (from, to): (f64, f64),
+    tolerance: &Tolerance,
+    cut_full: bool,
+) -> Result<Revolved, KernelError> {
     let (linear, angular) = (tolerance.linear, tolerance.angular);
     for (name, value) in [("tolerance", linear), ("angular tolerance", angular)] {
         if !(value.is_finite() && value > 0.0) {
@@ -1194,6 +1592,9 @@ pub fn revolve(
     let mut b = Builder {
         body: Body::new(BodyKind::Solid),
         origins: Origins::default(),
+        faces_whole: Vec::new(),
+        edges_whole: Vec::new(),
+        cut_full,
         frame,
         sweep: if full { TAU } else { sweep },
         full,
@@ -1213,12 +1614,47 @@ pub fn revolve(
             Frame::new(origin, b.onward(sweep), b.frame.z()).ok_or_else(degenerate_frame)?,
         ))
     };
+    let mut pinches = Vec::new();
     for profile in profiles {
+        // Where the profile's loops swept so far are on the axis.
+        // (With whether the loop is the outline.)
+        let mut on_axis: Vec<((f64, f64), u64, bool)> = Vec::new();
         let mut faces = Vec::new();
         let mut start_loops = Vec::new();
         let mut end_loops = Vec::new();
-        for path in std::iter::once(&profile.outer).chain(&profile.holes) {
+        for (index, path) in std::iter::once(&profile.outer)
+            .chain(&profile.holes)
+            .enumerate()
+        {
             let swept = b.sweep_loop(&axis, path)?;
+            // Two loops of one profile on the axis within the tolerance
+            // of each other: what the tolerance puts on the axis (a corner,
+            // a circle made to touch, a line along it) joins them there,
+            // and the region between them is pinched (zero thickness,
+            // decisions.md 2026-10-15), though the sketch had them apart.
+            for &((low, high), source) in &swept.axis {
+                if let Some(&((l, h), other, outline)) = on_axis
+                    .iter()
+                    .find(|&&((l, h), _, _)| low.max(l) - high.min(h) <= linear)
+                {
+                    // This loop is a hole (the outline is swept first);
+                    // against the outline it is the one to move.
+                    return Err(KernelError::PinchedOnAxis {
+                        curves: [other, source],
+                        hole: outline.then_some(source),
+                        at: 0.5 * (low.max(l) + high.min(h)),
+                        apart: (low.max(l) - high.min(h)).max(0.0),
+                        tolerance: linear,
+                    });
+                }
+            }
+            on_axis.extend(
+                swept
+                    .axis
+                    .iter()
+                    .map(|&(on, source)| (on, source, index == 0)),
+            );
+            pinches.extend(swept.pinches);
             if full {
                 for group in swept.groups {
                     b.body.add_shell(group);
@@ -1264,8 +1700,13 @@ pub fn revolve(
             defects,
         });
     }
-    Ok(OpResult {
-        body: b.body,
-        origins: b.origins,
+    Ok(Revolved {
+        made: OpResult {
+            body: b.body,
+            origins: b.origins,
+        },
+        pinches,
+        faces_whole: b.faces_whole,
+        edges_whole: b.edges_whole,
     })
 }

@@ -101,7 +101,7 @@ pub(crate) fn source_body_shared<'a>(
     if let Some(taker) = outcome.consumed_by
         && !shares(taker)
     {
-        return Err(went_into(doc, id, role, taker));
+        return Err(went_into(doc, id, role, taker, outcome.pinched.is_some()));
     }
     Ok(outcome)
 }
@@ -111,8 +111,11 @@ pub(crate) fn source_body_shared<'a>(
 /// parameter to change, when `role` is one), or let `taker` keep the body,
 /// for the kinds of feature that can (a transform or a mirror with `keep`,
 /// a boolean's tool with `keepTool`). A feature inserted at the rollback
-/// marker that takes a body leaves the features after it here.
-fn went_into(doc: &Document, id: FeatureId, role: &str, taker: FeatureId) -> String {
+/// marker that takes a body leaves the features after it here. Not
+/// `keepTool` for a revolve whose full turn meets itself on the axis
+/// (`pinched`): kept, it would stand as a body of its own, which the
+/// revolve refuses (`crate::revolve`).
+fn went_into(doc: &Document, id: FeatureId, role: &str, taker: FeatureId, pinched: bool) -> String {
     let name = doc
         .feature(id)
         .map_or_else(|| id.to_string(), |f| f.name.clone());
@@ -126,7 +129,7 @@ fn went_into(doc: &Document, id: FeatureId, role: &str, taker: FeatureId) -> Str
         Some(FeatureKind::Transform(_) | FeatureKind::Mirror(_) | FeatureKind::PlaneCut(_)) => {
             Some("keep")
         }
-        Some(FeatureKind::Boolean(b)) if b.tool == id => Some("keepTool"),
+        Some(FeatureKind::Boolean(b)) if b.tool == id && !pinched => Some("keepTool"),
         _ => None,
     };
     if let Some(keep) = keep {

@@ -258,6 +258,7 @@ pub(crate) fn build(
     };
     let tolerance = Tolerance::new(doc.tolerance.linear, doc.tolerance.angular)
         .ok_or("the document's tolerance is not positive and finite".to_string())?;
+    pinch_left_out(doc, boolean, a, earlier, &tolerance)?;
     let made = combine(
         a,
         b,
@@ -287,6 +288,67 @@ pub(crate) fn build(
     }
     not_through_itself(&made, names.as_ref(), tolerance.linear, &[])?;
     Ok((made.body, names))
+}
+
+/// Refuses a boolean whose tool is a revolve whose full turn touches
+/// itself on the axis (`crate::revolve`) where the result would keep such
+/// a point: a cut or an intersection whose target holds it (inside, or on
+/// its surface), a join whose target does not hold it inside. Where the
+/// result leaves every such point out, the boolean is built as any other.
+/// A point whose place against the target cannot be told is refused too:
+/// the result could keep it.
+fn pinch_left_out(
+    doc: &Document,
+    boolean: &Boolean,
+    target: &Body,
+    earlier: &[FeatureResult],
+    tolerance: &Tolerance,
+) -> Result<(), String> {
+    use craft3d_kernel::boolean::{Place, classify_points};
+    let Some(pinched) = earlier
+        .iter()
+        .find(|r| r.id == boolean.tool)
+        .and_then(|r| r.pinched.as_deref())
+        .filter(|p| !p.is_empty())
+    else {
+        return Ok(());
+    };
+    let name = |id: FeatureId| {
+        doc.feature(id)
+            .map_or_else(|| id.to_string(), |f| f.name.clone())
+    };
+    let (made_by, target_name) = (name(boolean.tool), name(boolean.target));
+    let points: Vec<_> = pinched.iter().map(|p| p.at).collect();
+    let places = classify_points(target, &points, tolerance).map_err(|e| {
+        format!(
+            "tool: `{made_by}` is a full turn that meets itself on the axis at {}, and where that point lies against `{target_name}` could not be told ({e}); the result could keep it, so it is refused",
+            crate::revolve::point(points.first().copied().unwrap_or_default())
+        )
+    })?;
+    for (pinch, place) in pinched.iter().zip(places) {
+        let left_out = match boolean.op {
+            BooleanOp::Union => place == Place::Inside,
+            BooleanOp::Subtract | BooleanOp::Intersect => place == Place::Outside,
+            BooleanOp::Sew => false,
+        };
+        if !left_out {
+            let place = match place {
+                Place::Inside => "inside",
+                Place::Outside => "outside",
+                Place::OnBoundary => "on the surface of",
+                Place::Unknown => "where no ray could tell, against",
+            };
+            return Err(crate::revolve::tool_refusal(
+                boolean.op,
+                &made_by,
+                &target_name,
+                pinch,
+                place,
+                tolerance.linear,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Fails when the result of a boolean passes through itself. Its faces

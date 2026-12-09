@@ -613,3 +613,234 @@ fn an_ogive_whose_arc_lies_on_a_spindle_torus_is_revolved() {
         }
     }
 }
+
+/// A binary STL read back: closed (every edge once each way) and manifold
+/// (the triangles round every vertex one fan), its points matched by
+/// their bits as the file has them.
+fn stl_closed_and_manifold(bytes: &[u8]) -> bool {
+    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    assert_eq!(bytes.len(), 84 + 50 * count);
+    let mut ids: std::collections::BTreeMap<[u32; 3], u32> = std::collections::BTreeMap::new();
+    let mut triangles = Vec::with_capacity(count);
+    for t in 0..count {
+        let at = 84 + 50 * t + 12;
+        let mut corner = [0_u32; 3];
+        for (c, slot) in corner.iter_mut().enumerate() {
+            let mut key = [0_u32; 3];
+            for (axis, k) in key.iter_mut().enumerate() {
+                let o = at + 12 * c + 4 * axis;
+                // −0 and 0 are the same place.
+                *k = (f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) + 0.0).to_bits();
+            }
+            let next = u32::try_from(ids.len()).unwrap();
+            *slot = *ids.entry(key).or_insert(next);
+        }
+        triangles.push(corner);
+    }
+    let mut edges = std::collections::BTreeMap::new();
+    let mut around: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, u32>> =
+        std::collections::BTreeMap::new();
+    for &[a, b, c] in &triangles {
+        for (v, x, y) in [(a, b, c), (b, c, a), (c, a, b)] {
+            *edges.entry((v, x)).or_insert(0) += 1;
+            around.entry(v).or_default().insert(x, y);
+        }
+    }
+    let closed = edges
+        .iter()
+        .all(|(&(a, b), &n)| n == 1 && edges.get(&(b, a)) == Some(&1));
+    let fans = around.values().all(|next| {
+        let Some((&first, _)) = next.iter().next() else {
+            return true;
+        };
+        let (mut at, mut steps) = (first, 0);
+        while let Some(&to) = next.get(&at) {
+            at = to;
+            steps += 1;
+            if at == first || steps > next.len() {
+                break;
+            }
+        }
+        at == first && steps == next.len()
+    });
+    closed && fans
+}
+
+/// A circle that touches the axis, turned through part of a turn
+/// (2026-12-07; refused as "the circle touches the axis" before): made of
+/// its two halves either side of the touch, at Pappus (the disc's area
+/// 25 pi times the way its centroid, 5 from the axis, goes round; its
+/// centroid by the moments of the disc), the deep check clean, exported
+/// as a mesh that is closed and manifold. The halves are named after the
+/// circle, `side(e2)` and `piece(1)/side(e2)`: a colour given to the
+/// second stays on it as the angle changes, is listed as lost while the
+/// circle is moved off the axis (one face of a ring torus then), and
+/// colours it again when the circle is moved back. A full turn is refused
+/// in the same words as before.
+#[test]
+fn a_circle_that_touches_the_axis_turns_through_part_of_a_turn() {
+    let dir = common::workdir("revolve", "axis-touch");
+    let mut s = common::session_in(&dir);
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    run(&mut s, "sketch.create", json!({"name": "Profile"}));
+    run(
+        &mut s,
+        "sketch.circle",
+        json!({"sketch": "Profile", "center": [5, 0], "radius": 5}),
+    );
+    revolve(&mut s, json!({"axis": "y", "angle": "90 deg"}));
+    let names = |s: &mut Session| -> Vec<String> {
+        body(s)["faceNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        names(&mut s),
+        [
+            "F2:side(e2)",
+            "F2:piece(1)/F2:side(e2)",
+            "F2:startCap(e2)",
+            "F2:endCap(e2)"
+        ]
+    );
+    run(
+        &mut s,
+        "face.appearance",
+        json!({"faces": ["F2:piece(1)/F2:side(e2)"], "color": "#d03020"}),
+    );
+    for degrees in [30.0_f64, 90.0, 180.0, 359.0] {
+        run(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Turned", "angle": format!("{degrees} deg")}),
+        );
+        let angle = degrees.to_radians();
+        // The disc's moments about the axis: 25 pi * 5 and 25 pi (5^2 + 5^2 / 4).
+        let radial = 6.25 * (angle / 2.0).psin() / (angle / 2.0);
+        assert_turned(
+            &mut s,
+            125.0 * PI * angle,
+            [
+                radial * (angle / 2.0).pcos(),
+                0.0,
+                -radial * (angle / 2.0).psin(),
+            ],
+        );
+        let found = body(&mut s);
+        let area = found["area"].as_f64().unwrap();
+        let expected = 50.0 * PI * angle + 50.0 * PI;
+        assert!(
+            (area - expected).abs() <= 1e-9 * expected,
+            "{area} vs {expected}"
+        );
+        let inspect = run(&mut s, "document.inspect", json!({}));
+        assert!(inspect.get("lostFaces").is_none(), "{degrees}: {inspect}");
+        let path = format!("turned-{degrees}.stl");
+        let exported = run(&mut s, "file.export", json!({"path": path}));
+        assert_eq!(exported["closed"], 1, "{exported}");
+        let bytes = std::fs::read(dir.join(&path)).unwrap();
+        assert!(stl_closed_and_manifold(&bytes), "{degrees} deg: {exported}");
+    }
+    // A full turn: the halves meet at the touch from either side, and the
+    // revolve says so itself, with what to do (the developer's decision of
+    // 2026-12-08; it refused in the kernel's words for the circle before:
+    // "e2 cannot be revolved about this axis: the circle touches the
+    // axis, ...").
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Turned", "angle": "360 deg"}),
+    );
+    assert_failed(
+        &mut s,
+        &[
+            "sketch `Profile`: a full turn brings the profile round to meet itself on the axis (e2 touches the axis at (0, 0, 0)), so the body would touch itself there (zero thickness); turn it through less than a full turn, or move e2 clear of the axis by more than the tolerance",
+        ],
+    );
+    run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Turned", "angle": "90 deg"}),
+    );
+    // Off the axis the circle sweeps one torus face; the coloured half is
+    // gone and said to be, until the circle touches the axis again.
+    run(
+        &mut s,
+        "sketch.edit",
+        json!({"sketch": "Profile", "entity": "e1", "at": [6, 0]}),
+    );
+    assert_eq!(
+        names(&mut s),
+        ["F2:side(e2)", "F2:startCap(e2)", "F2:endCap(e2)"]
+    );
+    let inspect = run(&mut s, "document.inspect", json!({}));
+    assert!(
+        inspect["lostFaces"]
+            .to_string()
+            .contains("F2:piece(1)/F2:side(e2)"),
+        "{inspect}"
+    );
+    run(
+        &mut s,
+        "sketch.edit",
+        json!({"sketch": "Profile", "entity": "e1", "at": [5, 0]}),
+    );
+    assert_eq!(names(&mut s).len(), 4);
+    let inspect = run(&mut s, "document.inspect", json!({}));
+    assert!(inspect.get("lostFaces").is_none(), "{inspect}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The horn sector as a tool (the nightly random designs' cut and join
+/// steps that failed for it): a quarter turn cut from a block whose face
+/// y = -2 crosses it, and a half turn joined to a block below that face.
+/// What the block and the tool share is the turn of the circle's segment
+/// below the chord y = -2: area r^2 acos(d/r) - d sqrt(r^2 - d^2) with
+/// r = 5, d = 2, its centroid 5 from the axis (the chord is level with the
+/// centre's x).
+#[test]
+fn a_horn_sector_cuts_and_joins() {
+    let (r, d) = (5.0_f64, 2.0_f64);
+    let segment = r * r * (d / r).pacos() - d * (r * r - d * d).sqrt();
+    for (op, degrees, position, size) in [
+        ("cut", 90.0_f64, [-20.0, -2.0, -20.0], [40.0, 22.0, 40.0]),
+        ("join", 180.0, [-20.0, -20.0, -20.0], [40.0, 18.0, 40.0]),
+    ] {
+        let mut s = Session::new(Workspace::none());
+        run(&mut s, "file.new", json!({"units": "mm"}));
+        run(
+            &mut s,
+            "feature.block",
+            json!({"size": size, "position": position, "name": "Block"}),
+        );
+        run(&mut s, "sketch.create", json!({"name": "Profile"}));
+        run(
+            &mut s,
+            "sketch.circle",
+            json!({"sketch": "Profile", "center": [5, 0], "radius": 5}),
+        );
+        let mut params = json!({"axis": "y", "angle": format!("{degrees} deg")});
+        params[op] = "Block".into();
+        revolve(&mut s, params);
+        let angle = degrees.to_radians();
+        let tool = 125.0 * PI * angle;
+        let shared = angle * 5.0 * segment;
+        let block = size[0] * size[1] * size[2];
+        let volume = if op == "cut" {
+            block - (tool - shared)
+        } else {
+            block + tool - shared
+        };
+        let found = body(&mut s);
+        let actual = found["volume"].as_f64().unwrap();
+        assert!(
+            (actual - volume).abs() <= 1e-9 * volume,
+            "{op}: {actual} vs {volume}"
+        );
+        let check = run(&mut s, "document.check", json!({"deep": true}));
+        assert_eq!(check["ok"], true, "{op}: {check}");
+    }
+}

@@ -889,8 +889,8 @@ fn bad_input_is_an_error_with_a_reason() {
         E::CrossesAxis { curves: vec![7] }
     );
 
-    // A circle that touches the axis (a horn torus) pinches there, and so
-    // does an arc that touches it between its ends.
+    // A circle that touches the axis (a horn torus) pinches there in a
+    // full turn, and so does an arc that touches it between its ends.
     let horn = [circle(7, [2.0, 1.0], 2.0)];
     let error = build(&horn, &plane, up, (0.0, TAU), &tol).unwrap_err();
     assert!(
@@ -903,14 +903,29 @@ fn bad_input_is_an_error_with_a_reason() {
         arc(5, [2.0, 1.0], [2.0, 3.0], [2.0, -1.0]),
         line(6, [2.0, -1.0], [2.0, 3.0]),
     ];
-    for sweep in [(0.0, 1.0), (0.0, TAU)] {
-        let error = build(&touching, &plane, up, sweep, &tol).unwrap_err();
-        assert!(
-            matches!(error, E::UnsupportedCurve { id: 5, .. }),
-            "{error}"
-        );
-        assert!(error.to_string().contains("between its ends"), "{error}");
-    }
+    let error = build(&touching, &plane, up, (0.0, TAU), &tol).unwrap_err();
+    assert!(
+        matches!(error, E::UnsupportedCurve { id: 5, .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("between its ends"), "{error}");
+    // Expectation changed 2026-12-07 (was: refused through one radian as
+    // well). Through part of a turn the half disc is a solid: the arc's
+    // halves either side of the touch each end on the axis, as an arc
+    // drawn to end there does, and the faces they sweep have their pole at
+    // a corner, not inside. Pinned by Pappus (the half disc of radius 2
+    // about (2, 1): area 2 pi, its centroid 2 - 8 / (3 pi) from the axis),
+    // and more in `revolve_axis_touch.rs`.
+    let made = build(&touching, &plane, up, (0.0, 1.0), &tol).unwrap();
+    assert_pappus(
+        &made,
+        &touching,
+        &[(2.0 * PI, [2.0 - 8.0 / (3.0 * PI), 1.0])],
+        up,
+        1.0,
+        1.0,
+        "the half disc touching the axis, one radian",
+    );
     // A D whose arc is part of a circle that crosses the axis (a spindle
     // torus) is clear of the axis itself: a rational surface, not a torus.
     let spindle = [

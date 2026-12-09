@@ -184,6 +184,25 @@ fn explain(
         ),
         KernelError::Fillet { edge, face, reason } => {
             let at = edge.map_or_else(|| "edges".to_string(), role);
+            // An edge that goes on smoothly into the rest of an edge whose
+            // faces are pieces on one surface: the pair of plain names that
+            // takes the whole of it, in place of the reference (names A:
+            // the unselected piece's own pair would take this one too).
+            if let Some(edge) = edge
+                && reason.contains(craft3d_kernel::GOES_ON_INTO)
+                && let Some(pick) = reference(edge)
+                && let Some(advice) = blend::in_place_of(
+                    "fillet",
+                    body,
+                    names,
+                    picked,
+                    edge,
+                    pick.first,
+                    pick.reference,
+                )
+            {
+                return format!("{at}: {advice}");
+            }
             // An edge that goes on smoothly into edges that are not
             // selected: those edges, named as a feature takes them
             // (`blend::goes_on_in`).
@@ -618,6 +637,9 @@ pub(crate) fn build(
                 "radius: a radius of {value} {unit} is too small to tell from the edge at this document's tolerance"
             ),
             other => explain(other, fillet, (doc, body), &picked, names, unit),
+        })
+        .map_err(|why| {
+            blend::at_a_pole(why, &fillet.edges, body, &picked, names, tolerance.linear)
         })?;
         (made, Vec::new())
     } else {
@@ -657,6 +679,9 @@ pub(crate) fn build(
                 fade_fault(fault, edge, fillet, &picked, &faded, unit)
             }
             other => explain(other, fillet, (doc, body), &picked, names, unit),
+        })
+        .map_err(|why| {
+            blend::at_a_pole(why, &fillet.edges, body, &picked, names, tolerance.linear)
         })?;
         (made, faded)
     };

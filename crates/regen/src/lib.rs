@@ -84,6 +84,7 @@ pub use fold::{FlatFold, FoldAnalysis, FoldPattern, fold_analysis, fold_pattern}
 pub use follow::{
     edge_way, follow_edge, follow_face, follow_face_pieces, newest_body, short_face_name,
 };
+pub use revolve::RevolvePinch;
 
 /// The feature `feature` as regeneration builds it after `earlier` (the
 /// results before it): its faces, edges and a shell's body followed to
@@ -221,7 +222,11 @@ impl Names {
         Self {
             faces,
             aliases: BTreeMap::new(),
-            entities: Entities::Listed { edges, vertices },
+            entities: Entities::Listed {
+                edges,
+                vertices,
+                edge_aliases: BTreeMap::new(),
+            },
         }
     }
 
@@ -356,8 +361,63 @@ impl Names {
         &mut self,
     ) -> Option<(&mut Vec<PersistentName>, &mut Vec<PersistentName>)> {
         match &mut self.entities {
-            Entities::Listed { edges, vertices } => Some((edges, vertices)),
+            Entities::Listed {
+                edges, vertices, ..
+            } => Some((edges, vertices)),
             _ => None,
+        }
+    }
+
+    /// For a body whose names were given outright from the kernel's
+    /// origins: each face and edge that the kernel says is a further piece
+    /// of one cut in pieces on one surface or one curve (`whole`: per
+    /// entity, the piece of the same role and sources it also answers to)
+    /// answers to that piece's name as it stands in these names, after
+    /// every renaming (`craft3d_kernel::revolve::Revolved`). An entity whose
+    /// piece is not in the body is left as it is.
+    pub(crate) fn answer_as_whole(
+        &mut self,
+        origins: &craft3d_kernel::extrude::Origins,
+        faces_whole: &[Option<u32>],
+        edges_whole: &[Option<u32>],
+    ) {
+        use craft3d_kernel::extrude::Origin;
+        let piece_of = |list: &[Origin], at: usize, whole: u32| {
+            let own = list.get(at)?;
+            list.iter()
+                .position(|o| o.role == own.role && o.sources == own.sources && o.piece == whole)
+        };
+        for (face, whole) in faces_whole.iter().enumerate() {
+            let Some(whole) = *whole else { continue };
+            let Some(first) = piece_of(&origins.faces, face, whole) else {
+                continue;
+            };
+            let Some(name) = self.faces.get(first).cloned() else {
+                continue;
+            };
+            if self.faces.get(face) != Some(&name) {
+                self.aliases.entry(face).or_default().push(name);
+            }
+        }
+        let Entities::Listed {
+            edges,
+            edge_aliases,
+            ..
+        } = &mut self.entities
+        else {
+            return;
+        };
+        for (edge, whole) in edges_whole.iter().enumerate() {
+            let Some(whole) = *whole else { continue };
+            let Some(first) = piece_of(&origins.edges, edge, whole) else {
+                continue;
+            };
+            let Some(name) = edges.get(first).cloned() else {
+                continue;
+            };
+            if edges.get(edge) != Some(&name) {
+                edge_aliases.entry(edge).or_default().push(name);
+            }
         }
     }
 
@@ -557,7 +617,10 @@ impl Names {
     /// it kept from the bodies it came from.
     pub fn edge_aliases_of(&self, edge: usize) -> Vec<PersistentName> {
         match &self.entities {
-            Entities::Listed { .. } | Entities::Dropped { .. } => Vec::new(),
+            Entities::Listed { edge_aliases, .. } => {
+                edge_aliases.get(&edge).cloned().unwrap_or_default()
+            }
+            Entities::Dropped { .. } => Vec::new(),
             Entities::ByFaces(by) => by.edge_aliases.of(edge).to_vec(),
             Entities::Copied {
                 feature,
@@ -631,11 +694,16 @@ impl Names {
     pub(crate) fn edge_kept_names(&self, edge: usize) -> Vec<PersistentName> {
         match &self.entities {
             Entities::Dropped { .. } => Vec::new(),
-            Entities::Listed { edges, .. } => edges
+            Entities::Listed {
+                edges,
+                edge_aliases,
+                ..
+            } => edges
                 .get(edge)
+                .into_iter()
+                .chain(edge_aliases.get(&edge).into_iter().flatten())
                 .filter(|name| !name.root().role.is_by_faces())
                 .cloned()
-                .into_iter()
                 .collect(),
             Entities::ByFaces(by) => by.edge_aliases.of(edge).to_vec(),
             Entities::Copied {
@@ -713,6 +781,23 @@ impl Names {
         own.or_else(|| {
             (0..self.edge_count()).find(|edge| self.edge_aliases_of(*edge).contains(name))
         })
+    }
+
+    /// Every edge called `name`, by its own name or an alias, the one
+    /// [`Names::edge_named`] finds first: more than one where an edge was
+    /// made in pieces on one curve whose further pieces answer to the
+    /// first's name (a revolve's half rims, `craft3d_kernel::revolve`), or
+    /// a body made from one keeps those names.
+    pub fn edges_named(&self, name: &PersistentName) -> Vec<usize> {
+        let Some(first) = self.edge_named(name) else {
+            return Vec::new();
+        };
+        let mut out = vec![first];
+        out.extend(
+            (0..self.edge_count())
+                .filter(|&edge| edge != first && self.edge_aliases_of(edge).contains(name)),
+        );
+        out
     }
 
     /// The vertex called `name`, by its own name or an alias: its index.
@@ -1045,6 +1130,12 @@ pub struct FeatureResult {
     /// For a plane cut that was built: per plane, in the order of its
     /// list, what it left.
     pub cut: Option<Arc<Vec<CutReport>>>,
+    /// For a revolve whose full turn touches itself on the axis, built or
+    /// refused: where (`revolve`). Its body, when built, is the tool of
+    /// the boolean that takes it, which refuses it where its result would
+    /// keep such a point; the cache compares the features after it that
+    /// take its body for such a revolve only.
+    pub pinched: Option<Arc<Vec<RevolvePinch>>>,
     /// The later feature this feature's body went into. The body is then
     /// no longer one of the document's bodies; it stays here because names
     /// are resolved against it.
@@ -1724,6 +1815,8 @@ fn build_feature(
     let mut outline = None;
     let mut fades = None;
     let mut cut_planes = None;
+    let mut pinched = None;
+    let mut revolved_pieces = None;
     let mut passed = None;
     let switch = if rolled_back {
         Ok(None)
@@ -1746,6 +1839,10 @@ fn build_feature(
             }
             None => (off, None),
         }
+    } else if let Some(why) = revolve::read_before_its_boolean(doc, variables, feature, earlier) {
+        // The faces of a revolve that stands only as a boolean's tool,
+        // read before that boolean (`revolve`).
+        (Status::Failed(why), None)
     } else if let Some(through) = pass::operand_absent(doc, feature, earlier) {
         // On, with an operand that is off: identity on what it changes.
         match through.passed {
@@ -1823,7 +1920,25 @@ fn build_feature(
         &feature.kind
     {
         let swept = match &feature.kind {
-            FeatureKind::Revolve(revolution) => revolve::build(doc, variables, revolution, earlier),
+            FeatureKind::Revolve(revolution) => revolve::build(doc, variables, revolution, earlier)
+                .and_then(|built| {
+                    // Where its full turn touches itself: refused here
+                    // unless a boolean takes the body as its tool, which
+                    // then says whether its result keeps the point
+                    // (`revolve`, `boolean::build`).
+                    if !built.pinched.is_empty() {
+                        pinched = Some(Arc::new(built.pinched.clone()));
+                        let takers = revolve::takers_state(doc, variables, feature);
+                        if revolve::taken_as_tool(&takers, feature.id).is_none()
+                            && let Some(why) =
+                                revolve::standalone_refusal(&built, doc.tolerance.linear)
+                        {
+                            return Err(why);
+                        }
+                    }
+                    revolved_pieces = Some((built.faces_whole, built.edges_whole));
+                    Ok((built.body, built.origins))
+                }),
             FeatureKind::Extrude(extrusion) => extrude::build(doc, variables, extrusion, earlier),
             FeatureKind::Fill(fill) => extrude::fill(doc, fill, earlier),
             _ => Err("not a sweep".to_string()),
@@ -1864,6 +1979,11 @@ fn build_feature(
                 }
                 if up_to {
                     extrude::not_through_itself(&body, &origins, &named, doc.tolerance.linear)?;
+                }
+                // A revolve's pieces of one face or edge on one surface or
+                // curve answer to the first piece's name as well.
+                if let Some((faces_whole, edges_whole)) = &revolved_pieces {
+                    named.answer_as_whole(&origins, faces_whole, edges_whole);
                 }
                 Ok((body, named))
             });
@@ -2211,6 +2331,7 @@ fn build_feature(
             offset: outline,
             fades,
             cut: cut_planes,
+            pinched,
             consumed_by: None,
             followed: None,
             passed,

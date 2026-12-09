@@ -1,12 +1,20 @@
 # Decisions
 
-> **Last updated:** 2026-12-01
+> **Last updated:** 2026-12-08
 
 This is the record of the decisions taken while 3DCraft was built, written at the time and kept as it was. "The developer" is the project's maintainer; "an agent" and "the coordinator" are the AI agents that built it (the coordinator plans the others' work and merges it). A decision made by an agent "for the developer to overturn" (some of them overnight, while nobody could be asked) stood unless it was overturned, and a later entry says so where it was; dates are when a decision was taken, ids of runs and commits are the workshop's evidence of the day. From outside the project, an open decision is raised in an issue.
 
 Decisions that shape the project, newest first, each with its reason. An agent that needs something listed under *Open decisions* asks the developer; it does not pick silently. When one is settled, move it up with the date.
 
 ## Taken
+
+### 2026-12-08: A full turn of a revolve that meets itself in a point of the axis is refused by the revolve, unless it is a tool whose result leaves that point out (decided by the developer)
+
+A full turn of a profile that touches the axis at a point (a circle that touches it, or a corner on it where no line of the profile runs along it) brings the profile round to meet itself there, a body of zero thickness, which 2026-10-18 refuses. The developer decided that the revolve itself refuses it, saying where and what can be done, and that it is not refused where it is the tool of a boolean whose result leaves that point out. How it is built and measured: [`design/sweeps.md`](design/sweeps.md) › *A full turn that meets itself on the axis*.
+
+### 2026-12-08: The faces a curve of a revolve sweeps in pieces on one surface answer to its side name (decided by the developer; option A of the revolve review)
+
+Where a revolve makes one curve's face in pieces on one surface (a full turn of a spline, a circle cut where it touches the axis), every piece answers to the curve's side name `side(e…)`, and the pieces of a rim to the rim's name, so a colour or a fillet by the plain name takes the whole face or rim; `piece(k)/` still names one piece alone. This follows the rule that a face cut in pieces shares its name where the pieces lie on one surface; what it changes in saved documents is measured in [`design/names.md`](design/names.md) › *Pieces on one surface answer to the first piece's name*.
 
 ### 2026-12-01: The cap on an entity's own tolerance is 10 000 times the linear tolerance by default, and files saved before keep theirs (decided by the developer; amends 2026-10-18)
 

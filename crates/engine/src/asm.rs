@@ -1826,6 +1826,7 @@ fn build_shown(
                 offset: None,
                 fades: None,
                 cut: None,
+                pinched: None,
                 consumed_by: None,
                 followed: None,
                 passed: None,
