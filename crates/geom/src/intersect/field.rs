@@ -393,6 +393,11 @@ impl Projector {
     }
 
     /// The closest point of the surface to `p`: `(u, v, point)`.
+    /// The surface the projector is of.
+    pub(super) fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
     pub(super) fn foot(&self, p: Vec3) -> (f64, f64, Vec3) {
         let best = match self.nearest_node(p) {
             Some((u, v, q)) => ((q - p).length_squared(), u, v, q),
@@ -1207,6 +1212,37 @@ impl Pieces {
         });
         (fits && increasing(&us) && increasing(&vs)).then_some((us, vs))
     }
+}
+
+/// The plane of a spline every control point of which lies on one plane,
+/// to a millionth of a millionth of its size (a flat face stored as a
+/// spline: STEP planes written as B-splines, ruled faces), as a point on
+/// it and its normal; `None` for any other surface.
+pub(super) fn flat_spline(surface: &Surface) -> Option<(Vec3, Vec3)> {
+    let points: &[Vec3] = match surface {
+        Surface::Nurbs(n) => n.control_points(),
+        Surface::Bezier(b) => b.control_points(),
+        _ => return None,
+    };
+    let first = *points.first()?;
+    // The farthest point from the first, and the one farthest off that
+    // line: the plane through them.
+    let a = points
+        .iter()
+        .copied()
+        .max_by(|p, q| p.distance(first).total_cmp(&q.distance(first)))?;
+    let along = (a - first).normalized()?;
+    let b = points.iter().copied().max_by(|p, q| {
+        let off = |x: Vec3| (x - first).cross(along).length();
+        off(*p).total_cmp(&off(*q))
+    })?;
+    let normal = (a - first).cross(b - first).normalized()?;
+    let size = a.distance(first);
+    let most = points
+        .iter()
+        .map(|p| (*p - first).dot(normal).abs())
+        .fold(0.0_f64, f64::max);
+    (most <= 1e-12 * size).then_some((first, normal))
 }
 
 /// A surface with the rectangle of its parameters that covers everything of

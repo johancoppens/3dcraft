@@ -516,12 +516,43 @@ pub fn domed_block(
     nurbs: bool,
 ) -> Result<Reference, GeomError> {
     positive(&[dx, dy, height])?;
+    let mut heights = [[0.0; 4]; 4];
+    for (i, row) in heights.iter_mut().enumerate() {
+        for (j, z) in row.iter_mut().enumerate() {
+            // Heights between 0.7 and 1.3 times `height`, without symmetry.
+            *z = height * (1.0 + 0.15 * (((i * 7 + j * 3) % 5) as f64 - 2.0));
+        }
+    }
+    let mut reference = roofed_block(frame, dx, dy, heights, nurbs)?;
+    reference.name = if nurbs {
+        "domed block (nurbs roof)"
+    } else {
+        "domed block"
+    };
+    Ok(reference)
+}
+
+/// A block `dx` × `dy` standing on the frame's xy plane under the bicubic
+/// Bézier roof (or, with `nurbs`, the same patch as a NURBS surface) whose
+/// control net is the regular grid over the block with the heights
+/// `heights[i][j]` (`i` along x, `j` along y), all above the floor: as
+/// [`domed_block`], whose roof is one such net. Any polynomial of degree at
+/// most three each way is such a roof (a saddle `z = h + a (x² − y²)` over
+/// the block, its net by degree elevation), and the volume is `dx × dy ×`
+/// the mean of the heights.
+pub fn roofed_block(
+    frame: &Frame,
+    dx: f64,
+    dy: f64,
+    heights: [[f64; 4]; 4],
+    nurbs: bool,
+) -> Result<Reference, GeomError> {
+    positive(&[dx, dy])?;
+    positive(heights.as_flattened())?;
     let mut net = [[Vec3::ZERO; 4]; 4];
     let mut sum = 0.0;
-    for (i, row) in net.iter_mut().enumerate() {
-        for (j, point) in row.iter_mut().enumerate() {
-            // Heights between 0.7 and 1.3 times `height`, without symmetry.
-            let z = height * (1.0 + 0.15 * (((i * 7 + j * 3) % 5) as f64 - 2.0));
+    for (i, (row, zs)) in net.iter_mut().zip(heights.iter()).enumerate() {
+        for (j, (point, &z)) in row.iter_mut().zip(zs.iter()).enumerate() {
             sum += z;
             *point = frame.point(dx * i as f64 / 3.0, dy * j as f64 / 3.0, z);
         }
@@ -631,22 +662,174 @@ pub fn domed_block(
     };
     faces.push(body.add_face(surface, false, vec![roof_loop]));
     body.add_shell(faces);
-    let exact = mass_properties(&body).map_err(|_| invalid("the domed block has no mass"))?;
+    let exact = mass_properties(&body).map_err(|_| invalid("the roofed block has no mass"))?;
     Ok(Reference {
         name: if nurbs {
-            "domed block (nurbs roof)"
+            "roofed block (nurbs roof)"
         } else {
-            "domed block"
+            "roofed block"
         },
         body,
         volume: dx * dy * sum / 16.0,
         area: exact.area,
         centroid: exact
             .centroid
-            .ok_or(invalid("the domed block has no volume"))?,
+            .ok_or(invalid("the roofed block has no volume"))?,
         counts: (8, 12, 6),
         genus: 0,
     })
+}
+
+/// A block standing on the world's plane `z = 0` under the NURBS `roof`, a
+/// graph over an axis-aligned rectangle: its first and last rows of control
+/// points (each way) lie on the rectangle's sides (as the rows of a clamped
+/// spline whose control points stand over the Greville places of its
+/// knots do), and the whole roof above the floor. The walls are planes,
+/// each bounded by three lines and the roof's border curve over it (the
+/// row of control points there, with the roof's knots and weights); the
+/// roof's `u` runs along x and its `v` along y, so its normal points up.
+/// No mass properties are computed: the caller holds the volume to the
+/// roof's own integral.
+pub fn block_under(roof: NurbsSurface) -> Result<Body, GeomError> {
+    let (nu, nv) = roof.counts();
+    let (du, dv) = roof.degrees();
+    if nu < 2 || nv < 2 {
+        return Err(invalid("a roof needs two rows of control points each way"));
+    }
+    let at = |i: usize, j: usize| -> Result<Vec3, GeomError> {
+        roof.control_points()
+            .get(i * nv + j)
+            .copied()
+            .ok_or(invalid("a roof control point is missing"))
+    };
+    let weight = |i: usize, j: usize| -> Result<f64, GeomError> {
+        roof.weights()
+            .get(i * nv + j)
+            .copied()
+            .ok_or(invalid("a roof weight is missing"))
+    };
+    let (c00, c11) = (at(0, 0)?, at(nu - 1, nv - 1)?);
+    let (x0, x1, y0, y1) = (c00.x, c11.x, c00.y, c11.y);
+    positive(&[x1 - x0, y1 - y0])?;
+    let row = |fixed: usize, along_u: bool| -> Result<Curve3, GeomError> {
+        let (count, degree, knots) = if along_u {
+            (nu, du, roof.knots_u().to_vec())
+        } else {
+            (nv, dv, roof.knots_v().to_vec())
+        };
+        let mut points = Vec::with_capacity(count);
+        let mut weights = Vec::with_capacity(count);
+        for k in 0..count {
+            let (i, j) = if along_u { (k, fixed) } else { (fixed, k) };
+            let p = at(i, j)?;
+            let on_side = if along_u {
+                (p.y - if fixed == 0 { y0 } else { y1 }).abs()
+            } else {
+                (p.x - if fixed == 0 { x0 } else { x1 }).abs()
+            };
+            let fits = on_side <= 1e-12 * (1.0 + p.length()) && p.z > 0.0;
+            if !fits {
+                return Err(invalid(
+                    "a roof's border row is off its side or below the floor",
+                ));
+            }
+            points.push(p);
+            weights.push(weight(i, j)?);
+        }
+        Ok(Curve3::Nurbs(NurbsCurve::new(
+            degree, knots, points, weights,
+        )?))
+    };
+    let ((u0, u1), (v0, v1)) = roof.domain();
+    let mut body = Body::new(BodyKind::Solid);
+    let ground = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let low: Vec<VertexId> = ground
+        .iter()
+        .map(|&(x, y)| body.add_vertex(Vec3::new(x, y, 0.0)))
+        .collect();
+    let mut high = Vec::new();
+    for (i, j) in [(0, 0), (nu - 1, 0), (nu - 1, nv - 1), (0, nv - 1)] {
+        high.push(body.add_vertex(at(i, j)?));
+    }
+    let (&[l0, l1, l2, l3], &[h0, h1, h2, h3]) = (low.as_slice(), high.as_slice()) else {
+        return Err(invalid("a block has four corners"));
+    };
+    let roof_edges = [
+        (body.add_edge(row(0, true)?, (u0, u1), h0, h1), true),
+        (body.add_edge(row(nu - 1, false)?, (v0, v1), h1, h2), true),
+        (body.add_edge(row(nv - 1, true)?, (u0, u1), h3, h2), false),
+        (body.add_edge(row(0, false)?, (v0, v1), h0, h3), false),
+    ];
+    let mut straight = |from: VertexId, to: VertexId| -> Result<EdgeId, GeomError> {
+        let (Some(a), Some(b)) = (body.vertex(from), body.vertex(to)) else {
+            return Err(invalid("a block corner is missing"));
+        };
+        let (a, b) = (a.point, b.point);
+        let line = Curve3::Line(Line::through(a, b)?);
+        Ok(body.add_edge(line, (0.0, a.distance(b)), from, to))
+    };
+    let floor_edges = [
+        straight(l0, l1)?,
+        straight(l1, l2)?,
+        straight(l2, l3)?,
+        straight(l3, l0)?,
+    ];
+    let uprights = [
+        straight(l0, h0)?,
+        straight(l1, h1)?,
+        straight(l2, h2)?,
+        straight(l3, h3)?,
+    ];
+    let mut faces = Vec::new();
+    for k in 0..4 {
+        let next = (k + 1) % 4;
+        let (Some(&floor), Some(&(top, along)), Some(&here), Some(&there), Some(&p), Some(&q)) = (
+            floor_edges.get(k),
+            roof_edges.get(k),
+            uprights.get(k),
+            uprights.get(next),
+            ground.get(k),
+            ground.get(next),
+        ) else {
+            return Err(invalid("a block has four walls"));
+        };
+        let loop_ = body.add_loop(vec![
+            coedge(floor, false),
+            coedge(there, false),
+            coedge(top, along),
+            coedge(here, true),
+        ]);
+        let start = Vec3::new(p.0, p.1, 0.0);
+        let direction = Vec3::new(q.0, q.1, 0.0) - start;
+        let wall = frame_at(start, direction.cross(Vec3::new(0.0, 0.0, 1.0)), direction)?;
+        faces.push(body.add_face(Surface::Plane(Plane::new(wall)), false, vec![loop_]));
+    }
+    let floor_loop = body.add_loop(
+        floor_edges
+            .iter()
+            .rev()
+            .map(|&edge| coedge(edge, true))
+            .collect(),
+    );
+    let floor_frame = frame_at(
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )?;
+    faces.push(body.add_face(
+        Surface::Plane(Plane::new(floor_frame)),
+        false,
+        vec![floor_loop],
+    ));
+    let roof_loop = body.add_loop(
+        roof_edges
+            .iter()
+            .map(|&(edge, along)| coedge(edge, !along))
+            .collect(),
+    );
+    faces.push(body.add_face(Surface::Nurbs(roof), false, vec![roof_loop]));
+    body.add_shell(faces);
+    Ok(body)
 }
 
 /// A pipe elbow: the part of a torus (`major`, `minor`) about the frame's

@@ -308,3 +308,24 @@ fn a_spar_whose_bottom_crosses_the_skin_in_curves_side_by_side_is_clear_of_the_r
     }
     all_clear(cases);
 }
+
+/// The spar along the skin's lowest line, rising off it at slopes from
+/// 1e-6 to 1e-5 through it at 1.1 from the root, the wing tapered from 0.6
+/// to 0.85 (66 settings): clear of the rib in every one, as `main` answers
+/// them. The bound of a touch along a curve once held the disc to a
+/// quarter of the tolerance and cut it a third of the way along the ruling
+/// at taper 0.7 and slope 3e-6, where the plane leaves that quarter, and
+/// the meeting was refused as a touch along a curve (the tenth review's
+/// addendum); half the tolerance is the kernel's own touch.
+#[test]
+fn a_spar_rising_off_the_lowest_line_at_shallow_slopes_is_clear_of_the_rib() {
+    let mut settings = Vec::new();
+    for taper in [0.6, 0.65, 0.7, 0.75, 0.8, 0.85] {
+        for d in [
+            1e-6, 1.3e-6, 1.7e-6, 2.2e-6, 2.8e-6, 3e-6, 3.6e-6, 4.6e-6, 6e-6, 7.7e-6, 1e-5,
+        ] {
+            settings.push((taper, d, 1.1));
+        }
+    }
+    all_clear(along_the_lowest_line(&settings));
+}

@@ -505,6 +505,20 @@ fn numeric(
     } else {
         (a, b)
     };
+    // A flat face stored as a spline (STEP planes written as B-splines,
+    // ruled faces) is not walked against a spline that bends: one span,
+    // the whole face, it would hold the disc about a stationary point to
+    // nothing narrower than the face, and the other's features between the
+    // disc's samples would be missed; against it the other is bound as
+    // against a plane (`march/proven.rs`; the eighth review's R9-1).
+    let (walked, other) = if matches!(other, Surface::Bezier(_) | Surface::Nurbs(_))
+        && super::field::flat_spline(walked).is_some()
+        && super::field::flat_spline(other).is_none()
+    {
+        (other, walked)
+    } else {
+        (walked, other)
+    };
     // A ball far larger than the box is not walked where the other
     // surface is a cone: its points come back rounded at the size of its
     // centre and radius (a chart of radius 2e4 places a point to 4e-12,
@@ -549,6 +563,15 @@ fn numeric(
                    small: bool,
                    checked: Option<(&Meeting, &[(Vec3, f64)])>|
      -> Result<Marched, GeomError> {
+        // Past a bound in force on the work (`crate::allowance::exhausted`)
+        // no chart is drawn: a chart of a spline surface is dear (a horn
+        // sector's, 6.7 million units) and asks for no bound itself, and
+        // the march would refuse at its first step. Until 2026-12-08 both
+        // charts were drawn past the bound, and a pair of faces with a pole
+        // held to 5 million units asked 27 (random design 20809961).
+        if crate::allowance::exhausted() {
+            return Err(super::march::out_of_work());
+        }
         let (field, back) = (Field::new(other)?, Field::new(walked)?);
         let Some(chart) = Chart::new(walked, within, tol, &field)? else {
             return Ok(Marched::nothing());
@@ -576,6 +599,9 @@ fn numeric(
         // A freeform surface the other is measured against has borders
         // that are edges: where they cross the walked surface a piece of
         // the curve may end. (Without a chart of it, nothing is added.)
+        if crate::allowance::exhausted() {
+            return Err(super::march::out_of_work());
+        }
         if matches!(other, Surface::Bezier(_) | Surface::Nurbs(_))
             && let Ok(Some(edges)) = Chart::new(other, within, tol, &back)
         {
@@ -662,6 +688,12 @@ fn numeric(
         if first.out_of_work {
             return first.gave;
         }
+        // The bound in force on this thread's work reached during the
+        // march (`crate::allowance::exhausted`): nothing more is asked,
+        // and its holder believes nothing found.
+        if crate::allowance::exhausted() {
+            return Err(super::march::out_of_work());
+        }
         let short = match &first.gave {
             Ok(Some(m)) => m.curves.is_empty() && m.points.is_empty(),
             Ok(None) => true,
@@ -695,7 +727,7 @@ fn numeric(
     // Where the cells ran out, once more with the bound that leaves out
     // the cells of surfaces side by side (`Marcher::bounded`).
     let meeting = match march(false) {
-        Err(e) if e == super::march::too_many() => {
+        Err(e) if e == super::march::too_many() && !crate::allowance::exhausted() => {
             BOUNDED.with(|n| n.set(n.get().saturating_add(1)));
             march(true)?
         }

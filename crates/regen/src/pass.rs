@@ -214,6 +214,30 @@ pub(crate) fn operand_absent(
                 // tool as it would (`consumed`); a tool the union keeps
                 // stays a body of its own.
                 if b.op == BooleanOp::Union && !b.keep_tool && absent(earlier, b.tool).is_none() {
+                    // A revolve whose full turn touches itself, which the
+                    // union would pass on alone with that point in it.
+                    if let Some(pinch) = earlier
+                        .iter()
+                        .find(|r| r.id == b.tool)
+                        .and_then(|r| r.pinched.as_deref())
+                        .and_then(|p| p.first())
+                    {
+                        let named = |id: FeatureId| {
+                            doc.feature(id)
+                                .map_or_else(|| id.to_string(), |f| f.name.clone())
+                        };
+                        return Some(Through::broken(format!(
+                            "{}; the target is absent ({why}), so the join is the tool alone",
+                            crate::revolve::tool_refusal(
+                                b.op,
+                                &named(b.tool),
+                                &named(b.target),
+                                pinch,
+                                "outside",
+                                doc.tolerance.linear,
+                            )
+                        )));
+                    }
                     return Some(pass(doc, feature.id, earlier, b.tool, "tool", 1));
                 }
                 return Some(Through::nothing(why));

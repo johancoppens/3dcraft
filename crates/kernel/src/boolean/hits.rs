@@ -26,6 +26,13 @@ const FREEFORM: &str = craft3d_math::bug_text!(
     "a freeform (Bézier or NURBS) surface that was not indexed for booleans"
 );
 const ALONG: &str = "a curve that runs along a surface within the tolerance without lying on it (at the edge of tolerance)";
+/// Why a curve and a face are not met where the distance of a point of
+/// the curve from the face's surface, with its side, could not be told:
+/// the nearest point was not found, or it is where the surface has no
+/// normal (the point a face pinches to). Until 2026-12-08 this said a
+/// freeform surface was not indexed, which it was (the review of the
+/// horn sectors' booleans).
+pub(super) const SIDE_UNKNOWN: &str = "which side of a curved face a curve passes on could not be told beside a point of the face: its nearest point was not found there, or it is the point the face pinches to (as a face revolved from a curve that reaches the axis does at the axis), where the face has no normal, so the parts are not joined, cut or intersected there; keeping that point of the face clear of the other part, or a profile clear of the axis, avoids it";
 /// See [`hits_of_runs`]: the reason a hit is neither given nor left out.
 pub(super) const MISSED: &str = "the nearest point of a freeform surface was not found where a curve passes within the tolerance of it: whether the curve meets the surface there is not known";
 
@@ -560,14 +567,14 @@ fn numeric(
         }
     }
     if failed.get() {
-        return Err(GeomError::Unsupported(FREEFORM));
+        return Err(GeomError::Unsupported(SIDE_UNKNOWN));
     }
     if let [(_, _, Kind::Near)] = runs.as_slice() {
         return Ok(CurveIntersection::OnSurface);
     }
     let hits = hits_of_runs(curve, &runs, &windowed, &f, bounded, tol, None, lower)?;
     if failed.get() {
-        return Err(GeomError::Unsupported(FREEFORM));
+        return Err(GeomError::Unsupported(SIDE_UNKNOWN));
     }
     Ok(CurveIntersection::Hits(hits))
 }

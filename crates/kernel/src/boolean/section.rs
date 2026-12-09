@@ -2,7 +2,9 @@
 //! in which two surfaces meet, cut down to the stretches that are within
 //! both faces.
 
-use super::coincide::{Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_to_faces};
+use super::coincide::{
+    Coincidence, NEARLY_ON, PARTLY, coincide, coincide_within, held_answer, held_to_faces,
+};
 use super::cover::{Cover, Face as CoverFace, clear_of_surface, may_come_within};
 use super::facetree::FaceTree;
 use super::freeform::is_freeform;
@@ -21,6 +23,7 @@ use craft3d_geom::certify::{
 };
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
+use craft3d_geom::swept::{same_surface, swept};
 use craft3d_geom::{Curve3, GeomError, Surface};
 use craft3d_math::segment::segment_gap;
 use craft3d_math::{Band, Bbox3, Tolerance, Vec3};
@@ -2568,6 +2571,204 @@ fn nearest_to_vertex(
     }
 }
 
+/// Whether two faces' surfaces are provably on one surface, and if so
+/// whether their normals agree there: spline surfaces that are each
+/// exactly a profile turned about one axis, turned the same way, the
+/// profiles one curve (`craft3d_geom::swept`: to rounding, the bound a
+/// trillionth of the nets' largest coordinate), the bound held to a
+/// sixteenth of the tolerance (a part far from the origin, whose rounding
+/// comes near the tolerance, goes the ordinary way). `None` where that is
+/// not proven.
+///
+/// Asked only of two faces that both pinch to a point ([`both_poles`]),
+/// where the march cannot be asked (its steps crowd into the cusp: 13 s to
+/// 21 minutes). Two faces without a pole are met as before, by the march
+/// and `coincide`'s samples: answered as one surface there, two pieces of
+/// one spindle surface let a fillet's boolean go on to two coaxial
+/// spindle rounds 0.128 apart, whose march asked 85 million units twice
+/// in one build where the march's own refusal of the first pair cost 2
+/// million (random design 20795747, candidate z's Gate, 2026-12-08;
+/// docs/design/booleans.md › *Faces on one surface of revolution*).
+pub(super) fn one_surface(a: &Surface, b: &Surface, tol: f64) -> Option<bool> {
+    if !both_poles(a, b) {
+        return None;
+    }
+    let (Surface::Nurbs(a), Surface::Nurbs(b)) = (a, b) else {
+        return None;
+    };
+    let (a, b) = (swept(a)?, swept(b)?);
+    let bound = a.bound().max(b.bound());
+    if !bound.is_finite() || bound > tol / 16.0 {
+        return None;
+    }
+    same_surface(&a, &b)
+}
+
+/// Whether both surfaces pinch to a point somewhere (a border of a spline
+/// net that is one point, `craft3d_geom::pole::poles`): the tip of a face
+/// revolved from a curve that reaches the axis, the top of a dome.
+pub(super) fn both_poles(a: &Surface, b: &Surface) -> bool {
+    !craft3d_geom::pole::poles(a).is_empty() && !craft3d_geom::pole::poles(b).is_empty()
+}
+
+/// Whether both faces pinch to a point and at least one of them pinches
+/// in a cusp (`craft3d_geom::pole::cusp`: it leaves its pole along one
+/// line: the halves of a circle that touches the axis, revolved since
+/// 2026-12-07, and an arc that ends on the axis along it or a spline that
+/// leaves the axis along it, revolved before). Such a pair is held to a
+/// bound of its own ([`POLE_PAIR_WORK`]) and left to the section by the
+/// helpers.
+///
+/// **The invariant.** Where neither face of a pair has a cusp, the pair is
+/// met as `main` meets it, with no bound of its own and met ahead by the
+/// helpers, to the bit and to the unit; but where the two are proven one
+/// surface of revolution ([`one_surface`]) or a plane through the axis
+/// meets such a face only at its pole ([`pole_touch`]), which `main`
+/// marches for minutes and refuses. Held by
+/// `boolean_pole_pairs.rs` › `domes_tilted_as_main_builds_them` (the units
+/// `main` prints) and the probe beside it; measured by one probe file on
+/// both, the same 52 lines for the domes (docs/design/booleans.md › *Fifty
+/// million, on pairs with a cusp only*). Until 2026-12-08 every pair of
+/// faces that both pinch was held to a bound, which refused domes and
+/// itself tilted a degree or two that `main` builds (135 million units, the
+/// review's round seven).
+pub(super) fn cusp_pair(a: &Surface, b: &Surface) -> bool {
+    both_poles(a, b) && (craft3d_geom::pole::has_cusp(a) || craft3d_geom::pole::has_cusp(b))
+}
+
+/// The work on the ledger (`craft3d_geom::allowance::asked`) that meeting
+/// two faces which both pinch to a point, one of them in a cusp
+/// ([`cusp_pair`]), may ask for: fifty million units, counted in the
+/// pair's meet. What it stands on (release, the Strix, 2026-12-08;
+/// docs/design/booleans.md › *Fifty million, on pairs with a cusp only*):
+/// the design's horn sector joined with itself tilted about a line through
+/// its base is built at 3° to 10°, its meet asking 36.9 million at 3° down
+/// to 20.8 million at 10° (`boolean_pole_pairs.rs` › `horns_tilted_probe`),
+/// as `main` (573ed8b9) builds the same sector drawn as two arcs, to the
+/// bit. Tilted 0.5° to 2.9° it is refused at the bound in 7 to 10 s, where
+/// `main` refuses it after 440 million units and more and 30 s or more; about
+/// its pole every tilt from 1° is refused at the bound, where `main`
+/// refuses it after billions of units and minutes. So the bound is a
+/// third over the dearest horn pair that builds, and a pair with a cusp
+/// that would need more is refused, where `main` goes on. The meet stops
+/// within a few hundred units of the bound (the march's polls, and the
+/// charts' before they are drawn). Pairs of faces with no cusp (domes,
+/// spheres, lemons, cones' tips) have no bound of their own and are met as
+/// on `main`.
+pub const POLE_PAIR_WORK: u64 = 50_000_000;
+
+/// Why two faces that both have a pole and reached [`POLE_PAIR_WORK`] are
+/// not met.
+pub(super) const POLES_DEAR: Reason = "the faces named each pinch to a point (as a face revolved from a curve that reaches the axis does at the axis), are not known to lie on one surface, and the curves in which they meet were not found, or they cross at too shallow an angle near their points; copies of such a part turned about its own axis of revolution lie on one surface and are joined, and a profile clear of the axis has no such point";
+
+/// How a plane through the axis of a face proven a surface of revolution
+/// (`craft3d_geom::swept`, the bound of the proof at most a sixteenth of
+/// the tolerance) meets that face, where the face's turn keeps clear of
+/// both half-planes of the plane by more than [`CLEAR_OF_THE_PLANE`]
+/// (radians) and its profile reaches the axis only at its ends: only at
+/// its poles, where the profile's ends turn on the axis. A point of the
+/// face off the axis lies in the half-plane of its angle, which is not
+/// one of the plane's; a point on the axis is a point of the profile at
+/// distance nil, which only its ends are (every span of the profile has a
+/// control point off the axis, every inner knot one that counts there;
+/// the control points are on the face's side of the axis). The face lies
+/// on one side of the plane, so these are points where the two touch.
+/// `None` where that is not proven, or the face has no pole (where they do
+/// not meet at all, the face may still come within the tolerance of the
+/// plane).
+pub(super) fn pole_touch(a: &Surface, b: &Surface, tol: f64) -> Option<SurfaceMeeting> {
+    let (plane, face) = match (a, b) {
+        (Surface::Plane(plane), face) | (face, Surface::Plane(plane)) => (plane, face),
+        _ => return None,
+    };
+    let Surface::Nurbs(net) = face else {
+        return None;
+    };
+    let Some(craft3d_geom::swept::Swept::Revolution(r)) = swept(net) else {
+        return None;
+    };
+    let bound = r.bound;
+    if !(bound.is_finite() && bound <= tol / 16.0) {
+        return None;
+    }
+    // The axis in the plane.
+    let (origin, normal) = (plane.frame().origin(), plane.frame().z());
+    let reach = r
+        .profile
+        .iter()
+        .map(|&(rho, height, _)| rho.abs() + height.abs())
+        .fold(0.0_f64, f64::max);
+    let off = (r.point - origin).dot(normal).abs() + normal.dot(r.direction).abs() * reach;
+    if off.is_nan() || off > bound {
+        return None;
+    }
+    // The plane's half-planes at angles `phi` and `phi + pi` from where the
+    // face's turn starts, both clear of the turn `0..sweep`.
+    let across = normal.cross(r.direction).normalized()?;
+    let side = r.direction.cross(r.reference);
+    let phi = craft3d_math::Portable::patan2(across.dot(side), across.dot(r.reference));
+    let clear = |angle: f64| {
+        let at = angle.rem_euclid(std::f64::consts::TAU);
+        at > r.sweep + CLEAR_OF_THE_PLANE && at < std::f64::consts::TAU - CLEAR_OF_THE_PLANE
+    };
+    if !(clear(phi) && clear(phi + std::f64::consts::PI)) {
+        return None;
+    }
+    // On the axis only at the profile's ends: on the face's side of the
+    // axis, a control point off it in every span and at every inner knot.
+    let (degree, knots, profile) = (r.degree, &r.knots, &r.profile);
+    let n = profile.len();
+    if degree == 0 || knots.len() != n.checked_add(degree)?.checked_add(1)? {
+        return None;
+    }
+    if profile
+        .iter()
+        .any(|&(rho, _, _)| rho.is_nan() || rho < -bound)
+    {
+        return None;
+    }
+    let off_axis = |from: usize, to: usize| {
+        (from..=to).any(|i| profile.get(i).is_some_and(|&(rho, _, _)| rho > bound))
+    };
+    let (start, end) = (*knots.get(degree)?, *knots.get(n)?);
+    for i in degree..n {
+        let (low, high) = (*knots.get(i)?, *knots.get(i + 1)?);
+        if high > low && !off_axis(i - degree, i) {
+            return None;
+        }
+        // An inner knot: the basis functions not nil there are those of
+        // `i + 1 - degree ..= i + 1 - multiplicity`.
+        if high > start && high < end && knots.get(i + 2) != Some(&high) {
+            let multiplicity = knots.iter().filter(|&&k| k == high).count();
+            if multiplicity > degree {
+                return None;
+            }
+            if !off_axis(
+                (i + 1).checked_sub(degree)?,
+                (i + 1).checked_sub(multiplicity)?,
+            ) {
+                return None;
+            }
+        }
+    }
+    let points: Vec<Vec3> = craft3d_geom::pole::poles(face)
+        .into_iter()
+        .map(|pole| pole.point)
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    Some(SurfaceMeeting::Meets(craft3d_geom::intersect::Meeting {
+        curves: Vec::new(),
+        points,
+    }))
+}
+
+/// How far, in radians, the turn of a face must keep from a plane through
+/// its axis for [`pole_touch`]: then the face is within the tolerance of
+/// the plane only within sixteen tolerances of the axis.
+const CLEAR_OF_THE_PLANE: f64 = 1.0 / 16.0;
+
 /// How far apart two faces on surfaces of one kind are where they are over
 /// each other: the greatest distance from a place on the boundary of
 /// either (or, without a boundary, on it) that is in or on the other face
@@ -2689,6 +2890,8 @@ fn in_room<T>(
 ) -> Result<T, GeomError> {
     match meet(within) {
         Ok(met) => Ok(met),
+        // Past a bound in force on the work, nothing more is asked.
+        Err(first) if craft3d_geom::allowance::exhausted() => Err(first),
         Err(first @ (GeomError::NoConvergence(_) | GeomError::Unsupported(_))) => {
             let near = room_of(tol, box_a.diagonal().min(box_b.diagonal()));
             match overlap(box_a, box_b, near) {
@@ -2721,6 +2924,10 @@ fn meet_in(
         Ok(met) => return Ok(met),
         Err(error) => error,
     };
+    // Past a bound in force on the work, nothing more is asked.
+    if craft3d_geom::allowance::exhausted() {
+        return Err(first);
+    }
     let (Some(near_a), Some(near_b)) = near else {
         return Err(first);
     };
@@ -2808,9 +3015,9 @@ pub(super) fn section(
             // scope (which would panic in its place, the section's
             // result lost). A helper in the middle of a meeting is
             // called off (`Ahead::help`) and waited for until its pair
-            // next asks for a bound, or its march ends (a march cannot be
-            // stopped part way, and asks for none): after a refusal the
-            // answer can come that much later.
+            // next asks for a bound (a march asks at each of its steps
+            // since 2026-12-08; until then it ran on to its own end, and
+            // after a refusal the answer could come that much later).
             for helper in helpers {
                 if helper.join().is_err() {
                     // Not lost: counted, for the fuzzer and the health
@@ -2893,22 +3100,55 @@ fn section_with(
             // that a box or `coincide` answered is answered by it still.
             let once = |room: &Bbox3| meet_surfaces_once(&oa.surface, &ob.surface, room, tolerance);
             let again = |room: &Bbox3| meet_surfaces(&oa.surface, &ob.surface, room, tolerance);
-            let (met, by_samples) = match meet_in((box_a, box_b), near, (&within, room), tol, once)
-            {
-                Ok(met) => (met, true),
-                // Surfaces that cannot be traced may be faces that lie on
-                // one another where one is over the other, though the
-                // surfaces part beyond them (`coincide`).
-                Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {
+            // Two spline faces that both pinch to a point and are each
+            // exactly a profile turned about one axis, the profiles one
+            // curve, lie on one surface
+            // (`one_surface`): they go to what takes two faces on one
+            // surface, as two faces on one plane or one torus do, and no
+            // march is asked (it cannot trace a distance that is zero over
+            // an area: a pattern of a horn sector about its own axis ran
+            // from 13 s to 21 minutes before it was refused; 2026-12-07).
+            // No gap lies between them, and nothing was taken as one from a
+            // grid of samples (nor are two freeform faces proven one surface
+            // from their nets held to each other sample by sample,
+            // `held_to_faces`).
+            let one = one_surface(&oa.surface, &ob.surface, tol);
+            // How the pair meets, and whether the intersection took the
+            // surfaces as one from its grid of samples (`by_samples`, then
+            // held to the faces below).
+            let meet = || -> Result<(SurfaceMeeting, bool), Stop> {
+                match meet_in((box_a, box_b), near, (&within, room), tol, once) {
+                    Ok(met) => return Ok((met, true)),
+                    Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {}
+                    Err(error) => return Err(geometry(error, &named)),
+                }
+                // Past a bound in force on the work (the pair's own, for
+                // two faces that both have a pole; the operation's), nothing
+                // more is asked of the pair: whoever holds the bound refuses
+                // it, in its own words, whatever was found.
+                if craft3d_geom::allowance::asked_reached() {
+                    return Err(Stop::of(super::freeform::TOO_MUCH_WORK).at(&named));
+                }
+                // Surfaces that cannot be traced may be a plane through the
+                // axis of a face proven a surface of revolution, away from
+                // the face's turn, which meet only where the face is on the
+                // axis (`pole_touch`; a march may not tell that from a touch
+                // along a curve); or faces that lie on one another where one
+                // is over the other, though the surfaces part beyond them
+                // (`coincide`).
+                if let Some(touch) = pole_touch(&oa.surface, &ob.surface, tol) {
+                    return Ok((touch, false));
+                }
+                Ok(
                     match coincide(a, fa, b, fb, tol).map_err(|s| s.at(&named))? {
                         Coincidence::Faces(same_normal) => {
                             (SurfaceMeeting::Coincident { same_normal }, false)
                         }
                         Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
                         Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
-                        // (The boxes asked the old way come from the
-                        // shelf; its first refusal stands where the march
-                        // taken up refuses too.)
+                        // (The boxes asked the old way come from the shelf; its
+                        // first refusal stands where the march taken up refuses
+                        // too.)
                         Coincidence::Unknown => (
                             meet_once_then_again(
                                 (box_a, box_b),
@@ -2921,9 +3161,29 @@ fn section_with(
                             .map_err(|first| geometry(first, &named))?,
                             true,
                         ),
-                    }
+                    },
+                )
+            };
+            let (met, by_samples) = if let Some(same_normal) = one {
+                (SurfaceMeeting::Coincident { same_normal }, false)
+            } else if cusp_pair(&oa.surface, &ob.surface) {
+                // Two faces that each pinch to a point, one of them in a
+                // cusp ([`cusp_pair`]): held to [`POLE_PAIR_WORK`], and
+                // refused in their own words where they reach it, whatever
+                // was found (a search cut short is not believed). (Two
+                // freeform faces: held to each other sample by sample below
+                // where the grid took them as one, unless proven one surface
+                // from their nets, `held_to_faces`.)
+                let start = craft3d_geom::allowance::asked();
+                let met = craft3d_geom::allowance::asked_within(POLE_PAIR_WORK, meet);
+                let asked = craft3d_geom::allowance::asked().saturating_sub(start);
+                crate::work::pole_pair_asked(asked);
+                if asked >= POLE_PAIR_WORK {
+                    return Err(Stop::of(POLES_DEAR).at(&named));
                 }
-                Err(error) => return Err(geometry(error, &named)),
+                met?
+            } else {
+                meet()?
             };
             // Surfaces the intersection took as one from a grid of samples
             // in the box it was asked in, a freeform face and a plane face
@@ -2936,17 +3196,16 @@ fn section_with(
             // apart over the rest: a ridge between the grid's samples would
             // be taken as lying on the other face (docs/design/booleans.md
             // › *A band within the tolerance hid the crossings beside it*,
-            // › *The cost of the band's mend*).
+            // › *The cost of the band's mend*); where holding them gave no
+            // evidence either way, the grid's word stands (`held_answer`).
             if by_samples
                 && matches!(met, SurfaceMeeting::Coincident { .. })
                 && held_to_faces(&oa.surface, &ob.surface, band.same())
             {
-                match coincide_within(a, fa, b, fb, tol, band.same()).map_err(|s| s.at(&named))? {
-                    Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
-                    // (Within twice the tolerance where they part: the
-                    // words of the edge of tolerance, with what to do.)
-                    Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),
-                    Coincidence::Faces(_) | Coincidence::Unknown => {}
+                let found = coincide_within(a, fa, b, fb, tol, band.same(), true)
+                    .map_err(|s| s.at(&named))?;
+                if let Err(reason) = held_answer(found) {
+                    return Err(Stop::of(reason).at(&named));
                 }
             }
             // Faces on one surface, or on two that never cross: the same
@@ -2954,20 +3213,23 @@ fn section_with(
             // other where one is over the other, apart when twice the
             // tolerance or more lies between them, and in between neither
             // (the result would be glued together or left apart by a
-            // margin nobody asked for).
+            // margin nobody asked for). Faces proven on one surface have
+            // no gap; read here, a patch's foot beyond the other patch
+            // (on its edge) would seem one.
             let alike = std::mem::discriminant(&oa.surface) == std::mem::discriminant(&ob.surface);
-            let unsure = match &met {
-                SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)
-                    .map_err(|s| s.at(&named))?
-                    .is_some_and(|g| g > band.same()),
-                // (Within half the tolerance at such a place they touch
-                // there, as a vertex of one body on a face of the other
-                // does: a contact, which the classification handles.)
-                SurfaceMeeting::None if alike => gap((oa, box_a), (ob, box_b), tol)
-                    .map_err(|s| s.at(&named))?
-                    .is_some_and(|g| g > band.same()),
-                _ => false,
-            };
+            let unsure = one.is_none()
+                && match &met {
+                    SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)
+                        .map_err(|s| s.at(&named))?
+                        .is_some_and(|g| g > band.same()),
+                    // (Within half the tolerance at such a place they touch
+                    // there, as a vertex of one body on a face of the other
+                    // does: a contact, which the classification handles.)
+                    SurfaceMeeting::None if alike => gap((oa, box_a), (ob, box_b), tol)
+                        .map_err(|s| s.at(&named))?
+                        .is_some_and(|g| g > band.same()),
+                    _ => false,
+                };
             if unsure {
                 return Err(Stop::of(NEARLY_COINCIDENT).at(&named));
             }
@@ -3637,6 +3899,13 @@ impl Ahead {
                     if let Ok(Some(pair)) =
                         to_meet((a, fa, box_a), (b, fb), covers, Outlines::Made, tol)
                         && (is_freeform(&pair.oa.surface) || is_freeform(&pair.ob.surface))
+                        // (Faces on one surface are not met: `one_surface`.)
+                        && one_surface(&pair.oa.surface, &pair.ob.surface, tol).is_none()
+                        // (Nor two faces that both have a pole, one of them in
+                        // a cusp, which the section meets under a bound of
+                        // their own: cut short there, a pair met ahead is
+                        // kept nowhere and met again, `cusp_pair`.)
+                        && !cusp_pair(&pair.oa.surface, &pair.ob.surface)
                     {
                         // Kept on the shelf; the section takes it from
                         // there, and its question is the one counted

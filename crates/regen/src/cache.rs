@@ -98,10 +98,28 @@ struct Context {
     later_at: Option<(usize, Option<Arc<str>>)>,
 }
 
+/// What a revolve's stamp is changed by from the step of the boolean that
+/// failed it on (`crate::revolve::fail_with_its_boolean`): stamps count up
+/// from 0, so the top bit tells it from every stamp a result is given.
+const FAILED_WITH_ITS_BOOLEAN: u64 = 1 << 63;
+
+/// Whether `entry` fits the features after its feature that take its
+/// body as they stand (`takers`): always, unless it is a revolve that
+/// touches itself (its result depends on them then, `crate::revolve`).
+fn takers_fit(entry: &Entry, takers: &[(Feature, bool)]) -> bool {
+    entry.result.pinched.is_none() || entry.takers == takers
+}
+
 #[derive(Clone)]
 struct Entry {
     feature: Feature,
     context: Context,
+    /// For a revolve: the features after it that take its body, as they
+    /// stood (`crate::revolve::takers_state`). Its result depends on them
+    /// only where its full turn touches itself (`FeatureResult::pinched`),
+    /// so they are compared for such a result alone: a revolve that does
+    /// not touch itself is not rebuilt because a feature after it changed.
+    takers: Vec<(Feature, bool)>,
     /// As built: before a later feature took the body.
     result: FeatureResult,
     stamp: u64,
@@ -369,6 +387,7 @@ impl RegenCache {
                 || theirs.stamp != entry.stamp
                 || theirs.feature != entry.feature
                 || theirs.context != entry.context
+                || theirs.takers != entry.takers
             {
                 continue;
             }
@@ -861,6 +880,7 @@ pub(crate) fn features(
             _ => None,
         };
         let group = crate::split::group_state(doc, variables, stated);
+        let takers = crate::revolve::takers_state(doc, variables, stated);
         let unchanged = !changed.is_marked(stated.id)
             && feature
                 .kind
@@ -885,6 +905,7 @@ pub(crate) fn features(
                     && entry.context.grid_table == grid_table
                     && entry.context.followed == followed
                     && entry.context.group == group
+                    && takers_fit(entry, &takers)
             })
             .map(|entry| (entry.result.clone(), entry.stamp));
         let (result, stamp) = match reused {
@@ -916,7 +937,11 @@ pub(crate) fn features(
                 let hit = cache
                     .entries
                     .get(&feature.id)
-                    .filter(|entry| entry.context == context && entry.feature == *stated)
+                    .filter(|entry| {
+                        entry.context == context
+                            && entry.feature == *stated
+                            && takers_fit(entry, &takers)
+                    })
                     .map(|entry| (entry.result.clone(), entry.stamp));
                 match hit {
                     Some(hit) => {
@@ -948,6 +973,7 @@ pub(crate) fn features(
                                 offset: None,
                                 fades: None,
                                 cut: None,
+                                pinched: None,
                                 consumed_by: None,
                                 followed: None,
                                 passed: None,
@@ -990,6 +1016,7 @@ pub(crate) fn features(
                             Entry {
                                 feature: stated.clone(),
                                 context,
+                                takers: takers.clone(),
                                 bytes: result.body.as_deref().map_or(0, crate::body_bytes),
                                 evicted: false,
                                 result: result.clone(),
@@ -1001,6 +1028,26 @@ pub(crate) fn features(
                 }
             }
         };
+        // A revolve whose full turn meets itself on the axis stands only as
+        // the tool of the boolean that takes it, while that boolean builds:
+        // where it does not, the revolve fails too, its body withdrawn, on
+        // a reused result as on a rebuilt one (`crate::revolve`). What is
+        // made from it after this step sees it failed: it gets a stamp of
+        // its own from here on, so such a feature is never reused from a
+        // regeneration in which it stood before this boolean, nor one that
+        // stood before the boolean from one in which it came after it (the
+        // review of 2026-12-08, round five, R5-2).
+        if let Some(failed) = crate::revolve::fail_with_its_boolean(
+            doc,
+            variables,
+            feature,
+            &result,
+            &mut results,
+            &at,
+        ) && let Some(stamp) = stamps.get_mut(&failed)
+        {
+            *stamp ^= FAILED_WITH_ITS_BOOLEAN;
+        }
         // A feature made from another one's body takes that body, on a
         // reused result as on a rebuilt one.
         // One that passes a body on (`crate::pass`) takes that body only.
