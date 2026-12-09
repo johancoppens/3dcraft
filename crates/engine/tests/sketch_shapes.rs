@@ -1766,7 +1766,29 @@ fn every_example_in_the_sketch_summaries_runs() {
             assert_eq!(made["status"], "ok", "{what}: {made}");
             assert!(made.get("warnings").is_none(), "{what}: {made}");
             assert!(made.get("conflicting").is_none(), "{what}: {made}");
-            assert!(made.get("redundant").is_none(), "{what}: {made}");
+            // Nothing redundant, but for what a rounded or cut corner adds
+            // to keep a levelled line the way it was drawn: an angle from
+            // the sketch's x axis line (the last construction line the
+            // command lists) to a side that is held horizontal or vertical
+            // already, listed redundant on purpose.
+            if let Some(listed) = made.get("redundant") {
+                assert!(
+                    matches!(command.id, "sketch.fillet" | "sketch.chamfer"),
+                    "{what}: {made}"
+                );
+                let axis = made["construction"].as_array().unwrap().last().unwrap();
+                let inspected = run(&mut s, "sketch.inspect", json!({"sketch": sketch}));
+                for id in listed.as_array().unwrap() {
+                    let constraint = inspected["constraints"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| &c["id"] == id)
+                        .unwrap();
+                    assert_eq!(constraint["type"], "angle", "{what}: {constraint}");
+                    assert_eq!(&constraint["entities"][0], axis, "{what}: {constraint}");
+                }
+            }
             let extruded = run(
                 &mut s,
                 "feature.extrude",

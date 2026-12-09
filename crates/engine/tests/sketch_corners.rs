@@ -239,28 +239,29 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         // sketch.rect's points: e1 at from, e2 at to, e3 and e4 the other
         // corners (e3 at (w, 0)); its lines e5 to e8 from e1 round by e3.
-        // Per corner its ends, its centre and the arc, then its three
+        // Per corner its ends, its centre and the arc, then its four
         // construction lines (the tie of each line to the corner point,
-        // the radius at the first end), in the order given; the first
-        // line ends at the corner, the second starts there.
-        assert_eq!(rounded["arcs"], ids(&["e12", "e19", "e26", "e33"]));
-        assert_eq!(rounded["centers"], ids(&["e11", "e18", "e25", "e32"]));
+        // the chord, the bisector from the corner point to the centre),
+        // in the order given; the first line ends at the corner, the
+        // second starts there.
+        assert_eq!(rounded["arcs"], ids(&["e12", "e20", "e28", "e36"]));
+        assert_eq!(rounded["centers"], ids(&["e11", "e19", "e27", "e35"]));
         assert_eq!(
             rounded["points"],
             json!([
                 ["e9", "e10"],
-                ["e16", "e17"],
-                ["e23", "e24"],
-                ["e30", "e31"]
+                ["e17", "e18"],
+                ["e25", "e26"],
+                ["e33", "e34"]
             ])
         );
-        // Last the sketch's x axis line (on e37 and e38), from which the
+        // Last the sketch's x axis line (on e41 and e42), from which the
         // left side and the right side are kept the way they were drawn.
         assert_eq!(
             rounded["construction"],
             ids(&[
-                "e13", "e14", "e15", "e20", "e21", "e22", "e27", "e28", "e29", "e34", "e35", "e36",
-                "e39"
+                "e13", "e14", "e15", "e16", "e21", "e22", "e23", "e24", "e29", "e30", "e31", "e32",
+                "e37", "e38", "e39", "e40", "e43"
             ])
         );
         assert_eq!(
@@ -268,9 +269,9 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             json!([["e8", "e5"], ["e6", "e7"], ["e5", "e6"], ["e7", "e8"]])
         );
         assert_eq!(rounded["corners"], ids(&["e1", "e2", "e3", "e4"]));
-        // Per corner each line's angle to its tie, the first tie's to the
-        // radius at its end and the two ties equal, then the arcs equal;
-        // then the axis line's four holds and
+        // Per corner each line's angle to its tie, the chord's to the
+        // bisector and the arc tangent to the first tie, then the arcs
+        // equal; then the axis line's four holds and
         // the way of the left side (e8, for the corner at e1) and of the
         // right side (e6, for the corner at e2), which serve the other two
         // corners too: listed redundant beside the sides' own `vertical`.
@@ -284,13 +285,14 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         let bottom = entity(&inspected, "e5");
         assert_eq!(
             (&bottom["start"], &bottom["end"]),
-            (&json!("e10"), &json!("e23"))
+            (&json!("e10"), &json!("e25"))
         );
         at(xy(&inspected, "e3"), (w, 0.0), k, "the corner e3");
-        at(xy(&inspected, "e23"), (w - r, 0.0), k, "the arc's start");
-        at(xy(&inspected, "e25"), (w - r, r), k, "the arc's centre");
-        // The ties are angles, each signed: none of them a tangent or a
-        // point on a line, which do not know their side.
+        at(xy(&inspected, "e25"), (w - r, 0.0), k, "the arc's start");
+        at(xy(&inspected, "e27"), (w - r, r), k, "the arc's centre");
+        // The ties that say a side are angles, signed; a point on a line
+        // does not know its side, and the one tangency of each corner has
+        // its side from the chord's angle.
         let kinds: Vec<&str> = inspected["constraints"]
             .as_array()
             .unwrap()
@@ -298,8 +300,8 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             .filter_map(|c| c["type"].as_str())
             .collect();
         assert_eq!(kinds.iter().filter(|k| **k == "angle").count(), 12 + 2);
-        assert_eq!(kinds.iter().filter(|k| **k == "equal").count(), 4 + 3);
-        assert!(!kinds.contains(&"tangent") && !kinds.contains(&"pointOn"));
+        assert_eq!(kinds.iter().filter(|k| **k == "tangent").count(), 4);
+        assert!(!kinds.contains(&"pointOn"));
         extrude(&mut s, depth);
         assert_prism(
             &mut s,
@@ -332,9 +334,9 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             &what("held"),
         );
         // c1 to c4 hold from and to, c5 to c8 keep it square; then per
-        // corner four (two ties, a radius line, the ties equal), the three
-        // arcs equal and the radius, the axis line's four and the two
-        // kept ways.
+        // corner four (two ties, the chord's angle, the tangency), the
+        // three arcs equal and the radius, the axis line's four and the
+        // two kept ways.
         assert_eq!(rounded["constraints"], constraints(9, 34), "{rounded}");
         extrude(&mut s, depth);
         assert_prism(
@@ -464,11 +466,11 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
     // it was drawn.
     assert_eq!(
         rounded["construction"],
-        ids(&["e14", "e15", "e16", "e17", "e20"])
+        ids(&["e14", "e15", "e16", "e17", "e18", "e21"])
     );
     assert_eq!(rounded["arcs"], ids(&["e13"]));
-    // The two ties, the radius line, the ties equal, the radius; the axis
-    // line's four holds and the bottom's way.
+    // The two ties, the chord's angle to the bisector, the tangency, the
+    // radius; the axis line's four holds and the bottom's way.
     assert_eq!(rounded["constraints"], constraints(9, 18), "{rounded}");
     assert_eq!(rounded["redundant"], json!(["c18"]), "{rounded}");
     let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
@@ -549,8 +551,8 @@ fn a_rounded_regular_polygon_keeps_its_sides_equal() {
         // last two (sketch.polygon): those four equal lengths moved onto
         // construction lines between the corners, one for each of the
         // five sides they name; the turns between sides stay on the sides.
-        // and three lines of its own per corner.
-        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5 + 6 * 3);
+        // and four lines of its own per corner.
+        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5 + 6 * 4);
         assert_eq!(rounded["rewired"].as_array().unwrap().len(), 4);
         extrude(&mut s, k);
         // Per corner of 120 degrees the kite between the corner and the

@@ -496,7 +496,7 @@ const TURNED: [(&str, &str, f64, &[f64]); 2] = [
     ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-const CASES: [Case; 29] = [
+const CASES: [Case; 31] = [
     Case {
         name: "a plain rectangle of sketch.rect",
         vars: SIZES,
@@ -615,6 +615,14 @@ const CASES: [Case; 29] = [
             ("L", "mm", 20.0, LENGTHS),
             ("d", "mm", 3.0, &[1.0, 3.0, 5.0]),
         ],
+    },
+    Case {
+        name: "BY HAND, tilted rectangle, rounded: a radius line from the first tie, the chord square to the bisector",
+        vars: SIZES,
+    },
+    Case {
+        name: "BY HAND, tilted rectangle, rounded: a radius line from the first tie, the ties equal",
+        vars: SIZES,
     },
 ];
 
@@ -772,6 +780,51 @@ fn draw_case(which: usize, s: &mut Session) {
                     json!({"sketch": "S", "corners": ["e2"], "distance": "d", "angle": "45 deg"}),
                 ),
             };
+        }
+        29 | 30 => {
+            // The tilted rectangle by hand, its corner at p1 rounded by 3.
+            let (c, sn) = (0.866_025_403_784_438_6_f64, 0.5_f64);
+            let held = |s: &mut Session, x: &str, y: &str| {
+                entity(&run(
+                    s,
+                    "sketch.point",
+                    json!({"sketch": "S", "at": [x, y]}),
+                ))
+            };
+            let p0 = held(s, "0 mm", "0 mm");
+            let p1 = held(s, "w * cos(30 deg)", "w * sin(30 deg)");
+            let p2 = held(
+                s,
+                "w * cos(30 deg) - h * sin(30 deg)",
+                "w * sin(30 deg) + h * cos(30 deg)",
+            );
+            let p3 = held(s, "-h * sin(30 deg)", "h * cos(30 deg)");
+            let t1 = point(s, 37.0 * c, 37.0 * sn);
+            let t2 = point(s, 40.0 * c - 3.0 * sn, 40.0 * sn + 3.0 * c);
+            let centre = point(s, 37.0 * c - 3.0 * sn, 37.0 * sn + 3.0 * c);
+            let l1 = line(s, &p0, &t1, false);
+            let l2 = line(s, &t2, &p2, false);
+            line(s, &p2, &p3, false);
+            line(s, &p3, &p0, false);
+            let arc = entity(&run(
+                s,
+                "sketch.arc",
+                json!({"sketch": "S", "center": centre, "start": t1, "end": t2}),
+            ));
+            let k1 = line(s, &t1, &p1, true);
+            let k2 = line(s, &p1, &t2, true);
+            tie(s, "angle", &[&l1, &k1], Some("0 deg"));
+            tie(s, "angle", &[&l2, &k2], Some("0 deg"));
+            let spoke = line(s, &t1, &centre, true);
+            tie(s, "angle", &[&k1, &spoke], Some("90 deg"));
+            if which == 29 {
+                let chord = line(s, &t1, &t2, true);
+                let bisector = line(s, &p1, &centre, true);
+                tie(s, "perpendicular", &[&chord, &bisector], None);
+            } else {
+                tie(s, "equal", &[&k1, &k2], None);
+            }
+            tie(s, "radius", &[&arc], Some("r"));
         }
         28 => {
             run(
@@ -1128,6 +1181,8 @@ probe_returns! {
     probe_returns_26: 26,
     probe_returns_27: 27,
     probe_returns_28: 28,
+    probe_returns_29: 29,
+    probe_returns_30: 30,
 }
 
 /// What a person sees of four rounded corners on a rectangle: the sketch

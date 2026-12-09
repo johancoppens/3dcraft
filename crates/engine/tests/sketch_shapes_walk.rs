@@ -1360,9 +1360,9 @@ fn is_hold(constraint: &Value, made: &Value, inspected: &Value) -> bool {
                     && line["construction"] == true
                     && made.get("center").is_some_and(|c| &line["end"] == c)
             })
-            // The held angle of a cut corner: from its first line's tie
-            // to the cut itself.
-            || (made.get("corners").is_some()
+            // The held angle of a cut corner (an answer with `sides`):
+            // from its first line's tie to the cut itself.
+            || (made.get("sides").is_some()
                 && ids(&made["lines"]).contains(&constraint["entities"][1]))
         }
         _ => false,

@@ -1362,8 +1362,15 @@ fn dimension_words(
         let Some(source) = constraint.kind.value().map(|expr| expr.source()) else {
             continue;
         };
-        let says = !craft3d_expr::names_in(source).is_empty()
-            || drawn_otherwise(doc, variables, sketch, constraint).is_some();
+        // Written with a variable or a table of the document (a unit or
+        // a function is a name too, and no value a person changes).
+        let names = craft3d_expr::names_in(source);
+        let named = doc
+            .variables
+            .iter()
+            .any(|v| names.contains(&v.name.as_str()))
+            || doc.tables.iter().any(|t| names.contains(&t.name.as_str()));
+        let says = named || drawn_otherwise(doc, variables, sketch, constraint).is_some();
         if !says || sources.contains(&source) {
             continue;
         }
