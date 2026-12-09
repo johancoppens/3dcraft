@@ -304,17 +304,19 @@ fn tilted_horns(degrees: f64, pivot: Vec3) -> (String, u64, u64, f64, f64) {
 }
 
 /// Two horn sectors whose faces pinch in a cusp, crossing near their poles
-/// at a shallow angle: the horn joined with itself tilted 10° and 6° about
-/// a line through its base, built and right, its pole pair's meet held to
-/// within twice what was measured (2026-12-08: 20.75 and 23.49 million
-/// units), so that a change that makes such pairs dearer fails here before
-/// the bound of fifty million refuses them; and tilted 1° about its pole
-/// (the poles together), refused at once in the words of a touch along a
-/// curve, never at the bound. The breadth: [`horns_tilted_probe`].
+/// at a shallow angle: the horn joined with itself tilted 10°, 6° and 3°
+/// about a line through its base, built and right, its pole pair's meet
+/// held to at most a fifth over what was measured (2026-12-08: 20.75,
+/// 23.49 and 36.89 million units) and at least half of it, so that a
+/// change that makes such pairs dearer fails here before the bound of
+/// fifty million refuses them (at 3° the bound is 36 % over); and tilted
+/// 0.5° about its pole (the poles together), refused in the words of a
+/// touch along a curve, not at the bound (its pole pair asked 0.85
+/// million). The breadth: [`horns_tilted_probe`].
 #[test]
-fn horns_tilted_about_their_base_are_built_within_the_bound() {
+fn horns_tilted_are_built_within_the_bound_or_refused_as_touching() {
     let mut failures = Vec::new();
-    for (degrees, measured) in [(10.0, 20_752_022_u64), (6.0, 23_489_860)] {
+    for (degrees, measured) in [(10.0, 20_752_022_u64), (6.0, 23_489_860), (3.0, 36_890_678)] {
         let (said, units, pole_pair, seconds, identity) = tilted_horns(degrees, Vec3::ZERO);
         let what = format!("horn tilted {degrees} about its base");
         println!(
@@ -326,11 +328,20 @@ fn horns_tilted_about_their_base_are_built_within_the_bound() {
         if identity.is_nan() || identity.abs() >= 1e-9 {
             failures.push(format!("{what}: the identity is off by {identity:e}"));
         }
-        if pole_pair == 0 || pole_pair > 2 * measured || 2 * pole_pair < measured {
+        if pole_pair == 0 || pole_pair > measured + measured / 5 || 2 * pole_pair < measured {
             failures.push(format!(
                 "{what}: its pole pair asked {pole_pair} units, measured {measured}"
             ));
         }
+    }
+    let (said, units, pole_pair, seconds, _) = tilted_horns(0.5, Vec3::new(0.0, 0.0, 5.0));
+    let what = "horn tilted 0.5 about its pole";
+    println!("{what}: {said}, {units} units, its pole pair {pole_pair}, {seconds:.2} s");
+    if !said.contains("touch along a curve") {
+        failures.push(format!("{what}: {said}"));
+    }
+    if pole_pair >= craft3d_kernel::boolean::POLE_PAIR_WORK {
+        failures.push(format!("{what}: held to the bound ({pole_pair} units)"));
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
