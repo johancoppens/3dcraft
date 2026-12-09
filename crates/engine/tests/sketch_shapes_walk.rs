@@ -609,8 +609,8 @@ enum May {
     Untie,
     /// Also edited or untied: a tie's own value is changed.
     Edit,
-    /// Also gone: the shape or its sketch is taken away, or another
-    /// document is made active.
+    /// Also gone or untied: the shape, part of it or its sketch is taken
+    /// away, or another document is made active.
     Go,
 }
 
@@ -672,8 +672,8 @@ fn step(
                     let dof = inspected["dof"].as_u64().unwrap_or(0);
                     let left = if dof > 0 { Left::Untied } else { Left::Edited };
                     let allowed = match may {
-                        May::Hold | May::Go => false,
-                        May::Untie => left == Left::Untied,
+                        May::Hold => false,
+                        May::Untie | May::Go => left == Left::Untied,
                         May::Edit => true,
                     };
                     assert!(
@@ -771,6 +771,15 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
             .cloned()
             .unwrap_or_else(|| made["centers"][0].clone());
         let curve = made["lines"][0].clone();
+        // An edit of the first x the shape holds, as round three's p20
+        // made after a unit change.
+        let first_x = constraints
+            .iter()
+            .find(|c| c["type"] == "x")
+            .map(|c| {
+                json!({"sketch": "S", "constraint": c["id"], "value": changed("x", c["value"].as_str().unwrap_or("0"))})
+            })
+            .unwrap_or_else(|| json!({"sketch": "S"}));
         let entities: Vec<Value> = ids(&inspected["entities"])
             .iter()
             .map(|e| e["id"].clone())
@@ -863,6 +872,23 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
                 )],
                 &mut walked,
             );
+        }
+        // A piece of the shape taken away, then its sizes below 0 (round
+        // three's p20: the width's circle deleted, the width at -6).
+        for e in &entities {
+            let mut steps = vec![(
+                "sketch.delete",
+                json!({"sketch": "S", "entity": e}),
+                May::Go,
+            )];
+            for name in ["w", "pr", "rr", "L", "rw"] {
+                steps.push((
+                    "variable.set",
+                    json!({"name": name, "expr": "-6 mm"}),
+                    May::Go,
+                ));
+            }
+            walk(shape, &format!("remove-{e}-below-0"), &steps, &mut walked);
         }
         let all: Vec<(&str, Value, May)> = entities
             .iter()
@@ -1076,6 +1102,7 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
                         json!({"name": "cx", "expr": "7 mm"}),
                         May::Hold,
                     ),
+                    ("sketch.edit", first_x.clone(), May::Hold),
                 ],
                 &mut walked,
             );

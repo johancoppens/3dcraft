@@ -93,10 +93,6 @@ enum Want {
     /// Values that can be drawn: the shape, of this area, held (dof 0), no
     /// constraint redundant or conflicting.
     Right(f64),
-    /// Values that can be drawn but may be refused (the solve has to turn
-    /// the shape round to reach them): the shape of this area, or a failed
-    /// sketch; never another body.
-    RightOrRefused(f64),
     /// Values that cannot be drawn: the sketch fails, or the extrusion
     /// does, or the body is the limit of the shape there (this area, as a
     /// rectangle whose radius went to 0 is its sharp rectangle) to a
@@ -129,18 +125,6 @@ fn check(s: &mut Session, want: Want, depth: f64, what: &str) {
                 (volume - expected).abs() <= 1e-9 * expected,
                 "{what}: volume {volume}, expected {expected}"
             );
-        }
-        Want::RightOrRefused(area) => {
-            if sketch_ok
-                && built
-                && let Some((volume, true)) = body
-            {
-                let expected = area * depth;
-                assert!(
-                    (volume - expected).abs() <= 1e-9 * expected,
-                    "{what}: volume {volume}, expected {expected} or a refusal"
-                );
-            }
         }
         Want::Bad(limit, scale) => {
             if sketch_ok
