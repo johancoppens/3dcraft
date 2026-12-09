@@ -188,17 +188,26 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         // sketch.rect's points: e1 at from, e2 at to, e3 and e4 the other
         // corners (e3 at (w, 0)); its lines e5 to e8 from e1 round by e3.
-        // Per corner its ends, its centre and the arc, in the order given;
-        // the first line ends at the corner, the second starts there.
-        assert_eq!(rounded["arcs"], ids(&["e12", "e16", "e20", "e24"]));
-        assert_eq!(rounded["centers"], ids(&["e11", "e15", "e19", "e23"]));
+        // Per corner its ends, its centre and the arc, then its four
+        // construction lines (the tie of each line to the corner point,
+        // the radius at each end), in the order given; the first line
+        // ends at the corner, the second starts there.
+        assert_eq!(rounded["arcs"], ids(&["e12", "e20", "e28", "e36"]));
+        assert_eq!(rounded["centers"], ids(&["e11", "e19", "e27", "e35"]));
         assert_eq!(
             rounded["points"],
             json!([
                 ["e9", "e10"],
-                ["e13", "e14"],
                 ["e17", "e18"],
-                ["e21", "e22"]
+                ["e25", "e26"],
+                ["e33", "e34"]
+            ])
+        );
+        assert_eq!(
+            rounded["construction"],
+            ids(&[
+                "e13", "e14", "e15", "e16", "e21", "e22", "e23", "e24", "e29", "e30", "e31", "e32",
+                "e37", "e38", "e39", "e40"
             ])
         );
         assert_eq!(
@@ -206,22 +215,31 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             json!([["e8", "e5"], ["e6", "e7"], ["e5", "e6"], ["e7", "e8"]])
         );
         assert_eq!(rounded["corners"], ids(&["e1", "e2", "e3", "e4"]));
-        // Per corner two tangents and the corner point on both lines, then
-        // the arcs equal; nothing rewired, nothing removed.
+        // Per corner each line's angle to its tie and to the radius at its
+        // end, then the arcs equal; nothing rewired, nothing removed.
         assert_eq!(rounded["constraints"], constraints(5, 23), "{rounded}");
         assert!(rounded.get("rewired").is_none(), "{rounded}");
-        assert!(rounded.get("construction").is_none(), "{rounded}");
         // The lines keep their ids, cut back to the arcs; the corners stay
         // where they were.
         let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
         let bottom = entity(&inspected, "e5");
         assert_eq!(
             (&bottom["start"], &bottom["end"]),
-            (&json!("e10"), &json!("e17"))
+            (&json!("e10"), &json!("e25"))
         );
         at(xy(&inspected, "e3"), (w, 0.0), k, "the corner e3");
-        at(xy(&inspected, "e17"), (w - r, 0.0), k, "the arc's start");
-        at(xy(&inspected, "e19"), (w - r, r), k, "the arc's centre");
+        at(xy(&inspected, "e25"), (w - r, 0.0), k, "the arc's start");
+        at(xy(&inspected, "e27"), (w - r, r), k, "the arc's centre");
+        // The ties are angles, each signed: none of them a tangent or a
+        // point on a line, which do not know their side.
+        let kinds: Vec<&str> = inspected["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["type"].as_str())
+            .collect();
+        assert_eq!(kinds.iter().filter(|k| **k == "angle").count(), 16);
+        assert!(!kinds.contains(&"tangent") && !kinds.contains(&"pointOn"));
         extrude(&mut s, depth);
         assert_prism(
             &mut s,
@@ -378,21 +396,41 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
         ]),
         "{rounded}"
     );
-    assert_eq!(rounded["construction"], ids(&["e14"]));
+    // The line the midpoint moved onto, then the corner's own: the tie of
+    // each line and the radius at each end of the arc.
+    assert_eq!(
+        rounded["construction"],
+        ids(&["e14", "e15", "e16", "e17", "e18"])
+    );
     assert_eq!(rounded["arcs"], ids(&["e13"]));
-    // Two tangents, the corner on both lines, the radius.
+    // The two ties, the two radius lines, the radius.
     assert_eq!(rounded["constraints"], constraints(9, 13), "{rounded}");
     let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
     assert_eq!(inspected["constraints"].as_array().unwrap().len(), 13);
-    let on: Vec<&Value> = inspected["constraints"]
+    // Each tie runs from a line's new end to the corner point, or from it,
+    // the way the line runs, at no angle from the line.
+    let ties: Vec<&Value> = inspected["constraints"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| c["type"] == "pointOn")
+        .filter(|c| c["type"] == "angle" && c["value"] == "0 deg")
         .collect();
-    assert_eq!(on.len(), 2, "{inspected}");
-    for c in &on {
-        assert_eq!(c["entities"][0], "e3", "{c}");
+    assert_eq!(ties.len(), 2, "{inspected}");
+    for (tie, (line, ends)) in ties
+        .iter()
+        .zip([("e5", ("e10", "e3")), ("e6", ("e3", "e11"))])
+    {
+        assert_eq!(tie["entities"][0], line, "{tie}");
+        let held = entity(&inspected, tie["entities"][1].as_str().unwrap());
+        assert_eq!(held["construction"], true, "{held}");
+        assert_eq!(
+            (
+                held["start"].as_str().unwrap(),
+                held["end"].as_str().unwrap()
+            ),
+            ends,
+            "{held}"
+        );
     }
     // A dimension of the bottom still means the bottom from corner to
     // corner: changed, the corner moves, the middle with it.
@@ -441,7 +479,8 @@ fn a_rounded_regular_polygon_keeps_its_sides_equal() {
         // last two (sketch.polygon): those four equal lengths moved onto
         // construction lines between the corners, one for each of the
         // five sides they name; the turns between sides stay on the sides.
-        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5);
+        // and four lines of its own per corner.
+        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5 + 6 * 4);
         assert_eq!(rounded["rewired"].as_array().unwrap().len(), 4);
         extrude(&mut s, k);
         // Per corner of 120 degrees the kite between the corner and the
@@ -494,8 +533,12 @@ fn a_chamfer_in_each_form_has_the_area_of_one() {
             call["sketch"] = json!("S");
             call["corners"] = all.clone();
             let cut = made(&mut s, "sketch.chamfer", call, 12, &what(form));
-            assert_eq!(cut["lines"], ids(&["e11", "e14", "e17", "e20"]), "{cut}");
-            assert_eq!(cut["constraints"], constraints(5, 12), "{cut}");
+            // Per corner its two ends and the cut, the tie of each line,
+            // the foot of the cut's second end on the first line and the
+            // line from it; four constraints each.
+            assert_eq!(cut["lines"], ids(&["e11", "e18", "e25", "e32"]), "{cut}");
+            assert_eq!(cut["constraints"], constraints(5, 20), "{cut}");
+            assert_eq!(cut["construction"].as_array().unwrap().len(), 12, "{cut}");
             extrude(&mut s, depth);
             assert_prism(&mut s, area(d, b), perimeter(d, b), depth, 8, &what(form));
         }
@@ -812,26 +855,33 @@ fn a_mirrored_half_follows_its_original() {
         );
         clean(&mut s, 0, &what);
         // The ends on the axis are held there by their coordinates already:
-        // a hold on the axis line would be redundant, and is taken out.
-        let mirrored = made(
+        // their holds on the axis line are kept all the same, the last two
+        // constraints, and listed as redundant (they are what fails the
+        // sketch should an end leave the axis).
+        let mirrored = run(
             &mut s,
             "sketch.mirror",
             json!({"sketch": "S", "entities": ["e4", "e5", "e8", "e10"], "about": "x"}),
-            0,
-            &what,
         );
-        let listed = mirrored["constraints"].as_array().unwrap().len();
+        assert_eq!(mirrored["status"], "ok", "{what}: {mirrored}");
+        assert_eq!(mirrored["dof"], 0, "{what}: {mirrored}");
+        let listed = mirrored["constraints"].as_array().unwrap();
+        // The axis line's four holds, the four image points' symmetry and
+        // the two ends on the axis.
+        assert_eq!(listed.len(), 10, "{what}: {mirrored}");
+        let held = json!([listed[8], listed[9]]);
+        assert_eq!(mirrored["redundant"], held, "{what}: {mirrored}");
         let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
-        assert!(
-            inspected["constraints"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|c| c["type"] != "pointOn"),
-            "{what}: {inspected}"
-        );
-        // The axis line's four holds and the four image points' symmetry.
-        assert_eq!(listed, 8, "{what}: {mirrored}");
+        let on: Vec<&Value> = inspected["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "pointOn")
+            .collect();
+        assert_eq!(on.len(), 2, "{what}: {inspected}");
+        for c in &on {
+            assert_eq!(c["state"], "redundant", "{what}: {c}");
+        }
         assert_eq!(mirrored["construction"].as_array().unwrap().len(), 1);
         extrude(&mut s, k);
         let area = |wide: f64| {
@@ -839,7 +889,10 @@ fn a_mirrored_half_follows_its_original() {
         };
         close(&body(&mut s, "Body")["volume"], area(15.0 * k) * k, &what);
         set(&mut s, "wide", mm(18.0 * k));
-        clean(&mut s, 0, &what);
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        assert_eq!(inspected["status"], "ok", "{what}: {inspected}");
+        assert_eq!(inspected["dof"], 0, "{what}: {inspected}");
+        assert_eq!(inspected["redundant"], held, "{what}: {inspected}");
         close(&body(&mut s, "Body")["volume"], area(18.0 * k) * k, &what);
         // One undo step takes the whole mirror away.
         let mut s = session();
@@ -1292,4 +1345,275 @@ fn bad_mirrors_are_refused() {
         mirror(json!(["e4"]), json!("e18")),
         "has no length",
     );
+}
+
+// ------------------------------------------- the review of 2026-12-09
+
+#[test]
+fn a_corner_rounded_or_cut_before_is_refused_and_a_cuts_own_corner_is_taken() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    run(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["40 mm", "20 mm"]}),
+    );
+    let rounded = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": ["e3"], "radius": "3 mm"}),
+        0,
+        "rounded",
+    );
+    let cut = made(
+        &mut s,
+        "sketch.chamfer",
+        json!({"sketch": "S", "corners": ["e2"], "distance": "4 mm", "second": "6 mm"}),
+        0,
+        "cut",
+    );
+    // The corner points are held by the ties of their corners: no corner
+    // is made of those.
+    for corner in ["e3", "e2"] {
+        for (id, params) in [
+            (
+                "sketch.fillet",
+                json!({"sketch": "S", "corners": [corner], "radius": 1}),
+            ),
+            (
+                "sketch.chamfer",
+                json!({"sketch": "S", "corners": [corner], "distance": 1}),
+            ),
+        ] {
+            refused(&mut s, id, params, "is rounded or cut already");
+        }
+    }
+    let ties = rounded["construction"].as_array().unwrap();
+    refused(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": [[ties[0], ties[1]]], "radius": 1}),
+        "it is no side of a corner",
+    );
+    // The corner a cut makes with its line is a corner of two lines:
+    // rounded, the cut's own ties still hold it (the cut's end on the
+    // right side, 4 below the corner at (40, 20), rounded by 1).
+    let end = cut["points"][0][0].clone();
+    let line = cut["lines"][0].clone();
+    let again = made(
+        &mut s,
+        "sketch.fillet",
+        json!({"sketch": "S", "corners": [end], "radius": "1 mm"}),
+        0,
+        "the cut's corner rounded",
+    );
+    assert_eq!(again["sides"][0][1], line, "{again}");
+    extrude(&mut s, 1.0);
+    // From the side onto the cut (6 across for 4 up) the way turns by
+    // atan(6 / 4).
+    let turn = 6.0_f64.patan2(4.0);
+    let theta = PI - turn;
+    let small = 1.0 / (theta / 2.0).ptan() - (PI - theta) / 2.0;
+    close(
+        &body(&mut s, "Body")["volume"],
+        800.0 - (1.0 - PI / 4.0) * 9.0 - 12.0 - small,
+        "a rounded corner, a cut and the cut's corner rounded",
+    );
+}
+
+#[test]
+fn a_mirror_made_twice_is_refused_and_an_axis_is_made_once() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    // e1 to e4 and the lines e5 to e7: a half with its ends on the y axis.
+    run(
+        &mut s,
+        "sketch.polyline",
+        json!({"sketch": "S", "points": [[0, 0], [20, 0], [20, 10], [0, 15]]}),
+    );
+    let mirror =
+        |entities: Value, about: &str| json!({"sketch": "S", "entities": entities, "about": about});
+    let first = run(
+        &mut s,
+        "sketch.mirror",
+        mirror(json!(["e5", "e6", "e7"]), "y"),
+    );
+    assert_eq!(first["status"], "ok", "{first}");
+    let axis = first["about"].clone();
+    assert_eq!(first["construction"], json!([axis]), "{first}");
+    // The same entities again, and their images back: an image would lie
+    // on a curve that is there.
+    refused(
+        &mut s,
+        "sketch.mirror",
+        mirror(json!(["e5", "e6", "e7"]), "y"),
+        "is mirrored about",
+    );
+    refused(
+        &mut s,
+        "sketch.mirror",
+        mirror(first["images"].clone(), "y"),
+        "is mirrored about",
+    );
+    refused(
+        &mut s,
+        "sketch.mirror",
+        mirror(json!(["e6"]), axis.as_str().unwrap()),
+        "is mirrored about",
+    );
+    // Something else about the same axis: the axis line there is, no
+    // second one.
+    let circle = run(
+        &mut s,
+        "sketch.circle",
+        json!({"sketch": "S", "center": [8, 5], "radius": 2}),
+    );
+    let second = run(
+        &mut s,
+        "sketch.mirror",
+        mirror(json!([circle["entity"]]), "y"),
+    );
+    assert_eq!(second["status"], "ok", "{second}");
+    assert_eq!(second["about"], axis, "{second}");
+    assert!(second.get("construction").is_none(), "{second}");
+    extrude(&mut s, 1.0);
+    // The whole (a trapezoid twice) less the two holes.
+    close(
+        &body(&mut s, "Body")["volume"],
+        2.0 * 250.0 - 2.0 * PI * 4.0,
+        "the whole with its two holes",
+    );
+    // About the other axis a line of its own.
+    let other = run(
+        &mut s,
+        "sketch.mirror",
+        mirror(json!([circle["entity"]]), "x"),
+    );
+    assert_ne!(other["about"], axis, "{other}");
+    assert_eq!(other["construction"], json!([other["about"]]), "{other}");
+}
+
+#[test]
+fn a_mirror_about_a_line_of_the_profile_its_curves_end_on_is_refused() {
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    // A closed half: e8 runs back along the y axis from (0, 15) to (0, 0).
+    run(
+        &mut s,
+        "sketch.polyline",
+        json!({"sketch": "S", "closed": true, "points": [[0, 0], [20, 0], [20, 10], [0, 15]]}),
+    );
+    refused(
+        &mut s,
+        "sketch.mirror",
+        json!({"sketch": "S", "entities": ["e5", "e6", "e7"], "about": "e8"}),
+        "e8 is a line of the profile, and e5 ends on it at e1",
+    );
+    // Made a construction line, it is the mirror line of the whole.
+    run(
+        &mut s,
+        "sketch.edit",
+        json!({"sketch": "S", "entity": "e8", "construction": true}),
+    );
+    let mirrored = made(
+        &mut s,
+        "sketch.mirror",
+        json!({"sketch": "S", "entities": ["e5", "e6", "e7"], "about": "e8"}),
+        // The polyline's four points, less nothing: the ends are the
+        // line's own.
+        8,
+        "about the closing line",
+    );
+    assert_eq!(mirrored["shared"], json!(["e1", "e4"]), "{mirrored}");
+    extrude(&mut s, 1.0);
+    close(&body(&mut s, "Body")["volume"], 500.0, "the whole");
+    // A line of the profile that no mirrored curve ends on is taken: a
+    // hole mirrored about an edge of another loop.
+    let mut s = session();
+    new_document(&mut s, 1.0);
+    run(
+        &mut s,
+        "sketch.rect",
+        json!({"sketch": "S", "from": [0, 0], "to": [40, 20]}),
+    );
+    let circle = run(
+        &mut s,
+        "sketch.circle",
+        json!({"sketch": "S", "center": [10, 10], "radius": 2}),
+    );
+    // e6 is the right side of the rectangle: the image lies outside it.
+    let mirrored = run(
+        &mut s,
+        "sketch.mirror",
+        json!({"sketch": "S", "entities": [circle["entity"]], "about": "e6"}),
+    );
+    assert_eq!(mirrored["status"], "ok", "{mirrored}");
+}
+
+#[test]
+fn a_mirrored_closed_spline_has_no_redundant_constraint() {
+    for degree in [2, 3, 4, 5] {
+        let control = json!([
+            [10, 0],
+            [20, 5],
+            [22, 12],
+            [15, 15],
+            [8, 12],
+            [5, 6],
+            [6, 2]
+        ]);
+        let spline = json!({"sketch": "S", "control": control, "closed": true, "degree": degree});
+        // Alone.
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        let made_alone = run(&mut s, "sketch.spline", spline.clone());
+        assert_eq!(made_alone["status"], "ok", "{made_alone}");
+        extrude(&mut s, 1.0);
+        let one = body(&mut s, "Body")["volume"].as_f64().unwrap();
+        // Mirrored about y: twice, each image point the reflection of its
+        // original, nothing redundant and no freedom gained.
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        let drawn = run(&mut s, "sketch.spline", spline);
+        let dof = drawn["dof"].as_u64().unwrap();
+        let mirrored = made(
+            &mut s,
+            "sketch.mirror",
+            json!({"sketch": "S", "entities": [drawn["entity"]], "about": "y"}),
+            dof,
+            &format!("a closed spline of degree {degree}"),
+        );
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        for pair in mirrored["points"].as_array().unwrap() {
+            let (original, image) = (
+                xy(&inspected, pair[0].as_str().unwrap()),
+                xy(&inspected, pair[1].as_str().unwrap()),
+            );
+            at(image, (-original.0, original.1), 1.0, "an image point");
+        }
+        extrude(&mut s, 1.0);
+        close(
+            &body(&mut s, "Body")["volume"],
+            2.0 * one,
+            &format!("degree {degree}"),
+        );
+        // A control point moved: the image follows.
+        let moved = mirrored["points"][1].clone();
+        run(
+            &mut s,
+            "sketch.edit",
+            json!({"sketch": "S", "entity": moved[0], "at": [24, 6]}),
+        );
+        let inspected = clean(&mut s, dof, "a control point moved");
+        let (original, image) = (
+            xy(&inspected, moved[0].as_str().unwrap()),
+            xy(&inspected, moved[1].as_str().unwrap()),
+        );
+        at(
+            image,
+            (-original.0, original.1),
+            1.0,
+            "the moved point's image",
+        );
+    }
 }

@@ -740,3 +740,201 @@ fn several_values_at_once_take_a_corner_there_and_back() {
         walk.check(right, "back");
     }
 }
+
+// ----------------------------------------------------------------- mirror
+
+#[test]
+fn a_mirror_whose_line_or_shared_points_move_apart_fails_and_comes_back() {
+    for k in SCALES {
+        for tilted in [false, true] {
+            // A half held by its coordinates, its two ends on a
+            // construction line through the origin that a variable turns:
+            // at 90 degrees the y axis.
+            let mut walk = Walk::new(k, tilted, "a mirror about a line that turns");
+            for (name, value) in [
+                ("L", 40.0),
+                ("b", 5.0),
+                ("wide", 15.0),
+                ("narrow", 10.0),
+                ("tall", 20.0),
+            ] {
+                walk.set(name, value);
+            }
+            walk.set_angle("lean", 90.0);
+            // e1, e2 and the line e3; the half's points e4 to e7 and its
+            // lines e8 to e10.
+            walk.run(
+                "sketch.line",
+                json!({"sketch": "S", "construction": true,
+                    "from": ["-b * cos(lean)", "-b * sin(lean)"], "to": ["L * cos(lean)", "L * sin(lean)"]}),
+            );
+            walk.run(
+                "sketch.polyline",
+                json!({"sketch": "S",
+                    "points": [["0 mm", "0 mm"], ["wide", "0 mm"], ["narrow", "tall"], ["0 mm", "tall"]]}),
+            );
+            let mirrored = walk.run(
+                "sketch.mirror",
+                json!({"sketch": "S", "entities": ["e8", "e9", "e10"], "about": "e3"}),
+            );
+            assert_eq!(mirrored["status"], "ok", "{mirrored}");
+            assert_eq!(mirrored["shared"], json!(["e4", "e7"]), "{mirrored}");
+            // The two ends are held on the line although their coordinates
+            // hold them there already: listed, and kept.
+            walk.redundant = mirrored["redundant"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(walk.redundant.len(), 2, "{mirrored}");
+            walk.extrude();
+            let right = Want::Right(500.0);
+            walk.check(right, "drawn");
+            // The line turned off the ends: no whole that closes.
+            for bad in [85.0, 60.0, 0.0, 180.0, 89.9] {
+                walk.set_angle("lean", bad);
+                walk.check(Want::Fails(&["-b * cos(lean)"]), &format!("lean {bad}"));
+                walk.set_angle("lean", 90.0);
+                walk.check(right, &format!("lean back from {bad}"));
+            }
+            // Turned half round it is the same line.
+            walk.set_angle("lean", 270.0);
+            walk.check(right, "lean 270");
+            walk.set_angle("lean", 90.0);
+            walk.check(right, "lean 90 again");
+            // The half's own sizes: the images follow.
+            walk.set("wide", 30.0);
+            walk.check(Want::Right(800.0), "wide 30");
+            walk.set("tall", 5.0);
+            walk.check(Want::Right(200.0), "tall 5");
+            walk.set("tall", 20.0);
+            walk.set("wide", 15.0);
+            walk.check(right, "sizes back");
+            // The mirror line taken to no length.
+            walk.set("L", -5.0);
+            walk.check(Want::Fails(&["L * sin(lean)"]), "the line of no length");
+            walk.set("L", 40.0);
+            walk.check(right, "the line back");
+
+            // A half whose ends on the y axis are written with a variable,
+            // mirrored about "y": moved off the axis, no whole.
+            let mut walk = Walk::new(k, tilted, "a mirror whose shared points leave the axis");
+            for (name, value) in [("a", 0.0), ("wide", 15.0), ("tall", 20.0)] {
+                walk.set(name, value);
+            }
+            walk.run(
+                "sketch.polyline",
+                json!({"sketch": "S",
+                    "points": [["a", "0 mm"], ["wide", "0 mm"], ["wide", "tall"], ["a", "tall"]]}),
+            );
+            let mirrored = walk.run(
+                "sketch.mirror",
+                json!({"sketch": "S", "entities": ["e5", "e6", "e7"], "about": "y"}),
+            );
+            assert_eq!(mirrored["status"], "ok", "{mirrored}");
+            walk.redundant = mirrored["redundant"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(walk.redundant.len(), 2, "{mirrored}");
+            walk.extrude();
+            let right = Want::Right(600.0);
+            walk.check(right, "drawn");
+            for bad in [2.0, -2.0, 15.0, 30.0] {
+                walk.set("a", bad);
+                walk.check(Want::Fails(&["a"]), &format!("a {bad}"));
+                walk.set("a", 0.0);
+                walk.check(right, &format!("a back from {bad}"));
+            }
+            // The half on the other side of the axis is the same whole.
+            walk.set("wide", -15.0);
+            walk.check(right, "wide -15");
+            walk.set("tall", -20.0);
+            walk.check(right, "tall -20");
+            walk.set("wide", 25.0);
+            walk.set("tall", 20.0);
+            walk.check(Want::Right(1000.0), "wide 25");
+        }
+    }
+}
+
+// ------------------------------------------------------ a drawing dragged
+
+/// The width and height of the rectangle of `sketch.rect`, as solved: from
+/// its first corner to its second.
+fn solved_rectangle(inspected: &Value) -> (f64, f64) {
+    let at = |id: &str| {
+        let point = inspected["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap();
+        (point["x"].as_f64().unwrap(), point["y"].as_f64().unwrap())
+    };
+    let (from, to) = (at("e1"), at("e2"));
+    (to.0 - from.0, to.1 - from.1)
+}
+
+#[test]
+fn a_free_rectangle_with_held_corners_dragged_is_right_or_refused() {
+    for k in SCALES {
+        for (command, size) in [("sketch.chamfer", "distance"), ("sketch.fillet", "radius")] {
+            let mut walk = Walk::new(k, false, &format!("dragged, {command}"));
+            walk.set("d", 3.0);
+            walk.run(
+                "sketch.rect",
+                json!({"sketch": "S", "from": [0, 0], "to": [40.0 * k, 20.0 * k]}),
+            );
+            let mut params = json!({"sketch": "S", "corners": ["e1", "e2", "e3", "e4"]});
+            params[size] = json!("d");
+            let made = walk.run(command, params);
+            assert_eq!(made["status"], "ok", "{made}");
+            walk.extrude();
+            let cut = if command == "sketch.chamfer" {
+                4.0 * 4.5
+            } else {
+                (4.0 - PI) * 9.0
+            };
+            // The corner at (40, 20) dragged in, near, far, past the
+            // opposite corner and back: after each the sketch is the
+            // rectangle it solved to with its four corners, or it failed
+            // or the drag was refused; never another body.
+            for to in [
+                (35.0, 18.0),
+                (10.0, 8.0),
+                (5.0, 5.0),
+                (-10.0, -10.0),
+                (-40.0, 20.0),
+                (40.0, 20.0),
+            ] {
+                let step = format!("{}: e2 to {to:?}", walk.what);
+                let answer = walk.s.execute(
+                    "sketch.edit",
+                    &json!({"sketch": "S", "entity": "e2", "at": [to.0 * k, to.1 * k]}),
+                );
+                let inspected = walk.inspect();
+                let (built, body) = walk.body();
+                if answer.is_err() || inspected["status"] != "ok" {
+                    println!("FOLD {step}: refused or failed");
+                    continue;
+                }
+                let (w, h) = solved_rectangle(&inspected);
+                assert!(
+                    w > 0.0 && h > 0.0,
+                    "{step}: the rectangle inside out with the sketch ok: {inspected}"
+                );
+                let Some((volume, true)) = body.filter(|_| built) else {
+                    panic!("{step}: the sketch ok and no valid body: {inspected}");
+                };
+                let expected = (w * h - cut * k * k) * walk.depth;
+                assert!(
+                    (volume - expected).abs() <= 1e-9 * expected,
+                    "{step}: volume {volume}, the solved rectangle {w} by {h} gives {expected}"
+                );
+                println!("FOLD {step}: right, {w} by {h}");
+            }
+            let inspected = walk.inspect();
+            assert_eq!(inspected["status"], "ok", "{}: {inspected}", walk.what);
+        }
+    }
+}

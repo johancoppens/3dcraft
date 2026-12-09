@@ -164,13 +164,17 @@ so a later `sketch.constrain` or a fillet can name them.
 **Corners and mirrors.** `sketch.fillet` rounds corners where two lines meet, `sketch.chamfer` cuts them
 straight (by one `distance`, by `distance` and `second`, or by `distance` and `angle`), and `sketch.mirror`
 mirrors entities about a line of the sketch or its `"x"` or `"y"` axis. A corner is the point where two lines
-end, or the two lines; one call takes several. The lines keep their ids, so an extrusion's faces keep their
-names, and the corner point stays where the lines would meet, held on both, so a dimension to it still means
-the sharp corner. A mirror's images follow their originals (each point is `symmetric` to its own), and the
+end, or the two lines; one call takes several. The lines keep their ids, so an extrusion's side faces keep
+their names (name a cap in its short form, `endCap()`: its full name lists the outline's curves and gains
+the new one), and the corner point stays where the lines would meet, so a dimension to it still means the
+sharp corner. A mirror's images follow their originals (each point is `symmetric` to its own), and the
 points on the mirror line are shared, so a half profile drawn once closes into the whole:
 
 ```json
-[["sketch.rect", {"sketch": "Plate", "from": [0, 0], "to": ["w", "h"]}],
+[["variable.set", {"name": "w", "expr": "40 mm"}],
+ ["variable.set", {"name": "h", "expr": "20 mm"}],
+ ["sketch.create", {"name": "Plate"}],
+ ["sketch.rect", {"sketch": "Plate", "from": [0, 0], "to": ["w", "h"]}],
  ["sketch.fillet", {"sketch": "Plate", "corners": ["e1", "e2", "e3"], "radius": "3 mm"}],
  ["sketch.chamfer", {"sketch": "Plate", "corners": ["e4"], "distance": 2, "angle": "30 deg"}]]
 ```
@@ -182,6 +186,14 @@ points on the mirror line are shared, so a half profile drawn once closes into t
 
 A size given as a number is how it is drawn; given as an expression it is held and follows the variables.
 Only a corner of two lines is rounded or cut yet.
+
+A rounded or cut corner keeps the side it was drawn on. When a variable makes its radius or distance 0 or
+less, or more than a line has room for, or turns the corner inside out (the plate's `w` below 0), the sketch
+fails and says what changed: *"… Changed since the sketch last solved: c3 holds the x of e2 at `w`, now
+3 mm (drawn at 10 mm)"*. Nothing moves, and the corner is right again when the value comes back. A point a
+mirror shares is held on the mirror line even where its coordinates hold it there already; the sketch lists
+that hold as `redundant`, which is meant: it is what fails the sketch when the point or the line is moved
+off the other, where the two halves would otherwise part unnoticed. Leave it in.
 
 **Constraints** (`sketch.constrain`) tie them down: `coincident`, `pointOn`, `horizontal`, `vertical`,
 `parallel`, `perpendicular`, `tangent`, `equal`, `concentric`, `symmetric`, `midpoint`, `fixed`, `x`, `y`,
