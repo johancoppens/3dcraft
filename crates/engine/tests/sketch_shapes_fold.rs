@@ -514,13 +514,14 @@ fn a_slot_held_by_two_written_centres_comes_back_whole() {
 
 /// A slot between written centres follows `document.setUnit` as a point
 /// and the corners of a `sketch.rect` given the same numbers do (the
-/// review's round four): plain numbers, lengths and a mix of the two in a
-/// pair, through millimetres to inches keeping sizes, to inches keeping
-/// numbers (a plain number stays that number in the new unit, a length
-/// keeps its size), and to centimetres keeping numbers, each back to
-/// millimetres the same way. After every change the slot's centres sit
-/// where the points and the rectangle's corners sit, and where the rule
-/// puts them.
+/// review's round four): plain numbers, lengths, and lengths beside a
+/// plain 0 (0 in any unit), through millimetres to inches keeping sizes,
+/// to inches keeping numbers (a plain number stays that number in the new
+/// unit, a length keeps its size), and to centimetres keeping numbers,
+/// each back to millimetres the same way. After every change the slot's
+/// centres sit where the points and the rectangle's corners sit, and
+/// where the rule puts them. Plain numbers beside written lengths are
+/// refused (round five), in words that name them and both ways out.
 #[test]
 fn a_slot_between_written_centres_changes_unit_as_points_and_rectangles_do() {
     let variants = [
@@ -531,7 +532,12 @@ fn a_slot_between_written_centres_changes_unit_as_points_and_rectangles_do() {
             json!(["20 mm", "10 mm"]),
             true,
         ),
-        ("mixed", json!([5, 0]), json!(["20 mm", 10]), false),
+        (
+            "written beside a plain 0",
+            json!(["5 mm", 0]),
+            json!(["20 mm", "10 mm"]),
+            true,
+        ),
     ];
     let mm_of = |unit: &str| match unit {
         "in" => 25.4,
@@ -622,6 +628,52 @@ fn a_slot_between_written_centres_changes_unit_as_points_and_rectangles_do() {
                 }
             }
         }
+    }
+}
+
+/// Centres that mix plain numbers with written lengths are refused before
+/// anything changes, naming the terms and both ways to write them with the
+/// person's own values (round five: held by themselves, such centres did
+/// not always come back after passing each other).
+#[test]
+fn a_slot_between_centres_mixing_numbers_and_lengths_is_refused_saying_how() {
+    let mut s = session();
+    run(&mut s, "file.new", json!({"units": "mm"}));
+    set(&mut s, "w", 2.0);
+    set(&mut s, "L", 20.0);
+    run(&mut s, "sketch.create", json!({"name": "S"}));
+    let before = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+    let words = common::refused(
+        &mut s,
+        "sketch.slot",
+        json!({"sketch": "S", "centers": [[5, 0], ["L", 10]], "width": "w"}),
+    );
+    println!("WORDS mixed centres: {words}");
+    for wanted in [
+        "mixes plain numbers (`5`, `10`) with written lengths (`L`)",
+        "[[5, 0], [20, 10]]",
+        "[[\"5 mm\", 0], [\"L\", \"10 mm\"]]",
+        "a plain 0 is 0 in any unit",
+    ] {
+        assert!(words.contains(wanted), "{wanted} in {words}");
+    }
+    assert_eq!(
+        run(&mut s, "sketch.inspect", json!({"sketch": "S"})),
+        before
+    );
+    // A plain 0 beside lengths is not a mix; nor are plain numbers alone.
+    for centers in [
+        json!([["5 mm", 0], ["L", 0]]),
+        json!([[0, 0], ["L", "0 mm"]]),
+        json!([[5, 0], [20, 0]]),
+    ] {
+        let made = run(
+            &mut s,
+            "sketch.slot",
+            json!({"sketch": "S", "centers": centers, "width": "w"}),
+        );
+        assert_eq!(made["status"], "ok", "{centers}: {made}");
+        assert!(made.get("center").is_some(), "{centers}: {made}");
     }
 }
 

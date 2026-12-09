@@ -54,7 +54,7 @@ use serde_json::{Map, Value, json};
 
 pub(crate) static SPECS: &[CommandSpec] = &[
     spec!("sketch.slot", "Sketch Slot", r#"{"sketch": id or name, "centers": [point id or [x, y], point id or [x, y]], "center": point id or [x, y], "length": number or expr, "angle": number or expr = 0, "width": number or expr, "construction": boolean = false}"#,
-        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables; a slot held by two written centres is held by its middle, half way between them, its length, their distance (hypot), and its angle, the way from the first to the second (atan2), each written from the centres as given, with no unit added (a plain number is read in the document's unit of the moment, as a plain number held by itself is), so a second centre that passes the first turns it round; centres that mix plain numbers and lengths ([5, 0] and [\"20 mm\", 0]), or an expression too long to keep, hold the centres themselves, each coordinate as written. A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given, or when the slot is held by two written centres), construction (the line from centers[0] to centers[1]; with an angle, or held by two written centres, also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the middle or the centres, the length of the centre line, the width as the diameter of arcs[0] and the angle). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
+        "Adds a straight slot (two half circles joined by two straight sides) in one undo step: by the centres of its two round ends (centers) and its width, or by its middle (center), the length from one end's centre to the other's (the overall length is length + width), an angle (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit, degrees by default) and its width. Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays a slot (its first side tangent to both ends, the chord of each end square to the centre line on its own side, the ends equal) and the solver may move and size it, and turn it unless it is given by its middle without an angle, which keeps it level (angle left out is level; any angle given, 0 too, may turn); once any value is an expression every value given is held (a plain number at that number; a point given by id stays as free as it was), so the slot is fully defined and follows the variables; a slot held by two written centres is held by its middle, half way between them, its length, their distance (hypot), and its angle, the way from the first to the second (atan2), each written from the centres as given, with no unit added (a plain number is read in the document's unit of the moment, as a plain number held by itself is), so a second centre that passes the first turns it round; a pair of centres that mixes plain numbers with written lengths ([5, 0] and [\"20 mm\", 0]) is refused, naming them and the two ways to write them (a plain 0 is 0 in any unit and goes with either). A value that cannot be drawn (a length or width of 0 or less, centres at one place) fails the sketch and nothing moves; back at one that can, the slot is whole again. Returns points (the four ends of the sides, counter-clockwise: lines[0] runs from points[0] to points[1], on the right of the way from centers[0] to centers[1], lines[1] from points[2] to points[3]), centers (as given), lines (the sides), arcs (the ends, arcs[i] about centers[i]), center (the middle, when given, or when the slot is held by two written centres), construction (the line from centers[0] to centers[1]; with an angle, or held by two written centres, also the horizontal line ending at the middle that the angle is measured from; then the chords of arcs[0] and arcs[1], from points[3] to points[0] and from points[1] to points[2]) and constraints (lines[0] tangent to both arcs, the chords' angles from the centre line, the equal ends; when held, also the middle or the centres, the length of the centre line, the width as the diameter of arcs[0] and the angle). Example: {\"sketch\": \"S\", \"centers\": [[40, 10], [50, 10]], \"width\": 6}", doc: true, sketch_slot),
     spec!("sketch.polygon", "Sketch Polygon", r#"{"sketch": id or name, "center": point id or [x, y], "sides": integer, "radius": number or expr, "acrossFlats": number or expr, "angle": number or expr = 0, "construction": boolean = false}"#,
         "Adds a regular polygon in one undo step: sides (3 to 250; for more, a circle, or one side repeated round the centre with sketch.pattern) equal lines about center, its size given as radius, measured from the center to a corner, or as acrossFlats, twice the distance from the center to a side (across the flats when the sides are even, the size of a nut's spanner; a triangle of acrossFlats 10 is 15 tall), its first corner at angle from the center (counter-clockwise from the sketch's x axis; a bare number is in the document's angle unit; 0 puts a corner on +x, so a hexagon has flats at top and bottom). Coordinates and sizes are numbers or expressions in the document's variables. Given in plain numbers alone it is a free drawing: it stays regular (each side as long as the next and turned from it by a whole turn over the number of sides, counter-clockwise; level when no angle is given) and the solver may move and size it, and turn it when an angle is given; once any value is an expression every value given is held (a center given by id stays as free as it was), so it is fully defined and follows the variables: a written center by its x and y, the size as the radius of the circle through the corners or the diameter of the circle the sides touch, the angle from a horizontal line ending at the center. A size that cannot be drawn (0 or less) fails the sketch and nothing moves; back at one that can, the polygon is whole again. Returns center, points (the corners, counter-clockwise from the first), lines (lines[i] from points[i] to points[i+1], the last back to points[0]), construction (the circle through the corners, then the line from the center to points[0]; with acrossFlats then the circle the sides touch; with an angle then the horizontal line ending at the center that the angle is measured from) and constraints. Example: {\"sketch\": \"S\", \"center\": [0, 0], \"sides\": 6, \"acrossFlats\": 10}", doc: true, sketch_polygon),
 ];
@@ -489,25 +489,28 @@ struct Slot {
 /// left the slot as it was or pulled a point off it, with the sketch ok;
 /// round two's R2-1, round three's p20.)
 ///
-/// The centres' coordinates are written into the expressions as they
-/// were given, with no unit added (round four): a plain number where a
-/// length is held is read in the document's unit of the moment, as a
-/// plain number held by itself is, so `document.setUnit` with `keep:
-/// numbers` moves the slot as it moves a plain corner of `sketch.rect`,
-/// and with `keep: sizes` it gives the expressions the old unit, as it
-/// does any plain number read as a length; `atan2` is an angle whatever
-/// its two arguments, so long as they are of one kind. Coordinates that
-/// mix plain numbers and lengths (`[5, 0]` and `["20 mm", 0]`) cannot be
-/// written in one expression that keeps both readings (a plain number is
-/// not a length, and no term is the document's unit of the moment), so
-/// then, as when a centre is given by id or an expression would be too
-/// long to keep, `None`: the centres are held where they are, each
-/// coordinate by a hold of its own as written.
+/// The coordinates are written in as they were given, with no unit
+/// added (round four): when every one is a plain number they are bare, read
+/// in the document's unit of the moment as a plain number held by itself
+/// is, so `document.setUnit` with `keep: numbers` moves the slot as it
+/// moves a plain corner of `sketch.rect`, and `keep: sizes` gives the
+/// middle and the length the old unit (`atan2` is an angle whatever its
+/// arguments); when every one is a length they are lengths. A plain `0`
+/// is 0 in any unit and goes with either, written `0 mm` among lengths.
+/// Plain numbers beside written lengths cannot be one expression that
+/// keeps both readings (no term is the document's unit of the moment),
+/// and holding such centres by themselves fails a return to drawable
+/// values after their order changed (round five's p26: 10 of 52), so that
+/// pair is refused, naming the terms and the two ways to write them; so
+/// are coordinates whose expressions together are too long to keep.
+/// `None` when a centre is given by id: the slot is then held by the
+/// points it is given.
 fn slot_middle(
     session: &Session,
     first: &PointArg,
     second: &PointArg,
 ) -> Result<Option<SlotAt>, CommandError> {
+    const COMMAND: &str = "sketch.slot";
     let (PointArg::New(ax, ay, a), PointArg::New(bx, by, b)) = (first, second) else {
         return Ok(None);
     };
@@ -515,21 +518,68 @@ fn slot_middle(
         return Ok(None);
     };
     let doc = session.document()?.history.current();
+    let unit = doc.units.length.symbol();
     let values = doc
         .variable_table()
-        .map_err(|e| CommandError::new(format!("sketch.slot: {e}")))?
+        .map_err(|e| CommandError::new(format!("{COMMAND}: {e}")))?
         .evaluate();
-    let mut plain = Vec::with_capacity(4);
+    // Each coordinate: written, a plain 0, or plain, with its value.
+    let mut terms = Vec::with_capacity(4);
     for term in [tax, tay, tbx, tby] {
-        let quantity = values.evaluate(term.source()).map_err(|e| {
-            CommandError::new(format!("sketch.slot: `{}`: {e}", shown(term.source())))
-        })?;
-        plain.push(quantity.dimension.is_dimensionless());
+        let source = term.source();
+        let quantity = values
+            .evaluate(source)
+            .map_err(|e| CommandError::new(format!("{COMMAND}: `{}`: {e}", shown(source))))?;
+        let zero = source.trim().parse::<f64>().is_ok_and(|v| v == 0.0);
+        let plain = quantity.dimension.is_dimensionless();
+        terms.push((source, plain, zero));
     }
-    if plain.iter().any(|&p| p) && !plain.iter().all(|&p| p) {
-        return Ok(None);
+    let written = terms.iter().any(|&(_, plain, _)| !plain);
+    let plain_numbers: Vec<&str> = terms
+        .iter()
+        .filter(|&&(_, plain, zero)| plain && !zero)
+        .map(|&(source, ..)| source)
+        .collect();
+    if written && !plain_numbers.is_empty() {
+        let lengths: Vec<String> = terms
+            .iter()
+            .filter(|&&(_, plain, _)| !plain)
+            .map(|&(source, ..)| format!("`{}`", shown(source)))
+            .collect();
+        // Both ways out, with the person's values: every coordinate as
+        // the number it is now, or every plain one with the unit.
+        let mut as_numbers = Vec::with_capacity(4);
+        let mut as_lengths = Vec::with_capacity(4);
+        for (&(source, plain, zero), at) in terms.iter().zip([*ax, *ay, *bx, *by]) {
+            as_numbers.push(if plain { shown(source) } else { said(at) });
+            as_lengths.push(if !plain {
+                format!("\"{}\"", shown(source))
+            } else if zero {
+                "0".to_string()
+            } else {
+                format!("\"{} {unit}\"", shown(source))
+            });
+        }
+        let pair = |v: &[String]| match v {
+            [a, b, c, d] => format!("[[{a}, {b}], [{c}, {d}]]"),
+            _ => String::new(),
+        };
+        let (as_numbers, as_lengths) = (pair(&as_numbers), pair(&as_lengths));
+        return fail(format!(
+            "{COMMAND}: `centers` mixes plain numbers ({}) with written lengths ({}): a plain number is read in the document's unit as it is when read, a length keeps its size, and the slot is held by an expression of all four. Write every coordinate as a number, {as_numbers}, or every one as a length, {as_lengths} (a plain 0 is 0 in any unit and goes with either)",
+            plain_numbers
+                .iter()
+                .map(|n| format!("`{}`", shown(n)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            lengths.join(", ")
+        ));
     }
-    let [tax, tay, tbx, tby] = [tax, tay, tbx, tby].map(|t| format!("({})", t.source()));
+    let [tax, tay, tbx, tby] = [0, 1, 2, 3].map(|i| match terms.get(i) {
+        Some(&(_, true, true)) if written => format!("(0 {unit})"),
+        Some(&(source, ..)) => format!("({source})"),
+        None => String::new(),
+    });
     let (dx, dy) = (format!("{tbx} - {tax}"), format!("{tby} - {tay}"));
     let sources = [
         format!("({tax} + {tbx}) / 2"),
@@ -541,7 +591,10 @@ fn slot_middle(
         .iter()
         .any(|e| e.len() > craft3d_expr::MAX_SOURCE_LEN)
     {
-        return Ok(None);
+        return fail(format!(
+            "{COMMAND}: the centres' coordinates are too long together to hold the slot by them (its middle, length and angle are written from all four, at most {} characters each): give each coordinate a variable of its own",
+            craft3d_expr::MAX_SOURCE_LEN
+        ));
     }
     let [mx, my, length, angle] = sources;
     let (along, across) = (bx - ax, by - ay);
@@ -1232,6 +1285,14 @@ fn rectangular(
     Ok(())
 }
 
+/// Where the point `id` is stored.
+fn drawn_at_point(s: &Sketch, id: EntityId) -> Result<Xy, SketchError> {
+    match s.entity(id)?.geometry {
+        craft3d_doc::Geometry::Point { x, y } => Ok((x, y)),
+        _ => invalid(format!("{id} is not a point")),
+    }
+}
+
 fn four(list: &[EntityId]) -> Result<[EntityId; 4], SketchError> {
     match list {
         &[a, b, c, d] => Ok([a, b, c, d]),
@@ -1479,7 +1540,36 @@ fn build_rect(s: &mut Sketch, rect: &Rect) -> Result<RectMade, SketchError> {
             ConstraintKind::Equal { a: arc1, b: other },
         )?;
     }
-    rectangular(s, &mut constraints, sides, level)?;
+    // By two corners the first side is held along the sketch's x axis
+    // the way it is drawn, by a signed angle from the sketch's x axis
+    // line (the construction line `sketch.mirror` makes for "x", taken
+    // when the sketch has one), where `horizontal` would leave it free to
+    // run either way: with that, the rectangle turned half round about
+    // its middle (`to` left of and below `from`) satisfied every tie, and
+    // only the solve not reaching it kept a size below 0 from being
+    // stored (0 of 720 tries; the review of the sketch corners,
+    // 2026-12-09). The same row, signed: nothing redundant. The axis
+    // line's own holds come last (`new_axis_ends`).
+    let mut new_axis_ends = None;
+    if matches!(rect.at, RectAt::Corners(..)) {
+        let x = (1.0, 0.0);
+        let (axis, forward) = match crate::sketch_mirror_cmds::axis_line(s, x, 0.0) {
+            Some((axis, from, to)) => {
+                (axis, drawn_at_point(s, to)?.0 >= drawn_at_point(s, from)?.0)
+            }
+            None => {
+                let (axis, ends) = crate::sketch_mirror_cmds::bare_axis(s, x, 2.0 * a)?;
+                made.construction.push(axis);
+                new_axis_ends = Some(ends);
+                (axis, true)
+            }
+        };
+        let way = if forward { "0 deg" } else { "180 deg" };
+        add(s, &mut constraints, turn(axis, l1, way))?;
+        rectangular(s, &mut constraints, sides, false)?;
+    } else {
+        rectangular(s, &mut constraints, sides, level)?;
+    }
     match (&rect.at, made.center, diagonal) {
         (RectAt::Corners(from, to), _, _) => {
             // Each given corner on the two sides that meet there.
@@ -1592,6 +1682,9 @@ fn build_rect(s: &mut Sketch, rect: &Rect) -> Result<RectMade, SketchError> {
                 value: radius.held(),
             },
         )?;
+    }
+    if let Some(ends) = new_axis_ends {
+        crate::sketch_mirror_cmds::hold_axis(s, ends, &mut constraints)?;
     }
     made.points = points;
     made.lines = lines;

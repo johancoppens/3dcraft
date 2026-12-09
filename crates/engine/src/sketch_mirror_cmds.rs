@@ -184,11 +184,36 @@ pub(crate) fn new_axis(
     reach: f64,
     constraints: &mut Vec<ConstraintId>,
 ) -> Result<EntityId, SketchError> {
+    let (axis, ends) = bare_axis(s, way, reach)?;
+    hold_axis(s, ends, constraints)?;
+    Ok(axis)
+}
+
+/// The ends of an axis line not yet held: each point and its place.
+pub(crate) type AxisEnds = [(EntityId, Xy); 2];
+
+/// The line of [`new_axis`] before its ends are held ([`hold_axis`]): for
+/// a caller that lists its own constraints in an order of its own.
+pub(crate) fn bare_axis(
+    s: &mut Sketch,
+    way: Xy,
+    reach: f64,
+) -> Result<(EntityId, AxisEnds), SketchError> {
     let end = (way.0 * reach, way.1 * reach);
     let a = new_point(s, (0.0, 0.0))?;
     let b = new_point(s, end)?;
     let axis = s.add_line(a, b, true)?;
-    for (point, (x, y)) in [(a, (0.0, 0.0)), (b, end)] {
+    Ok((axis, [(a, (0.0, 0.0)), (b, end)]))
+}
+
+/// Holds the ends of an axis line where they are, by x and y constraints
+/// at plain numbers, pushed onto `constraints`.
+pub(crate) fn hold_axis(
+    s: &mut Sketch,
+    ends: AxisEnds,
+    constraints: &mut Vec<ConstraintId>,
+) -> Result<(), SketchError> {
+    for (point, (x, y)) in ends {
         constraints.push(s.add_constraint(ConstraintKind::X {
             point,
             value: Expr::new(number_expr(x)),
@@ -198,7 +223,7 @@ pub(crate) fn new_axis(
             value: Expr::new(number_expr(y)),
         })?);
     }
-    Ok(axis)
+    Ok(())
 }
 
 fn mirror(

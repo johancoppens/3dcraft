@@ -338,10 +338,16 @@ fn shapes() -> Vec<Shape> {
             params: json!({"center": ["cx", "cy"], "length": "L", "angle": "ang", "width": "w"}),
         },
         Shape {
-            name: "slot of plain numbers but one",
+            name: "slot of plain zeros beside a length",
             kind: Kind::Slot,
             command: "sketch.slot",
             params: json!({"centers": [[0, 0], ["20 mm", 0]], "width": 6}),
+        },
+        Shape {
+            name: "slot between plain centres, held by its width",
+            kind: Kind::Slot,
+            command: "sketch.slot",
+            params: json!({"centers": [[0, 0], [20, 0]], "width": "w"}),
         },
         Shape {
             name: "rounded rectangle by its centre, turned",
@@ -1337,14 +1343,27 @@ fn changed(kind: &str, source: &str) -> String {
 }
 
 /// Whether a constraint of a shape holds one of its own measures (a
-/// place, a size, its angle from the horizontal), not a tie of the shape.
-fn is_hold(constraint: &Value) -> bool {
-    let kind = constraint["type"].as_str().unwrap_or_default();
-    let value = constraint["value"].as_str().unwrap_or_default();
-    match kind {
+/// place, a size, its angle), not a tie of the shape: an `x`, `y`,
+/// `distance`, `radius` or `diameter`, or an `angle` measured from the
+/// line the shape's answer gives as ending at its centre (the horizontal
+/// construction line every held angle is measured from); every other
+/// angle is a turn of the shape.
+fn is_hold(constraint: &Value, made: &Value, inspected: &Value) -> bool {
+    match constraint["type"].as_str().unwrap_or_default() {
         "x" | "y" | "distance" | "radius" | "diameter" => true,
         "angle" => {
-            VARIABLES.iter().any(|(name, _)| value.contains(name)) || value.contains("atan2")
+            constraint["entities"]
+            .get(0)
+            .and_then(|line| entity(inspected, line))
+            .is_some_and(|line| {
+                line["type"] == "line"
+                    && line["construction"] == true
+                    && made.get("center").is_some_and(|c| &line["end"] == c)
+            })
+            // The held angle of a cut corner: from its first line's tie
+            // to the cut itself.
+            || (made.get("corners").is_some()
+                && ids(&made["lines"]).contains(&constraint["entities"][1]))
         }
         _ => false,
     }
@@ -1421,7 +1440,7 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
         for c in &constraints {
             let id = c["id"].clone();
             let kind = c["type"].as_str().unwrap_or_default().to_string();
-            let hold = is_hold(c);
+            let hold = is_hold(c, &made, &inspected);
             let untie = if hold { May::Hold } else { May::Untie };
             let delete = json!({"sketch": "S", "constraint": id});
             if let Some(source) = c["value"].as_str() {
@@ -1832,7 +1851,7 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
             &mut walked,
         );
         if matches!(shape.kind, Kind::Corners | Kind::Mirror) {
-            walk_values(shape, &constraints, &mut walked);
+            walk_values(shape, &constraints, &made, &inspected, &mut walked);
         }
     }
     walked
@@ -2123,7 +2142,13 @@ fn wrong_corner_or_mirror(kind: Kind, made: &Value, inspected: &Value) -> Option
 /// shape was deleted, which leaves a sketch that is what its constraints
 /// say (the mirror's hold of a shared point on its line among them: the
 /// two halves may then part).
-fn walk_values(shape: &Shape, constraints: &[Value], walked: &mut BTreeSet<String>) {
+fn walk_values(
+    shape: &Shape,
+    constraints: &[Value],
+    made: &Value,
+    inspected: &Value,
+    walked: &mut BTreeSet<String>,
+) {
     const BAD: &[(&str, &str)] = &[
         ("rw", "-40 mm"),
         ("rw", "2 mm"),
@@ -2216,7 +2241,7 @@ fn walk_values(shape: &Shape, constraints: &[Value], walked: &mut BTreeSet<Strin
         );
     }
 
-    for c in constraints.iter().filter(|c| !is_hold(c)) {
+    for c in constraints.iter().filter(|c| !is_hold(c, made, inspected)) {
         let mut steps = vec![(
             "sketch.delete",
             json!({"sketch": "S", "constraint": c["id"]}),
