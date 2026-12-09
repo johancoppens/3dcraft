@@ -6,6 +6,7 @@
 //! from a Check's log.
 
 #![allow(
+    clippy::all,
     clippy::type_complexity,
     clippy::unwrap_used,
     clippy::expect_used,
@@ -473,6 +474,265 @@ fn probe_many_corners() {
     }
 }
 
+/// A closed polygon through the held points `at`, its corner at the
+/// second of them rounded by hand by `r`: the cuts and the centre drawn at
+/// `drawn`, each line tied to its cut, a radius line a quarter turn from
+/// the first tie, and then by `variant`: `E` the two ties equal, `S` the
+/// cuts symmetric about the line from the corner point to the centre, `W`
+/// the chord a signed quarter turn from that line. Its cuts and centre.
+fn rounded_by_hand(
+    s: &mut Session,
+    at: &[(&str, &str)],
+    drawn: [(f64, f64); 3],
+    variant: u8,
+) -> [String; 3] {
+    let points: Vec<String> = at
+        .iter()
+        .map(|(x, y)| {
+            entity(&run(
+                s,
+                "sketch.point",
+                json!({"sketch": "S", "at": [x, y]}),
+            ))
+        })
+        .collect();
+    let [t1, t2, centre] = drawn.map(|(x, y)| point(s, x, y));
+    let l1 = line(s, &points[0], &t1, false);
+    let l2 = line(s, &t2, &points[2], false);
+    for i in 2..points.len() {
+        line(s, &points[i], &points[(i + 1) % points.len()], false);
+    }
+    let arc = entity(&run(
+        s,
+        "sketch.arc",
+        json!({"sketch": "S", "center": centre, "start": t1, "end": t2}),
+    ));
+    let k1 = line(s, &t1, &points[1], true);
+    let k2 = line(s, &points[1], &t2, true);
+    tie(s, "angle", &[&l1, &k1], Some("0 deg"));
+    tie(s, "angle", &[&l2, &k2], Some("0 deg"));
+    let spoke = line(s, &t1, &centre, true);
+    tie(s, "angle", &[&k1, &spoke], Some("90 deg"));
+    match variant {
+        b'E' => tie(s, "equal", &[&k1, &k2], None),
+        b'S' => {
+            let bisector = line(s, &points[1], &centre, true);
+            tie(s, "symmetric", &[&t1, &t2, &bisector], None);
+        }
+        _ => {
+            let chord = line(s, &t1, &t2, true);
+            let bisector = line(s, &points[1], &centre, true);
+            tie(s, "angle", &[&chord, &bisector], Some("90 deg"));
+        }
+    }
+    tie(s, "radius", &[&arc], Some("r"));
+    [t1, t2, centre]
+}
+
+/// The rectangle tilted 30 degrees, written by its coordinates, its corner
+/// at the end of its first side rounded by hand by 3.
+fn tilted_by_hand(s: &mut Session, variant: u8) -> [String; 3] {
+    let (c, sn) = (0.866_025_403_784_438_6_f64, 0.5_f64);
+    rounded_by_hand(
+        s,
+        &[
+            ("0 mm", "0 mm"),
+            ("w * cos(30 deg)", "w * sin(30 deg)"),
+            (
+                "w * cos(30 deg) - h * sin(30 deg)",
+                "w * sin(30 deg) + h * cos(30 deg)",
+            ),
+            ("-h * sin(30 deg)", "h * cos(30 deg)"),
+        ],
+        [
+            (37.0 * c, 37.0 * sn),
+            (40.0 * c - 3.0 * sn, 40.0 * sn + 3.0 * c),
+            (37.0 * c - 3.0 * sn, 37.0 * sn + 3.0 * c),
+        ],
+        variant,
+    )
+}
+
+/// The triangle (L cos t, L sin t), (0, 0), (L, 0), drawn at t = 60 deg
+/// and L = 20: its corner of angle t at the origin rounded by hand by 3.
+fn triangle_by_hand(s: &mut Session, variant: u8) -> [String; 3] {
+    let d = 3.0 * 3.0_f64.sqrt();
+    rounded_by_hand(
+        s,
+        &[
+            ("L * cos(t)", "L * sin(t)"),
+            ("0 mm", "0 mm"),
+            ("L", "0 mm"),
+        ],
+        [(d * 0.5, d * 3.0_f64.sqrt() / 2.0), (d, 0.0), (d, 3.0)],
+        variant,
+    )
+}
+
+/// The rounded corner of angle t at and beside no corner at all (t = 0):
+/// for the command's ties (`C`), the same by hand (`E`) and two candidates
+/// (`S`, `W`), each angle reached by a jump from the drawn corner, by
+/// small steps from it, and coming back out of 0: the sketch's status,
+/// whether the corner is whole or collapsed (its cuts on one place), the
+/// extrusion's status and volume against the sharp sliver's and the
+/// rounded sliver's closed forms; then t back at 60 degrees: the corner as
+/// drawn, or not.
+#[test]
+fn probe_collapse() {
+    const HAIRS: &[&str] = &[
+        "0",
+        "0.000000001",
+        "0.000001",
+        "0.0001",
+        "0.001",
+        "0.01",
+        "-0.000000001",
+        "-0.000001",
+        "-0.0001",
+        "-0.001",
+        "-0.01",
+    ];
+    const WAYS: &[(&str, &[&str])] = &[
+        ("a jump", &[]),
+        (
+            "small steps",
+            &["30 deg", "20 deg", "18 deg", "10 deg", "5 deg", "1 deg"],
+        ),
+        ("out of 0", &["0 deg"]),
+    ];
+    let (len, r) = (20.0_f64, 3.0_f64);
+    let places = |ins: &Value, ids: &[String; 3]| -> Vec<(f64, f64)> {
+        ids.iter()
+            .map(|id| {
+                ins["entities"]
+                    .as_array()
+                    .and_then(|e| e.iter().find(|e| e["id"] == id.as_str()))
+                    .map_or((f64::NAN, f64::NAN), |e| {
+                        (
+                            e["x"].as_f64().unwrap_or(f64::NAN),
+                            e["y"].as_f64().unwrap_or(f64::NAN),
+                        )
+                    })
+            })
+            .collect()
+    };
+    let body = |s: &mut Session| -> (String, Option<f64>, bool) {
+        let doc = run(s, "document.inspect", json!({}));
+        let feature = doc["features"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["name"] == "Body").cloned())
+            .unwrap_or(Value::Null);
+        let found = doc["bodies"]
+            .as_array()
+            .and_then(|b| b.iter().find(|b| b["name"] == "Body").cloned());
+        let status = if feature["status"] == "ok" {
+            "ok".to_string()
+        } else {
+            format!(
+                "failed ({})",
+                cut(feature["error"].as_str().unwrap_or(""), 160)
+            )
+        };
+        (
+            status,
+            found.as_ref().and_then(|b| b["volume"].as_f64()),
+            found.is_some_and(|b| b["valid"] == true),
+        )
+    };
+    for variant in [b'C', b'E', b'S', b'W'] {
+        let name = variant as char;
+        for (way, steps) in WAYS {
+            for hair in HAIRS {
+                let mut s = common::session();
+                new_document(&mut s);
+                for (var, expr) in [("t", "60 deg"), ("L", "20 mm")] {
+                    run(&mut s, "variable.set", json!({"name": var, "expr": expr}));
+                }
+                let ids = if variant == b'C' {
+                    run(
+                        &mut s,
+                        "sketch.polyline",
+                        json!({"sketch": "S", "closed": true,
+                            "points": [["0 mm", "0 mm"], ["L", "0 mm"], ["L * cos(t)", "L * sin(t)"]]}),
+                    );
+                    let made = run(
+                        &mut s,
+                        "sketch.fillet",
+                        json!({"sketch": "S", "corners": ["e1"], "radius": "r"}),
+                    );
+                    let id = |v: &Value| v.as_str().unwrap_or("?").to_string();
+                    // The first line of the corner at e1 is the one that
+                    // ends there, from (L cos t, L sin t).
+                    [
+                        id(&made["points"][0][0]),
+                        id(&made["points"][0][1]),
+                        id(&made["centers"][0]),
+                    ]
+                } else {
+                    triangle_by_hand(&mut s, variant)
+                };
+                extrude(&mut s);
+                let drawn = places(&run(&mut s, "sketch.inspect", json!({"sketch": "S"})), &ids);
+                for step in *steps {
+                    run(&mut s, "variable.set", json!({"name": "t", "expr": step}));
+                }
+                let expr = format!("{hair} rad");
+                run(&mut s, "variable.set", json!({"name": "t", "expr": expr}));
+                let t: f64 = hair.parse().unwrap_or(f64::NAN);
+                let ins = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+                let at = places(&ins, &ids);
+                let apart = (at[0].0 - at[1].0).hypot(at[0].1 - at[1].1);
+                let corner = if ins["status"] != "ok" {
+                    "not solved".to_string()
+                } else if apart < 1e-6 {
+                    format!("COLLAPSED (cuts {apart:.3e} apart)")
+                } else {
+                    format!(
+                        "whole (cuts {apart:.6} apart, {:.6} for the arc)",
+                        2.0 * r * (t / 2.0).cos()
+                    )
+                };
+                let (built, volume, valid) = body(&mut s);
+                let sharp = len * len * t.sin() / 2.0;
+                let fits = r / (t / 2.0).tan() < len && t > 0.0;
+                let rounded = sharp - r * r * (1.0 / (t / 2.0).tan() - (PI - t) / 2.0);
+                println!(
+                    "PROBE COLLAPSE {name} by {way} to t = {hair} rad: sketch {} dof {}; corner {corner}; body {built} volume {volume:?} valid {valid}; closed forms: sharp sliver {sharp:.6e}, rounded {}; words: {}",
+                    ins["status"],
+                    ins["dof"],
+                    if fits {
+                        format!("{rounded:.6e}")
+                    } else {
+                        "none (the radius does not fit)".to_string()
+                    },
+                    cut(ins["error"].as_str().unwrap_or(""), 400)
+                );
+                run(
+                    &mut s,
+                    "variable.set",
+                    json!({"name": "t", "expr": "60 deg"}),
+                );
+                let ins = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+                let back = places(&ins, &ids);
+                let same = back
+                    .iter()
+                    .zip(&drawn)
+                    .all(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-6);
+                let (built, volume, valid) = body(&mut s);
+                println!(
+                    "PROBE COLLAPSE {name} by {way} to t = {hair} rad, then t = 60 deg: sketch {}; {}; body {built} volume {volume:?} valid {valid}",
+                    ins["status"],
+                    if ins["status"] == "ok" && same {
+                        "BACK"
+                    } else {
+                        "NOT BACK"
+                    }
+                );
+            }
+        }
+    }
+}
+
 /// A shape drawn with two published variables, walked over a grid of
 /// their values.
 struct Case {
@@ -496,7 +756,7 @@ const TURNED: [(&str, &str, f64, &[f64]); 2] = [
     ("w", "mm", 40.0, &[10.0, 40.0, 400.0]),
 ];
 
-const CASES: [Case; 31] = [
+const CASES: [Case; 35] = [
     Case {
         name: "a plain rectangle of sketch.rect",
         vars: SIZES,
@@ -623,6 +883,22 @@ const CASES: [Case; 31] = [
     Case {
         name: "BY HAND, tilted rectangle, rounded: a radius line from the first tie, the ties equal",
         vars: SIZES,
+    },
+    Case {
+        name: "BY HAND, tilted rectangle, rounded: a radius line, the cuts symmetric about the bisector",
+        vars: SIZES,
+    },
+    Case {
+        name: "BY HAND, tilted rectangle, rounded: a radius line, the chord a signed quarter turn from the bisector",
+        vars: SIZES,
+    },
+    Case {
+        name: "BY HAND, a corner of angle t, rounded: a radius line, the cuts symmetric about the bisector",
+        vars: ANGLED,
+    },
+    Case {
+        name: "BY HAND, a corner of angle t, rounded: a radius line, the chord a signed quarter turn from the bisector",
+        vars: ANGLED,
     },
 ];
 
@@ -825,6 +1101,12 @@ fn draw_case(which: usize, s: &mut Session) {
                 tie(s, "equal", &[&k1, &k2], None);
             }
             tie(s, "radius", &[&arc], Some("r"));
+        }
+        31 | 32 => {
+            tilted_by_hand(s, if which == 31 { b'S' } else { b'W' });
+        }
+        33 | 34 => {
+            triangle_by_hand(s, if which == 33 { b'S' } else { b'W' });
         }
         28 => {
             run(
@@ -1183,6 +1465,10 @@ probe_returns! {
     probe_returns_28: 28,
     probe_returns_29: 29,
     probe_returns_30: 30,
+    probe_returns_31: 31,
+    probe_returns_32: 32,
+    probe_returns_33: 33,
+    probe_returns_34: 34,
 }
 
 /// What a person sees of four rounded corners on a rectangle: the sketch

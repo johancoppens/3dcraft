@@ -43,13 +43,11 @@ fn mm(v: f64) -> String {
     format!("{v} mm")
 }
 
-/// The constraints of the sketch that are redundant on purpose, in the
-/// order of the sketch: what keeps a levelled line of a corner the way it
-/// was drawn, an angle from the sketch's x axis line (a construction line
-/// both of whose ends are held by x and y) to a line held `horizontal` or
-/// `vertical`; and a rounded corner's guard, the angle to the second of
-/// the two construction lines that end at its arc's centre, which the
-/// corner's other ties imply and which fails where the arc would collapse.
+/// The constraints of the sketch that keep a levelled line of a corner
+/// the way it was drawn: an angle from the sketch's x axis line (a
+/// construction line both of whose ends are held by x and y) to a line
+/// held `horizontal` or `vertical`. The solver lists each as redundant
+/// while that constraint is there, which is meant.
 fn kept_ways(inspected: &Value) -> Vec<Value> {
     let all = inspected["constraints"].as_array().unwrap();
     let held = |point: &Value, kind: &str| {
@@ -69,38 +67,9 @@ fn kept_ways(inspected: &Value) -> Vec<Value> {
             (c["type"] == "horizontal" || c["type"] == "vertical") && c["entities"] == json!([id])
         })
     };
-    let centers: Vec<&Value> = inspected["entities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["type"] == "arc")
-        .map(|e| &e["center"])
-        .collect();
-    // The centre a construction line ends at, when it is an arc's.
-    let radius_to = |id: &Value| {
-        let line = entity(inspected, id.as_str().unwrap());
-        (line["type"] == "line" && line["construction"] == true && centers.contains(&&line["end"]))
-            .then(|| line["end"].clone())
-    };
-    let mut seen: Vec<Value> = Vec::new();
     all.iter()
         .filter(|c| {
-            if c["type"] != "angle" {
-                return false;
-            }
-            if is_axis(&c["entities"][0]) && levelled(&c["entities"][1]) {
-                return true;
-            }
-            match radius_to(&c["entities"][1]) {
-                // The first angle to a radius line of this arc steers,
-                // the second is the guard.
-                Some(center) if seen.contains(&center) => true,
-                Some(center) => {
-                    seen.push(center);
-                    false
-                }
-                None => false,
-            }
+            c["type"] == "angle" && is_axis(&c["entities"][0]) && levelled(&c["entities"][1])
         })
         .map(|c| c["id"].clone())
         .collect()
@@ -270,29 +239,28 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         // sketch.rect's points: e1 at from, e2 at to, e3 and e4 the other
         // corners (e3 at (w, 0)); its lines e5 to e8 from e1 round by e3.
-        // Per corner its ends, its centre and the arc, then its four
+        // Per corner its ends, its centre and the arc, then its three
         // construction lines (the tie of each line to the corner point,
-        // the radius at the first end and at the second), in the order
-        // given; the first line ends at the corner, the second starts
-        // there.
-        assert_eq!(rounded["arcs"], ids(&["e12", "e20", "e28", "e36"]));
-        assert_eq!(rounded["centers"], ids(&["e11", "e19", "e27", "e35"]));
+        // the radius at the first end), in the order given; the first
+        // line ends at the corner, the second starts there.
+        assert_eq!(rounded["arcs"], ids(&["e12", "e19", "e26", "e33"]));
+        assert_eq!(rounded["centers"], ids(&["e11", "e18", "e25", "e32"]));
         assert_eq!(
             rounded["points"],
             json!([
                 ["e9", "e10"],
-                ["e17", "e18"],
-                ["e25", "e26"],
-                ["e33", "e34"]
+                ["e16", "e17"],
+                ["e23", "e24"],
+                ["e30", "e31"]
             ])
         );
-        // Last the sketch's x axis line (on e41 and e42), from which the
+        // Last the sketch's x axis line (on e37 and e38), from which the
         // left side and the right side are kept the way they were drawn.
         assert_eq!(
             rounded["construction"],
             ids(&[
-                "e13", "e14", "e15", "e16", "e21", "e22", "e23", "e24", "e29", "e30", "e31", "e32",
-                "e37", "e38", "e39", "e40", "e43"
+                "e13", "e14", "e15", "e20", "e21", "e22", "e27", "e28", "e29", "e34", "e35", "e36",
+                "e39"
             ])
         );
         assert_eq!(
@@ -301,27 +269,20 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         );
         assert_eq!(rounded["corners"], ids(&["e1", "e2", "e3", "e4"]));
         // Per corner each line's angle to its tie, the first tie's to the
-        // radius line and the ties equal, then the arcs equal; last per
-        // corner its guard (the second tie's angle to the second radius
-        // line, which the rest implies: listed redundant, c30 to c33).
-        // Before those the axis line's four holds and
+        // radius line and the ties equal, then the arcs equal; then the
+        // axis line's four holds and
         // the way of the left side (e8, for the corner at e1) and of the
         // right side (e6, for the corner at e2), which serve the other two
         // corners too: listed redundant beside the sides' own `vertical`.
         // Nothing rewired, nothing removed.
-        assert_eq!(rounded["constraints"], constraints(5, 33), "{rounded}");
-        assert_eq!(
-            rounded["redundant"],
-            json!(["c28", "c29", "c30", "c31", "c32", "c33"]),
-            "{rounded}"
-        );
+        assert_eq!(rounded["constraints"], constraints(5, 29), "{rounded}");
+        assert_eq!(rounded["redundant"], json!(["c28", "c29"]), "{rounded}");
         // Of each the answer says what it is there for, and the sketch
         // says the same of the constraint: none is a leftover to delete.
         const WAY: &str = "kept to hold the way the corner's level line was drawn: leave it in";
-        const SIDE: &str = "kept to hold the rounded corner's side: leave it in";
         assert_eq!(
             rounded["kept"],
-            json!({"c28": WAY, "c29": WAY, "c30": SIDE, "c31": SIDE, "c32": SIDE, "c33": SIDE}),
+            json!({"c28": WAY, "c29": WAY}),
             "{rounded}"
         );
         let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
@@ -341,11 +302,11 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         let bottom = entity(&inspected, "e5");
         assert_eq!(
             (&bottom["start"], &bottom["end"]),
-            (&json!("e10"), &json!("e25"))
+            (&json!("e10"), &json!("e23"))
         );
         at(xy(&inspected, "e3"), (w, 0.0), k, "the corner e3");
-        at(xy(&inspected, "e25"), (w - r, 0.0), k, "the arc's start");
-        at(xy(&inspected, "e27"), (w - r, r), k, "the arc's centre");
+        at(xy(&inspected, "e23"), (w - r, 0.0), k, "the arc's start");
+        at(xy(&inspected, "e25"), (w - r, r), k, "the arc's centre");
         // The ties that say a side are angles, signed: none of them a
         // tangent or a point on a line, which do not know their side.
         let kinds: Vec<&str> = inspected["constraints"]
@@ -354,7 +315,7 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
             .iter()
             .filter_map(|c| c["type"].as_str())
             .collect();
-        assert_eq!(kinds.iter().filter(|k| **k == "angle").count(), 16 + 2);
+        assert_eq!(kinds.iter().filter(|k| **k == "angle").count(), 12 + 2);
         assert_eq!(kinds.iter().filter(|k| **k == "equal").count(), 4 + 3);
         assert!(!kinds.contains(&"tangent") && !kinds.contains(&"pointOn"));
         extrude(&mut s, depth);
@@ -391,8 +352,8 @@ fn a_rectangle_with_its_corners_rounded_has_the_area_of_one() {
         // c1 to c4 hold from and to, c5 to c8 keep it square; then per
         // corner four (two ties, the radius line, the ties equal), the
         // three arcs equal and the radius, the axis line's four and the
-        // two kept ways, the four guards.
-        assert_eq!(rounded["constraints"], constraints(9, 38), "{rounded}");
+        // two kept ways.
+        assert_eq!(rounded["constraints"], constraints(9, 34), "{rounded}");
         extrude(&mut s, depth);
         assert_prism(
             &mut s,
@@ -521,15 +482,15 @@ fn a_rounded_corner_keeps_its_point_and_what_measured_its_lines() {
     // it was drawn.
     assert_eq!(
         rounded["construction"],
-        ids(&["e14", "e15", "e16", "e17", "e18", "e21"])
+        ids(&["e14", "e15", "e16", "e17", "e20"])
     );
     assert_eq!(rounded["arcs"], ids(&["e13"]));
     // The two ties, the radius line, the ties equal, the radius; the
-    // axis line's four holds and the bottom's way; the guard.
-    assert_eq!(rounded["constraints"], constraints(9, 19), "{rounded}");
-    assert_eq!(rounded["redundant"], json!(["c18", "c19"]), "{rounded}");
+    // axis line's four holds and the bottom's way.
+    assert_eq!(rounded["constraints"], constraints(9, 18), "{rounded}");
+    assert_eq!(rounded["redundant"], json!(["c18"]), "{rounded}");
     let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
-    assert_eq!(inspected["constraints"].as_array().unwrap().len(), 19);
+    assert_eq!(inspected["constraints"].as_array().unwrap().len(), 18);
     // Each tie runs from a line's new end to the corner point, or from it,
     // the way the line runs, at no angle from the line.
     let ties: Vec<&Value> = inspected["constraints"]
@@ -606,8 +567,8 @@ fn a_rounded_regular_polygon_keeps_its_sides_equal() {
         // last two (sketch.polygon): those four equal lengths moved onto
         // construction lines between the corners, one for each of the
         // five sides they name; the turns between sides stay on the sides.
-        // and four lines of its own per corner.
-        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5 + 6 * 4);
+        // and three lines of its own per corner.
+        assert_eq!(rounded["construction"].as_array().unwrap().len(), 5 + 6 * 3);
         assert_eq!(rounded["rewired"].as_array().unwrap().len(), 4);
         extrude(&mut s, k);
         // Per corner of 120 degrees the kite between the corner and the
@@ -1539,53 +1500,6 @@ fn fifty_corners_in_one_call_follow_their_variables() {
     }
 }
 
-/// A rounded corner's guard (the constraint the sketch lists as redundant
-/// and the answer says is kept to hold the corner's side) deleted: the
-/// corner is still held and right, by its other ties, with one constraint
-/// fewer listed; what is lost is only the failure where the arc would
-/// collapse.
-#[test]
-fn a_rounded_corners_guard_deleted_leaves_the_corner_held_and_right() {
-    let mut s = session();
-    new_document(&mut s, 1.0);
-    run(
-        &mut s,
-        "sketch.rect",
-        json!({"sketch": "S", "from": ["0 mm", "0 mm"], "to": ["40 mm", "20 mm"]}),
-    );
-    let rounded = made(
-        &mut s,
-        "sketch.fillet",
-        json!({"sketch": "S", "corners": ["e3"], "radius": "3 mm"}),
-        0,
-        "rounded",
-    );
-    extrude(&mut s, 1.0);
-    let right = 800.0 - (1.0 - PI / 4.0) * 9.0;
-    close(&body(&mut s, "Body")["volume"], right, "rounded");
-    let kept = rounded["kept"].as_object().unwrap();
-    let guards: Vec<&String> = kept
-        .iter()
-        .filter(|(_, note)| *note == "kept to hold the rounded corner's side: leave it in")
-        .map(|(id, _)| id)
-        .collect();
-    assert_eq!(guards.len(), 1, "{rounded}");
-    let deleted = run(
-        &mut s,
-        "sketch.delete",
-        json!({"sketch": "S", "constraint": guards[0]}),
-    );
-    assert_eq!(deleted["status"], "ok", "{deleted}");
-    assert_eq!(deleted["dof"], 0, "{deleted}");
-    assert_eq!(
-        deleted["kept"].as_object().unwrap().len(),
-        kept.len() - 1,
-        "{deleted}"
-    );
-    clean(&mut s, 0, "the guard deleted");
-    close(&body(&mut s, "Body")["volume"], right, "the guard deleted");
-}
-
 #[test]
 fn a_corner_rounded_or_cut_before_is_refused_and_a_cuts_own_corner_is_taken() {
     let mut s = session();
@@ -2047,11 +1961,10 @@ fn a_corners_ties_are_construction_and_leave_the_profile_as_it_is() {
         2.0 * (800.0 - (1.0 - PI / 4.0) * 9.0 - 5.0),
         "rounded and cut",
     );
-    // The kept ways and the rounded corner's guard (listed redundant) and
-    // the axis line taken away: the same sketch but for them, and the
-    // same body.
+    // The kept ways (listed redundant) and the axis line taken away: the
+    // same sketch but for them, and the same body.
     let kept = kept_ways(&inspected);
-    assert_eq!(kept.len(), 3, "{inspected}");
+    assert_eq!(kept.len(), 2, "{inspected}");
     for constraint in &kept {
         run(
             &mut s,
