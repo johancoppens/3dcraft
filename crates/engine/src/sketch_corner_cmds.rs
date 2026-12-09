@@ -648,80 +648,105 @@ fn reaches(
 
 /// What `keep_ways` asks of the document: the names of its variables and
 /// tables (an expression written with one can change by a value), its
-/// tolerance, and its variables evaluated at two other sets of values.
+/// tolerance, and its variables as an expression table.
 struct Ways {
     names: Vec<String>,
     tolerance: f64,
-    /// Every variable written without another (a number, with or without
-    /// a unit) taken to another value, the rest following: where two
-    /// expressions are one value at the values the document has and at
-    /// both of these, they are one value whatever the variables are, as
-    /// far as a corner needs to know (`same_for_any_value`).
-    others: Vec<craft3d_expr::Evaluation>,
+    table: Option<craft3d_expr::VariableTable>,
+    /// The variables at two other settings (`other_settings`), worked out
+    /// when first asked for and not before: a corner none of whose lines
+    /// is level now with its ends written apart never asks.
+    others: std::cell::OnceCell<Vec<craft3d_expr::Evaluation>>,
 }
 
 fn ways(session: &Session, tolerance: f64) -> Result<Ways, CommandError> {
-    use craft3d_expr::Dimension;
     let doc = session.document()?.history.current();
-    let names: Vec<String> = doc
-        .variables
+    Ok(Ways {
+        names: doc
+            .variables
+            .iter()
+            .map(|v| v.name.clone())
+            .chain(doc.tables.iter().map(|t| t.name.clone()))
+            .collect(),
+        tolerance,
+        // A copy: nothing of the document is touched by what follows.
+        table: doc.variable_table().ok(),
+        others: std::cell::OnceCell::new(),
+    })
+}
+
+/// The two other settings, each by a base factor and a multiplier that
+/// spreads the variables: the `n`th variable of the document (from 1, in
+/// the document's order) has `u = frac(n * spread)`, between 0 and 1, and
+/// `d = base - 1 + 0.03 * u`: 0.02 to 0.05 at the first setting, 0.07 to
+/// 0.10 at the second. Fixed numbers: the same document gives the same
+/// settings on every machine and at every run.
+const SETTINGS: [(f64, f64); 2] = [(1.02, 0.618_033_988_75), (1.07, 0.754_877_666_25)];
+
+/// The document's variables at two other settings. Every variable written
+/// without another variable or a table (a number, with or without a unit)
+/// is moved, each by an amount of its own so that two that are equal now
+/// part, and the others follow by their formulas: a length or a number by
+/// the factor `1 + d` (2 to 5 % more, then 7 to 10 % more; its sign kept,
+/// so that a formula of ordinary dimensions stays where it has a value),
+/// a length of 0 to `d` mm, an angle by `30 d` degrees more (0.6 to 1.5,
+/// then 2.1 to 3). `SETTINGS` says what `d` is.
+fn other_settings(ways: &Ways) -> Vec<craft3d_expr::Evaluation> {
+    use craft3d_expr::Dimension;
+    let Some(table) = &ways.table else {
+        return Vec::new();
+    };
+    let now = table.evaluate();
+    SETTINGS
         .iter()
-        .map(|v| v.name.clone())
-        .chain(doc.tables.iter().map(|t| t.name.clone()))
-        .collect();
-    let mut others = Vec::new();
-    if let Ok(table) = doc.variable_table() {
-        let now = table.evaluate();
-        for (scale, shift) in [(1.37, 0.731), (0.61, 2.213)] {
+        .map(|&(base, spread)| {
             let mut other = table.clone();
-            for (nth, v) in doc.variables.iter().enumerate() {
-                // Each variable by an amount of its own: two that have
-                // one value now part.
-                let nth = nth as f64;
-                let (scale, shift) = (scale + 0.0731 * nth, shift + 0.317 * nth);
-                let source = v.expr.source();
+            for (nth, variable) in table.variables().iter().enumerate() {
+                let source = variable.source();
                 let follows = craft3d_expr::names_in(source)
                     .iter()
-                    .any(|name| names.iter().any(|known| known == name));
-                let Ok(value) = now.evaluate(&v.name) else {
+                    .any(|name| ways.names.iter().any(|known| known == name));
+                let Ok(value) = now.evaluate(variable.name()) else {
                     continue;
                 };
                 if follows {
                     continue;
                 }
-                let moved = if value.dimension == Dimension::LENGTH {
-                    format!("({source}) * {scale} + {shift} mm")
-                } else if value.dimension == Dimension::ANGLE {
-                    format!("({source}) + {} deg", shift * 10.0)
+                let d = base - 1.0 + 0.03 * ((nth as f64 + 1.0) * spread).fract();
+                let moved = if value.dimension == Dimension::ANGLE {
+                    format!("({source}) + {} deg", 30.0 * d)
+                } else if value.dimension == Dimension::LENGTH && value.value == 0.0 {
+                    format!("({source}) + {d} mm")
                 } else {
-                    format!("({source}) * {scale}")
+                    format!("({source}) * {}", 1.0 + d)
                 };
                 // A variable that takes no such value stays as it is.
-                let _ = other.set(&v.name, &moved);
+                let _ = other.set(variable.name(), &moved);
             }
-            others.push(other.evaluate());
-        }
-    }
-    Ok(Ways {
-        names,
-        tolerance,
-        others,
-    })
+            other.evaluate()
+        })
+        .collect()
 }
 
 /// Whether two held coordinates are one value whatever the variables are:
-/// written alike, or equal at two other sets of values of the document's
-/// variables (`Ways::others`). `"w"` and `"w + 0 mm"` are; the ends of a
+/// written alike, or equal at two other settings of the document's
+/// variables (`other_settings`). `"w"` and `"w + 0 mm"` are; the ends of a
 /// side of a shape that turns by a variable and is drawn square to the
 /// axes are not (they are one value at the angle it is drawn at, and the
 /// side turns with the angle: a guard on it refused every other angle,
 /// the review's round two rerun on values compared at the command alone).
+/// Three settings can agree where a fourth would not (`min(h, 8 mm)`
+/// beside `h` while h is below 8): such a line gets a guard though a
+/// value can tilt it, and a value that does meets the guard's words and
+/// its way out. An expression with no value at a setting is not one
+/// value, and its line gets no guard.
 fn same_for_any_value(a: &Expr, b: &Expr, ways: &Ways) -> bool {
     if a.source().trim() == b.source().trim() {
         return true;
     }
-    !ways.others.is_empty()
-        && ways.others.iter().all(|values| {
+    let others = ways.others.get_or_init(|| other_settings(ways));
+    !others.is_empty()
+        && others.iter().all(|values| {
             match (values.evaluate(a.source()), values.evaluate(b.source())) {
                 (Ok(p), Ok(q)) => {
                     (p.value - q.value).abs() <= 1e-9 * p.value.abs().max(q.value.abs()).max(1.0)

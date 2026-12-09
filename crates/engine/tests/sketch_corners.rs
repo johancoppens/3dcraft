@@ -2121,6 +2121,88 @@ fn a_line_level_only_at_the_values_of_the_moment_has_no_guard() {
     }
 }
 
+/// "One value whatever the variables are" is told at the document's values
+/// and at two other settings of its variables (each number a few percent
+/// more, its sign kept). The bottom of a rectangle from `["0 mm", "h0"]`
+/// to `["w", <another spelling of h0>]`: guarded (the guard is the
+/// bottom's, e5) where the spelling is the same value by another formula
+/// (`sqrt(h0 * h0)`, `h0 / 1`, a variable defined as `h0 + 0 mm`), and
+/// also where three settings agree and a fourth would not (`min(h0, 8
+/// mm)` with h0 at 5: h0 at 10 then meets the guard's words); not guarded
+/// where the other end is a variable of its own that is equal now (the
+/// guard is then the upright side's, e6). The command leaves the
+/// document's variables as they were.
+#[test]
+fn one_value_is_told_at_two_other_settings_of_the_variables() {
+    for (spelling, guarded) in [
+        ("sqrt(h0 * h0)", "e5"),
+        ("h0 / 1", "e5"),
+        ("h1", "e5"),
+        ("min(h0, 8 mm)", "e5"),
+        ("h2", "e6"),
+    ] {
+        let mut s = session();
+        new_document(&mut s, 1.0);
+        for (name, expr) in [
+            ("w", "40 mm"),
+            ("h", "20 mm"),
+            ("h0", "5 mm"),
+            ("h1", "h0 + 0 mm"),
+            ("h2", "5 mm"),
+        ] {
+            run(&mut s, "variable.set", json!({"name": name, "expr": expr}));
+        }
+        let drawn = run(
+            &mut s,
+            "sketch.polyline",
+            json!({"sketch": "S", "closed": true, "points": [
+                ["0 mm", "h0"], ["w", spelling], ["w", "h"], ["0 mm", "h"]]}),
+        );
+        assert_eq!(drawn["dof"], 0, "{spelling}: {drawn}");
+        let variables = run(&mut s, "document.inspect", json!({}))["variables"].clone();
+        assert!(variables.is_array(), "{variables}");
+        let rounded = run(
+            &mut s,
+            "sketch.fillet",
+            json!({"sketch": "S", "corners": ["e2"], "radius": "3 mm"}),
+        );
+        assert_eq!(rounded["status"], "ok", "{spelling}: {rounded}");
+        assert_eq!(
+            run(&mut s, "document.inspect", json!({}))["variables"],
+            variables,
+            "{spelling}: the command changed the variables"
+        );
+        let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+        let guards: Vec<(&Value, &Value)> = inspected["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c.get("note").is_some())
+            .map(|c| (&c["id"], &c["entities"][1]))
+            .collect();
+        assert_eq!(guards.len(), 1, "{spelling}: {inspected}");
+        assert_eq!(guards[0].1, guarded, "{spelling}: {inspected}");
+        if spelling == "min(h0, 8 mm)" {
+            // Past 8 mm the two ends part, and the guard says what it is.
+            let guard = guards[0].0.as_str().unwrap().to_string();
+            run(
+                &mut s,
+                "variable.set",
+                json!({"name": "h0", "expr": "10 mm"}),
+            );
+            let failed = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+            assert_eq!(failed["status"], "failed", "{failed}");
+            let words = str_of(&failed["error"]);
+            assert!(
+                words.contains(&format!(
+                    "{guard} keeps the line e5 the way it was drawn (level, running to the right); to let the line tilt or turn, delete {guard}"
+                )),
+                "{words}"
+            );
+        }
+    }
+}
+
 /// R2-3. A size whose cut would be shorter than the document's tolerance
 /// is refused at the command, with the smallest that works: a corner's
 /// ties are lines from its cuts to the corner point, and a line no longer
