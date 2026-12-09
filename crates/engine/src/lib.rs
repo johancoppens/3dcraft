@@ -113,6 +113,7 @@ mod sketch_curve_cmds;
 mod sketch_path_cmds;
 mod sketch_pattern_cmds;
 mod sketch_picture;
+mod sketch_placed;
 mod sketch_shapes_cmds;
 mod sketch_spline_cmds;
 mod sketch_warnings;
