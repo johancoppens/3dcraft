@@ -424,8 +424,9 @@ message per line), for agent clients. Tools:
 {tools}
 
 `mcp setup` writes this server into the MCP configuration of the AI tools
-on this computer (Claude Desktop, Cursor, VS Code, Gemini CLI, Windsurf,
-Zed), keeping every other entry: see `craft3d-cli mcp setup --help`.
+on this computer (Claude Desktop, Cursor, VS Code and the GitHub Copilot
+CLI, Gemini CLI, Devin Desktop and the Devin CLI, Zed), keeping every other
+entry: see `craft3d-cli mcp setup --help`.
 
 The session reads files only beneath the read root and writes only beneath
 the write root. Each is optional and independent: without one, that

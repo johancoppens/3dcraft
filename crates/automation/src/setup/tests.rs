@@ -154,8 +154,8 @@ fn every_tool_reads_the_documented_file_on_every_platform() {
             (Client::Cursor, _) => home.join(".cursor/mcp.json"),
             (Client::VsCode, _) => home.join(".copilot/mcp-config.json"),
             (Client::Gemini, _) => home.join(".gemini/settings.json"),
-            (Client::Windsurf, Platform::Windows) => appdata.join("devin/mcp_config.json"),
-            (Client::Windsurf, _) => config.join("devin/mcp_config.json"),
+            (Client::Devin, Platform::Windows) => appdata.join("devin/mcp_config.json"),
+            (Client::Devin, _) => config.join("devin/mcp_config.json"),
             (Client::Zed, Platform::Windows) => appdata.join("Zed/settings.json"),
             (Client::Zed, _) => config.join("zed/settings.json"),
             (Client::Codex, _) => home.join(".codex"),
@@ -212,18 +212,12 @@ fn the_documented_variables_move_the_files_and_nothing_leaves_the_places() {
         match platform {
             Platform::Linux => {
                 assert_eq!(file(Client::Zed), other.join("xdg/zed/settings.json"));
-                assert_eq!(
-                    file(Client::Windsurf),
-                    other.join("xdg/devin/mcp_config.json")
-                );
-                // Claude's documentation gives ~/.config only.
+                // Claude's and Devin's documentation give ~/.config only.
                 assert!(file(Client::ClaudeDesktop).starts_with(root.join("home/.config")));
+                assert!(file(Client::Devin).starts_with(root.join("home/.config/devin")));
             }
             Platform::MacOs => {
-                assert_eq!(
-                    file(Client::Windsurf),
-                    other.join("xdg/devin/mcp_config.json")
-                );
+                assert!(file(Client::Devin).starts_with(root.join("home/.config/devin")));
                 assert!(file(Client::Zed).starts_with(root.join("home/.config/zed")));
             }
             Platform::Windows => {}
@@ -389,23 +383,52 @@ fn other_servers_and_keys_are_kept_byte_for_byte() {
 
 /// Our entry added and taken out again gives the file back byte for byte,
 /// whatever its layout: indented by two or four spaces or tabs, CRLF,
-/// minified, with a byte-order mark, without a servers object, with
-/// an escaped key.
+/// minified, with a byte-order mark, with an escaped key, with the servers
+/// object empty. A file that had no servers object keeps the one the entry
+/// went into, empty: whether 3DCraft made it cannot be told from the file.
 #[test]
 fn connect_then_remove_gives_the_original_bytes_back() {
-    let fixtures: &[&str] = &[
-        CLAUDE,
-        "{\n    \"mcpServers\": {\n        \"a\": {\"command\": \"x\"}\n    }\n}\n",
-        "{\n\t\"mcpServers\": {\n\t\t\"a\": {\n\t\t\t\"command\": \"x\"\n\t\t}\n\t}\n}",
-        "{\r\n  \"mcpServers\": {\r\n    \"a\": {\"command\": \"x\"}\r\n  },\r\n  \"z\": 1\r\n}\r\n",
-        "{\"mcpServers\":{\"a\":{\"command\":\"x\"}},\"z\":1}",
-        "{\"z\": 1, \"y\": [1, 2]}",
-        "\u{feff}{\n  \"theme\": \"dark\"\n}\n",
-        "{\n  \"mcp\\u0053ervers\": {\n    \"a\": {\"command\": \"x\"}\n  }\n}",
-        "{}",
-        "{\n  \"mcpServers\": {\n    \"a\": {\"command\": \"x\"},\n    \"b\": {\"command\": \"y\"}\n  }\n}",
+    let fixtures: &[(&str, &str)] = &[
+        (CLAUDE, CLAUDE),
+        (
+            "{\n    \"mcpServers\": {\n        \"a\": {\"command\": \"x\"}\n    }\n}\n",
+            "",
+        ),
+        (
+            "{\n\t\"mcpServers\": {\n\t\t\"a\": {\n\t\t\t\"command\": \"x\"\n\t\t}\n\t}\n}",
+            "",
+        ),
+        (
+            "{\r\n  \"mcpServers\": {\r\n    \"a\": {\"command\": \"x\"}\r\n  },\r\n  \"z\": 1\r\n}\r\n",
+            "",
+        ),
+        ("{\"mcpServers\":{\"a\":{\"command\":\"x\"}},\"z\":1}", ""),
+        (
+            "{\"z\": 1, \"y\": [1, 2]}",
+            "{\"z\": 1, \"y\": [1, 2], \"mcpServers\": {}}",
+        ),
+        (
+            "\u{feff}{\n  \"theme\": \"dark\"\n}\n",
+            "\u{feff}{\n  \"theme\": \"dark\",\n  \"mcpServers\": {}\n}\n",
+        ),
+        (
+            "{\n  \"mcp\\u0053ervers\": {\n    \"a\": {\"command\": \"x\"}\n  }\n}",
+            "",
+        ),
+        ("{}", "{\n  \"mcpServers\": {}\n}"),
+        ("{\"mcpServers\": {}}", ""),
+        ("{\n  \"mcpServers\": {},\n  \"theme\": 1\n}", ""),
+        (
+            "{\n  \"mcpServers\": {\n    \"a\": {\"command\": \"x\"},\n    \"b\": {\"command\": \"y\"}\n  }\n}",
+            "",
+        ),
     ];
-    for (index, fixture) in fixtures.iter().enumerate() {
+    for (index, (fixture, after_remove)) in fixtures.iter().enumerate() {
+        let after_remove = if after_remove.is_empty() {
+            fixture
+        } else {
+            after_remove
+        };
         let root = root(&format!("round-trip-{index}"));
         let places = linux(&root);
         let file = write_config(&places, Client::Gemini, fixture.as_bytes());
@@ -430,7 +453,7 @@ fn connect_then_remove_gives_the_original_bytes_back() {
         assert!(planned.change.is_some());
         let (_, removed) = run(&places, Client::Gemini, Mode::Remove);
         assert_eq!(removed.outcome, Outcome::Remove, "{fixture}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), *fixture, "{index}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), *after_remove, "{index}");
         // The backup is from before the first change, and stays.
         assert_eq!(
             fs::read_to_string(removed.backup.unwrap()).unwrap(),
@@ -589,24 +612,31 @@ fn removing_takes_out_only_our_entry_wherever_it_is() {
         ),
         (
             "{\"mcpServers\": {\"3dcraft\": {}}, \"z\": 1}",
-            "{\"z\": 1}",
+            "{\"mcpServers\": {}, \"z\": 1}",
         ),
-        ("{\"mcpServers\": {\"3dcraft\": {}}}", "{}"),
+        (
+            "{\"mcpServers\": {\"3dcraft\": {}}}",
+            "{\"mcpServers\": {}}",
+        ),
+        (
+            "{\n  \"mcpServers\": {\n    \"3dcraft\": {}\n  }\n}",
+            "{\n  \"mcpServers\": {}\n}",
+        ),
     ];
     for (before, after) in cases {
-        let file = write_config(&places, Client::Windsurf, before.as_bytes());
-        let (_, applied) = run(&places, Client::Windsurf, Mode::Remove);
+        let file = write_config(&places, Client::Devin, before.as_bytes());
+        let (_, applied) = run(&places, Client::Devin, Mode::Remove);
         assert_eq!(applied.outcome, Outcome::Remove, "{before}");
         assert_eq!(fs::read_to_string(&file).unwrap(), *after);
     }
     // Nothing to take out.
-    write_config(&places, Client::Windsurf, b"{\"mcpServers\": {\"b\": 1}}");
-    let planned = one(&places, Client::Windsurf, Mode::Remove);
+    write_config(&places, Client::Devin, b"{\"mcpServers\": {\"b\": 1}}");
+    let planned = one(&places, Client::Devin, Mode::Remove);
     assert_eq!(planned.outcome, Outcome::NotConnected);
     assert!(planned.change.is_none());
-    fs::remove_file(file_of(&places, Client::Windsurf)).unwrap();
+    fs::remove_file(file_of(&places, Client::Devin)).unwrap();
     assert_eq!(
-        one(&places, Client::Windsurf, Mode::Remove).outcome,
+        one(&places, Client::Devin, Mode::Remove).outcome,
         Outcome::NotConnected
     );
 }
@@ -806,18 +836,67 @@ fn the_backup_is_made_once_and_kept() {
     assert_eq!(fs::read(&backup).unwrap(), first);
     assert_eq!(fs::read(&file).unwrap(), first);
 
-    // A link where the backup goes is left as it is, its target untouched.
+    // A folder where the backup goes: no change without a backup. The
+    // file is left as it is, and the person is told what is in the way.
+    fs::remove_file(&backup).unwrap();
+    fs::create_dir(&backup).unwrap();
+    let before = snapshot(&root);
+    let (planned, applied) = run(&places, Client::ClaudeDesktop, Mode::Connect);
+    assert!(
+        matches!(&planned.outcome, Outcome::Refused { why, paste: Some(_) } if why.contains("is a folder")),
+        "{planned:?}"
+    );
+    assert_eq!(applied.backup, None);
+    assert_eq!(snapshot(&root), before);
+    fs::remove_dir(&backup).unwrap();
+
+    // A link there, to a file or a folder: the same, its target untouched.
     #[cfg(unix)]
     {
-        fs::remove_file(&backup).unwrap();
         let elsewhere = root.join("elsewhere.txt");
         fs::write(&elsewhere, b"not yours").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &backup).unwrap();
-        let (_, applied) = run(&places, Client::ClaudeDesktop, Mode::Connect);
-        assert_eq!(applied.outcome, Outcome::Connect { new_file: false });
+        for target in [elsewhere.clone(), root.clone()] {
+            std::os::unix::fs::symlink(&target, &backup).unwrap();
+            let before = snapshot(&root);
+            let (planned, _) = run(&places, Client::ClaudeDesktop, Mode::Connect);
+            assert!(
+                matches!(&planned.outcome, Outcome::Refused { why, .. } if why.contains("is a link")),
+                "{planned:?}"
+            );
+            assert_eq!(snapshot(&root), before);
+            fs::remove_file(&backup).unwrap();
+        }
         assert_eq!(fs::read(&elsewhere).unwrap(), b"not yours");
-        assert_eq!(fs::read_link(&backup).unwrap(), elsewhere);
     }
+
+    // Placed between the plan and the writing: refused then, nothing
+    // written.
+    let planned = one(&places, Client::ClaudeDesktop, Mode::Connect);
+    assert!(planned.outcome.changes(), "{planned:?}");
+    fs::create_dir(&backup).unwrap();
+    let applied = apply(&planned);
+    assert!(
+        matches!(&applied.outcome, Outcome::Failed { why } if why.contains("is a folder")),
+        "{applied:?}"
+    );
+    assert_eq!(fs::read(&file).unwrap(), first);
+}
+
+/// The owner check that keeps a run under sudo from leaving files another
+/// user owns: its rule (a run as another user cannot be made in a test).
+#[cfg(unix)]
+#[test]
+fn a_file_made_by_another_user_is_not_put_in_place() {
+    assert!(write::owner_matches(1000, 1000));
+    assert!(!write::owner_matches(0, 1000));
+    // As the runner's own user, a new file and a changed one go in.
+    let root = root("owner");
+    let places = linux(&root);
+    make_folder(&places, Client::Cursor);
+    assert_eq!(
+        run(&places, Client::Cursor, Mode::Connect).1.outcome,
+        Outcome::Connect { new_file: true }
+    );
 }
 
 /// The file is read again before it is written: one changed meanwhile is
@@ -892,24 +971,28 @@ fn vs_code_without_its_copilot_folder_is_told_and_nothing_is_made() {
     let Outcome::NoFolder {
         found,
         folder,
-        paste,
+        file_text,
     } = &planned.outcome
     else {
         panic!("{planned:?}");
     };
     assert_eq!(found, &code);
     assert_eq!(folder, &root.join("home/.copilot"));
+    // The whole file to make, not an entry to paste into a file that is
+    // not there.
     assert_eq!(
-        paste,
-        "\"3dcraft\": {\n  \"type\": \"stdio\",\n  \"command\": \"/opt/3dcraft/craft3d-cli\",\n  \"args\": [\"mcp\", \"--bridge\"],\n  \"tools\": [\"*\"]\n}"
+        file_text,
+        "{\n  \"mcpServers\": {\n    \"3dcraft\": {\n      \"type\": \"stdio\",\n      \"command\": \"/opt/3dcraft/craft3d-cli\",\n      \"args\": [\"mcp\", \"--bridge\"],\n      \"tools\": [\"*\"]\n    }\n  }\n}\n"
     );
-    assert!(!planned.outcome.handled(false));
+    // Not asked for, nothing to do; asked for, not done.
+    assert!(planned.outcome.handled(false));
+    assert!(!planned.outcome.handled(true));
     assert_eq!(applied.outcome, planned.outcome);
     assert_eq!(snapshot(&root), before);
     assert!(
         planned
             .note
-            .is_some_and(|note| note.contains("older VS Code"))
+            .is_some_and(|note| note.contains("VS Code 1.143"))
     );
     // Removing: not there, not found.
     assert!(matches!(
@@ -950,10 +1033,23 @@ fn zed_keeps_its_comments_byte_for_byte() {
         after,
         format!("{}{inserted}{}", &settings[..at], &settings[at..])
     );
-    // Removing gives every byte back.
+    // Removing gives every byte back but the servers object, which stays
+    // (empty): whether 3DCraft made it cannot be told from the file.
     let (_, removed) = run(&places, Client::Zed, Mode::Remove);
     assert_eq!(removed.outcome, Outcome::Remove);
-    assert_eq!(fs::read_to_string(&file).unwrap(), settings);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!(
+            "{},\n  \"context_servers\": {{}}{}",
+            &settings[..at],
+            &settings[at..]
+        )
+    );
+    // Connected and removed again from there: those bytes come back.
+    let kept = fs::read_to_string(&file).unwrap();
+    run(&places, Client::Zed, Mode::Connect);
+    run(&places, Client::Zed, Mode::Remove);
+    assert_eq!(fs::read_to_string(&file).unwrap(), kept);
 }
 
 #[test]
@@ -991,23 +1087,35 @@ fn zed_entries_go_after_comments_and_leave_them() {
     let root = root("zed-comments");
     let places = linux(&root);
     let entry = "\"3dcraft\": {\n      \"command\": \"/opt/3dcraft/craft3d-cli\",\n      \"args\": [\"mcp\", \"--bridge\"],\n      \"env\": {}\n    }";
-    let cases: Vec<(&str, String)> = vec![
+    // The file, connected, and removed again (the servers object made by
+    // the connection stays, empty).
+    let cases: Vec<(&str, String, &str)> = vec![
         (
             "{\n  \"theme\": \"One Dark\" // mine\n}",
             format!(
                 "{{\n  \"theme\": \"One Dark\", // mine\n  \"context_servers\": {{\n    {entry}\n  }}\n}}"
             ),
+            "{\n  \"theme\": \"One Dark\", // mine\n  \"context_servers\": {}\n}",
         ),
         (
             "{\n  // nothing yet\n}",
             format!("{{\n  // nothing yet\n  \"context_servers\": {{\n    {entry}\n  }}\n}}"),
+            "{\n  // nothing yet\n  \"context_servers\": {}\n}",
         ),
         (
             "// header\n{\n  \"context_servers\": {\n    // mine\n  }\n}",
             format!("// header\n{{\n  \"context_servers\": {{\n    // mine\n    {entry}\n  }}\n}}"),
+            "// header\n{\n  \"context_servers\": {\n    // mine\n  }\n}",
+        ),
+        (
+            "{\n  \"context_servers\": {}, // none yet\n  \"vim_mode\": true\n}",
+            format!(
+                "{{\n  \"context_servers\": {{\n    {entry}\n  }}, // none yet\n  \"vim_mode\": true\n}}"
+            ),
+            "{\n  \"context_servers\": {}, // none yet\n  \"vim_mode\": true\n}",
         ),
     ];
-    for (before, after) in &cases {
+    for (before, after, removed_again) in &cases {
         let file = write_config(&places, Client::Zed, before.as_bytes());
         let _ = fs::remove_file(root.join("home/.config/zed/settings.json.before-3dcraft"));
         let (_, applied) = run(&places, Client::Zed, Mode::Connect);
@@ -1019,7 +1127,31 @@ fn zed_entries_go_after_comments_and_leave_them() {
         assert_eq!(fs::read_to_string(&file).unwrap(), *after);
         let (_, removed) = run(&places, Client::Zed, Mode::Remove);
         assert_eq!(removed.outcome, Outcome::Remove);
-        assert_eq!(fs::read_to_string(&file).unwrap(), *before);
+        assert_eq!(fs::read_to_string(&file).unwrap(), *removed_again);
+    }
+    // A `//` comment that ends the line before our entry, with a member
+    // after it: ours goes with the comma after it, the comment stays where
+    // it was (the reviewer's three inputs, 2026-12-09; before, refused as
+    // a bug in 3DCraft).
+    for (before, after) in [
+        (
+            "{\n  \"theme\": \"One Dark\",\n  // AI\n  \"context_servers\": {\n    \"3dcraft\": {\"command\": \"x\"}\n  },\n  \"vim_mode\": true\n}\n",
+            "{\n  \"theme\": \"One Dark\",\n  // AI\n  \"context_servers\": {},\n  \"vim_mode\": true\n}\n",
+        ),
+        (
+            "{\n  \"context_servers\": {\n    \"a\": {},\n    // 3D\n    \"3dcraft\": {\"command\": \"x\"},\n    \"b\": {}\n  }\n}\n",
+            "{\n  \"context_servers\": {\n    \"a\": {},\n    // 3D\n    \"b\": {}\n  }\n}\n",
+        ),
+        (
+            "{\n  \"context_servers\": {\n    \"a\": {}, // a\n    \"3dcraft\": {\"command\": \"x\"},\n    \"b\": {}\n  }\n}\n",
+            "{\n  \"context_servers\": {\n    \"a\": {}, // a\n    \"b\": {}\n  }\n}\n",
+        ),
+    ] {
+        let file = write_config(&places, Client::Zed, before.as_bytes());
+        let _ = fs::remove_file(root.join("home/.config/zed/settings.json.before-3dcraft"));
+        let (_, removed) = run(&places, Client::Zed, Mode::Remove);
+        assert_eq!(removed.outcome, Outcome::Remove, "{before}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), after);
     }
     // A comment someone wrote beside our entry stays when it goes.
     let before = "{\n  \"context_servers\": {\n    \"a\": {}, // about a\n    // about 3dcraft\n    \"3dcraft\": {}\n  }\n}";
@@ -1127,7 +1259,180 @@ fn notes_go_with_claude_desktop_on_windows_and_with_vs_code() {
     assert_eq!(note(Platform::Linux, Client::ClaudeDesktop), None);
     assert_eq!(note(Platform::MacOs, Client::ClaudeDesktop), None);
     assert_eq!(note(Platform::Linux, Client::Cursor), None);
-    assert!(note(Platform::MacOs, Client::VsCode).is_some());
+    assert!(note(Platform::MacOs, Client::VsCode).is_some_and(|n| n.contains("1.143")));
+}
+
+/// On Windows, where Claude Desktop's MSIX package has a copy of its
+/// folder, nothing is written: both files are named, with the entry to
+/// paste. Without that folder, the documented file as everywhere.
+#[test]
+fn claude_desktop_on_windows_with_its_packaged_copy_is_told_both_files() {
+    let root = root("msix");
+    let mut places = places(&root, Platform::Windows);
+    let local = root.join("home/AppData/Local");
+    places.localappdata = Some(local.clone());
+    let documented = make_folder(&places, Client::ClaudeDesktop).join("claude_desktop_config.json");
+    fs::write(&documented, b"{}").unwrap();
+    // Packages, but none of Claude's, or Claude's without the copy.
+    fs::create_dir_all(local.join("Packages/Other_abc/LocalCache/Roaming/Claude")).unwrap();
+    fs::create_dir_all(local.join("Packages/Claude_pzs8sxrjxfjjc/LocalCache")).unwrap();
+    let planned = one(&places, Client::ClaudeDesktop, Mode::Connect);
+    assert_eq!(planned.outcome, Outcome::Connect { new_file: false });
+    assert!(planned.note.is_some_and(|n| n.contains("MSIX")));
+    // The copy.
+    let copy = local.join("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+    fs::create_dir_all(&copy).unwrap();
+    let before = snapshot(&root);
+    let (planned, applied) = run(&places, Client::ClaudeDesktop, Mode::Connect);
+    assert_eq!(
+        planned.outcome,
+        Outcome::PackagedCopy {
+            documented: documented.clone(),
+            packaged: copy.join("claude_desktop_config.json"),
+            paste: PLAIN_PASTE.to_string(),
+        }
+    );
+    assert_eq!(planned.note, None);
+    assert!(!planned.outcome.handled(false));
+    assert_eq!(applied.outcome, planned.outcome);
+    assert_eq!(snapshot(&root), before);
+    // Also where the documented folder does not exist (the package's app
+    // writes to its own copy).
+    fs::remove_file(&documented).unwrap();
+    fs::remove_dir(documented.parent().unwrap()).unwrap();
+    assert!(matches!(
+        one(&places, Client::ClaudeDesktop, Mode::Connect).outcome,
+        Outcome::PackagedCopy { .. }
+    ));
+    // Not on Linux or macOS, whatever LOCALAPPDATA holds.
+    let mut linux = linux(&root);
+    linux.localappdata = Some(local);
+    assert!(paths::claude_package_file(&linux).is_none());
+}
+
+/// `$APPIMAGE` is ours only when this program runs from beneath the mount
+/// `$APPDIR` names: the runtime hands both to every program started from
+/// an AppImage, so a terminal opened inside another AppImage has them.
+#[test]
+fn an_appimage_is_ours_only_when_we_run_from_its_mount() {
+    let root = root("appimage");
+    let appimage = root.join("3DCraft-x86_64.AppImage");
+    fs::write(&appimage, b"").unwrap();
+    let mount = root.join(".mount_3DCraft");
+    let exe = mount.join("usr").join("bin").join("craft3d-cli");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"").unwrap();
+    let other = root.join(".mount_Cursor");
+    fs::create_dir_all(&other).unwrap();
+    let elsewhere = root.join("bin").join("craft3d-cli");
+    fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    fs::write(&elsewhere, b"").unwrap();
+    let a = Some(appimage.as_path());
+    // Our own: the program beneath the mount.
+    assert_eq!(
+        own_appimage(a, Some(mount.as_path()), Some(exe.as_path())),
+        Some(appimage.clone())
+    );
+    // Borrowed: another program's mount, or ours run from elsewhere.
+    assert_eq!(
+        own_appimage(a, Some(other.as_path()), Some(exe.as_path())),
+        None
+    );
+    assert_eq!(
+        own_appimage(a, Some(mount.as_path()), Some(elsewhere.as_path())),
+        None
+    );
+    // None, no mount named, a mount or an AppImage that is not there.
+    assert_eq!(
+        own_appimage(None, Some(mount.as_path()), Some(exe.as_path())),
+        None
+    );
+    assert_eq!(own_appimage(a, None, Some(exe.as_path())), None);
+    assert_eq!(
+        own_appimage(a, Some(root.join("gone").as_path()), Some(exe.as_path())),
+        None
+    );
+    assert_eq!(
+        own_appimage(
+            Some(root.join("gone.AppImage").as_path()),
+            Some(mount.as_path()),
+            Some(exe.as_path())
+        ),
+        None
+    );
+    assert_eq!(own_appimage(a, Some(mount.as_path()), None), None);
+    // Relative paths are not believed.
+    assert_eq!(
+        own_appimage(
+            Some(Path::new("3DCraft.AppImage")),
+            Some(mount.as_path()),
+            Some(exe.as_path())
+        ),
+        None
+    );
+    assert_eq!(
+        own_appimage(a, Some(Path::new(".mount_3DCraft")), Some(exe.as_path())),
+        None
+    );
+}
+
+/// What a person set in our entry's other fields stays: only `command`
+/// and `args` say which server it is, and only they are compared and
+/// replaced (the reviewer's inputs, 2026-12-09).
+#[test]
+fn fields_a_person_set_in_our_entry_stay() {
+    let root = root("person-fields");
+    let places = linux(&root);
+    let cases: &[(Client, String)] = &[
+        (
+            Client::Zed,
+            format!(
+                "{{\"context_servers\": {{\"3dcraft\": {{\"command\": \"{CLI}\", \"args\": [\"mcp\", \"--bridge\"], \"env\": {{\"RUST_LOG\": \"debug\"}}}}}}}}"
+            ),
+        ),
+        (
+            Client::VsCode,
+            format!(
+                "{{\"mcpServers\": {{\"3dcraft\": {{\"type\": \"local\", \"command\": \"{CLI}\", \"args\": [\"mcp\", \"--bridge\"], \"tools\": [\"view_render\"]}}}}}}"
+            ),
+        ),
+        (
+            Client::Cursor,
+            format!(
+                "{{\"mcpServers\": {{\"3dcraft\": {{\"type\": \"sse\", \"command\": \"{CLI}\", \"args\": [\"mcp\", \"--bridge\"]}}}}}}"
+            ),
+        ),
+    ];
+    for (client, text) in cases {
+        let file = write_config(&places, *client, text.as_bytes());
+        assert_eq!(
+            one(&places, *client, Mode::Connect).outcome,
+            Outcome::AlreadyConnected,
+            "{text}"
+        );
+        // Another command: only `command` changes; the person's fields
+        // keep their bytes.
+        let old = text.replace(CLI, "/old/craft3d-cli");
+        fs::write(&file, &old).unwrap();
+        let _ = fs::remove_file(format!("{}.before-3dcraft", file.display()));
+        let (planned, _) = run(&places, *client, Mode::Connect);
+        assert_eq!(
+            planned.outcome,
+            Outcome::Update {
+                previous: "/old/craft3d-cli mcp --bridge".to_string()
+            }
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), *text);
+    }
+    // An `args` written another way but equal is not rewritten.
+    let text = format!(
+        "{{\"mcpServers\":{{\"3dcraft\":{{\"command\":\"{CLI}\",\"args\":[ \"mcp\" ,\"--bridge\" ]}}}}}}"
+    );
+    write_config(&places, Client::Gemini, text.as_bytes());
+    assert_eq!(
+        one(&places, Client::Gemini, Mode::Connect).outcome,
+        Outcome::AlreadyConnected
+    );
 }
 
 #[test]
@@ -1166,7 +1471,16 @@ fn which_outcomes_leave_the_person_something_to_do() {
         (
             Outcome::NoFolder {
                 found: path.clone(),
-                folder: path,
+                folder: path.clone(),
+                file_text: String::new(),
+            },
+            true,
+            false,
+        ),
+        (
+            Outcome::PackagedCopy {
+                documented: path.clone(),
+                packaged: path,
                 paste: String::new(),
             },
             false,
@@ -1214,6 +1528,11 @@ fn clients_are_named_and_planned_once() {
         assert_eq!(Client::from_name(client.name()), Some(client));
     }
     assert_eq!(Client::from_name("Cursor"), None);
+    // The words the tools' documentation uses now.
+    assert_eq!(Client::from_name("grok-build"), Some(Client::Cursor));
+    assert_eq!(Client::from_name("copilot"), Some(Client::VsCode));
+    assert_eq!(Client::from_name("devin"), Some(Client::Devin));
+    assert_eq!(Client::from_name("windsurf"), Some(Client::Devin));
     let root = root("once");
     let planned = plan(
         &linux(&root),

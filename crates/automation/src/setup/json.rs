@@ -56,16 +56,31 @@ impl Entry {
     }
 }
 
-/// True when the entry that is there is ours: an object whose fields we
-/// write are all equal to ours. Fields a tool added are not looked at.
+/// The fields that say which server an entry starts: compared, and
+/// replaced when they differ. Our other fields (`type`, `tools`, `env`)
+/// are written only where they are missing, so what a person set in them
+/// stays.
+const IDENTITY: [&str; 2] = ["command", "args"];
+
+fn identity(key: &str) -> bool {
+    IDENTITY.contains(&key)
+}
+
+/// True when the entry that is there is ours and nothing would change: an
+/// object whose `command` and `args` are ours and that has every other
+/// field we write, whatever its value. Fields a tool added are not looked
+/// at.
 pub(super) fn matches(existing: &Value, entry: &Entry) -> bool {
     let Some(existing) = existing.as_object() else {
         return false;
     };
-    entry
-        .fields
-        .iter()
-        .all(|(key, field)| existing.get(*key) == Some(&field.value()))
+    entry.fields.iter().all(|(key, field)| {
+        if identity(key) {
+            existing.get(*key) == Some(&field.value())
+        } else {
+            existing.contains_key(*key)
+        }
+    })
 }
 
 /// How text is laid out where it goes in.
@@ -304,8 +319,7 @@ pub(super) fn blank(bytes: &[u8], comments: bool) -> Result<Vec<u8>, String> {
             }
             (b'/', Some(b'/')) => {
                 return Err(
-                    "it has // comments, which this tool's documentation does not allow in it"
-                        .to_string(),
+                    "it has // comments, which 3DCraft does not edit in this file".to_string(),
                 );
             }
             (b'/', Some(b'*')) => {
@@ -592,7 +606,9 @@ impl Doc {
     }
 
     /// The file with our entry `name` set to `entry`: added when it is not
-    /// there; when it is, our fields replaced and any other field kept.
+    /// there; when it is an object, its `command` and `args` replaced where
+    /// they differ, our other fields added where they are missing, and
+    /// every other field kept.
     pub(super) fn set(&self, name: &str, entry: &Entry) -> Result<Vec<u8>, String> {
         let splices = match self.servers_object()? {
             None => {
@@ -619,7 +635,9 @@ impl Doc {
         match servers.get_mut(name) {
             Some(Value::Object(fields)) => {
                 for (key, field) in &entry.fields {
-                    fields.insert((*key).to_string(), field.value());
+                    if identity(key) || !fields.contains_key(*key) {
+                        fields.insert((*key).to_string(), field.value());
+                    }
                 }
             }
             _ => {
@@ -646,11 +664,18 @@ impl Doc {
             )]);
         }
         let fields = object(&self.blanked, ours.value_start)?;
+        let values = self
+            .existing(&ours.key)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         let mut splices = Vec::new();
         let mut missing = Vec::new();
         for (key, field) in &entry.fields {
             match fields.member(key) {
-                Some((_, member)) => {
+                // `command` and `args` that differ are replaced; ones that
+                // are ours keep their bytes, and so does any other field.
+                Some((_, member)) if identity(key) && values.get(*key) != Some(&field.value()) => {
                     let spaced = !matches!(style, Style::Compact { spaced: false });
                     splices.push(splice(
                         member.value_start,
@@ -658,6 +683,7 @@ impl Doc {
                         field_text(field, spaced)?,
                     ));
                 }
+                Some(_) => {}
                 None => missing.push((*key, field.clone())),
             }
         }
@@ -669,28 +695,23 @@ impl Doc {
         Ok(splices)
     }
 
-    /// The file with our entry `name` taken out, and the servers object
-    /// with it when ours was its only member and nothing else (no comment)
-    /// is in it.
+    /// The file with our entry `name` taken out. The servers object stays,
+    /// also when ours was all it held (whether 3DCraft made it cannot be
+    /// told from the file): it is then `{}`, or keeps the comments it had.
     pub(super) fn remove(&self, name: &str) -> Result<Vec<u8>, String> {
-        let Some((index, servers)) = self.servers_object()? else {
+        let Some((_, servers)) = self.servers_object()? else {
             return Err(bug("the edit"));
         };
         let Some((ours, _)) = servers.member(name) else {
             return Err(bug("the edit"));
         };
-        let alone = servers.members.len() == 1 && !self.commented(servers.open + 1, servers.close);
-        let splices = if alone {
-            self.take_out(&self.root, index)?
-        } else {
-            self.take_out(&servers, ours)?
-        };
+        let splices = self.take_out(&servers, ours)?;
         let after = spliced(&self.original, splices)?;
         let mut expected = self.value.clone();
-        let root = expected.as_object_mut().ok_or_else(|| bug("the edit"))?;
-        if alone {
-            root.remove(&self.servers);
-        } else if let Some(Value::Object(servers)) = root.get_mut(&self.servers) {
+        if let Some(Value::Object(servers)) = expected
+            .as_object_mut()
+            .and_then(|root| root.get_mut(&self.servers))
+        {
             servers.remove(name);
         }
         self.check(after, &expected)
@@ -838,16 +859,9 @@ impl Doc {
                 Err(bug("the edit"))
             }
         };
-        if let Some(before) = index.checked_sub(1).and_then(|i| object.members.get(i)) {
-            let at = comma(before.value_end)?;
-            let from = self
-                .last_comment_end(at + 1, member.key_start)
-                .unwrap_or(at + 1);
-            return Ok(vec![
-                splice(at, at + 1, ""),
-                splice(from, member.value_end, ""),
-            ]);
-        }
+        // A member follows ours: ours goes with the comma after it, so
+        // whatever ends the line before ours (a `//` comment) ends the line
+        // before the next member as it did.
         if let Some(next) = object.members.get(index + 1) {
             let at = comma(member.value_end)?;
             return Ok(if self.commented(member.value_end, next.key_start) {
@@ -858,6 +872,19 @@ impl Doc {
             } else {
                 vec![splice(member.key_start, next.key_start, "")]
             });
+        }
+        // Ours is the last: it goes with the comma before it, from the end
+        // of the last comment before it, which is what an insertion after
+        // the last member adds.
+        if let Some(before) = index.checked_sub(1).and_then(|i| object.members.get(i)) {
+            let at = comma(before.value_end)?;
+            let from = self
+                .last_comment_end(at + 1, member.key_start)
+                .unwrap_or(at + 1);
+            return Ok(vec![
+                splice(at, at + 1, ""),
+                splice(from, member.value_end, ""),
+            ]);
         }
         let inside = object.open + 1;
         Ok(if self.commented(inside, object.close) {

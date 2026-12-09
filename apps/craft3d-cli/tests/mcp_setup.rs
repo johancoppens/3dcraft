@@ -124,6 +124,11 @@ fn help_and_usage_errors() {
         "zed",
         "codex",
         "claude-code",
+        "grok-build",
+        "copilot",
+        "devin",
+        "Devin Desktop (Windsurf)",
+        "Cursor (Grok Build",
         "--dry-run",
         "--remove",
         "--headless DIR",
@@ -153,6 +158,11 @@ fn help_and_usage_errors() {
         &["--headless", "a", "--headless", "b"],
         &["extra"],
         &["--bridge"],
+        // A flag that takes a value never takes the next flag for it.
+        &["--headless", "--dry-run"],
+        &["--headless", "--remove"],
+        &["--client", "--dry-run"],
+        &["--headless=-x"],
     ] {
         let ran = setup(&dir, args, &[("HOME", &dir.join("home"))]).failed(2);
         assert!(
@@ -210,15 +220,15 @@ Claude Desktop: would add 3dcraft to \"mcpServers\" in {h}/.config/Claude/claude
       \"command\": {json},
       \"args\": [\"mcp\", \"--bridge\"]
     }}
-Cursor: would make {h}/.cursor/mcp.json with:
+Cursor (Grok Build): would make {h}/.cursor/mcp.json with:
     \"3dcraft\": {{
       \"type\": \"stdio\",
       \"command\": {json},
       \"args\": [\"mcp\", \"--bridge\"]
     }}
-VS Code: not found (no folder {h}/.copilot)
+VS Code and GitHub Copilot CLI: not found (no folder {h}/.copilot)
 Gemini CLI: not found (no folder {h}/.gemini)
-Windsurf: not found (no folder {h}/.config/devin)
+Devin Desktop (Windsurf), Devin CLI: not found (no folder {h}/.config/devin)
 Zed: not found (no folder {h}/.config/zed)
 Codex: not found (no folder {h}/.codex)
 Claude Code: run this in a terminal (--scope user: for every folder, not only this one):
@@ -249,8 +259,9 @@ fn connect_again_and_remove() {
             "  The file as it was before 3DCraft first changed it: {}",
             backup.display()
         ),
-        format!("Cursor: connected: made {}", cursor.display()),
-        "Next: quit Claude Desktop completely and start it again; restart Cursor.".to_string(),
+        format!("Cursor (Grok Build): connected: made {}", cursor.display()),
+        "Next: quit Claude Desktop completely and start it again; restart Cursor (Grok Build)."
+            .to_string(),
         "Then switch on Allow AI agents in the 3DCraft window (its start screen, or the Help menu)."
             .to_string(),
     ] {
@@ -317,12 +328,18 @@ fn connect_again_and_remove() {
         removed.stdout
     );
     assert_eq!(fs::read_to_string(&claude).unwrap(), CLAUDE);
-    assert_eq!(fs::read_to_string(&cursor).unwrap(), "{}\n");
+    // Cursor's file was made by the connection; its servers object stays.
+    assert_eq!(
+        fs::read_to_string(&cursor).unwrap(),
+        "{\n  \"mcpServers\": {}\n}\n"
+    );
     assert_eq!(fs::read_to_string(&backup).unwrap(), CLAUDE);
 }
 
-/// A tool named and not found, VS Code without GitHub Copilot's folder,
-/// and a file that is not plain JSON: said, nothing made, exit code 1.
+/// A tool named and not found, and a file with comments its tool does not
+/// document: said, nothing made, exit code 1. VS Code without GitHub
+/// Copilot's folder: said, with the file to make, and no failure unless
+/// it was named.
 #[cfg(target_os = "linux")]
 #[test]
 fn what_cannot_be_done_is_said_and_fails() {
@@ -349,7 +366,7 @@ fn what_cannot_be_done_is_said_and_fails() {
     let ran = setup(&dir, &[], &[("HOME", &home)]).failed(1);
     assert!(
         ran.stdout.contains(&format!(
-            "VS Code: found ({}), but the folder of the MCP file it reads, {}, does not exist yet",
+            "VS Code and GitHub Copilot CLI: found ({}), but the folder of the MCP file it reads, {}, does not exist yet",
             home.join(".config/Code/User").display(),
             home.join(".copilot").display()
         )),
@@ -358,7 +375,7 @@ fn what_cannot_be_done_is_said_and_fails() {
     );
     assert!(
         ran.stdout.contains(&format!(
-            "  Put this entry into \"mcpServers\" in {} yourself:\n    \"3dcraft\": {{\n      \"type\": \"stdio\",",
+            "  Make {} with this, or run this again once GitHub Copilot has made the folder:\n    {{\n      \"mcpServers\": {{\n        \"3dcraft\": {{\n          \"type\": \"stdio\",",
             home.join(".copilot/mcp-config.json").display()
         )),
         "{}",
@@ -366,13 +383,13 @@ fn what_cannot_be_done_is_said_and_fails() {
     );
     assert!(
         ran.stdout
-            .contains("  Note: VS Code reads this file through GitHub Copilot"),
+            .contains("  Note: VS Code reads this file with GitHub Copilot, in its Copilot harness, the default for new sessions since VS Code 1.143"),
         "{}",
         ran.stdout
     );
     assert!(
         ran.stdout.contains(&format!(
-            "Gemini CLI: left as it was: {}: it has // comments",
+            "Gemini CLI: left as it was: {}: it has // comments, which 3DCraft does not edit in this file.",
             home.join(".gemini/settings.json").display()
         )),
         "{}",
@@ -380,11 +397,22 @@ fn what_cannot_be_done_is_said_and_fails() {
     );
     assert!(
         ran.stderr
-            .contains("VS Code (no folder for its file), Gemini CLI (file left as it was)"),
+            .ends_with("not every tool was set up: Gemini CLI (file left as it was)\n"),
         "{}",
         ran.stderr
     );
     assert_eq!(files(&dir), before);
+    // VS Code alone: nothing to do unless it is named.
+    fs::remove_dir_all(home.join(".gemini")).unwrap();
+    setup(&dir, &[], &[("HOME", &home)]).ok();
+    let ran = setup(&dir, &["--client", "vscode"], &[("HOME", &home)]).failed(1);
+    assert!(
+        ran.stderr
+            .contains("VS Code and GitHub Copilot CLI (no folder for its file)"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(files(&dir).len(), before.len() - 2);
 }
 
 /// `--headless DIR` writes the headless server with DIR made absolute; the
@@ -415,31 +443,63 @@ fn headless_and_the_appimage_are_written_as_such() {
             work
         ])
     );
-    // A folder whose parent is missing too is refused before anything.
+    // A folder whose parent is missing too, and a file, are refused before
+    // anything.
+    let before = files(&dir);
     let ran = setup(&dir, &["--headless", "no/such/work"], &[("HOME", &home)]).failed(1);
     assert!(
         ran.stderr.contains("neither it nor the folder"),
         "{}",
         ran.stderr
     );
+    fs::write(dir.join("notes.txt"), b"x").unwrap();
+    let ran = setup(&dir, &["--headless", "notes.txt"], &[("HOME", &home)]).failed(1);
+    assert!(
+        ran.stderr.contains("it is a file, not a folder"),
+        "{}",
+        ran.stderr
+    );
+    fs::remove_file(dir.join("notes.txt")).unwrap();
+    assert_eq!(files(&dir), before);
 
+    // An AppImage: ours when this program runs from beneath its mount
+    // (APPDIR, here the folder this test's program is in), else another
+    // program's, inherited from a terminal opened inside it.
     let appimage = dir.join("3DCraft-x86_64.AppImage");
     fs::write(&appimage, b"").unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
-    let ran = setup(
-        &dir,
-        &["--dry-run", "--client", "claude-code"],
-        &[("HOME", &home), ("APPIMAGE", &appimage)],
-    )
-    .ok();
+    let mount = Path::new(&program()).parent().unwrap().to_path_buf();
+    let claude = |env: &[(&str, &Path)]| {
+        setup(&dir, &["--dry-run", "--client", "claude-code"], env)
+            .ok()
+            .stdout
+    };
+    let ours = claude(&[("HOME", &home), ("APPIMAGE", &appimage), ("APPDIR", &mount)]);
     assert!(
-        ran.stdout.contains(&format!(
+        ours.contains(&format!(
             "claude mcp add --scope user 3dcraft -- {} cli mcp --bridge",
             appimage.display()
         )),
-        "{}",
-        ran.stdout
+        "{ours}"
     );
+    let shell_word = |path: &str| craft3d_automation::setup::shell_word(path, false);
+    for borrowed in [
+        vec![("HOME", home.as_path()), ("APPIMAGE", appimage.as_path())],
+        vec![
+            ("HOME", home.as_path()),
+            ("APPIMAGE", appimage.as_path()),
+            ("APPDIR", home.as_path()),
+        ],
+    ] {
+        let theirs = claude(&borrowed);
+        assert!(
+            theirs.contains(&format!(
+                "claude mcp add --scope user 3dcraft -- {} mcp --bridge",
+                shell_word(&program())
+            )),
+            "{theirs}"
+        );
+    }
 
     // A program whose path is not Unicode cannot be written into JSON:
     // said, and nothing written.
@@ -447,7 +507,12 @@ fn headless_and_the_appimage_are_written_as_such() {
     let odd = dir.join(std::ffi::OsStr::from_bytes(b"3DCraft-\xff.AppImage"));
     fs::write(&odd, b"").unwrap();
     let before = files(&dir);
-    let ran = setup(&dir, &[], &[("HOME", &home), ("APPIMAGE", &odd)]).failed(1);
+    let ran = setup(
+        &dir,
+        &[],
+        &[("HOME", &home), ("APPIMAGE", &odd), ("APPDIR", &mount)],
+    )
+    .failed(1);
     assert!(
         ran.stderr.contains("is not valid Unicode"),
         "{}",
@@ -475,4 +540,127 @@ fn without_a_home_nothing_is_looked_for() {
     );
     setup(&dir, &["--client", "cursor"], &[]).failed(1);
     assert_eq!(files(&dir).len(), 1);
+}
+
+/// Every combination of the four flags, in every order, with and without
+/// the value of `--client` and `--headless`: each either does what it says
+/// or is a usage error, and nothing with `--dry-run` on the line writes.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_order_of_the_flags_does_what_it_says() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Flag {
+        Client,
+        DryRun,
+        Remove,
+        Headless,
+    }
+    const START: &str = "{\"mcpServers\": {\"other\": {\"command\": \"x\"}, \"3dcraft\": {\"command\": \"old\", \"args\": []}}}";
+    fn orders(flags: &[Flag]) -> Vec<Vec<Flag>> {
+        let mut found = vec![Vec::new()];
+        for (index, &flag) in flags.iter().enumerate() {
+            let mut rest = flags.to_vec();
+            rest.remove(index);
+            for mut order in orders(&rest) {
+                order.insert(0, flag);
+                found.push(order);
+            }
+        }
+        found
+    }
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    for order in orders(&[Flag::Client, Flag::DryRun, Flag::Remove, Flag::Headless]) {
+        let valued = order
+            .iter()
+            .filter(|f| matches!(f, Flag::Client | Flag::Headless))
+            .count();
+        for omitted in 0..(1u32 << valued) {
+            let mut words = Vec::new();
+            let mut nth = 0;
+            for flag in &order {
+                match flag {
+                    Flag::DryRun => words.push("--dry-run".to_string()),
+                    Flag::Remove => words.push("--remove".to_string()),
+                    Flag::Client | Flag::Headless => {
+                        words.push(
+                            if *flag == Flag::Client {
+                                "--client"
+                            } else {
+                                "--headless"
+                            }
+                            .to_string(),
+                        );
+                        if omitted & (1 << nth) == 0 {
+                            words.push(
+                                if *flag == Flag::Client {
+                                    "cursor"
+                                } else {
+                                    "work"
+                                }
+                                .to_string(),
+                            );
+                        }
+                        nth += 1;
+                    }
+                }
+            }
+            if !lines.contains(&words) {
+                lines.push(words);
+            }
+        }
+    }
+    assert!(lines.len() > 150, "{}", lines.len());
+    let dir = folder("flags");
+    let home = dir.join("home");
+    let file = home.join(".cursor/mcp.json");
+    let work = dir.join("work");
+    let work = work.to_str().unwrap();
+    for words in &lines {
+        fs::create_dir_all(home.join(".cursor")).unwrap();
+        fs::write(&file, START).unwrap();
+        let _ = fs::remove_file(home.join(".cursor/mcp.json.before-3dcraft"));
+        let before = files(&dir);
+        let args: Vec<&str> = words.iter().map(String::as_str).collect();
+        let ran = setup(&dir, &args, &[("HOME", &home)]);
+        let has = |word: &str| words.iter().any(|w| w == word);
+        let missing_value = words.iter().enumerate().any(|(i, w)| {
+            (w == "--client" || w == "--headless")
+                && words.get(i + 1).is_none_or(|next| next.starts_with('-'))
+        });
+        let usage = missing_value || (has("--remove") && has("--headless"));
+        if usage {
+            assert_eq!(ran.code, 2, "{words:?}: {}{}", ran.stdout, ran.stderr);
+            assert_eq!(files(&dir), before, "{words:?}");
+            continue;
+        }
+        assert_eq!(ran.code, 0, "{words:?}: {}{}", ran.stdout, ran.stderr);
+        if has("--dry-run") {
+            assert_eq!(files(&dir), before, "{words:?}");
+            continue;
+        }
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(value["mcpServers"]["other"]["command"], "x", "{words:?}");
+        let ours = &value["mcpServers"]["3dcraft"];
+        if has("--remove") {
+            assert!(ours.is_null(), "{words:?}: {value}");
+        } else if has("--headless") {
+            assert_eq!(
+                ours["args"],
+                serde_json::json!([
+                    "mcp",
+                    "--automation-read-root",
+                    work,
+                    "--automation-write-root",
+                    work
+                ]),
+                "{words:?}"
+            );
+        } else {
+            assert_eq!(
+                ours["args"],
+                serde_json::json!(["mcp", "--bridge"]),
+                "{words:?}"
+            );
+        }
+    }
 }

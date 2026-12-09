@@ -28,8 +28,10 @@ mod write;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_random;
 
-pub use paths::{Places, Platform};
+pub use paths::{Places, Platform, own_appimage};
 
 use json::{Entry, Field};
 use serde_json::Value;
@@ -48,7 +50,8 @@ pub enum Client {
     Cursor,
     VsCode,
     Gemini,
-    Windsurf,
+    /// Devin Desktop (Windsurf until 2026-06-02) and the Devin CLI.
+    Devin,
     Zed,
     /// Print only: its configuration is TOML (writing it would need a new
     /// dependency).
@@ -63,7 +66,7 @@ impl Client {
         Client::Cursor,
         Client::VsCode,
         Client::Gemini,
-        Client::Windsurf,
+        Client::Devin,
         Client::Zed,
         Client::Codex,
         Client::ClaudeCode,
@@ -76,7 +79,7 @@ impl Client {
             Client::Cursor => "cursor",
             Client::VsCode => "vscode",
             Client::Gemini => "gemini",
-            Client::Windsurf => "windsurf",
+            Client::Devin => "windsurf",
             Client::Zed => "zed",
             Client::Codex => "codex",
             Client::ClaudeCode => "claude-code",
@@ -87,18 +90,31 @@ impl Client {
     pub fn label(self) -> &'static str {
         match self {
             Client::ClaudeDesktop => "Claude Desktop",
-            Client::Cursor => "Cursor",
-            Client::VsCode => "VS Code",
+            Client::Cursor => "Cursor (Grok Build)",
+            Client::VsCode => "VS Code and GitHub Copilot CLI",
             Client::Gemini => "Gemini CLI",
-            Client::Windsurf => "Windsurf",
+            Client::Devin => "Devin Desktop (Windsurf), Devin CLI",
             Client::Zed => "Zed",
             Client::Codex => "Codex",
             Client::ClaudeCode => "Claude Code",
         }
     }
 
+    /// Other names `--client` takes: the words the tools' documentation
+    /// uses now.
+    pub fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Client::Cursor => &["grok-build"],
+            Client::VsCode => &["copilot"],
+            Client::Devin => &["devin"],
+            _ => &[],
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Client> {
-        Client::ALL.into_iter().find(|client| client.name() == name)
+        Client::ALL
+            .into_iter()
+            .find(|client| client.name() == name || client.aliases().contains(&name))
     }
 
     /// What the person does after the tool's file changed, for it to
@@ -108,12 +124,12 @@ impl Client {
             // "After saving the configuration file, completely quit Claude
             // Desktop and restart it." (modelcontextprotocol.io)
             Client::ClaudeDesktop => "quit Claude Desktop completely and start it again",
-            Client::Cursor => "restart Cursor",
-            Client::VsCode => "restart VS Code",
+            // "For custom servers, update your local files and restart Grok
+            // Build." (docs.grok.com/build/agents-window/mcp)
+            Client::Cursor => "restart Cursor (Grok Build)",
+            Client::VsCode => "restart VS Code and GitHub Copilot CLI",
             Client::Gemini => "start Gemini CLI again",
-            // "Make sure to press the refresh button after you add a new
-            // MCP plugin." (docs.devin.ai, Windsurf Cascade MCP)
-            Client::Windsurf => "press refresh in Windsurf's MCP servers, or restart it",
+            Client::Devin => "restart Devin Desktop and the Devin CLI",
             Client::Zed => "restart Zed",
             Client::Codex => "start Codex again",
             Client::ClaudeCode => "start Claude Code again",
@@ -136,7 +152,7 @@ impl Client {
             fields
         };
         let (servers_key, fields, comments) = match self {
-            Client::ClaudeDesktop | Client::Gemini | Client::Windsurf => {
+            Client::ClaudeDesktop | Client::Gemini | Client::Devin => {
                 ("mcpServers", command_fields(), false)
             }
             // Cursor's table of stdio fields: "type | Yes".
@@ -167,12 +183,14 @@ impl Client {
     fn note(self, platform: Platform) -> Option<&'static str> {
         match (self, platform) {
             (Client::ClaudeDesktop, Platform::Windows) => Some(
-                "the Store (MSIX) build of Claude Desktop may read another copy of this file; \
-                 this was not tried on a real Windows",
+                "the Store (MSIX) build of Claude Desktop, which the installer from \
+                 claude.ai/download is, reads a copy of this file under \
+                 %LOCALAPPDATA%\\Packages\\Claude_* instead; none was found here. This was \
+                 not tried on a real Windows",
             ),
             (Client::VsCode, _) => Some(
-                "VS Code reads this file through GitHub Copilot; its documentation names no \
-                 version from which it does, so an older VS Code may not",
+                "VS Code reads this file with GitHub Copilot, in its Copilot harness, the \
+                 default for new sessions since VS Code 1.143; an older VS Code may not",
             ),
             _ => None,
         }
@@ -268,18 +286,28 @@ pub enum Outcome {
         why: String,
     },
     /// The tool is there but the folder of the MCP file it reads is not
-    /// (VS Code without `~/.copilot`): the entry to paste, nothing made.
+    /// (VS Code without `~/.copilot`): the whole file to make (`file_text`),
+    /// nothing made.
     NoFolder {
         found: PathBuf,
         folder: PathBuf,
+        file_text: String,
+    },
+    /// Windows: Claude Desktop's MSIX package has a copy of its folder, so
+    /// the documented file may not be the one it reads; neither is written,
+    /// the entry is given to paste.
+    PackagedCopy {
+        documented: PathBuf,
+        packaged: PathBuf,
         paste: String,
     },
     /// Our entry is added; `new_file` when the file is made.
     Connect {
         new_file: bool,
     },
-    /// Our entry is there with another command (shown as it was); our
-    /// fields are replaced, any other field the tool added is kept.
+    /// Our entry is there with another command (shown as it was), or
+    /// without a field 3DCraft writes: its `command` and `args` are
+    /// replaced, a missing field added, every other field kept.
     Update {
         previous: String,
     },
@@ -316,12 +344,15 @@ impl Outcome {
     }
 
     /// True when the person has nothing more to do about this tool for the
-    /// run to have done its work: false for a refusal, a failure, a
-    /// folder to make, and a tool named on the command line and not found.
+    /// run to have done its work: false for a refusal, a failure, two
+    /// copies of Claude Desktop's file, and a tool named on the command
+    /// line and not found or without the folder of its file.
     pub fn handled(&self, named: bool) -> bool {
         match self {
-            Outcome::NotFound { .. } | Outcome::NoPlace { .. } => !named,
-            Outcome::NoFolder { .. } | Outcome::Refused { .. } | Outcome::Failed { .. } => false,
+            Outcome::NotFound { .. } | Outcome::NoPlace { .. } | Outcome::NoFolder { .. } => !named,
+            Outcome::PackagedCopy { .. } | Outcome::Refused { .. } | Outcome::Failed { .. } => {
+                false
+            }
             Outcome::Connect { .. }
             | Outcome::Update { .. }
             | Outcome::AlreadyConnected
@@ -421,18 +452,40 @@ fn plan_one(places: &Places, command: &ServerCommand, client: Client, mode: Mode
         };
         return planned;
     };
+    let connecting = mode == Mode::Connect;
+    if connecting
+        && client == Client::ClaudeDesktop
+        && let Some(packaged) = paths::claude_package_file(places)
+    {
+        // Which copy this Claude Desktop reads cannot be told from here
+        // (the documented folder need not even exist): nothing is
+        // written, and the person is told both.
+        planned.note = None;
+        planned.outcome = Outcome::PackagedCopy {
+            documented: file,
+            packaged,
+            paste,
+        };
+        return planned;
+    }
     if !place.dir.is_dir() {
         planned.outcome = match place.tool_dir.filter(|dir| dir.is_dir()) {
-            Some(found) if mode == Mode::Connect => Outcome::NoFolder {
-                found,
-                folder: place.dir,
-                paste,
-            },
+            Some(found) if mode == Mode::Connect => {
+                match json::fresh(spec.servers_key, SERVER_NAME, &spec.entry)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                {
+                    Ok(file_text) => Outcome::NoFolder {
+                        found,
+                        folder: place.dir,
+                        file_text,
+                    },
+                    Err(why) => Outcome::Failed { why },
+                }
+            }
             _ => Outcome::NotFound { looked: place.dir },
         };
         return planned;
     }
-    let connecting = mode == Mode::Connect;
     let refused = |why: String| Outcome::Refused {
         why,
         paste: connecting.then(|| paste.clone()),
@@ -501,6 +554,14 @@ fn plan_one(places: &Places, command: &ServerCommand, client: Client, mode: Mode
             Err(why) => (refused(why), None),
         },
     };
+    // No change without a backup: a folder or a link where it goes stops
+    // the change before it is planned.
+    if after.is_some()
+        && let Err(why) = write::backup_room(&target)
+    {
+        planned.outcome = refused(why);
+        return planned;
+    }
     if connecting && after.is_some() {
         planned.entry = Some(paste);
     }

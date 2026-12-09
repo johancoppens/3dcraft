@@ -10,7 +10,7 @@
 
 use super::Client;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The operating system whose layout of folders is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,9 @@ pub struct Places {
     pub home: Option<PathBuf>,
     /// `APPDATA` (Windows).
     pub appdata: Option<PathBuf>,
+    /// `LOCALAPPDATA` (Windows): where an MSIX package's copy of Claude
+    /// Desktop's folder lies.
+    pub localappdata: Option<PathBuf>,
     /// `XDG_CONFIG_HOME` (Linux and macOS), used where a tool's
     /// documentation says it follows it.
     pub xdg_config_home: Option<PathBuf>,
@@ -61,6 +64,7 @@ impl Places {
             platform,
             home,
             appdata,
+            localappdata: None,
             xdg_config_home: None,
             copilot_home: None,
             gemini_cli_home: None,
@@ -80,6 +84,7 @@ impl Places {
             platform,
             home: var(if windows { "USERPROFILE" } else { "HOME" }),
             appdata: if windows { var("APPDATA") } else { None },
+            localappdata: if windows { var("LOCALAPPDATA") } else { None },
             // "All paths set in these environment variables must be
             // absolute. If an implementation encounters a relative path in
             // any of these variables it should consider the path invalid and
@@ -127,6 +132,71 @@ fn absolute(name: &str, value: Option<&PathBuf>) -> Result<PathBuf, String> {
             super::printable(&path.display().to_string())
         )),
     }
+}
+
+/// Most entries looked at in `%LOCALAPPDATA%\Packages`: a person has a
+/// few hundred packages.
+const MAX_PACKAGES: usize = 10_000;
+
+/// On Windows, Claude Desktop's file in the folder of its MSIX package, when
+/// that folder exists: `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`.
+/// The installer from claude.ai/download is that package, and its app
+/// reads this copy rather than the documented one (Anthropic's bug report
+/// anthropics/claude-code#26073, open since 2026-02-16: "the app reads from
+/// the virtualized path, but tells the user to edit a completely different
+/// file at the real path"; claude.com/docs/third-party/claude-desktop/data-storage
+/// documents the package's `LocalCache` folders for its other data). The
+/// first such package by name, so the answer does not depend on the order
+/// the folder is listed in.
+pub(super) fn claude_package_file(places: &Places) -> Option<PathBuf> {
+    if places.platform != Platform::Windows {
+        return None;
+    }
+    let packages = places
+        .localappdata
+        .as_ref()
+        .filter(|path| path.is_absolute())?
+        .join("Packages");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&packages)
+        .ok()?
+        .take(MAX_PACKAGES)
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("Claude_"))
+        .map(|entry| {
+            entry
+                .path()
+                .join("LocalCache")
+                .join("Roaming")
+                .join("Claude")
+        })
+        .filter(|dir| dir.is_dir())
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .next()
+        .map(|dir| dir.join("claude_desktop_config.json"))
+}
+
+/// The AppImage this program runs from, if it runs from one: `appimage`
+/// (`$APPIMAGE`) when this program, `exe`, lies beneath `appdir`
+/// (`$APPDIR`, the AppImage's mount), all three absolute and there. The
+/// AppImage runtime hands both variables to every program started from an
+/// AppImage, so in a terminal opened inside another program's AppImage they
+/// name that program: never ours unless we run from its mount. One rule for
+/// `craft3d-cli mcp setup` and the window's panel (`apps/craft3d`).
+pub fn own_appimage(
+    appimage: Option<&Path>,
+    appdir: Option<&Path>,
+    exe: Option<&Path>,
+) -> Option<PathBuf> {
+    let appimage = appimage.filter(|path| path.is_absolute() && path.is_file())?;
+    let appdir = appdir.filter(|path| path.is_absolute() && path.is_dir())?;
+    let exe = exe.filter(|path| path.is_absolute() && path.exists())?;
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved(exe)
+        .starts_with(resolved(appdir))
+        .then(|| appimage.to_path_buf())
 }
 
 /// Where one tool keeps its MCP servers.
@@ -224,14 +294,22 @@ pub(super) fn place(client: Client, places: &Places) -> Result<Place, String> {
             };
             Place::file(root.join(".gemini"), "settings.json")
         }
-        // https://docs.devin.ai/windsurf/plugins/cascade/mcp (Windsurf
-        // Cascade MCP configuration): "macOS and Linux:
-        // ~/.config/devin/mcp_config.json, or
-        // $XDG_CONFIG_HOME/devin/mcp_config.json when XDG_CONFIG_HOME is
-        // set." "Windows: %AppData%/devin/mcp_config.json by default."
-        Client::Windsurf => {
+        // Devin Desktop, the new name of Windsurf since 2026-06-02 ("On June
+        // 2, 2026, Windsurf is becoming Devin Desktop.",
+        // https://docs.devin.ai/desktop/devin-desktop-faq.md), whose default
+        // agent is Devin Local ("New tabs start with Devin Local when you
+        // haven't chosen a preferred agent.", .../desktop/devin-local/overview.md):
+        // "User | ~/.config/devin/mcp_config.json"
+        // (https://docs.devin.ai/desktop/devin-local/customizations.md). The
+        // Devin CLI: "global (~/.config/devin/mcp_config.json;
+        // %APPDATA%\devin\mcp_config.json on Windows)", `mcpServers`,
+        // `command` required, `args` and `env` optional
+        // (https://docs.devin.ai/cli/extensibility/mcp/configuration.md).
+        // Neither page names XDG_CONFIG_HOME (only the Windsurf JetBrains
+        // plugin's page does), so it is not followed here.
+        Client::Devin => {
             let config = match platform {
-                Platform::Linux | Platform::MacOs => places.xdg_config()?,
+                Platform::Linux | Platform::MacOs => places.home()?.join(".config"),
                 Platform::Windows => places.appdata()?,
             };
             Place::file(config.join("devin"), "mcp_config.json")

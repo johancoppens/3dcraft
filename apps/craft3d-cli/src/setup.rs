@@ -21,24 +21,35 @@ Usage: craft3d-cli mcp setup [--client NAME]... [--dry-run] [--remove]
 Connects the AI tools found on this computer to 3DCraft: writes the 3dcraft
 entry into each tool's MCP configuration file, so the tool starts
 `craft3d-cli mcp --bridge` and its agent models in the 3DCraft window you
-are watching. Only the 3dcraft entry is added, changed or removed: every
-other byte of the file stays as it was. Before its first change a file is
-copied beside it as FILE.before-3dcraft (kept, never overwritten). A file
-that is not plain JSON (Zed's may have // comments), not UTF-8, larger
-than 4 MiB, read-only or not a file is left as it is, and the entry is
-printed for you to paste. Nothing is sent over the network and no program
-is started.
+are watching. Only the 3dcraft entry is added, changed or taken out, with
+the object of servers it goes in when the file has none (taking the entry
+out leaves that object); every other byte of the file stays as it was,
+except the spaces inside an empty object the entry goes into, and those
+left in an object it was alone in, which comes back as {}.
+In an entry that is there, `command` and `args` are set; `type`, `tools`
+and `env` only where they are missing, so what you set in them stays.
+Before its first change a file is copied beside it as FILE.before-3dcraft
+(kept, never overwritten; no file is changed where that copy cannot be
+made). A file with comments its tool does not document (Zed's // comments
+are kept), not valid JSON or UTF-8, larger than 4 MiB, read-only or not a
+file is left as it is, and the entry is printed for you to paste. Nothing
+is sent over the network and no program is started. Run it as yourself,
+not under sudo: it refuses to replace a file another user owns.
 
 Tools and the files written (~ is your home folder):
   claude-desktop  Claude Desktop: claude_desktop_config.json in
-                  ~/.config/Claude, ~/Library/Application Support/Claude
-                  or %APPDATA%\\Claude
-  cursor          Cursor: ~/.cursor/mcp.json
-  vscode          VS Code, through GitHub Copilot: ~/.copilot/mcp-config.json
-                  (COPILOT_HOME moves it)
+                  ~/.config/Claude, ~/Library/Application Support/Claude or
+                  %APPDATA%\\Claude. On Windows, where its Store (MSIX)
+                  build keeps a copy of that folder (beneath
+                  %LOCALAPPDATA%\\Packages), nothing is written: both
+                  files are named, with the entry to paste
+  cursor          Cursor (Grok Build; also grok-build): ~/.cursor/mcp.json
+  vscode          VS Code and GitHub Copilot CLI (also copilot):
+                  ~/.copilot/mcp-config.json (COPILOT_HOME moves it), read
+                  by VS Code 1.143 and later with GitHub Copilot
   gemini          Gemini CLI: ~/.gemini/settings.json (GEMINI_CLI_HOME)
-  windsurf        Windsurf: mcp_config.json in ~/.config/devin
-                  (XDG_CONFIG_HOME) or %APPDATA%\\devin
+  windsurf        Devin Desktop (Windsurf) and the Devin CLI (also devin):
+                  ~/.config/devin/mcp_config.json or %APPDATA%\\devin
   zed             Zed: settings.json in ~/.config/zed or %APPDATA%\\Zed
   codex           Codex: prints the `codex mcp add` command to run
   claude-code     Claude Code: prints the `claude mcp add` command to run
@@ -52,10 +63,13 @@ Options:
   --remove        Take the 3dcraft entry out instead (the backup stays)
   --headless DIR  Connect the headless server instead of the window:
                   `mcp --automation-read-root DIR --automation-write-root
-                  DIR`, so the agent reads and writes files beneath DIR
+                  DIR`, so the agent reads and writes files beneath DIR (a
+                  folder, or one to be made in a folder that exists; a
+                  name that starts with - is written ./-name)
 
 Exit codes: 0 every tool was handled; 1 a file was left as it was, a
-write failed, or a tool named was not found; 2 usage error.";
+write failed, Claude Desktop's file is in two places, or a tool named was
+not found or has no folder for its file; 2 usage error.";
 
 #[derive(Default)]
 struct Options {
@@ -75,7 +89,7 @@ fn parse(mut args: Args) -> Result<Parsed<Options>, CliError> {
                     return Ok(Parsed::Help);
                 }
                 "--client" => {
-                    let value = args.value(&name, inline)?;
+                    let value = flag_value(&mut args, &name, inline, "a tool's name")?;
                     let client = Client::from_name(&value).ok_or_else(|| {
                         let names: Vec<&str> = Client::ALL.iter().map(|c| c.name()).collect();
                         CliError::Usage(format!(
@@ -97,7 +111,7 @@ fn parse(mut args: Args) -> Result<Parsed<Options>, CliError> {
                     if options.headless.is_some() {
                         return Err(CliError::Usage(format!("`{name}` was given twice")));
                     }
-                    options.headless = Some(args.value(&name, inline)?);
+                    options.headless = Some(flag_value(&mut args, &name, inline, "a folder")?);
                 }
                 _ => return Err(CliError::Usage(format!("unknown flag `{name}`"))),
             },
@@ -113,6 +127,24 @@ fn parse(mut args: Args) -> Result<Parsed<Options>, CliError> {
         ));
     }
     Ok(Parsed::Run(options))
+}
+
+/// The value of `flag`, which may not look like a flag: `--headless
+/// --dry-run` would otherwise take `--dry-run` for the folder and not be
+/// a dry run.
+fn flag_value(
+    args: &mut Args,
+    flag: &str,
+    inline: Option<String>,
+    what: &str,
+) -> Result<String, CliError> {
+    let value = args.value(flag, inline)?;
+    if value.starts_with('-') {
+        return Err(CliError::Usage(format!(
+            "`{flag}` needs {what}, not `{value}`"
+        )));
+    }
+    Ok(value)
 }
 
 pub(crate) fn setup(args: Args) -> Result<Parsed<()>, CliError> {
@@ -178,9 +210,14 @@ fn server_command(
     env: &dyn Fn(&str) -> Option<OsString>,
     headless: Option<&str>,
 ) -> Result<ServerCommand, CliError> {
-    let appimage = env("APPIMAGE")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_file());
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::path::absolute(exe).ok());
+    let appimage = setup::own_appimage(
+        env("APPIMAGE").map(PathBuf::from).as_deref(),
+        env("APPDIR").map(PathBuf::from).as_deref(),
+        exe.as_deref(),
+    );
     let (path, prefix) = match appimage {
         Some(path) => (path, vec!["cli".to_string()]),
         None => {
@@ -201,6 +238,11 @@ fn server_command(
     let wanted = std::path::absolute(dir).map_err(|e| {
         CliError::Failed(format!("`--headless {dir}`: cannot use this folder: {e}"))
     })?;
+    if wanted.exists() && !wanted.is_dir() {
+        return Err(CliError::Failed(format!(
+            "`--headless {dir}`: it is a file, not a folder"
+        )));
+    }
     // The server makes a missing write root when its parent exists.
     if !wanted.is_dir() && !wanted.parent().is_some_and(Path::is_dir) {
         return Err(CliError::Failed(format!(
@@ -231,6 +273,7 @@ fn short(outcome: &Outcome) -> &'static str {
         Outcome::NotFound { .. } => "not found",
         Outcome::NoPlace { .. } => "no home folder",
         Outcome::NoFolder { .. } => "no folder for its file",
+        Outcome::PackagedCopy { .. } => "its file is in two places",
         Outcome::Refused { .. } => "file left as it was",
         Outcome::Failed { .. } => "failed",
         _ => "done",
@@ -323,7 +366,7 @@ impl Report<'_> {
             Outcome::NoFolder {
                 found,
                 folder,
-                paste,
+                file_text,
             } => {
                 lines.push(format!(
                     "{label}: found ({}), but the folder of the MCP file it reads, {}, does not exist yet; 3DCraft makes no folder of another program.",
@@ -331,7 +374,28 @@ impl Report<'_> {
                     shown(folder)
                 ));
                 lines.push(format!(
-                    "  Put this entry into \"{key}\" in {file} yourself:"
+                    "  Make {file} with this, or run this again once GitHub Copilot has made the folder:"
+                ));
+                lines.push(indented(file_text.trim_end()));
+            }
+            Outcome::PackagedCopy {
+                documented,
+                packaged,
+                paste,
+            } => {
+                lines.push(format!(
+                    "{label}: not changed: its file may be in two places, and which one this Claude Desktop reads cannot be told from here."
+                ));
+                lines.push(format!(
+                    "  The file Claude's documentation names: {}",
+                    shown(documented)
+                ));
+                lines.push(format!(
+                    "  The copy the Store (MSIX) build reads, the installer from claude.ai/download (Anthropic's bug report anthropics/claude-code#26073): {}",
+                    shown(packaged)
+                ));
+                lines.push(format!(
+                    "  Put this entry into \"{key}\" in the one your Claude Desktop reads (in Settings › Developer › Edit Config it may open the other); this was not tried on a real Windows:"
                 ));
                 lines.push(indented(paste));
             }

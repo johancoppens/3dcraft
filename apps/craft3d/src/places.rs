@@ -119,9 +119,14 @@ pub fn data_folder(options: &Options, env: &dyn Fn(&str) -> Option<String>) -> O
 
 /// How an MCP client starts the bridge to this window: `craft3d-cli`
 /// beside this program when it is there (as the installers put it), else
-/// by its name on the `PATH`. Started from an AppImage (`$APPIMAGE`), it is
-/// the AppImage itself, run as `<AppImage> cli`: the running program's own
-/// path is the AppImage's temporary mount, gone when it stops.
+/// by its name on the `PATH`. Started from an AppImage (`$APPIMAGE`, when
+/// this program lies beneath its mount `$APPDIR`), it is the AppImage
+/// itself, run as `<AppImage> cli`: the running program's own path is the
+/// AppImage's temporary mount, gone when it stops. An `$APPIMAGE` this
+/// program merely inherited (started from a terminal inside another
+/// program's AppImage) names that program and is not used
+/// (`craft3d_automation::setup::own_appimage`, the rule `craft3d-cli mcp
+/// setup` follows too).
 pub fn agent_setup(env: &dyn Fn(&str) -> Option<String>) -> AgentSetup {
     let exe = std::env::current_exe()
         .ok()
@@ -136,8 +141,12 @@ fn setup_for(env: &dyn Fn(&str) -> Option<String>, exe: Option<&Path>) -> AgentS
     } else {
         "craft3d-cli"
     };
-    let appimage =
-        env("APPIMAGE").filter(|path| Path::new(path).is_absolute() && Path::new(path).is_file());
+    let appimage = craft3d_automation::setup::own_appimage(
+        env("APPIMAGE").as_deref().map(Path::new),
+        env("APPDIR").as_deref().map(Path::new),
+        exe,
+    )
+    .and_then(|appimage| appimage.to_str().map(str::to_string));
     let (cli, cli_prefix) = match appimage {
         Some(appimage) => (appimage, vec!["cli".to_string()]),
         None => {
@@ -519,11 +528,32 @@ mod tests {
             "USERPROFILE" => Some(r"C:\Users\me".to_string()),
             _ => None,
         };
-        let mount = Path::new("/tmp/.mount_3DCraftAbc/usr/bin/craft3d");
-        let setup = setup_for(&env, Some(mount));
+        // The program runs from the AppImage's mount, which APPDIR names.
+        let mount = dir.join(".mount_3DCraftAbc");
+        let program = mount.join("usr").join("bin").join("craft3d");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"").unwrap();
+        let appdir = mount.to_str().unwrap().to_string();
+        let own = |name: &str| match name {
+            "APPDIR" => Some(appdir.clone()),
+            other => env(other),
+        };
+        let setup = setup_for(&own, Some(&program));
         assert_eq!(setup.cli, path);
         assert_eq!(setup.cli_prefix, ["cli"]);
         assert!(!setup.claude_command().contains(".mount_"));
+        // An APPIMAGE inherited from another program's AppImage (a terminal
+        // opened in it): this program is not beneath the mount APPDIR
+        // names, or no mount is named, so the AppImage is not copied.
+        let other_mount = dir.join(".mount_OtherXyz");
+        std::fs::create_dir_all(&other_mount).unwrap();
+        let other_dir = other_mount.to_str().unwrap().to_string();
+        let borrowed = |name: &str| match name {
+            "APPDIR" => Some(other_dir.clone()),
+            other => env(other),
+        };
+        assert!(setup_for(&borrowed, Some(&program)).cli_prefix.is_empty());
+        assert!(setup_for(&env, Some(&program)).cli_prefix.is_empty());
         // Not an AppImage, and no craft3d-cli beside it: by name.
         let plain = |name: &str| (name == "HOME").then(|| "/home/me".to_string());
         let setup = setup_for(&plain, Some(Path::new("/opt/3dcraft/bin/craft3d")));

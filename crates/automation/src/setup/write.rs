@@ -114,7 +114,37 @@ pub(super) fn backup_path(target: &Path) -> Option<PathBuf> {
     Some(target.with_file_name(name))
 }
 
+/// Whether the backup of `target` can be kept: nothing is there yet, or a
+/// plain file is (the copy from before 3DCraft first changed it). A
+/// folder, a link or anything else in its place stops the change: 3DCraft
+/// changes no file it could not keep a copy of.
+pub(super) fn backup_room(target: &Path) -> Result<(), String> {
+    let path = backup_path(target).ok_or_else(|| "the file has no name".to_string())?;
+    let shown = super::printable(&path.display().to_string());
+    let in_the_way = |what: &str| {
+        format!(
+            "{shown}, where the copy of the file goes before 3DCraft first changes it, is {what}; \
+             3DCraft changes no file it cannot keep a copy of"
+        )
+    };
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot look at {shown}: {e}")),
+        Ok(meta) if meta.file_type().is_symlink() => Err(in_the_way("a link")),
+        Ok(meta) if meta.is_dir() => Err(in_the_way("a folder")),
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(in_the_way("not a plain file")),
+    }
+}
+
 /// Writes `change`; the backup, when the file existed.
+///
+/// In this order: the file read again and found as planned; the file's own
+/// write permission asked (a rename needs only the folder's); the new bytes
+/// written to a temporary file beside it, whose owner must be the file's
+/// (or, for a new file, the folder's): run as another user, under `sudo`,
+/// it would leave a file that user owns in the person's home; then the
+/// backup; then the rename over the file.
 pub(super) fn commit(change: &Change) -> Result<Option<PathBuf>, String> {
     let shown = super::printable(&change.file.display().to_string());
     let unchanged = match (read(&change.file), &change.before) {
@@ -139,30 +169,46 @@ pub(super) fn commit(change: &Change) -> Result<Option<PathBuf>, String> {
         }
     };
     if original.is_some() {
-        // Rename needs only the folder's permission; the file's own is
-        // asked here, so a file this user may not write is not replaced.
         OpenOptions::new()
             .write(true)
             .open(&change.target)
             .map_err(|e| format!("cannot write {shown}: {e}"))?;
+        backup_room(&change.target)?;
     }
-    let backup = match (&change.before, &original) {
-        (Some(before), Some(meta)) => Some(backup(&change.target, before, meta)?),
-        _ => None,
+    let dir = change
+        .target
+        .parent()
+        .ok_or_else(|| format!("{shown} has no folder"))?;
+    let owner = match &original {
+        Some(meta) => meta.clone(),
+        None => fs::metadata(dir).map_err(|e| format!("cannot read the folder of {shown}: {e}"))?,
     };
-    replace(&change.target, &change.after, original.as_ref())?;
-    Ok(backup)
+    let temp = write_temp(&change.target, &change.after, original.as_ref())?;
+    let done = same_owner(&temp, &owner, &shown)
+        .and_then(|()| match (&change.before, &original) {
+            (Some(before), Some(meta)) => backup(&change.target, before, meta).map(Some),
+            _ => Ok(None),
+        })
+        .and_then(|backup| {
+            fs::rename(&temp, &change.target)
+                .map(|()| backup)
+                .map_err(|e| format!("cannot write {shown}: {e}"))
+        });
+    if done.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    done
 }
 
-/// Copies `bytes` to the backup of `target`, unless one is there.
+/// Copies `bytes` to the backup of `target`, unless one is there (a plain
+/// file: [`backup_room`] was asked first).
 fn backup(target: &Path, bytes: &[u8], meta: &fs::Metadata) -> Result<PathBuf, String> {
     let path = backup_path(target).ok_or_else(|| "the file has no name".to_string())?;
     let shown = super::printable(&path.display().to_string());
-    match fs::symlink_metadata(&path) {
+    backup_room(target)?;
+    if path.is_file() {
         // There already: the file from before 3DCraft first changed it.
-        Ok(_) => return Ok(path),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot make the backup {shown}: {e}")),
+        return Ok(path);
     }
     let mut options = OpenOptions::new();
     // create_new: never overwrites, and never follows a link left there.
@@ -170,7 +216,6 @@ fn backup(target: &Path, bytes: &[u8], meta: &fs::Metadata) -> Result<PathBuf, S
     keep_mode(&mut options, Some(meta));
     let mut file = match options.open(&path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(path),
         Err(e) => return Err(format!("cannot make the backup {shown}: {e}")),
     };
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -182,9 +227,13 @@ fn backup(target: &Path, bytes: &[u8], meta: &fs::Metadata) -> Result<PathBuf, S
     Ok(path)
 }
 
-/// Replaces `target` by `bytes` through a temporary file beside it, with
-/// `original`'s permissions when it had a file.
-fn replace(target: &Path, bytes: &[u8], original: Option<&fs::Metadata>) -> Result<(), String> {
+/// `bytes` in a new temporary file beside `target`, synced, with
+/// `original`'s permissions when it had a file; its path.
+fn write_temp(
+    target: &Path,
+    bytes: &[u8],
+    original: Option<&fs::Metadata>,
+) -> Result<PathBuf, String> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let shown = super::printable(&target.display().to_string());
     let dir = target
@@ -214,14 +263,41 @@ fn replace(target: &Path, bytes: &[u8], original: Option<&fs::Metadata>) -> Resu
     {
         written = fs::set_permissions(&temp, meta.permissions());
     }
-    if written.is_ok() {
-        written = fs::rename(&temp, target);
-    }
     if let Err(e) = written {
         let _ = fs::remove_file(&temp);
         return Err(format!("cannot write {shown}: {e}"));
     }
+    Ok(temp)
+}
+
+/// Whether the file this run made, `made`, has `owner`'s owner: a run as
+/// another user (root, under `sudo` with the person's HOME) would leave
+/// files the person cannot change in their home.
+#[cfg(unix)]
+fn same_owner(made: &Path, owner: &fs::Metadata, shown: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let made = fs::symlink_metadata(made).map_err(|e| format!("cannot write {shown}: {e}"))?;
+    if owner_matches(made.uid(), owner.uid()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "this runs as another user (user id {}) than the one who owns {shown} (user id {}): \
+             run it as yourself, not under sudo; nothing was written",
+            made.uid(),
+            owner.uid()
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn same_owner(_made: &Path, _owner: &fs::Metadata, _shown: &str) -> Result<(), String> {
     Ok(())
+}
+
+/// The rule of [`same_owner`], on user ids.
+#[cfg(unix)]
+pub(super) fn owner_matches(made: u32, owner: u32) -> bool {
+    made == owner
 }
 
 /// Makes `options` create the file with `meta`'s permission bits, so a

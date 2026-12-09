@@ -227,17 +227,25 @@ With the steps below, **the agent models in the window you are watching**. That 
    ```
 
    It looks for the AI tools on your computer and writes the `3dcraft` entry into each one's MCP
-   configuration file: **Claude Desktop**, **Cursor**, **VS Code** (through GitHub Copilot's file,
-   `~/.copilot/mcp-config.json`), **Gemini CLI**, **Windsurf** and **Zed**. Only that entry changes: every
-   other server and setting in the file stays exactly as it was, and before the first change the file is
-   copied beside it as `<file>.before-3dcraft`. A file it cannot change safely (one with comments, or that
-   is not valid JSON) it leaves alone, and it prints the entry for you to paste. For **Claude Code** and
-   **Codex** it prints the line to run (Claude Code's with `--scope user`: for every folder, not only the
-   one you type it in). `--client cursor` does one tool; `--remove` takes the entry out again;
-   `craft3d-cli mcp setup --help` lists where each tool's file is. Two things it cannot promise: on
-   Windows the Store (MSIX) build of Claude Desktop may read another copy of its file, and an older VS
-   Code may not read GitHub Copilot's file; neither has been tried yet on a real Windows or Mac. If 3DCraft
-   does not show up in the tool after a restart, paste the entry by hand as below.
+   configuration file: **Claude Desktop**, **Cursor** (now Grok Build), **VS Code** and the **GitHub
+   Copilot CLI** (through GitHub Copilot's file, `~/.copilot/mcp-config.json`, which VS Code reads from
+   version 1.143 on), **Gemini CLI**, **Devin Desktop** (formerly Windsurf) with the **Devin CLI**, and
+   **Zed**. Only that entry changes, with the object of servers it goes in when the file has none (taking
+   the entry out leaves that object, empty): every other server and setting in the file stays exactly as
+   it was, and so does anything you set in the entry besides its `command` and `args`. Before the first
+   change the file is copied beside it as `<file>.before-3dcraft`; where that copy cannot be made, the
+   file is not changed. A file it cannot change safely (with comments its tool does not document, or not
+   valid JSON) it leaves alone, and it prints the entry for you to paste; Zed's `//` comments are kept.
+   For **Claude Code** and **Codex** it prints the line to run (Claude Code's with `--scope user`: for
+   every folder, not only the one you type it in). `--client cursor` does one tool; `--remove` takes the
+   entry out again; `craft3d-cli mcp setup --help` lists where each tool's file is. Run it as yourself,
+   not with `sudo`.
+
+   On Windows, Claude Desktop from claude.ai/download is a Store (MSIX) package, which reads a copy of
+   its file in its own folder under `%LOCALAPPDATA%\Packages`. Where that folder is there, `mcp setup`
+   writes neither file: it names both and prints the entry to paste into the one your Claude Desktop
+   reads. None of this has been tried yet on a real Windows or Mac. If 3DCraft does not show up in a tool
+   after a restart, paste the entry by hand as below.
 
    Or copy it from the panel: with the switch on, the panel shows what to copy, under **Connect**:
    - For **Claude Code**, click **Copy command** and paste the line into a terminal:
