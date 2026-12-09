@@ -762,16 +762,39 @@ fn probe_flat() {
             })
             .unwrap_or_default()
     };
-    for variant in [b'C', b'E', b'T', b'K'] {
-        let name = variant as char;
+    for (variant, len, radius) in [
+        (b'C', "20 mm", "3 mm"),
+        (b'C', "40 mm", "2 mm"),
+        (b'C', "40 mm", "3 mm"),
+        (b'C', "20 mm", "2 mm"),
+        (b'C', "100 mm", "1 mm"),
+        (b'C', "10 mm", "4 mm"),
+        (b'E', "20 mm", "3 mm"),
+        (b'T', "20 mm", "3 mm"),
+        (b'K', "20 mm", "3 mm"),
+        (b'K', "40 mm", "2 mm"),
+    ] {
+        let name = format!("{} L {len} r {radius}", variant as char);
         for far in [
             "120", "150", "160", "170", "175", "178", "179", "179.5", "179.9", "179.99",
         ] {
-            for way in [&["60 deg"][..], &["120 deg", "60 deg"][..]] {
+            for way in [
+                &["60 deg"][..],
+                &["120 deg", "60 deg"][..],
+                &["90 deg"][..],
+                &["30 deg"][..],
+            ] {
                 let mut s = common::session();
                 new_document(&mut s);
                 for (var, expr) in [("t", "60 deg"), ("L", "20 mm")] {
                     run(&mut s, "variable.set", json!({"name": var, "expr": expr}));
+                }
+                if variant == b'C' || variant == b'K' {
+                    // Drawn at these sizes (by hand the drawing is at 20
+                    // and 3).
+                    for (var, expr) in [("L", len), ("r", radius), ("d", radius)] {
+                        run(&mut s, "variable.set", json!({"name": var, "expr": expr}));
+                    }
                 }
                 if variant == b'C' || variant == b'K' {
                     run(
@@ -810,11 +833,15 @@ fn probe_flat() {
                     last = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
                 }
                 let back = places(&last);
-                let same = back.len() == drawn.len()
-                    && back
-                        .iter()
-                        .zip(&drawn)
-                        .all(|(a, b)| (a.1 - b.1).hypot(a.2 - b.2) < 1e-6);
+                // Back at 60 degrees the points are where they were
+                // drawn; at another angle the sketch solving is all that
+                // is read here.
+                let same = way.last() != Some(&"60 deg")
+                    || (back.len() == drawn.len()
+                        && back
+                            .iter()
+                            .zip(&drawn)
+                            .all(|(a, b)| (a.1 - b.1).hypot(a.2 - b.2) < 1e-6));
                 println!(
                     "PROBE FLAT {name} t {far} deg: sketch {}; then {way:?}: sketch {}; {} :: {}",
                     there["status"],

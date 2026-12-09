@@ -1539,7 +1539,11 @@ fn corners_in_further_calls_follow_up_to_what_the_solve_carries() {
         };
         close(&body(&mut s, "Body")["volume"], area(100.0, 1.0), "drawn");
         for (name, value, big, r) in [("pr", 200.0, 200.0, 1.0), ("rr", 2.0, 200.0, 2.0)] {
-            set(&mut s, name, mm(value));
+            run(
+                &mut s,
+                "variable.set",
+                json!({"name": name, "expr": mm(value)}),
+            );
             let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
             let what = format!("{sides} corners, {name} {value}");
             if inspected["status"] == "ok" {
