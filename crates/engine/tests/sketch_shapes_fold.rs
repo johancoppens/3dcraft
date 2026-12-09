@@ -22,10 +22,11 @@
 
 mod common;
 
-use common::checked::{run, session};
+use common::checked::{run, session, session_in};
+use common::workdir;
 use craft3d_engine::Session;
 use craft3d_math::Portable;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::f64::consts::PI;
 
 const SCALES: [f64; 3] = [1e-3, 1.0, 1e3];
@@ -391,33 +392,138 @@ fn a_held_slot_comes_back_whole_by_its_middle_and_by_its_centres() {
                     &what(&format!("length {l} width {w}")),
                 );
             }
+        }
+    }
+}
 
-            // By its centres: the second passes the first, and back.
+/// Where the centres of the slot `made` are solved, against where they
+/// are written, at scale `k`.
+#[track_caller]
+fn centres_at(s: &mut Session, made: &Value, a: (f64, f64), b: (f64, f64), k: f64, what: &str) {
+    let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+    for (id, (x, y)) in [(&made["centers"][0], a), (&made["centers"][1], b)] {
+        let found = point_at(&inspected, id);
+        assert!(
+            (found.0 - x).abs() <= 1e-9 * k && (found.1 - y).abs() <= 1e-9 * k,
+            "{what}: centre {id} at {found:?}, written at ({x}, {y})"
+        );
+    }
+}
+
+fn point_at(inspected: &Value, id: &Value) -> (f64, f64) {
+    let entity = inspected["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| &e["id"] == id)
+        .unwrap_or_else(|| panic!("no {id}"));
+    (entity["x"].as_f64().unwrap(), entity["y"].as_f64().unwrap())
+}
+
+/// A slot held by two written centres is held by its middle, its length
+/// and its angle written from them (the review's round three): each step
+/// the second centre takes, through the first, back and on both axes, and
+/// the width through 0 and below, gives the slot of its closed form with
+/// its centres where they are written, or a failed sketch with words and
+/// nothing stored; undone, redone, saved and opened in the middle, it
+/// comes back. The path that broke a slot held by its centres themselves
+/// (0.1, -0.1, -10, 10: the large turn back could not be made) is among
+/// them.
+#[test]
+fn a_slot_held_by_two_written_centres_comes_back_whole() {
+    for k in SCALES {
+        for tilted in [false, true] {
             let what = |step: &str| format!("slot by its centres, {step}, at {k} tilted {tilted}");
-            let mut s = session();
+            let dir = workdir("fold-slot", &format!("{k}-{tilted}"));
+            let mut s = session_in(&dir);
             new_document(&mut s, k, tilted);
             set(&mut s, "d", 10.0 * k);
+            set(&mut s, "e", 0.0);
             set(&mut s, "w", 4.0 * k);
             let made = run(
                 &mut s,
                 "sketch.slot",
-                json!({"sketch": "S", "centers": [["0 mm", "0 mm"], ["d", "0 mm"]], "width": "w"}),
+                json!({"sketch": "S", "centers": [["0 mm", "0 mm"], ["d", "e"]], "width": "w"}),
             );
             assert_eq!(made["status"], "ok", "{made}");
+            let depth = 2.0 * k;
             extrude(&mut s, depth);
+            let drawn = slot_area(10.0, 4.0) * k * k * depth;
+            let right = |s: &mut Session, d: f64, e: f64, w: f64, step: &str| {
+                let area = slot_area(d.phypot(e), w) * k * k;
+                check(s, Want::Right(area), depth, &what(step));
+                centres_at(s, &made, (0.0, 0.0), (d * k, e * k), k, &what(step));
+            };
+            right(&mut s, 10.0, 0.0, 4.0, "drawn");
+            // Along x: through the first centre in a small step and back
+            // in a large one.
             for d in [100.0, 1.0, 0.1, -0.1, -10.0, 10.0, -10.0, 10.0] {
                 set(&mut s, "d", d * k);
-                let area = slot_area(f64::abs(d), 4.0) * k * k;
-                // A slot whose centres change places is the same slot turned
-                // round, which the solve may not reach in one step: refused
-                // then, never bitten.
-                let want = if d > 0.0 {
-                    Want::Right(area)
-                } else {
-                    Want::RightOrRefused(area)
-                };
-                check(&mut s, want, depth, &what(&format!("d {d}")));
+                right(&mut s, d, 0.0, 4.0, &format!("d {d}"));
             }
+            // On both axes.
+            for (d, e) in [
+                (10.0, 5.0),
+                (-10.0, -5.0),
+                (10.0, 5.0),
+                (0.1, -0.1),
+                (-0.1, 0.1),
+                (3.0, 4.0),
+                (10.0, 0.0),
+            ] {
+                set(&mut s, "d", d * k);
+                set(&mut s, "e", e * k);
+                right(&mut s, d, e, 4.0, &format!("d {d} e {e}"));
+            }
+            // The centres at one place: a slot of no length, a round hole
+            // (its limit), or a failed sketch; then back.
+            set(&mut s, "d", 0.0);
+            let round = Some(slot_area(0.0, 4.0) * k * k);
+            check(
+                &mut s,
+                Want::Bad(round, drawn),
+                depth,
+                &what("centres at one place"),
+            );
+            set(&mut s, "d", 10.0 * k);
+            right(&mut s, 10.0, 0.0, 4.0, "centres apart again");
+            // The width to 0 and below, and back.
+            set(&mut s, "w", 0.0);
+            check(&mut s, Want::Bad(Some(0.0), drawn), depth, &what("width 0"));
+            set(&mut s, "w", -4.0 * k);
+            check(&mut s, Want::Bad(None, drawn), depth, &what("width -4"));
+            let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
+            assert_eq!(inspected["status"], "failed", "{inspected}");
+            let words = inspected["error"].as_str().unwrap_or_default().to_string();
+            assert!(words.contains("`w`"), "{words}");
+            set(&mut s, "w", 4.0 * k);
+            right(&mut s, 10.0, 0.0, 4.0, "width back");
+            // Undone, redone, saved and opened in a refused state.
+            set(&mut s, "w", -4.0 * k);
+            run(&mut s, "edit.undo", json!({}));
+            right(&mut s, 10.0, 0.0, 4.0, "the width below 0 undone");
+            run(&mut s, "edit.redo", json!({}));
+            check(&mut s, Want::Bad(None, drawn), depth, &what("redone"));
+            run(&mut s, "file.save", json!({"path": "refused.3dcraft"}));
+            run(&mut s, "file.close", json!({}));
+            run(&mut s, "file.open", json!({"path": "refused.3dcraft"}));
+            check(
+                &mut s,
+                Want::Bad(None, drawn),
+                depth,
+                &what("reopened refused"),
+            );
+            set(&mut s, "w", 4.0 * k);
+            right(&mut s, 10.0, 0.0, 4.0, "reopened, the width back");
+            // Saved turned round, opened, and turned back.
+            set(&mut s, "d", -10.0 * k);
+            right(&mut s, -10.0, 0.0, 4.0, "turned round");
+            run(&mut s, "file.save", json!({"path": "turned.3dcraft"}));
+            run(&mut s, "file.close", json!({}));
+            run(&mut s, "file.open", json!({"path": "turned.3dcraft"}));
+            right(&mut s, -10.0, 0.0, 4.0, "reopened turned round");
+            set(&mut s, "d", 10.0 * k);
+            right(&mut s, 10.0, 0.0, 4.0, "reopened, turned back");
         }
     }
 }
@@ -498,38 +604,120 @@ fn a_held_polygon_comes_back_whole() {
     }
 }
 
-/// A polygon of 1000 sides held about a written centre follows its radius
-/// ten times larger and a tenth (R1-4: tied, it drew and then exceeded the
-/// solver's work limit at ten times its radius).
+/// A polygon held about a written centre, its sides tied side by side as
+/// a free one's are (the review's round three: placed corner by corner,
+/// its centre's and its radius's holds did not drive it), at 3, 4, 5, 6
+/// and 12 sides at three scales on both planes and at the cap of 250 sides:
+/// its radius ten times larger and a tenth, to 0 and below and back, its
+/// centre moved far and back, each step the polygon of its closed form
+/// with its first corner where the values put it, or a failed sketch
+/// with nothing stored.
 #[test]
-fn a_held_polygon_of_a_thousand_sides_follows_its_radius() {
+fn a_polygon_held_about_a_written_centre_comes_back_whole() {
+    let all = [
+        (1e-3, false),
+        (1e-3, true),
+        (1.0, false),
+        (1.0, true),
+        (1e3, false),
+        (1e3, true),
+    ];
+    for n in [3_u32, 4, 5, 6, 12, 250] {
+        let cases: &[(f64, bool)] = if n == 250 { &all[2..3] } else { &all };
+        for &(k, tilted) in cases {
+            let what = |step: &str| format!("{n} sides, {step}, at {k} tilted {tilted}");
+            let mut s = session();
+            new_document(&mut s, k, tilted);
+            set(&mut s, "cx", -3.0 * k);
+            set(&mut s, "cy", 7.0 * k);
+            set(&mut s, "pr", 10.0 * k);
+            let made = run(
+                &mut s,
+                "sketch.polygon",
+                json!({"sketch": "S", "center": ["cx", "cy"], "sides": n, "radius": "pr"}),
+            );
+            assert_eq!(made["status"], "ok", "{made}");
+            let depth = 2.0 * k;
+            extrude(&mut s, depth);
+            let drawn = polygon_area(n, 10.0) * k * k * depth;
+            let first = made["points"][0].clone();
+            let right = |s: &mut Session, r: f64, cx: f64, cy: f64, step: &str| {
+                check(
+                    s,
+                    Want::Right(polygon_area(n, r) * k * k),
+                    depth,
+                    &what(step),
+                );
+                let inspected = run(s, "sketch.inspect", json!({"sketch": "S"}));
+                let (x, y) = point_at(&inspected, &first);
+                let (wx, wy) = ((cx + r) * k, cy * k);
+                let near = 1e-9 * k * (cx.abs() + cy.abs() + r);
+                assert!(
+                    (x - wx).abs() <= near && (y - wy).abs() <= near,
+                    "{}: the first corner at ({x}, {y}), not ({wx}, {wy})",
+                    what(step)
+                );
+            };
+            right(&mut s, 10.0, -3.0, 7.0, "drawn");
+            for (r, step) in [(100.0, "x10"), (1.0, "x0.1"), (10.0, "back")] {
+                set(&mut s, "pr", r * k);
+                right(&mut s, r, -3.0, 7.0, step);
+            }
+            for bad in [0.0, -10.0] {
+                set(&mut s, "pr", bad * k);
+                check(
+                    &mut s,
+                    Want::Bad(Some(0.0), drawn),
+                    depth,
+                    &what(&format!("radius {bad}")),
+                );
+                set(&mut s, "pr", 10.0 * k);
+                right(&mut s, 10.0, -3.0, 7.0, "radius back");
+            }
+            set(&mut s, "cx", 5000.0 * k);
+            set(&mut s, "cy", -3000.0 * k);
+            right(&mut s, 10.0, 5000.0, -3000.0, "the centre far away");
+            set(&mut s, "cx", -3.0 * k);
+            set(&mut s, "cy", 7.0 * k);
+            right(&mut s, 10.0, -3.0, 7.0, "the centre back");
+        }
+    }
+}
+
+/// A polygon of 250 sides, the cap, held about a written centre follows
+/// its radius ten times larger and a tenth; one side more is refused in
+/// words that say what to draw instead.
+#[test]
+fn a_held_polygon_at_the_cap_follows_its_radius() {
     let mut s = session();
     new_document(&mut s, 1.0, false);
     set(&mut s, "pr", 10.0);
     let made = run(
         &mut s,
         "sketch.polygon",
-        json!({"sketch": "S", "center": ["3 mm", "-2 mm"], "sides": 1000, "radius": "pr"}),
+        json!({"sketch": "S", "center": ["3 mm", "-2 mm"], "sides": 250, "radius": "pr"}),
     );
     assert_eq!(made["status"], "ok", "{}", made["error"]);
     assert_eq!(made["dof"], 0);
-    let first = made["points"][0].as_str().unwrap().to_string();
+    let first = made["points"][0].clone();
     for r in [100.0, 1.0, 10.0] {
         set(&mut s, "pr", r);
         let inspected = run(&mut s, "sketch.inspect", json!({"sketch": "S"}));
         assert_eq!(inspected["status"], "ok", "{}", inspected["error"]);
         assert_eq!(inspected["dof"], 0);
-        let point = inspected["entities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["id"] == first.as_str())
-            .unwrap();
-        let (x, y) = (point["x"].as_f64().unwrap(), point["y"].as_f64().unwrap());
+        let (x, y) = point_at(&inspected, &first);
         assert!(
             (x - (3.0 + r)).abs() <= 1e-9 * r && (y + 2.0).abs() <= 1e-9 * r,
             "radius {r}: the first corner at ({x}, {y})"
         );
+    }
+    let words = common::refused(
+        &mut s,
+        "sketch.polygon",
+        json!({"sketch": "S", "center": [0, 0], "sides": 251, "radius": 5}),
+    );
+    for wanted in ["from 3 to 250", "got 251", "a circle", "sketch.pattern"] {
+        assert!(words.contains(wanted), "{wanted} in {words}");
     }
 }
 

@@ -141,8 +141,8 @@ returned by the command.
 
 **Shapes in one command.** `sketch.slot` draws a straight slot (two half circles joined by two straight
 sides) by the centres of its ends and its width, or by its middle, length, angle and width.
-`sketch.polygon` draws a regular polygon by its centre, number of sides and size: `radius` through the
-corners, or `acrossFlats`, twice the distance from the centre to a side (across the flats of a hexagon).
+`sketch.polygon` draws a regular polygon by its centre, number of sides (3 to 250) and size: `radius`
+through the corners, or `acrossFlats`, twice the distance from the centre to a side (across the flats of a hexagon).
 `sketch.rect` takes two corners, or `center` and `size`; `angle` turns one given by its centre, and
 `radius` rounds its corners. Each shape is ordinary points, lines and arcs with the constraints that
 keep it that shape (angles from one line to the next, counter-clockwise, so that it cannot fold over: a
@@ -150,7 +150,8 @@ value that cannot be drawn, such as a corner radius of half a side, fails the sk
 comes back whole with the value), and construction geometry to dimension it by (a slot's centre line, a
 polygon's circles). Given in plain numbers alone, a shape is a free drawing the solver may move and
 size; once any of its values is an expression, all of them are held, so it is fully defined and follows
-the variables:
+the variables, each held by one of the shape's own measures (a centre, a size, its angle), so editing one
+moves the shape:
 
 ```json
 [["sketch.slot", {"sketch": "Plate", "centers": [[40, 10], [50, 10]], "width": 6}],
