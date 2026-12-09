@@ -1201,13 +1201,17 @@ fn step(
                 Some(None) => {
                     // Its form, and its size, place and angle as its holds
                     // hold them now (the review's round four): every hold
-                    // binds the points it names, and the outline measures
-                    // what the shape's own holds say.
+                    // binds the points it names, and, unless a tie or a
+                    // piece of the shape has been taken away (a midpoint
+                    // deleted frees the slot from its middle's hold), the
+                    // outline measures what the shape's own holds say.
                     if let Some(doc) = document(s) {
                         if let Some(bad) = unbound(inspected, &doc) {
                             panic!("{what}: right in form, but {bad}");
                         }
-                        if let Some(bad) = off_outline(shape.kind, made, inspected, &doc) {
+                        if may == May::Hold
+                            && let Some(bad) = off_outline(shape.kind, made, inspected, &doc)
+                        {
                             panic!("{what}: right in form, but {bad}");
                         }
                     }
