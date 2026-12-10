@@ -640,8 +640,8 @@ fn exempt(what: &str, base: f64, wanted: &[(Vec3, f64)]) {
 /// all 24 were missed again (Check 48465573250), until the bound came
 /// back the same day in another form: no dip of twice the tolerance or
 /// more in a disc, measured so that a touch itself never fails it, and
-/// the rings' own disc where the bound yields none (`march.rs` ›
-/// `one_sided`, `proven.rs` › `touch_limit`). 18 traced and 6 refused,
+/// no disc where the bound yields none (`march.rs` › `one_sided`,
+/// `proven.rs` › `touch_limit`). 18 traced and 6 refused,
 /// none missed (the dip 0.05 from the line: the march stalls on its
 /// curve; Check 48511380947).
 #[test]
@@ -723,6 +723,33 @@ fn a_closed_curve_beside_a_bowl_over_round_faces() {
             none_missed("a bowl over a ball", &verdicts);
         }
     }
+}
+
+/// A dip beyond a saddle of the gap that lies within the tolerance: the
+/// roof touches the other face 0.3 tolerances through it (its own small
+/// crossing `lens` long), and a narrow dip goes 3 tolerances through it a
+/// little past the place where the gap between the two is highest, 0.7 to
+/// 0.9 tolerances. That saddle, within the tolerance, was read as a
+/// crossing point whose arms reach four times as far as its model turns
+/// away; every seed of the dip's curve lay within half the arm and was
+/// left to the arms, whose own seeds came to rest on the dip and were
+/// left likewise. The meeting was the touch and no curve, before the
+/// repair of the discs and with it (the fifteenth review's rim family,
+/// traced 2026-12-10: `march.rs` › `arms_refuted`).
+#[test]
+fn a_closed_curve_beyond_a_saddle_within_the_tolerance_is_traced() {
+    let mut verdicts = Vec::new();
+    for (lens, d) in [(0.016, 0.036), (0.022, 0.046), (0.028, 0.056)] {
+        let ay = 0.3e-6 / (lens * lens);
+        let roof = Roof::new(0.1, ay, -0.3e-6, (0.0, d), 0.002, 3.0, Other::Plane);
+        verdicts.extend(ask(&format!("plane lens={lens} dip at={d}"), &roof, 1.0));
+    }
+    for lens in [0.016, 0.028] {
+        let ay = 0.3e-6 / (lens * lens);
+        let roof = Roof::new(0.1, ay, -0.3e-6, (0.006, 0.0), 0.002, 3.0, Other::Ball(5.0));
+        verdicts.extend(ask(&format!("ball lens={lens}"), &roof, 1.0));
+    }
+    none_missed("a dip beyond a saddle within the tolerance", &verdicts);
 }
 
 /// One Bézier span of degree `N` (no knot to hold a disc to), a bowl

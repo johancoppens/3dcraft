@@ -110,9 +110,9 @@
 //! the limit, on the bound's word alone (its rings are not asked again:
 //! they would see the touch's own shallow crossing, which says nothing of
 //! a dip); where no disc of at least the march's least lies under the
-//! limit, the rings' disc stands. The bound cuts a disc, it refuses none
-//! (owed: a dip whose edge lies nearer the touch than the march's least
-//! disc stays in the rings' disc, as before). A first bound of
+//! limit, none is made (the rings' disc, which stood there for an hour of
+//! 2026-12-10, is the one the bound has just refuted: what every disc
+//! stands on is said at `one_sided`). A first bound of
 //! the side `f` keeps (2026-12-08 to the morning of 2026-12-10) asked for
 //! a quarter, then half, of the tolerance from zero, made no disc where a
 //! piece failed, and refused three times what `main` answers: a plane

@@ -2866,12 +2866,27 @@ impl Marcher {
     /// Asked again and the first disc kept where they did not agree, a
     /// dip 20 tolerances deep 0.006 from a touch 0.3 tolerances through
     /// stayed in the first disc and the booleans were built without it:
-    /// the fifteenth review's R15-1.) Where the bound yields no disc of
-    /// at least the march's least, or none is had, the disc is the one
-    /// the rings took, as before. With the disc, the side its
-    /// samples found `f` on (`1` over the other surface, `-1` under it;
-    /// where none was beyond the slack on either, the side of the point
-    /// itself).
+    /// the fifteenth review's R15-1.) Where a bound is had and yields no
+    /// disc of at least the march's least, none is made: something goes
+    /// through the other surface by twice the tolerance within a few
+    /// floor cells of the point, or cannot be shown not to, and the disc
+    /// the rings took is the one the bound has refuted (the touch is then
+    /// refused as any the rings do not pass, or left to the cells). Where
+    /// no bound is had, the disc is the one the rings took, as before.
+    /// With the disc, the side its samples found `f` on (`1` over the
+    /// other surface, `-1` under it; where none was beyond the slack on
+    /// either, the side of the point itself).
+    ///
+    /// **What every disc stands on** (2026-12-10). A disc, cut to the
+    /// chart, is convex, and no cell is looked at inside it: whatever of
+    /// `f = 0` lies wholly inside it is never seeded. That is sound where
+    /// `side · f` keeps above the band over the whole disc: a piece of
+    /// `f = 0` wholly inside then encloses, or cuts off against the
+    /// chart's border, only places of the disc, none of them through the
+    /// other surface by more than the band, and is the touch's own; every
+    /// other piece leaves the disc and is seeded by the cells outside it.
+    /// Rings of samples do not show it; a bound does, and where one is
+    /// had no disc is made on less.
     fn one_sided(&mut self, s: &Stationary, finest: f64) -> Option<(Disc, f64)> {
         let c = &self.chart;
         let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
@@ -2930,10 +2945,13 @@ impl Marcher {
                 while within.is_finite() && within >= least && !(0.9 * within <= limit) {
                     within *= 0.5;
                 }
-                // (No disc of the march's least under the limit: the
-                // rings' own.)
-                let held = within.is_finite() && within >= least;
-                return Some((disc(if held { within } else { radius }), side));
+                // No disc of the march's least under the limit: none is
+                // proven, and none is made (the rings' own disc, which
+                // stood here, is the one the bound has just refuted).
+                if !(within.is_finite() && within >= least) {
+                    return None;
+                }
+                return Some((disc(within), side));
             }
             radius *= 0.5;
         }
@@ -3065,6 +3083,40 @@ impl Marcher {
             }
         }
         found
+    }
+
+    /// Whether what the surfaces do about the crossing point `s` refutes
+    /// its reading as a crossing: one of its arms' seeds (`own`, each
+    /// brought onto `f = 0` from its place on the circle of radius
+    /// `s.arm`) landed within half that radius of the point, where a seed
+    /// is left to the arms ([`Marcher::solve`] › `covered`).
+    ///
+    /// The reading (two branches through the point, or the two that turn
+    /// away `s.turn` from it where the surfaces are a little apart there)
+    /// stands on the second-order model of `f` holding out to the arms:
+    /// there `f = 0` runs within a thirtieth of the arm of each arm's
+    /// line, and a seed brought onto it from the circle stays by the
+    /// circle. One that comes to rest within half the arm found `f = 0`
+    /// where the model has none, and was then dropped as its own point's.
+    ///
+    /// **Why** (2026-12-10, the fifteenth review's rim family, traced:
+    /// `docs/design/booleans.md` › *A closed curve inside a disc*). A roof
+    /// touching a plate 0.3 tolerances through it, with a dip 3 tolerances
+    /// through the plate 0.003 beyond a saddle of the gap that stands 0.7
+    /// to 0.9 tolerances clear between the two: the saddle, within the
+    /// tolerance, was read as a crossing point with arms 0.011 long, four
+    /// times the 0.0027 at which its model turns away, while the dip's
+    /// whole closed curve lay within 0.005 of it. Every seed of the curve
+    /// was within half the arm and left to the arms; the arms' own seeds
+    /// came to rest on the dip, within half the arm, and were left to the
+    /// arms too. The meeting was the touch and no curve, with the repair
+    /// and without it (against a plane with the dip about twice the
+    /// lens's length out, and against a ball with it beside the lens).
+    fn arms_refuted(&self, s: &Singular, own: &[(f64, f64)]) -> bool {
+        own.iter().any(|&(u, v)| {
+            let (p, ..) = self.chart.at(u, v);
+            p.is_finite() && p.distance(s.p) <= 0.5 * s.arm
+        })
     }
 
     /// The arm of a zone that a place lies along, by its direction from
@@ -5725,12 +5777,22 @@ impl Marcher {
         // The crossing points asked to be marched through (`through`): no
         // zone is made about them, and the runs do not end on them.
         let mut through: Vec<usize> = Vec::new();
+        // The crossing points whose arms the surfaces refute
+        // (`arms_refuted`): no crossing is read there, no zone is made
+        // and no seed is left to its arms.
+        let mut refuted: Vec<usize> = Vec::new();
         for (i, s) in singular.clone().into_iter().enumerate() {
             if s.kind == SingularKind::Cross {
+                let mut own = Vec::new();
+                let arms = self.arms(&s, &mut own);
+                if self.arms_refuted(&s, &own) {
+                    refuted.push(i);
+                    continue;
+                }
+                seeds.extend(own);
                 if within.contains(s.p, 0.0) {
                     self.crossing_inside = true;
                 }
-                let arms = self.arms(&s, &mut seeds);
                 // (A quarter over: an arm's seed is brought onto `f = 0`
                 // from its place on the circle.)
                 if s.turn > 0.5 * self.tol.linear {
@@ -5757,14 +5819,15 @@ impl Marcher {
                 }
             }
         }
-        // (What the runs end on: every singular point but those.)
-        let ends: Vec<Singular> = if through.is_empty() {
+        // (What the runs end on: every singular point but those, and but
+        // the crossings refuted.)
+        let ends: Vec<Singular> = if through.is_empty() && refuted.is_empty() {
             singular.clone()
         } else {
             singular
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| !through.contains(i))
+                .filter(|(i, _)| !through.contains(i) && !refuted.contains(i))
                 .map(|(_, s)| *s)
                 .collect()
         };
@@ -5815,6 +5878,9 @@ impl Marcher {
             // and a piece the box or the chart's border cuts off from what
             // its arms' seeds trace is found from seeds of its own.)
             let covered = |(i, s): (usize, &Singular)| {
+                if refuted.contains(&i) {
+                    return false;
+                }
                 let radius = match s.kind {
                     SingularKind::Cross if through.contains(&i) => 2.0 * merge,
                     SingularKind::Cross | SingularKind::Tacnode => 0.5 * s.arm,
