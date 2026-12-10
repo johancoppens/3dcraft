@@ -43,16 +43,20 @@
 //!    pieces ([`out_of_pieces`]) or meets a piece it cannot close
 //!    ([`untold`]): never a pass.
 //!
-//! **What is counted as a crossing.** The answer's curves as they stand
-//! after the box cut them, in the chart's parameters: between two marched
-//! points the cubic their tangents give. A crossing is counted where
-//! that cubic crosses the ray's line strictly between the two
-//! places: both are exactly on a band's edge, twice the tolerance from
-//! `f = 0`, and a fitted curve lies within the tolerance of both
-//! surfaces. One crossing or more is asked, not an odd number: a curve
-//! the march traces along a touch beside the crossing (where `f` keeps
-//! its sign) crosses the stretch too. Stretches crossed an even number of
-//! times are counted apart ([`counts`]).
+//! **What crosses a stretch.** The answer's curves as they stand after
+//! the box cut them, each span the cubic the march fitted between two
+//! marched points, in space. The fit holds a curve within the tolerance
+//! of both surfaces, so where it passes a ray's line the chart is within
+//! twice the tolerance of the other surface: inside the stretch, whose
+//! ends are exactly on the band's edges. So a stretch is crossed where a
+//! curve passes within four tolerances of it (of the nearest of its nine
+//! samples, with half their distance apart and what lies between them).
+//! The first form of this counted where a cubic rebuilt in the chart's
+//! parameters crossed the line strictly between the stretch's ends; that
+//! cubic is not the fitted one, and at two honest crossings of the
+//! boolean corpus (a stretch four tolerances long at a steep crossing; a
+//! shallow one at a tolerance of 1e-9) it passed the line beside the
+//! stretch: the net refused what was right.
 //!
 //! **What it does not see.** A region with no extremum inside the chart
 //! and the box (one that runs out through the box's side); a ray whose
@@ -88,8 +92,8 @@ const INSIDE: f64 = 8.0;
 /// The samples of a stretch held to the box.
 const SAMPLES: u32 = 8;
 
-/// The parts a span between two marched points is looked at in for a
-/// crossing of a ray's line.
+/// The parts the cubic between two marched points is looked at in for its
+/// place nearest a stretch.
 const PARTS: u32 = 8;
 
 /// The buckets along each parameter the chords are kept in.
@@ -125,9 +129,8 @@ thread_local! {
 /// What the nets of this thread's marches came to so far: nets run, the
 /// pieces they asked, the deep places they took rays from, the stretches
 /// judged, the stretches not judged (outside the box, or off the flat
-/// spline), the stretches crossed an even number of times that is not
-/// zero, the answers refused as leaving out a curve, and the nets refused
-/// for their pieces or a piece not told.
+/// spline), a slot not used, the answers refused as leaving out a curve,
+/// and the nets refused for their pieces or a piece not told.
 pub(in crate::intersect) fn counts() -> [u64; 8] {
     COUNTS.try_with(Cell::get).unwrap_or([0; 8])
 }
@@ -496,50 +499,10 @@ impl Net {
     }
 }
 
-/// A span of a curve of the answer in the chart's parameters: the cubic
-/// through two marched points with their tangents (`m` the tangents over
-/// the span's length; a chord where they are the chord itself).
-struct Span {
-    p0: (f64, f64),
-    p1: (f64, f64),
-    m0: (f64, f64),
-    m1: (f64, f64),
-}
-
-impl Span {
-    fn at(&self, s: f64) -> (f64, f64) {
-        let (s2, s3) = (s * s, s * s * s);
-        let (h00, h10) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s);
-        let (h01, h11) = (-2.0 * s3 + 3.0 * s2, s3 - s2);
-        (
-            h00 * self.p0.0 + h10 * self.m0.0 + h01 * self.p1.0 + h11 * self.m1.0,
-            h00 * self.p0.1 + h10 * self.m0.1 + h01 * self.p1.1 + h11 * self.m1.1,
-        )
-    }
-
-    /// The rectangle its control points lie in, as (least, greatest).
-    fn reach(&self) -> ((f64, f64), (f64, f64)) {
-        let third = 1.0 / 3.0;
-        let hull = [
-            self.p0,
-            (self.p0.0 + third * self.m0.0, self.p0.1 + third * self.m0.1),
-            (self.p1.0 - third * self.m1.0, self.p1.1 - third * self.m1.1),
-            self.p1,
-        ];
-        let mut lo = (f64::INFINITY, f64::INFINITY);
-        let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for q in hull {
-            lo = (lo.0.min(q.0), lo.1.min(q.1));
-            hi = (hi.0.max(q.0), hi.1.max(q.1));
-        }
-        (lo, hi)
-    }
-}
-
-/// The curves of the answer in the chart's parameters, span by span, in
-/// buckets along each parameter.
+/// The spans of the answer's curves (two marched points each), in buckets
+/// along each parameter of the chart.
 struct Chords {
-    all: Vec<Span>,
+    all: Vec<(Pt, Pt)>,
     by_u: Vec<Vec<usize>>,
     by_v: Vec<Vec<usize>>,
     u: (f64, f64),
@@ -557,47 +520,23 @@ impl Chords {
     }
 
     fn of(curves: &[(Vec<Pt>, bool)], u: (f64, f64), v: (f64, f64)) -> Chords {
-        let mut all: Vec<Span> = Vec::new();
-        let chord = |p0: (f64, f64), p1: (f64, f64)| {
-            let m = (p1.0 - p0.0, p1.1 - p0.1);
-            Span {
-                p0,
-                p1,
-                m0: m,
-                m1: m,
-            }
-        };
+        let mut all: Vec<(Pt, Pt)> = Vec::new();
         for (pts, closed) in curves {
-            for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
-                // The cubic through the two points with their tangents,
-                // over the chord's length.
-                let len = a.p.distance(b.p);
-                let (p0, p1) = ((a.u, a.v), (b.u, b.v));
-                let span = Span {
-                    p0,
-                    p1,
-                    m0: (len * a.du, len * a.dv),
-                    m1: (len * b.du, len * b.dv),
-                };
-                // (Tangents that do not go with the chord: the chord.)
-                let reach = (p1.0 - p0.0).abs().max((p1.1 - p0.1).abs());
-                let mid = span.at(0.5);
-                let fair = [span.m0.0, span.m0.1, span.m1.0, span.m1.1]
-                    .iter()
-                    .all(|x| x.is_finite())
-                    && (mid.0 - 0.5 * (p0.0 + p1.0)).abs() <= reach
-                    && (mid.1 - 0.5 * (p0.1 + p1.1)).abs() <= reach;
-                all.push(if fair { span } else { chord(p0, p1) });
-            }
+            all.extend(pts.iter().copied().zip(pts.iter().copied().skip(1)));
             if let (true, Some(first), Some(last)) = (*closed, pts.first(), pts.last()) {
-                all.push(chord((last.u, last.v), (first.u, first.v)));
+                all.push((*last, *first));
             }
         }
         let mut by_u = vec![Vec::new(); BUCKETS];
         let mut by_v = vec![Vec::new(); BUCKETS];
-        for (k, span) in all.iter().enumerate() {
-            let (lo, hi) = span.reach();
-            for (list, lo, hi, range) in [(&mut by_u, lo.0, hi.0, u), (&mut by_v, lo.1, hi.1, v)] {
+        for (k, (a, b)) in all.iter().enumerate() {
+            // (The cubic between the two points strays from their chord by
+            // a share of it.)
+            let stray = 0.5 * ((b.u - a.u).abs() + (b.v - a.v).abs());
+            for (list, lo, hi, range) in [
+                (&mut by_u, a.u.min(b.u) - stray, a.u.max(b.u) + stray, u),
+                (&mut by_v, a.v.min(b.v) - stray, a.v.max(b.v) + stray, v),
+            ] {
                 for slot in Self::bucket(lo, range)..=Self::bucket(hi, range) {
                     if let Some(bucket) = list.get_mut(slot) {
                         bucket.push(k);
@@ -614,52 +553,66 @@ impl Chords {
         }
     }
 
-    /// How often the curves cross the line of `u` (`along_u`: the other
-    /// parameter at `cross`) strictly between `a` and `b`: each span's
-    /// cubic in [`PARTS`] parts, a part that goes from one side of the
-    /// line to the other bisected onto it.
-    fn crossings(&self, along_u: bool, cross: f64, (a, b): (f64, f64)) -> usize {
-        let (lo, hi) = (a.min(b), a.max(b));
-        let bucket = if along_u {
-            self.by_v.get(Self::bucket(cross, self.v))
+    /// How far `q` lies from the cubic the march fitted between `a` and
+    /// `b` ([`Marcher::span`]): the nearest of [`PARTS`] places along it,
+    /// then nearer by thirds; infinite where the chord itself is further
+    /// than `reach` and a tenth of its length.
+    fn distance(a: &Pt, b: &Pt, q: Vec3, reach: f64) -> f64 {
+        let chord = b.p - a.p;
+        let len2 = chord.length_squared();
+        if !(len2 > 0.0) {
+            return a.p.distance(q);
+        }
+        let t = ((q - a.p).dot(chord) / len2).clamp(0.0, 1.0);
+        if (a.p + chord * t).distance(q) > 0.1 * len2.sqrt() + reach {
+            return f64::INFINITY;
+        }
+        let c = Marcher::span(a, b);
+        let at = |s: f64| Marcher::bezier(&c, s).distance(q);
+        let step = 1.0 / f64::from(PARTS);
+        let mut best = (at(0.0), 0.0);
+        for k in 1..=PARTS {
+            let s = f64::from(k) * step;
+            let d = at(s);
+            if d < best.0 {
+                best = (d, s);
+            }
+        }
+        let (mut lo, mut hi) = ((best.1 - step).max(0.0), (best.1 + step).min(1.0));
+        for _ in 0..40 {
+            let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if at(m1) <= at(m2) {
+                hi = m2;
+            } else {
+                lo = m1;
+            }
+        }
+        best.0.min(at(0.5 * (lo + hi)))
+    }
+
+    /// Whether a curve passes within `reach` of one of the places `pts`
+    /// of a stretch of the line of `u` (`along_u`: the other parameter at
+    /// `cross`, the curves looked for within `beside` of it).
+    fn near(&self, along_u: bool, cross: f64, beside: f64, pts: &[Vec3], reach: f64) -> bool {
+        let (list, range) = if along_u {
+            (&self.by_v, self.v)
         } else {
-            self.by_u.get(Self::bucket(cross, self.u))
+            (&self.by_u, self.u)
         };
-        let Some(bucket) = bucket else {
-            return 0;
-        };
-        // (Across the line, along it.)
-        let split = |q: (f64, f64)| if along_u { (q.1, q.0) } else { q };
-        let mut n = 0;
-        for k in bucket {
-            let Some(span) = self.all.get(*k) else {
+        for slot in Self::bucket(cross - beside, range)..=Self::bucket(cross + beside, range) {
+            let Some(bucket) = list.get(slot) else {
                 continue;
             };
-            let mut before = (0.0, split(span.p0).0);
-            for part in 1..=PARTS {
-                let s = f64::from(part) / f64::from(PARTS);
-                let here = (s, split(span.at(s)).0);
-                let (mut s0, mut s1) = (before.0, here.0);
-                let below = before.1 < cross;
-                before = here;
-                if below == (here.1 < cross) {
+            for k in bucket {
+                let Some((a, b)) = self.all.get(*k) else {
                     continue;
-                }
-                for _ in 0..48 {
-                    let mid = 0.5 * (s0 + s1);
-                    if (split(span.at(mid)).0 < cross) == below {
-                        s0 = mid;
-                    } else {
-                        s1 = mid;
-                    }
-                }
-                let at = split(span.at(0.5 * (s0 + s1))).1;
-                if at > lo && at < hi {
-                    n += 1;
+                };
+                if pts.iter().any(|q| Self::distance(a, b, *q, reach) <= reach) {
+                    return true;
                 }
             }
         }
-        n
+        false
     }
 }
 
@@ -809,22 +762,41 @@ impl Marcher {
         })
     }
 
-    /// Whether the stretch from `a` to `b` of the line of `u` (`along_u`:
-    /// the other parameter at `cross`) lies inside the box by more than
-    /// its samples leave open, and over the flat spline where the other
-    /// surface is one.
-    fn stretch_inside(&self, along_u: bool, cross: f64, ends: (f64, f64)) -> bool {
+    /// The stretch from `a` to `b` of the line of `u` (`along_u`: the
+    /// other parameter at `cross`) where it is judged: it lies inside the
+    /// box by more than its samples leave open, and over the flat spline
+    /// where the other surface is one. Its samples in space, how far a
+    /// curve that crosses it may pass from the nearest of them (the fit
+    /// holds a curve within the tolerance of both surfaces, so where it
+    /// passes the line it is within the tolerance of the stretch: four
+    /// tolerances, half the way between two samples and what lies between
+    /// them), and how far beside the line, in the other parameter, that
+    /// is.
+    fn stretch(
+        &self,
+        along_u: bool,
+        cross: f64,
+        ends: (f64, f64),
+    ) -> Option<(Vec<Vec3>, f64, f64)> {
         // (Counted with the net's pieces, not with the march's work.)
         crate::allowance::unasked(|| {
-            crate::allowance::uncounted(|| self.stretch_inside_uncounted(along_u, cross, ends))
+            crate::allowance::uncounted(|| self.stretch_uncounted(along_u, cross, ends))
         })
     }
 
-    fn stretch_inside_uncounted(&self, along_u: bool, cross: f64, (a, b): (f64, f64)) -> bool {
+    fn stretch_uncounted(
+        &self,
+        along_u: bool,
+        cross: f64,
+        (a, b): (f64, f64),
+    ) -> Option<(Vec<Vec3>, f64, f64)> {
+        let place = |k: u32| {
+            let t = a + (b - a) * f64::from(k) / f64::from(SAMPLES);
+            if along_u { (t, cross) } else { (cross, t) }
+        };
         let pts: Vec<Vec3> = (0..=SAMPLES)
             .map(|k| {
-                let t = a + (b - a) * f64::from(k) / f64::from(SAMPLES);
-                let (u, v) = if along_u { (t, cross) } else { (cross, t) };
+                let (u, v) = place(k);
                 self.chart.surface.eval(u, v)
             })
             .collect();
@@ -833,18 +805,34 @@ impl Marcher {
         for ((p, q), r) in pts.iter().zip(pts.iter().skip(1)).zip(pts.iter().skip(2)) {
             open = open.max((*p - *q * 2.0 + *r).length());
         }
+        let mut apart = 0.0_f64;
+        for (p, q) in pts.iter().zip(pts.iter().skip(1)) {
+            apart = apart.max(p.distance(*q));
+        }
         let margin = INSIDE * self.tol.linear + open;
         if !margin.is_finite() || !pts.iter().all(|p| self.within.contains(*p, -margin)) {
-            return false;
+            return None;
         }
         if let Field::Free(projector) = &self.field {
             let surface = projector.surface();
-            return pts.iter().all(|p| {
+            let over = pts.iter().all(|p| {
                 let (fu, fv, _) = projector.foot(*p);
                 border_distance(surface, (fu, fv), surface.domain()) > margin
             });
+            if !over {
+                return None;
+            }
         }
-        true
+        let reach = 4.0 * self.tol.linear + 0.5 * apart + open;
+        // The slowest the chart moves across the line over the stretch.
+        let mut speed = f64::INFINITY;
+        for k in [0, SAMPLES / 2, SAMPLES] {
+            let (u, v) = place(k);
+            let (_, su, sv) = self.chart.at(u, v);
+            speed = speed.min(if along_u { sv.length() } else { su.length() });
+        }
+        let beside = 2.0 * reach / speed;
+        (reach.is_finite() && beside.is_finite()).then_some((pts, reach, beside))
     }
 
     /// The net on the answer `curves` (each curve's points after the box
@@ -909,19 +897,16 @@ impl Marcher {
                         .first(along_u, cross, far, -dir, here)?
                         .filter(|near| (*near - from) * dir >= 0.0)
                         .unwrap_or(from);
-                    net.work = net.work.saturating_add(u64::from(SAMPLES) + 1);
-                    if !self.stretch_inside(along_u, cross, (near, far)) {
+                    net.work = net.work.saturating_add(u64::from(SAMPLES) + 4);
+                    let Some((pts, reach, beside)) = self.stretch(along_u, cross, (near, far))
+                    else {
                         count(4, 1);
                         continue;
-                    }
+                    };
                     count(3, 1);
                     let chords = chords.get_or_insert_with(|| Chords::of(curves, net.u, net.v));
-                    let crossed = chords.crossings(along_u, cross, (near, far));
-                    if crossed == 0 {
+                    if !chords.near(along_u, cross, beside, &pts, reach) {
                         return Ok(false);
-                    }
-                    if crossed.is_multiple_of(2) {
-                        count(5, 1);
                     }
                 }
             }
