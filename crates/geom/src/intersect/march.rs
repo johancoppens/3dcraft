@@ -3224,28 +3224,31 @@ impl Marcher {
     /// Whether the piece of `f = 0` through the seed at `(u, v)`, nearer
     /// the point of zone `z` than half its arm, is the crossing's own: the
     /// points it was followed through, where, followed both ways from the
-    /// seed in short steps, it comes out to half the arm beside two
-    /// different arms of the zone, or beside one arm one way and to the
-    /// chart's border (or the edge of the other surface) the other; with
-    /// them, where it came out each way. `None` where it does not: it
+    /// seed in short steps, it comes out to half the arm beside arms that
+    /// branches come into the point along (`into`), two different ones, or
+    /// beside one such arm one way and to the chart's border (or the edge
+    /// of the other surface) the other. `None` where it does not: it
     /// closes or stays inside (a closed curve the arms do not trace),
-    /// comes out beside no arm, or cannot be followed. (Whether a branch
-    /// comes into the point along those arms is the caller's to ask: a
-    /// piece beside an arm nothing traced is traced, as any seed.)
+    /// comes out beside no such arm, or cannot be followed.
     ///
     /// Where the surfaces are a little apart at a crossing point, `f = 0`
     /// is two branches that each come in beside one arm, turn round the
     /// point and go out beside the next: a seed where they turn lies
     /// beside no arm, and is the crossing's own all the same. That it is
     /// is not taken from the model: its curve is followed to the arms.
-    fn joins_arms(&mut self, z: usize, (u, v): (f64, f64)) -> Option<(Vec<Pt>, [Out; 2])> {
+    fn joins_arms(
+        &mut self,
+        z: usize,
+        (u, v): (f64, f64),
+        into: &[(usize, usize)],
+    ) -> Option<Vec<Pt>> {
         let zone = self.zones.get(z)?.clone();
         let e = self.eval(u, v)?;
         let start = Self::point(&e, u, v, 1.0)?;
         let mut forward = Vec::new();
-        let ahead = self.followed_out(&zone, &start, 1.0, &mut forward)?;
+        let ahead = self.followed_out(&zone, z, &start, 1.0, into, &mut forward)?;
         let mut backward = Vec::new();
-        let behind = self.followed_out(&zone, &start.reversed(), -1.0, &mut backward)?;
+        let behind = self.followed_out(&zone, z, &start.reversed(), -1.0, into, &mut backward)?;
         // (Beside two arms: the two a branch turns between. Beside one
         // and the same both ways, or to a border both ways, the piece is
         // not one the arms trace.)
@@ -3255,12 +3258,12 @@ impl Marcher {
         let mut pts: Vec<Pt> = backward.into_iter().rev().map(Pt::reversed).collect();
         pts.push(start);
         pts.extend(forward);
-        Some((pts, [ahead, behind]))
+        Some(pts)
     }
 
     /// One way of [`Marcher::joins_arms`], from `first` (travelling as
-    /// `sign` says): the arm beside which the piece comes out to half the
-    /// zone's arm, or that it ends on the chart's border or at
+    /// `sign` says): the arm of `into` beside which the piece comes out to
+    /// half the zone's arm, or that it ends on the chart's border or at
     /// the edge of the other surface before that; `None` where it does
     /// neither within
     /// [`JOIN_STEPS`] steps, comes back to where it began, or cannot be
@@ -3268,8 +3271,10 @@ impl Marcher {
     fn followed_out(
         &mut self,
         zone: &Zone,
+        z: usize,
         first: &Pt,
         sign: f64,
+        into: &[(usize, usize)],
         pts: &mut Vec<Pt>,
     ) -> Option<Out> {
         let cos_turn = JOIN_TURN.pcos();
@@ -3277,7 +3282,8 @@ impl Marcher {
         for _ in 0..JOIN_STEPS {
             let d = cur.p.distance(zone.p);
             if d >= zone.near {
-                return Self::arm_of(zone, cur.p).map(Out::Arm);
+                let j = Self::arm_of(zone, cur.p)?;
+                return into.contains(&(z, j)).then_some(Out::Arm(j));
             }
             if !(d > self.on) {
                 return None;
@@ -5982,10 +5988,7 @@ impl Marcher {
     /// from the seed, leaves the half of the arm along such arms
     /// ([`Marcher::joins_arms`]: where the surfaces are a little apart at
     /// the point the branches turn round it between two arms, and a seed
-    /// where they turn lies beside no arm). A piece that leaves along an
-    /// arm nothing traced (the arm's own seed found nothing, or lay past
-    /// the chart's border) is traced from the seed, as any seed. Where one
-    /// is not explained so, the reading
+    /// where they turn lies beside no arm). Where one is not, the reading
     /// as a crossing is refuted as [`Marcher::arms_refuted`] refutes it,
     /// and the march is made again without it: no seed is dropped over a
     /// region except by a bound or because a curve that is traced
@@ -6178,7 +6181,51 @@ impl Marcher {
                 }
                 continue;
             }
-            self.traced_from((u, v), slack, &ends, &mut branches)?;
+            let pieces = self.trace((u, v), &ends)?;
+            let divided = pieces.len() > 1;
+            for branch in pieces {
+                // A piece of a branch divided where it left the field's
+                // surface may be one traced already from a seed of its own
+                // (its ends and middle on that branch; one that reaches
+                // further is joined to it, or kept, as any other).
+                let traced = |b: &Branch| {
+                    [
+                        branch.pts.first(),
+                        branch.pts.get(branch.pts.len() / 2),
+                        branch.pts.last(),
+                    ]
+                    .into_iter()
+                    .all(|p| p.is_some_and(|p| Self::on_spans(p.p, &b.pts, slack)))
+                };
+                if divided && branches.iter().any(traced) {
+                    continue;
+                }
+                let mut joined = false;
+                for old in &mut branches {
+                    if let Some(one) = self.united(old, &branch)? {
+                        *old = one;
+                        joined = true;
+                        break;
+                    }
+                }
+                if joined {
+                    continue;
+                }
+                if branches.len() >= MAX_BRANCHES {
+                    return Err(GeomError::NoConvergence(
+                        "the intersection has more branches than the cap allows",
+                    ));
+                }
+                branches.push(branch);
+            }
+            // The arms the branches come into the points of zones along.
+            if !self.zones.is_empty() {
+                let into: Vec<(usize, usize)> = branches
+                    .iter()
+                    .flat_map(|b| self.arms_into_zones(&b.pts))
+                    .collect();
+                self.traced_into = into;
+            }
         }
         // The pieces of arms between a zone's point and the chart's border
         // that nothing seeded (`stubs`): after every seed, so that every
@@ -6198,7 +6245,7 @@ impl Marcher {
         // with a seed nothing explains is no crossing.
         let mut pending: Vec<usize> = Vec::new();
         if !left.is_empty() {
-            let mut into: Vec<(usize, usize)> = branches
+            let into: Vec<(usize, usize)> = branches
                 .iter()
                 .flat_map(|b| self.arms_into_zones(&b.pts))
                 .collect();
@@ -6216,32 +6263,9 @@ impl Marcher {
                     continue;
                 }
                 let zone = zone_of.iter().find(|&&(c, _)| c == i).map(|&(_, z)| z);
-                let Some((z, (pts, out))) = zone.and_then(|z| Some((z, self.joins_arms(z, at)?)))
-                else {
-                    unexplained.push(i);
-                    continue;
-                };
-                let traced = |o: &Out| match o {
-                    Out::Arm(j) => into.contains(&(z, *j)),
-                    Out::Border => true,
-                };
-                if out.iter().all(traced) {
-                    followed.push(pts);
-                    continue;
-                }
-                // The crossing's own by where its curve goes, beside an arm
-                // nothing traced (the arm's own seed found nothing, or lay
-                // past the chart's border): traced now, as any seed, and
-                // explained where that gives a branch it is on.
-                self.traced_from(at, slack, &ends, &mut branches)?;
-                into = branches
-                    .iter()
-                    .flat_map(|b| self.arms_into_zones(&b.pts))
-                    .collect();
-                if !branches.iter().any(|b| self.on_branch(p, &b.pts, slack))
-                    && !self.along_arm(p, &into)
-                {
-                    unexplained.push(i);
+                match zone.and_then(|z| self.joins_arms(z, at, &into)) {
+                    Some(pts) => followed.push(pts),
+                    None => unexplained.push(i),
                 }
             }
             pending = unexplained;
@@ -6341,65 +6365,6 @@ impl Marcher {
             .map(|s| s.p)
             .collect();
         Ok(Solved::Whole(Meeting { curves, points }))
-    }
-
-    /// The branches traced from a seed on `f = 0` (`slack`: how far from a
-    /// branch a seed there is on it), taken in with those traced before:
-    /// joined to one of them, or added; and the arms the branches come
-    /// into the points of zones along, noted.
-    fn traced_from(
-        &mut self,
-        seed: (f64, f64),
-        slack: f64,
-        ends: &[Singular],
-        branches: &mut Vec<Branch>,
-    ) -> Result<(), GeomError> {
-        let pieces = self.trace(seed, ends)?;
-        let divided = pieces.len() > 1;
-        for branch in pieces {
-            // A piece of a branch divided where it left the field's
-            // surface may be one traced already from a seed of its own
-            // (its ends and middle on that branch; one that reaches
-            // further is joined to it, or kept, as any other).
-            let traced = |b: &Branch| {
-                [
-                    branch.pts.first(),
-                    branch.pts.get(branch.pts.len() / 2),
-                    branch.pts.last(),
-                ]
-                .into_iter()
-                .all(|p| p.is_some_and(|p| Self::on_spans(p.p, &b.pts, slack)))
-            };
-            if divided && branches.iter().any(traced) {
-                continue;
-            }
-            let mut joined = false;
-            for old in branches.iter_mut() {
-                if let Some(one) = self.united(old, &branch)? {
-                    *old = one;
-                    joined = true;
-                    break;
-                }
-            }
-            if joined {
-                continue;
-            }
-            if branches.len() >= MAX_BRANCHES {
-                return Err(GeomError::NoConvergence(
-                    "the intersection has more branches than the cap allows",
-                ));
-            }
-            branches.push(branch);
-        }
-        // The arms the branches come into the points of zones along.
-        if !self.zones.is_empty() {
-            let into: Vec<(usize, usize)> = branches
-                .iter()
-                .flat_map(|b| self.arms_into_zones(&b.pts))
-                .collect();
-            self.traced_into = into;
-        }
-        Ok(())
     }
 
     /// What the march finds before it traces anything: its singular
