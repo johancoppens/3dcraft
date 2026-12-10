@@ -22,7 +22,9 @@ use craft3d_geom::certify::{
     CurveBound, NotProven, Within, curve_on_surface, curves_within, pieces_apart,
 };
 use craft3d_geom::intersect::CurveIntersection;
-use craft3d_geom::intersect::{MeetingCurve, SurfaceMeeting, meet_surfaces, meet_surfaces_once};
+use craft3d_geom::intersect::{
+    MeetingCurve, SurfaceMeeting, is_flat_spline, meet_surfaces, meet_surfaces_once,
+};
 use craft3d_geom::swept::{same_surface, swept};
 use craft3d_geom::{Curve3, GeomError, Surface};
 use craft3d_math::segment::segment_gap;
@@ -3216,7 +3218,15 @@ fn section_with(
             // margin nobody asked for). Faces proven on one surface have
             // no gap; read here, a patch's foot beyond the other patch
             // (on its edge) would seem one.
-            let alike = std::mem::discriminant(&oa.surface) == std::mem::discriminant(&ob.surface);
+            // (Of one kind: not a flat face stored as a spline with a
+            // spline that bends. The meeting takes such a face as the plane
+            // it is, and a plane and a spline are not of one kind: the crest
+            // of a roof 0.66 tolerances under a flat spline face was refused
+            // here where the same crest under a plane is answered, and
+            // where the march, walking the flat face, had read it as a
+            // touch: `crates/kernel/tests/boolean_flat_spline_plane.rs`.)
+            let alike = std::mem::discriminant(&oa.surface) == std::mem::discriminant(&ob.surface)
+                && is_flat_spline(&oa.surface) == is_flat_spline(&ob.surface);
             let unsure = one.is_none()
                 && match &met {
                     SurfaceMeeting::Coincident { .. } => gap((oa, box_a), (ob, box_b), tol)

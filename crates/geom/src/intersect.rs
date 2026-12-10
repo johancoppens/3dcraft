@@ -79,6 +79,19 @@ pub fn march_work() -> u64 {
     meet::march_work()
 }
 
+/// Whether `surface` is a flat face stored as a spline: every control
+/// point on one plane, to a millionth of a millionth of its size (a plane
+/// as STEP files often hold it, a ruled face between two lines in one
+/// plane). The meeting takes such a face as the plane it is: it is not
+/// walked against a spline that bends, and against it the other is bound
+/// as against a plane (`march/proven.rs`). A caller that treats surfaces
+/// of one kind apart from others (the boolean's rule for two faces a
+/// little apart that never cross) can ask the same question, by the same
+/// test.
+pub fn is_flat_spline(surface: &Surface) -> bool {
+    field::flat_spline(surface).is_some()
+}
+
 /// Runs `work` as a thread that meets pairs ahead of the thread that will
 /// ask them (`craft3d_kernel`'s section does, for its freeform pairs): the
 /// intersections it makes are kept as any other and are not counted in
