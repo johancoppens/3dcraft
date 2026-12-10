@@ -340,6 +340,16 @@ impl Marcher {
             // The model's rectangle, or the larger one over which `f`
             // keeps above its tangent plane at the point (`convex_reach`).
             let hessian = hessian.max(self.convex_reach(s, &spans, &pieces, &form, side, touching));
+            // What a piece beyond the rectangle must keep above: zero
+            // about an extremum clear of the other surface; at a touch the
+            // band the rectangle itself claims (`touch_floor`), or the
+            // touch's own crossing, which reaches past the rectangle along
+            // a weak direction, would cut the disc short of itself.
+            let floor = if touching {
+                touch_floor(&form, s.e.f * side, self.cut, side)
+            } else {
+                Some(0.0)
+            };
             limit = f64::INFINITY;
             for poly in pieces.iter().flatten() {
                 let mut todo = vec![(poly.clone(), 0_u32)];
@@ -348,7 +358,7 @@ impl Marcher {
                     if near >= limit || far(&piece) < hessian {
                         continue;
                     }
-                    if keeps_sign(&piece, side) {
+                    if floor.is_some_and(|floor| keeps_above(&piece, side, floor)) {
                         continue;
                     }
                     if depth >= SIGN_DEPTH {
@@ -469,8 +479,13 @@ impl Marcher {
     /// than the slack beyond the point's own value (a touch: a crossing by
     /// less than the slack is a touch to a boolean anyway). Against a
     /// cylinder or a ball the polynomial is `g = ρ² − r²`, whose tilt is
-    /// `2 ρ` times `f`'s, and where `g < 0`, `f = g / (ρ + r) ≥ g / r`. The
-    /// samples of a disc (`march.rs` › `disc`) still decide within this.
+    /// `2 ρ` times `f`'s, and the band of a touch is taken in `g` exactly
+    /// ([`touch_floor`]; `f ≥ g / r` where `g < 0`, which stood here
+    /// until 2026-12-10, loses the factor two of `ρ + r` and left no room
+    /// once the surfaces went through each other by more than the slack:
+    /// the fourteenth review's R14-1, a rod 0.3 tolerances into a crest).
+    /// The samples of a disc (`march.rs` › `disc`) still decide within
+    /// this.
     fn convex_reach(
         &self,
         s: &Stationary,
@@ -494,7 +509,10 @@ impl Marcher {
                 }
                 let gp = fp * (rho + r);
                 let room = if touching {
-                    gp - (fp.min(0.0) - self.cut) * r
+                    match touch_floor(form, fp, self.cut, side) {
+                        Some(floor) => gp - floor,
+                        None => return 0.0,
+                    }
                 } else {
                     gp
                 };
@@ -702,11 +720,36 @@ fn rounding(poly: &Poly) -> f64 {
     16.0 * f64::EPSILON * poly.c.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
 }
 
-/// Whether every coefficient of the piece has the sign `side` beyond its
-/// rounding: the polynomial keeps that sign over the piece.
-fn keeps_sign(poly: &Poly, side: f64) -> bool {
+/// Whether every coefficient of the piece, times `side`, lies above
+/// `floor` beyond its rounding: `side` times the polynomial keeps above
+/// `floor` over the piece (its sign, where `floor` is zero).
+fn keeps_above(poly: &Poly, side: f64, floor: f64) -> bool {
     let margin = rounding(poly);
-    !poly.c.is_empty() && poly.c.iter().all(|x| x * side > margin)
+    !poly.c.is_empty() && poly.c.iter().all(|x| x * side - floor > margin)
+}
+
+/// What `side` times the polynomial of `form` keeps above wherever
+/// `side · f` keeps above the band of a touch, `l = min(side · f(p), 0) −
+/// slack`: the point's own value where the surfaces go through each other
+/// there (measured from the point, not from zero: the RC wing's crest,
+/// 0.5 to 0.66 tolerances on the far side of its own touch), less the
+/// slack, a quarter of the tolerance. Against a plane the polynomial is
+/// `f`, and the floor is `l`. Against a cylinder or a ball it is `g = ρ² −
+/// r² = f (2 r + f)`, which grows with `f` past `−r`: `side · f ≥ l`
+/// exactly where `side · g ≥ l (2 r + side · l)` (`ρ ≥ r + l` outside,
+/// `ρ ≤ r − l` inside), and `None` where the band reaches the axis or the
+/// centre (a radius within the tolerance: no floor is had). `fp` is `side
+/// · f(p)`.
+fn touch_floor(form: &Form, fp: f64, slack: f64, side: f64) -> Option<f64> {
+    let l = fp.min(0.0) - slack;
+    match form {
+        Form::Linear { .. } => l.is_finite().then_some(l),
+        Form::Squares { r2, .. } => {
+            let r = r2.max(0.0).sqrt();
+            let floor = l * (2.0 * r + side * l);
+            (r + l > 0.0 && floor.is_finite()).then_some(floor)
+        }
+    }
 }
 
 /// Whether `side` times `poly` is convex over its piece: the Bernstein
