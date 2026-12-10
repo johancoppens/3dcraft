@@ -635,14 +635,16 @@ fn exempt(what: &str, base: f64, wanted: &[(Vec3, f64)]) {
 /// ninth review's R9-5: on `main` every one missed, `one_sided`'s discs of
 /// radius 0.45 laid along the line).
 ///
-/// Owed: the bound of a touch along a curve that traced all 24 refused
-/// what `main` answers three times and went (2026-12-10,
-/// `docs/design/booleans.md` › *A closed curve inside a disc*); 24 of 24
-/// are missed again: the closed curve of the dip, 19 tolerances through
-/// the plane, is not traced (Check 48465573250). Kept as it was, ignored:
-/// it fails.
+/// Ignored from the morning of 2026-12-10, when the first bound of a touch
+/// along a curve went (it refused what `main` answers three times) and
+/// all 24 were missed again (Check 48465573250), until the bound came
+/// back the same day in another form: no dip of twice the tolerance or
+/// more in a disc, measured so that a touch itself never fails it, and
+/// the rings' own disc where the bound yields none (`march.rs` ›
+/// `one_sided`, `proven.rs` › `touch_limit`). 18 traced and 6 refused,
+/// none missed (the dip 0.05 from the line: the march stalls on its
+/// curve; Check 48511380947).
 #[test]
-#[ignore = "owed, missed as on main since the bound of a touch along a curve went (2026-12-10): cargo test --release -- --ignored"]
 fn a_closed_curve_beside_a_touch_along_a_line_is_traced() {
     let mut verdicts = Vec::new();
     for x0 in [0.05, 0.1, 0.2, 0.35] {
@@ -660,10 +662,10 @@ fn a_closed_curve_beside_a_touch_along_a_line_is_traced() {
 /// at a point, the ball falling away under it), the dip 19 tolerances
 /// through 0.05 to 0.35 beside the touch; three scales, given and turned.
 ///
-/// Owed, as above: 24 of the 48 missed again (Check 48465573250), and 3
-/// refused.
+/// Ignored and back in the gate on 2026-12-10, as above: 24 of the 48
+/// were missed without a bound and 3 refused (Check 48465573250); with it
+/// 39 are traced and 9 refused, none missed (Check 48511380947).
 #[test]
-#[ignore = "owed, missed as on main since the bound of a touch along a curve went (2026-12-10): cargo test --release -- --ignored"]
 fn a_closed_curve_beside_a_trough_on_round_faces_is_traced() {
     let mut verdicts = Vec::new();
     for r in [0.05, 0.1, 0.2, 0.35] {
