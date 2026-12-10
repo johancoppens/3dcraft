@@ -28,7 +28,15 @@
 //!    of that kind in it: a border of the chart, or a line of knots across
 //!    which the slope may jump); or the piece keeps one sign throughout
 //!    and is deep at its middle, which then stands for every extremum in
-//!    it (the piece lies in one region of that sign).
+//!    it (the piece lies in one region of that sign). A piece over which
+//!    the polynomial is convex is held to its least value there (its
+//!    middle's value less the square of the slope there over twice the
+//!    weakest curvature its second differences allow), not to its hull:
+//!    about a touch the hull dips below the band on pieces far smaller
+//!    than the one over which the surface is known to keep above it (an
+//!    egg-crate panel resting on a plate, 3 600 spans: 2.3 million pieces
+//!    by the hull alone). Where no place is deep on one of the two sides,
+//!    nothing is asked.
 //! 2. *The rays.* From each such place, along both parameter lines through
 //!    it and both ways, the first place deep on the other side is found
 //!    (the first root of a polynomial in one variable, by its hull), and
@@ -263,6 +271,98 @@ fn slopes(poly: &Poly) -> ((f64, f64), (f64, f64)) {
     (flat(du), flat(dv))
 }
 
+/// A bound from below on the smaller eigenvalue of the Hessian of `side`
+/// times `poly` over its piece, in the piece's own parameters (each from
+/// 0 to 1): from the hulls of its second differences, `a ≥ a_lo`,
+/// `c ≥ c_lo`, `|b| ≤ b_hi` (as [`super::convex`] reads them), each within
+/// the rounding of a difference of the coefficients.
+fn weakest(poly: &Poly, side: f64) -> f64 {
+    let (p, q) = (poly.du, poly.dv);
+    let (pf, qf) = (p as f64, q as f64);
+    let ulp = rounding(poly);
+    let at = |i: usize, j: usize| poly.at(i, j).unwrap_or(f64::NAN);
+    let mut a_lo = f64::INFINITY;
+    if p >= 2 {
+        for i in 0..=p - 2 {
+            for j in 0..=q {
+                let d = at(i + 2, j) - 2.0 * at(i + 1, j) + at(i, j);
+                a_lo = a_lo.min(pf * (pf - 1.0) * (side * d - 4.0 * ulp));
+            }
+        }
+    } else {
+        a_lo = 0.0;
+    }
+    let mut c_lo = f64::INFINITY;
+    if q >= 2 {
+        for i in 0..=p {
+            for j in 0..=q - 2 {
+                let d = at(i, j + 2) - 2.0 * at(i, j + 1) + at(i, j);
+                c_lo = c_lo.min(qf * (qf - 1.0) * (side * d - 4.0 * ulp));
+            }
+        }
+    } else {
+        c_lo = 0.0;
+    }
+    let mut b_hi = 0.0_f64;
+    if p >= 1 && q >= 1 {
+        for i in 0..p {
+            for j in 0..q {
+                let d = at(i + 1, j + 1) - at(i + 1, j) - at(i, j + 1) + at(i, j);
+                b_hi = b_hi.max(pf * qf * (d.abs() + 4.0 * ulp));
+            }
+        }
+    }
+    let mean = 0.5 * (a_lo + c_lo);
+    let spread = (0.25 * (a_lo - c_lo) * (a_lo - c_lo) + b_hi * b_hi).sqrt();
+    mean - spread
+}
+
+/// The first derivatives of `poly` at the middle of its piece, in the
+/// piece's own parameters (each from 0 to 1).
+fn slope_at_middle(poly: &Poly) -> (f64, f64) {
+    let (p, q) = (poly.du, poly.dv);
+    let at = |i: usize, j: usize| poly.at(i, j).unwrap_or(f64::NAN);
+    let along = |along_u: bool| {
+        let (n, m) = if along_u { (p, q) } else { (q, p) };
+        if n == 0 {
+            return 0.0;
+        }
+        // The differences along the one parameter, each taken across the
+        // other at the middle, then along it at the middle.
+        let d: Vec<f64> = (0..n)
+            .map(|k| {
+                let across: Vec<f64> = (0..=m)
+                    .map(|l| {
+                        if along_u {
+                            at(k + 1, l) - at(k, l)
+                        } else {
+                            at(l, k + 1) - at(l, k)
+                        }
+                    })
+                    .collect();
+                value(&across, 0.5)
+            })
+            .collect();
+        n as f64 * value(&d, 0.5)
+    };
+    (along(true), along(false))
+}
+
+/// A bound from below on `side` times `poly` over its piece where that is
+/// convex with a weakest curvature above zero: a convex function is, all
+/// over the plane, no less than its value at a place less the square of
+/// its slope there over twice its weakest curvature (exactly so for a
+/// quadratic). `None` where the piece is not so convex.
+fn least_where_convex(poly: &Poly, side: f64, middle: f64) -> Option<f64> {
+    let weak = weakest(poly, side);
+    if !(weak > 0.0) {
+        return None;
+    }
+    let (gu, gv) = slope_at_middle(poly);
+    let least = side * middle - (gu * gu + gv * gv) / (2.0 * weak);
+    least.is_finite().then_some(least)
+}
+
 /// The share of `[lo, hi]` at which `x` lies, within it.
 fn share(x: f64, (lo, hi): (f64, f64)) -> f64 {
     if hi > lo {
@@ -322,8 +422,28 @@ impl Net {
                 if !(least.is_finite() && most.is_finite()) {
                     return Err(untold());
                 }
-                let may_min = least - margin <= self.lo;
-                let may_max = most + margin >= self.hi;
+                let mut may_min = least - margin <= self.lo;
+                let mut may_max = most + margin >= self.hi;
+                if !may_min && !may_max {
+                    continue;
+                }
+                // A piece over which the polynomial is convex (or, for a
+                // maximum, concave) is held to its least value there, not
+                // to its hull: about a touch the hull dips below the band
+                // long after the surface itself is known to keep above it.
+                let middle = value(&line_of(&piece, true, 0.5), 0.5);
+                let slack = 4.0 * margin;
+                if may_min
+                    && least_where_convex(&piece, 1.0, middle).is_some_and(|l| l - slack > self.lo)
+                {
+                    may_min = false;
+                }
+                if may_max
+                    && least_where_convex(&piece, -1.0, middle)
+                        .is_some_and(|l| -l + slack < self.hi)
+                {
+                    may_max = false;
+                }
                 if !may_min && !may_max {
                     continue;
                 }
@@ -354,7 +474,6 @@ impl Net {
                 }
                 // One sign throughout and deep at the middle: the middle
                 // stands for every extremum in the piece.
-                let middle = value(&line_of(&piece, true, 0.5), 0.5);
                 let place = |side: f64| Place {
                     u: 0.5 * (piece.u.0 + piece.u.1),
                     v: 0.5 * (piece.v.0 + piece.v.1),
@@ -874,6 +993,13 @@ impl Marcher {
     fn net_verdict(&self, net: &mut Net, curves: &[(Vec<Pt>, bool)]) -> Result<bool, GeomError> {
         let places = net.places()?;
         count(2, places.len() as u64);
+        // Nothing to cut off where no place is deep on one of the two
+        // sides: a place deep on a side that has none would have been
+        // found (the least of the polynomial over the chart is at an
+        // extremum, which no piece closes but as a place).
+        if !(places.iter().any(|p| p.side > 0.0) && places.iter().any(|p| p.side < 0.0)) {
+            return Ok(true);
+        }
         let mut chords: Option<Chords> = None;
         for place in &places {
             // Deep on the other side: at or beyond that edge of the band.
