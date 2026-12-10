@@ -91,14 +91,13 @@ fn ring_area_below(h: f64) -> f64 {
     PI / 2.0 * 6.25 * (PI - 2.0 * (d / 2.5).pasin()) + PI / 2.0 * 5.0 * w + 2.0 * segment(2.5, -d)
 }
 
-/// The volume and its bound, by `document.measure`.
-/// The volume, the area and their bounds, by `document.measure`, without
-/// the inertia (`mass_properties`) or with it (`mass_and_inertia`).
-fn measured(s: &mut Session, feature: &str, inertia: bool) -> Result<[f64; 4], String> {
+/// The volume, the area and their bounds, by `document.measure`
+/// (`mass_bound`).
+fn measured(s: &mut Session, feature: &str) -> Result<[f64; 4], String> {
     let m = run(
         s,
         "document.measure",
-        json!({"feature": feature, "inertia": inertia, "bound": true}),
+        json!({"feature": feature, "inertia": false, "bound": true}),
     )?;
     Ok([
         m["volume"].as_f64().unwrap(),
@@ -118,8 +117,12 @@ fn near(got: f64, want: f64, bound: f64) -> bool {
 /// The quarter ring cut below y = h, measured: the cut's volume and area
 /// against their closed forms within their bounds, `measure.below` of the
 /// uncut ring within the cut's bound, the deep check clean, and the
-/// volume with the inertia (`mass_and_inertia`, a session of its own, so
-/// that nothing remembered answers for it) the very value without it.
+/// volume `mass_and_inertia` gives the very value `mass_properties` gives
+/// (the review's M1-3), each in a session of its own so that nothing
+/// remembered answers for it: `mass_and_inertia` with a material and the
+/// inertia and no bound (the engine measures such a body ahead by it, and
+/// its mass and volume are what it gave; the inertia in the answer shows
+/// it ran), `mass_properties` with neither and no bound.
 fn ring_cut(arcs: bool, d: f64, failures: &mut Vec<String>) {
     let h = 7.5 - d;
     let what = format!(
@@ -144,8 +147,8 @@ fn ring_cut(arcs: bool, d: f64, failures: &mut Vec<String>) {
     let (volume, area) = (ring_below(h), ring_area_below(h));
     let mut s = session();
     cut(&mut s);
-    let Ok([got, bound, got_area, area_bound]) = measured(&mut s, "C", false)
-        .map_err(|e| failures.push(format!("{what}: not measured: {e}")))
+    let Ok([got, bound, got_area, area_bound]) =
+        measured(&mut s, "C").map_err(|e| failures.push(format!("{what}: not measured: {e}")))
     else {
         return;
     };
@@ -188,10 +191,46 @@ fn ring_cut(arcs: bool, d: f64, failures: &mut Vec<String>) {
     }
     let mut with = session();
     cut(&mut with);
-    match measured(&mut with, "C", true) {
-        Ok([v, ..]) if v.to_bits() == got.to_bits() => {}
-        Ok([v, ..]) => failures.push(format!("{what}: with the inertia {v}, without it {got}")),
-        Err(e) => failures.push(format!("{what}: with the inertia not measured: {e}")),
+    run(
+        &mut with,
+        "body.material",
+        json!({"body": "C", "name": "steel", "density": 7850.0}),
+    )
+    .unwrap();
+    let both = run(
+        &mut with,
+        "document.measure",
+        json!({"feature": "C", "inertia": true}),
+    );
+    let mut plain = session();
+    cut(&mut plain);
+    let first = run(
+        &mut plain,
+        "document.measure",
+        json!({"feature": "C", "inertia": false}),
+    );
+    match (both, first) {
+        (Ok(both), Ok(first)) => {
+            let reached = both["bodies"][0].get("inertia").is_some();
+            let (v, p) = (both["volume"].as_f64(), first["volume"].as_f64());
+            println!(
+                "{what}: mass_and_inertia {v:?} (its inertia in the answer: {reached}), mass_properties {p:?}"
+            );
+            if !reached {
+                failures.push(format!(
+                    "{what}: mass_and_inertia was not reached: {}",
+                    both["bodies"][0]
+                ));
+            }
+            if v.map(f64::to_bits) != p.map(f64::to_bits) {
+                failures.push(format!(
+                    "{what}: mass_and_inertia {v:?}, mass_properties {p:?}"
+                ));
+            }
+        }
+        (both, first) => failures.push(format!(
+            "{what}: mass_and_inertia {both:?}, mass_properties {first:?}"
+        )),
     }
 }
 
@@ -243,7 +282,7 @@ fn the_ring_and_the_cylinder_below_the_plane_of_random_design_20842083() {
     )
     .unwrap();
     assert_ne!(made["status"], "failed", "{made}");
-    let [cut, bound, ..] = measured(&mut s, "C", false).unwrap();
+    let [cut, bound, ..] = measured(&mut s, "C").unwrap();
     println!("below {got}, the cut {cut} (bound {bound:e}), closed form {want}");
     assert!(
         near(got, want, bound),
