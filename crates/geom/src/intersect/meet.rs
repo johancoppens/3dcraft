@@ -317,6 +317,12 @@ struct Marched {
     /// what it is asked again gives is taken where it is checked, whether
     /// or not its ends moved.
     unexplained: bool,
+    /// The refusal of the net on the answer (`Marcher::net_refusal`): a
+    /// place where one surface is surely through the other is not cut off
+    /// from the other side by a curve of it. Such an answer stands
+    /// nowhere: it is not taken, and where it would stand the pair is
+    /// refused in the net's words.
+    net: Option<GeomError>,
 }
 
 /// Whether a march's answer is checked as a crossing (`Marcher::sound_of`):
@@ -355,6 +361,7 @@ impl Marched {
             crossing_inside: false,
             out_of_work: false,
             unexplained: false,
+            net: None,
         }
     }
 
@@ -376,6 +383,7 @@ impl Marched {
             return false;
         };
         !self.loose
+            && self.net.is_none()
             && self.off.is_empty()
             && !self.off_where_marched_through
             && (!m.curves.is_empty() || !self.crossing_inside)
@@ -459,6 +467,11 @@ fn asked_again(
         return before.unwrap_or(start.gave);
     };
     let unexplained = start.unexplained;
+    // (What `start` gave stands only where the net passes it.)
+    let stands = match start.net {
+        Some(refused) => Err(refused),
+        None => Ok(Some(base.clone())),
+    };
     let mut named: Vec<(Vec3, f64)> = Vec::new();
     let mut through: Vec<Vec3> = Vec::new();
     let mut off = start.off;
@@ -496,7 +509,7 @@ fn asked_again(
         } else if unexplained && before.is_none() {
             Err(super::march::stalled())
         } else {
-            before.unwrap_or(Ok(Some(base)))
+            before.unwrap_or(stands)
         };
     }
     match before {
@@ -636,6 +649,7 @@ fn numeric(
             crossing_inside: marcher.crossing_inside(),
             out_of_work: marcher.out_of_work(),
             unexplained: marcher.unexplained(),
+            net: marcher.net_refusal(),
         };
         // The checks of the answer, for when they are asked.
         if checked.is_some() && matches!(made.gave, Ok(Some(_))) {
@@ -701,13 +715,12 @@ fn numeric(
         // What a first march gave with a seed left to a crossing point's
         // arms that nothing traced explains stands nowhere: where no march
         // it is asked again by is taken in its place, the pair is refused.
-        let unexplained = first.unexplained;
-        let stood = move |gave: Result<Option<Meeting>, GeomError>| {
-            if unexplained && gave.is_ok() {
-                Err(super::march::stalled())
-            } else {
-                gave
-            }
+        // (Nor does what the net on the answer refuses.)
+        let (unexplained, net) = (first.unexplained, first.net.clone());
+        let stood = move |gave: Result<Option<Meeting>, GeomError>| match (&net, gave) {
+            (_, Ok(_)) if unexplained => Err(super::march::stalled()),
+            (Some(refused), Ok(_)) => Err(refused.clone()),
+            (_, gave) => gave,
         };
         if first.out_of_work {
             return stood(first.gave);
@@ -744,7 +757,7 @@ fn numeric(
             return again(bounded, small, Some(stood(first.gave)));
         }
         if first.off.is_empty() {
-            return first.gave;
+            return stood(first.gave);
         }
         again(bounded, first, None)
     };
@@ -1174,6 +1187,7 @@ mod tests {
             crossing_inside: false,
             out_of_work: false,
             unexplained: false,
+            net: None,
         }
     }
 

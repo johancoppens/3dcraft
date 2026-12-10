@@ -140,6 +140,9 @@ use crate::{BezierSpan, RationalBezierPatch, Surface};
 use craft3d_math::{Portable, Vec3};
 use std::sync::Arc;
 
+mod net;
+pub(super) use net::counts as net_counts;
+
 /// How often a span that fails the Hessian's model (or convexity) is
 /// halved before its piece is taken as failing: ten times each way. The
 /// second derivatives' coefficients over a piece of width `w` stray from

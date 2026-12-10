@@ -70,6 +70,17 @@ pub fn proofs() -> (u64, u64, u64, u64) {
     march::proofs()
 }
 
+/// What the nets on the answers of this thread's marches came to so far
+/// (`march/proven/net.rs`): nets run, pieces asked, deep places rays were
+/// taken from, stretches judged, stretches not judged, stretches crossed
+/// an even number of times that is not zero, answers refused as leaving
+/// out a curve, and nets refused for their pieces. For tests that count
+/// the net's work.
+#[doc(hidden)]
+pub fn net_counts() -> [u64; 8] {
+    march::net_counts()
+}
+
 /// What the numeric intersections asked for so far took, process-wide, in
 /// evaluations of the walked surface: counted per question, whether it
 /// was marched or found among those kept, so the count is a function of
