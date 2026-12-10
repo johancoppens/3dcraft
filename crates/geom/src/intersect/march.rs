@@ -2591,9 +2591,9 @@ impl Marcher {
                 seeds.extend(self.edge_root(&grid, along_u, fixed, (lo, hi), (fa, fb)));
             }
         }
-        // Where a bound holds a touch, what crosses there is the touch,
-        // reported as its point: a leaf taken before the touch was found
-        // seeds nothing in it (`proven::Held`).
+        // Where a bound holds a touch, what crosses inside its frame is
+        // the touch, reported as its point: a leaf taken before the touch
+        // was found seeds nothing in it (`proven::Held`).
         seeds.retain(|&(u, v)| !held.iter().any(|h| h.holds(u, v)));
         Ok(seeds)
     }
@@ -2949,9 +2949,13 @@ impl Marcher {
         // bit, and only a disc the bound cuts changes (a limit taken as the
         // first radius moved every disc after it, and the corpus's tangent
         // pairs, near `MAX_CELLS` already, with them).
-        let (limit, holds) = self.disc_limit(s, touching);
-        held.extend(holds);
+        let limit = self.disc_limit(s, touching);
         let limit = if limit.is_nan() { 0.0 } else { limit };
+        // A touch about an extremum (the side its Hessian's) that a bound
+        // holds: no seed is taken there (`proven::Held`).
+        if touching && ha * hc - hb * hb > 0.0 {
+            held.extend(self.touch_held(s, if ha > 0.0 { 1.0 } else { -1.0 }));
+        }
         let mut radius = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
         while radius.is_finite() && radius >= least && radius > limit {
             radius *= 0.5;
