@@ -2591,9 +2591,9 @@ impl Marcher {
                 seeds.extend(self.edge_root(&grid, along_u, fixed, (lo, hi), (fa, fb)));
             }
         }
-        // Where a bound holds a touch, what crosses there is the touch,
-        // reported as its point: a leaf taken before the touch was found
-        // seeds nothing in it (`proven::Held`).
+        // Where a bound holds a touch, what crosses inside its frame is
+        // the touch, reported as its point: a leaf taken before the touch
+        // was found seeds nothing in it (`proven::Held`).
         seeds.retain(|&(u, v)| !held.iter().any(|h| h.holds(u, v)));
         Ok(seeds)
     }

@@ -151,13 +151,14 @@ enum Form {
     },
 }
 
-/// A touch held by a bound: within `reach` of the point `(u, v)` (the
-/// larger of the two steps in the chart's parameters, each by the chart's
-/// speed there: a rectangle) the two surfaces go through each other no
-/// deeper than at the point itself and a quarter of the tolerance more
-/// (`side · f ≥ min(side · f(p), 0) − cut`: [`touch_band`]). Whatever
-/// of `f = 0` lies in it is that touch, which the march reports as the
-/// point: no seed is taken there (`march.rs` › `seeds`).
+/// A touch held by a bound: a rectangle of the chart's parameters about
+/// the point, in which the two surfaces go through each other no deeper
+/// than at the point itself and a quarter of the tolerance more (`side · f
+/// ≥ min(side · f(p), 0) − cut`: [`touch_band`]), and on whose whole
+/// border they are apart, on the touch's side (`side · f > 0`: [`framed`]).
+/// Whatever of `f = 0` lies in it is closed in it and no deeper than
+/// that: the touch's own small crossing, which the march reports as the
+/// point. No seed is taken there (`march.rs` › `seeds`).
 ///
 /// **Why** (2026-12-10, the fourteenth review's R14-1). A crest 0.3
 /// tolerances through a flat spline face has a disc that covers the small
@@ -172,31 +173,89 @@ enum Form {
 /// disc covers cannot simply be dropped where the disc stands on its
 /// samples (it may have caught what the samples miss); where a bound
 /// holds the touch, what the leaf would seed is the touch.
+///
+/// **Why the frame** (the same day, `crates/geom/tests/meet_shallow.rs` ›
+/// `the_bottom_of_a_spar_meets_the_lofted_skin_it_all_but_lies_in`). The
+/// band alone held too much: a spar's bottom that all but lies in a lofted
+/// skin crosses it in a hairpin less than a quarter of the tolerance deep
+/// over the whole face, beside touches along the skin's lowest line. Every
+/// seed of the hairpin lay within the band of those touches, none was
+/// taken, and the meeting came back without the curves that 0.3 traces
+/// and the spar's booleans are built on. A crossing that runs on to the
+/// border of the face is a curve, however shallow; only one closed in
+/// beside the touch is the touch's own.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Held {
-    u: f64,
-    v: f64,
-    lu: f64,
-    lv: f64,
-    reach: f64,
+    u: (f64, f64),
+    v: (f64, f64),
 }
 
 impl Held {
-    fn about(s: &Stationary, reach: f64) -> Held {
-        Held {
-            u: s.u,
-            v: s.v,
-            lu: s.lu,
-            lv: s.lv,
-            reach,
-        }
-    }
-
     /// Whether the place `(u, v)` of the chart lies where the touch is
-    /// held.
+    /// held: inside the frame.
     pub(super) fn holds(&self, u: f64, v: f64) -> bool {
-        ((u - self.u).abs() * self.lu).max((v - self.v).abs() * self.lv) < self.reach
+        u > self.u.0 && u < self.u.1 && v > self.v.0 && v < self.v.1
     }
+}
+
+/// How often the rectangle of a held touch is halved in search of a frame
+/// ([`framed`]): from the reach of the band, or the whole patch, down to a
+/// four-thousandth of it.
+const FRAMES: u32 = 12;
+
+/// The widest rectangle about the point `s`, of those tried, that lies
+/// within `reach` of it (by the chart's speeds there) and on whose whole
+/// border `side` times the polynomial of `pieces` (one to a span of the
+/// patch) is positive: the rectangle cut to the patch, so that its border
+/// is the patch's own where it reaches that. Every piece that meets the
+/// border (halved up to [`SIGN_DEPTH`] times) keeps the sign
+/// ([`keeps_above`] zero). Tried: the reach itself, or the whole patch
+/// where it lies within the reach, then half of it, [`FRAMES`] times.
+fn framed(s: &Stationary, side: f64, reach: f64, pieces: &[Poly]) -> Option<Held> {
+    let none = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut u, mut v) = (none, none);
+    for piece in pieces {
+        u = (u.0.min(piece.u.0), u.1.max(piece.u.1));
+        v = (v.0.min(piece.v.0), v.1.max(piece.v.1));
+    }
+    let whole = far(s, u, v);
+    if !(whole.is_finite() && whole > 0.0 && reach > 0.0 && s.lu > 0.0 && s.lv > 0.0) {
+        return None;
+    }
+    let mut rho = reach.min(whole);
+    'frame: for _ in 0..=FRAMES {
+        let held = Held {
+            u: ((s.u - rho / s.lu).max(u.0), (s.u + rho / s.lu).min(u.1)),
+            v: ((s.v - rho / s.lv).max(v.0), (s.v + rho / s.lv).min(v.1)),
+        };
+        // (On the border: meeting the rectangle and not wholly inside it.)
+        let meets = |a: (f64, f64), b: (f64, f64)| a.1 >= b.0 && a.0 <= b.1;
+        let within = |a: (f64, f64), b: (f64, f64)| a.0 > b.0 && a.1 < b.1;
+        let on_border = |p: &Poly| {
+            let inside = within(p.u, held.u) && within(p.v, held.v);
+            meets(p.u, held.u) && meets(p.v, held.v) && !inside
+        };
+        let mut todo: Vec<(Poly, u32)> = pieces.iter().map(|p| (p.clone(), 0)).collect();
+        while let Some((piece, depth)) = todo.pop() {
+            if !on_border(&piece) || keeps_above(&piece, side, 0.0) {
+                continue;
+            }
+            let along_u = (piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv;
+            let halves = if depth < SIGN_DEPTH {
+                piece.halves(along_u)
+            } else {
+                None
+            };
+            let Some((a, b)) = halves else {
+                rho *= 0.5;
+                continue 'frame;
+            };
+            todo.push((a, depth + 1));
+            todo.push((b, depth + 1));
+        }
+        return Some(held);
+    }
+    None
 }
 
 /// A polynomial on a piece of a span: its degrees and its Bernstein
@@ -465,24 +524,29 @@ impl Marcher {
         -2.0 * self.tol.linear
     }
 
-    /// How far a touch along a curve, or one too flat for its Hessian to
-    /// classify (`march.rs` › `one_sided`), is held by a bound ([`Held`]):
-    /// `f` on the side `side` of zero around the point `s`, the band that
-    /// of the touch itself ([`touch_band`], measured from the point's own
-    /// value). `None` where no bound is had (as [`Marcher::disc_limit`])
-    /// or it holds nothing.
-    pub(super) fn touch_held(&self, s: &Stationary, side: f64) -> Option<Held> {
-        let band = touch_band(s.e.f * side, self.cut);
-        let reach = self.kept_above(s, side, band)?;
-        (reach > 0.0).then(|| Held::about(s, reach))
-    }
-
     /// How wide a disc about a touch along a curve (`march.rs` ›
     /// `one_sided`) may be for no dip of twice the tolerance or more
     /// through the other surface to lie in it ([`Marcher::dip_band`]);
     /// `None` where no bound is had.
     pub(super) fn touch_limit(&self, s: &Stationary, side: f64) -> Option<f64> {
-        self.kept_above(s, side, self.dip_band())
+        let (limit, _) = self.kept_above(s, side, self.dip_band())?;
+        Some(limit)
+    }
+
+    /// Where a touch (about an extremum, along a curve, or too flat for
+    /// its Hessian to classify: `march.rs` › `disc`, `one_sided`) is held
+    /// by a bound ([`Held`]): `f` on the side `side` of zero around the
+    /// point `s`. Within the reach over which `side · f` keeps above the
+    /// band of the touch itself ([`touch_band`], measured from the point's
+    /// own value), the widest rectangle about the point on whose whole
+    /// border, the border of the patch where it reaches that, `side · f`
+    /// is positive ([`framed`]). `None` where no bound is had (as
+    /// [`Marcher::disc_limit`]) or no such rectangle is found: what
+    /// crosses there runs on to the border, and is a curve to trace.
+    pub(super) fn touch_held(&self, s: &Stationary, side: f64) -> Option<Held> {
+        let band = touch_band(s.e.f * side, self.cut);
+        let (reach, pieces) = self.kept_above(s, side, band)?;
+        framed(s, side, reach, &pieces?)
     }
 
     /// How far from the point `s` `side · f` is proven to keep above
@@ -490,10 +554,11 @@ impl Marcher {
     /// [`SIGN_DEPTH`] times) on which `side` times the polynomial may fall
     /// below it ([`floor_of`]), beyond the rectangle over which it is
     /// convex and so keeps above its tangent plane at the point
-    /// ([`Marcher::convex_reach`]). `None` where no bound is had: the
-    /// chart no polynomial spline or closed on itself, the field none of
-    /// a plane, a flat spline, a cylinder or a ball.
-    fn kept_above(&self, s: &Stationary, side: f64, band: f64) -> Option<f64> {
+    /// ([`Marcher::convex_reach`]). With it the polynomial on every span,
+    /// where each has one. `None` where no bound is had: the chart no
+    /// polynomial spline or closed on itself, the field none of a plane, a
+    /// flat spline, a cylinder or a ball.
+    fn kept_above(&self, s: &Stationary, side: f64, band: f64) -> Option<(f64, Option<Vec<Poly>>)> {
         let c = &self.chart;
         let Spans::Of(spans) = spans_of(&c.surface) else {
             return None;
@@ -503,7 +568,7 @@ impl Marcher {
             return None;
         }
         let Some(floor) = floor_of(&form, band, side) else {
-            return Some(0.0);
+            return Some((0.0, None));
         };
         let spans = nearest_first(&spans, s);
         let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
@@ -545,7 +610,7 @@ impl Marcher {
                 }
             }
         }
-        Some(limit.min(form_cap))
+        Some((limit.min(form_cap), pieces.into_iter().collect()))
     }
 
     /// What the bound is taken of, with how far the disc may reach where
