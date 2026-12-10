@@ -316,7 +316,8 @@ fn a_spar_whose_bottom_crosses_the_skin_in_curves_side_by_side_is_clear_of_the_r
 /// quarter of the tolerance and cut it a third of the way along the ruling
 /// at taper 0.7 and slope 3e-6, where the plane leaves that quarter, and
 /// the meeting was refused as a touch along a curve (the tenth review's
-/// addendum); half the tolerance is the kernel's own touch.
+/// addendum); held to half the tolerance it refused the RC wing's top spar
+/// instead (`rc_wing_spars.rs`), and it went (2026-12-10).
 #[test]
 fn a_spar_rising_off_the_lowest_line_at_shallow_slopes_is_clear_of_the_rib() {
     let mut settings = Vec::new();

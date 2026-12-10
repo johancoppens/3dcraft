@@ -92,30 +92,20 @@
 //! pairs (a flat face, a cylinder or a dome on a domed roof's top) needed
 //! more than that rectangle to stay within the march's cells.
 //!
-//! **A touch along a curve** (`one_sided`, where the Hessian is flat):
-//! that disc claims only that `f` keeps to one side within the slack (a
-//! quarter of the tolerance) inside it. It is held, beyond the rectangle
-//! where `side · f` is convex, to the nearest piece on which a coefficient
-//! passes the slack to the other side ([`Marcher::one_sided_limit`];
-//! against a cylinder or a ball `g` within the slack times the radius,
-//! since `f = g / (ρ + r)`; the ninth review's trough, R9-5); where no
-//! bound is had, its rings alone decide, as before (owed: the cap of a
-//! span is no use along a curve whose points lie on knot lines as readily
-//! as between them). **A tacnode** (`tacnode.rs`) makes the smallest disc
-//! that parts its arms, as before: its model (the arms, across which `f`
-//! changes sign) no polynomial bound here reaches, and a cap of its span
-//! changed what two random designs answered where a fillet lies tangent
-//! along a face (owed).
-//!
-//! **The band, not the slack.** The bound of a touch along a curve holds
-//! `f` within half the tolerance of the side it keeps, not within the
-//! rings' quarter: two faces that pass through each other by less than
-//! half the tolerance are a touch to the kernel (from half to twice it,
-//! the edge of tolerance), and a plane that rises off a lofted skin's
-//! ruling at a sine of 3e-6 (the wing's spar on its skin) lies within that
-//! along the whole ruling while it leaves the quarter a third of the way
-//! along it, where the disc, cut there, was refused as a touch along a
-//! curve.
+//! **A touch along a curve** (`one_sided`, where the Hessian is flat) has
+//! no bound: its rings alone decide, as before (owed: a dip beside the
+//! line where two faces touch is missed there, the ninth review's trough,
+//! R9-5). A bound of the side `f` keeps, tried from 2026-12-08 to
+//! 2026-12-10, refused three times what `main` answers: a plane rising off
+//! a lofted skin's ruling (the wing's spar on its skin), dips under the
+//! tolerance beside a touch line (the eleventh review's R11-1), and the RC
+//! wing Jig's top spar, whose plane holds the skin's crest line while the
+//! crest stands 0.5 to 0.66 tolerances over it (`docs/design/booleans.md`
+//! › *A closed curve inside a disc*). **A tacnode** (`tacnode.rs`) makes
+//! the smallest disc that parts its arms, as before: its model (the arms,
+//! across which `f` changes sign) no polynomial bound here reaches, and a
+//! cap of its span changed what two random designs answered where a
+//! fillet lies tangent along a face (owed).
 
 use super::{DISC_MODEL, Marcher, Stationary};
 use crate::intersect::field::{Field, flat_spline};
@@ -135,9 +125,9 @@ use std::sync::Arc;
 /// nearest failure cuts off the rest.
 const DEPTH: u32 = 20;
 
-/// How often a span that fails the sign (or the side within the slack) is
-/// halved before its piece is taken as failing, as deep as [`DEPTH`]: the
-/// hull of a piece at a distance `r` from the point keeps the sign of
+/// How often a span that fails the sign is halved before its piece is
+/// taken as failing, as deep as [`DEPTH`]: the hull of a piece at a
+/// distance `r` from the point keeps the sign of
 /// `f ≈ λ r² / 2` only once the piece is narrower than about `2 r` (its
 /// coefficients stray from `f` by its second derivative times the width
 /// squared over eight). The nearer half is asked first, so that the
@@ -466,86 +456,6 @@ impl Marcher {
         }
     }
 
-    /// The widest a disc of a touch that keeps to one side (`one_sided`)
-    /// may be, in units of length: out to the nearest piece of a span
-    /// (halved up to [`SIGN_DEPTH`] times) on which `f` may pass `slack` to the
-    /// other side than `side`, where the chart is a polynomial spline and
-    /// the field a plane, a flat spline, a cylinder or a ball (its
-    /// coefficients bound it: `f = n · S − n · o` is the polynomial;
-    /// against a cylinder or a ball `g = ρ² − r²` beyond `slack r` keeps
-    /// `f = g / (ρ + r)` beyond `slack`). The disc claims no more than that
-    /// `f` keeps to that side within `slack` in it, which is what the bound
-    /// proves. Elsewhere unlimited: the rings decide, as before (owed). The
-    /// cap of the span the point lies in is no use along a touch, whose
-    /// points are found anywhere along its curve, on a line of knots as
-    /// readily as between: a ring or a wall of revolution (rational, its
-    /// quarter arcs joined at double knots) touching along a circle was
-    /// refused with it (`meet_plateau.rs` ›
-    /// `a_band_within_the_tolerance_hides_no_crossing_beside_it`).
-    pub(super) fn one_sided_limit(&self, s: &Stationary, side: f64, slack: f64) -> f64 {
-        let c = &self.chart;
-        let spans = match spans_of(&c.surface) {
-            Spans::Of(spans) => spans,
-            Spans::Analytic | Spans::Unknown => return f64::INFINITY,
-        };
-        let Some((form, form_cap)) = self.form(s) else {
-            return f64::INFINITY;
-        };
-        if c.periodic_u || c.periodic_v || !spans.iter().all(|sp| sp.patch.is_polynomial()) {
-            return f64::INFINITY;
-        }
-        // (Within half the tolerance: a touch to the kernel; see the module.)
-        let slack = slack.max(0.5 * self.tol.linear);
-        let threshold = match &form {
-            Form::Linear { .. } => slack,
-            Form::Squares { r2, .. } => slack * r2.max(0.0).sqrt(),
-        };
-        let spans = nearest_first(&spans, s);
-        let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
-        // Over the rectangle where `side · f` is convex it keeps above its
-        // tangent plane at the point, within the slack (`convex_reach`);
-        // beyond it every piece keeps the side within the slack.
-        let model = self.convex_reach(s, &spans, &pieces, &form, side, true);
-        let mut limit = f64::INFINITY;
-        for (sp, poly) in spans.iter().zip(&pieces) {
-            if reach(s, sp.u, sp.v) >= limit {
-                break;
-            }
-            let Some(poly) = poly else {
-                limit = limit.min(reach(s, sp.u, sp.v).max(model));
-                continue;
-            };
-            let mut todo = vec![(poly.clone(), 0_u32)];
-            while let Some((piece, depth)) = todo.pop() {
-                let near = reach(s, piece.u, piece.v);
-                if near >= limit
-                    || far(s, piece.u, piece.v) < model
-                    || keeps_side(&piece, side, threshold)
-                {
-                    continue;
-                }
-                if depth >= SIGN_DEPTH {
-                    limit = near.max(model);
-                    continue;
-                }
-                match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
-                {
-                    Some((a, b)) => {
-                        let (later, first) = if reach(s, a.u, a.v) <= reach(s, b.u, b.v) {
-                            (b, a)
-                        } else {
-                            (a, b)
-                        };
-                        todo.push((later, depth + 1));
-                        todo.push((first, depth + 1));
-                    }
-                    None => limit = near.max(model),
-                }
-            }
-        }
-        limit.min(form_cap)
-    }
-
     /// About an extremum or a touch (`f` on the side `side` of zero around
     /// the point), how far the rectangle reaches over which `side · f`
     /// keeps above its tangent plane at the point closely enough for the
@@ -691,13 +601,6 @@ fn reach(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
     (gap(s.u, u) * s.lu).max(gap(s.v, v) * s.lv)
 }
 
-/// How far the farthest corner of the rectangle `(u, v)` lies from the
-/// point `s`, by the speeds at the point (the larger of the two).
-fn far(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
-    let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
-    (most(s.u, u) * s.lu).max(most(s.v, v) * s.lv)
-}
-
 /// The spans nearest the point first (ties in their order): a limit that
 /// is a minimum is the same in any order, and a span beyond one found
 /// need not be asked.
@@ -804,14 +707,6 @@ fn rounding(poly: &Poly) -> f64 {
 fn keeps_sign(poly: &Poly, side: f64) -> bool {
     let margin = rounding(poly);
     !poly.c.is_empty() && poly.c.iter().all(|x| x * side > margin)
-}
-
-/// Whether no coefficient of the piece lies past `threshold` on the other
-/// side than `side`, beyond its rounding: the polynomial keeps to that
-/// side within `threshold` over the piece.
-fn keeps_side(poly: &Poly, side: f64, threshold: f64) -> bool {
-    let margin = rounding(poly);
-    !poly.c.is_empty() && poly.c.iter().all(|x| x * side + threshold > margin)
 }
 
 /// Whether `side` times `poly` is convex over its piece: the Bernstein
