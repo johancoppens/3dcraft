@@ -85,23 +85,45 @@
 //! its Hessian positive semidefinite, [`convex`]): there `f` keeps above
 //! its tangent plane at the point, which, the slope there next to nothing,
 //! keeps it on its side (a minimum over the other surface, a maximum under
-//! it) or within the slack of the point's own value (a touch). The model
+//! it) or above the band of a dip (a touch, below). The model
 //! asks the second derivatives to stay within a quarter of the weaker
 //! eigenvalue, which a dome whose curvature changes across its one span
 //! leaves at a small rectangle about a flat top; the corpus's tangent
 //! pairs (a flat face, a cylinder or a dome on a domed roof's top) needed
 //! more than that rectangle to stay within the march's cells.
 //!
-//! **A touch along a curve** (`one_sided`, where the Hessian is flat) has
-//! no bound: its rings alone decide, as before (owed: a dip beside the
-//! line where two faces touch is missed there, the ninth review's trough,
-//! R9-5). A bound of the side `f` keeps, tried from 2026-12-08 to
-//! 2026-12-10, refused three times what `main` answers: a plane rising off
-//! a lofted skin's ruling (the wing's spar on its skin), dips under the
-//! tolerance beside a touch line (the eleventh review's R11-1), and the RC
-//! wing Jig's top spar, whose plane holds the skin's crest line while the
-//! crest stands 0.5 to 0.66 tolerances over it (`docs/design/booleans.md`
-//! › *A closed curve inside a disc*). **A tacnode** (`tacnode.rs`) makes
+//! **The band of a dip beside a touch** ([`Marcher::dip_band`]). A disc
+//! about a touch, at a point or along a curve, may hide no dip of twice
+//! the tolerance or more through the other surface: that is a crossing by
+//! the kernel's own rule, and the bound cuts the disc short of it. What
+//! goes through by less is taken with the touch, as the rings took it:
+//! under half the tolerance it is a touch by the same rule, and from half
+//! to twice it the kernel tells neither one place nor two. A touch is
+//! itself within the tolerance, so the piece that holds its point keeps
+//! the band wherever the touch lies in its own.
+//!
+//! **A touch along a curve** (`march.rs` › `one_sided`, where the Hessian
+//! is flat) is bound in the fall-back form ([`Marcher::touch_limit`]): the
+//! disc its rings take first stands where it lies within the reach over
+//! which `side · f` keeps above the band (the disc taken without a bound,
+//! to the bit); beyond it the next radius of the same halving under the
+//! limit is sampled again, and passes on nothing seen on the other side;
+//! where no disc of at least the march's least passes, the rings' first
+//! disc stands. The bound cuts a disc, it refuses none. A first bound of
+//! the side `f` keeps (2026-12-08 to the morning of 2026-12-10) asked for
+//! a quarter, then half, of the tolerance from zero, made no disc where a
+//! piece failed, and refused three times what `main` answers: a plane
+//! rising off a lofted skin's ruling (the wing's spar on its skin), dips
+//! under the tolerance beside a touch line (the eleventh review's R11-1),
+//! and the RC wing Jig's top spar, whose plane holds the skin's crest line
+//! while the crest stands 0.5 to 0.66 tolerances over it
+//! (`docs/design/booleans.md` › *A closed curve inside a disc*).
+//!
+//! **A touch held** ([`Held`], [`Marcher::touch_held`]). Where the bound
+//! shows that what crosses beside a touch is closed in about it and no
+//! deeper than the touch itself and a quarter of the tolerance, no seed is
+//! taken there: the meeting is the touch's point, whatever order the
+//! cells came in. **A tacnode** (`tacnode.rs`) makes
 //! the smallest disc that parts its arms, as before: its model (the arms,
 //! across which `f` changes sign) no polynomial bound here reaches, and a
 //! cap of its span changed what two random designs answered where a
