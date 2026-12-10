@@ -3225,9 +3225,10 @@ impl Marcher {
     /// the point of zone `z` than half its arm, is the crossing's own: the
     /// points it was followed through, where, followed both ways from the
     /// seed in short steps, it comes out to half the arm beside arms that
-    /// branches come into the point along (`into`), two different ones, or
-    /// beside one such arm one way and to the chart's border (or the edge
-    /// of the other surface) the other. `None` where it does not: it
+    /// branches have (`into`: they come into the point along them, or pass
+    /// beside them inside the zone, [`Marcher::has_arm`]), two different
+    /// ones, or beside one such arm one way and to the chart's border (or
+    /// the edge of the other surface) the other. `None` where it does not: it
     /// closes or stays inside (a closed curve the arms do not trace),
     /// comes out beside no such arm, or cannot be followed.
     ///
@@ -6250,6 +6251,18 @@ impl Marcher {
                 .flat_map(|b| self.arms_into_zones(&b.pts))
                 .collect();
             let mut unexplained: Vec<usize> = Vec::new();
+            // The arms a branch has (`has_arm`): it comes into the point
+            // along them, or passes beside them inside the zone (a run
+            // that went round the point and on, or stepped across where
+            // the branches turn: one stroke through both of two ovals
+            // that all but touch).
+            let had: Vec<(usize, usize)> = self
+                .zones
+                .iter()
+                .enumerate()
+                .flat_map(|(z, zone)| (0..zone.arms.len()).map(move |j| (z, j)))
+                .filter(|&(z, j)| self.has_arm(&branches, z, j))
+                .collect();
             // The pieces of `f = 0` followed to the arms (`joins_arms`): a
             // seed on one of them is explained as the seed it was
             // followed from.
@@ -6263,7 +6276,7 @@ impl Marcher {
                     continue;
                 }
                 let zone = zone_of.iter().find(|&&(c, _)| c == i).map(|&(_, z)| z);
-                match zone.and_then(|z| self.joins_arms(z, at, &into)) {
+                match zone.and_then(|z| self.joins_arms(z, at, &had)) {
                     Some(pts) => followed.push(pts),
                     None => unexplained.push(i),
                 }
