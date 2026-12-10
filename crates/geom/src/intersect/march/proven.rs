@@ -70,7 +70,9 @@
 //! Hessian's, and the place's own where that lies beyond the tolerance),
 //! the disc may reach past the rectangle over pieces whose coefficients
 //! all keep that side's sign beyond their rounding: `f` has no zero there,
-//! which is all the disc claims of them. Beyond the rectangle the sign is
+//! which is all the disc claims of them. (About a touch they keep above
+//! the band of a dip instead, below: what goes through the other surface
+//! by less than the band is taken with the touch.) Beyond the rectangle the sign is
 //! asked of every piece, whether or not its second derivatives keep the
 //! model: a piece that keeps it, fenced off from the point by pieces that
 //! do not, is not joined to it by the model (the ninth review's island, a
@@ -183,7 +185,11 @@ enum Form {
 /// border they are apart, on the touch's side (`side · f > 0`: [`framed`]).
 /// Whatever of `f = 0` lies in it is closed in it and no deeper than
 /// that: the touch's own small crossing, which the march reports as the
-/// point. No seed is taken there (`march.rs` › `seeds`).
+/// point, and any other closed crossing in the rectangle that is no
+/// deeper than the band (the band follows the point's own depth: about a
+/// touch a tolerance through, what goes through by a tolerance and a
+/// quarter is held with it; the fifteenth review's R15-4). No seed is
+/// taken there (`march.rs` › `seeds`).
 ///
 /// **Why** (2026-12-10, the fourteenth review's R14-1). A crest 0.3
 /// tolerances through a flat spline face has a disc that covers the small
