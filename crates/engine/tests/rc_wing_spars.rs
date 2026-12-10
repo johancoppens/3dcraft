@@ -14,7 +14,8 @@
 //! *A closed curve inside a disc*).
 //!
 //! Each clearance is held to what `main` before the bound (7e7d5052)
-//! answered: clear, with its distance to 1e-12.
+//! answers by the same path (the Jig opened, the point set, both spars
+//! measured; Check 48473902699): clear, with its distance to 1e-12.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -138,8 +139,8 @@ fn probe_the_spars_near_the_four_points() {
         (
             "p65 washout 2 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.049998900892926336),
-            Some(0.04999863592741323),
+            Some(0.04999890089292545),
+            Some(0.04999863104263793),
         ),
         (
             "p65 washout 2.5 deg",
@@ -216,56 +217,56 @@ fn probe_the_spars_near_the_four_points() {
         (
             "p65 sweep 3 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "3 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.04999849631430297),
-            Some(0.04999788344278488),
+            Some(0.049998389057013294),
+            Some(0.04999858197223037),
         ),
         (
             "p65 sweep 6 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.049998900892926336),
-            Some(0.04999863592741323),
+            Some(0.04999890089292545),
+            Some(0.04999863104263793),
         ),
         (
             "p65 sweep 9 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "9 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.04999828053617778),
-            Some(0.04999774785827527),
+            Some(0.04999890089294621),
+            Some(0.049998228028335194),
         ),
         (
             "p65 sweep 12 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "12 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.04999861463085758),
-            Some(0.049998635927423464),
+            Some(0.049998687326148795),
+            Some(0.04999863592741416),
         ),
         (
             "p65 sweep 15 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "15 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.049998900892929646),
-            Some(0.049998611094125504),
+            Some(0.04999890089292545),
+            Some(0.049998241877081365),
         ),
         (
             "p65 sweep 19 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "19 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999867240917676),
-            Some(0.04999860425553991),
+            Some(0.04999816151798062),
         ),
         (
             "p65 sweep 22 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "22 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999840969995266),
-            Some(0.049997695978657566),
+            Some(0.04999856362829676),
         ),
         (
             "p65 sweep 25 deg",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "25 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999802200210562),
-            Some(0.049998061805082525),
+            Some(0.04999792383082836),
         ),
         (
             "p124 sweep 0 deg",
             json!({"camber_choice": "18", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "0 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
-            Some(0.04998064766093289),
-            Some(0.04999641466068173),
+            Some(0.04997811149549239),
+            Some(0.049996489861323164),
         ),
         (
             "p124 sweep 3 deg",
@@ -312,7 +313,7 @@ fn probe_the_spars_near_the_four_points() {
         (
             "p124 sweep 25 deg",
             json!({"camber_choice": "18", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "25 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
-            Some(0.04997813884794731),
+            Some(0.049978138847949084),
             Some(0.0499969666695181),
         ),
         (
@@ -360,32 +361,32 @@ fn probe_the_spars_near_the_four_points() {
         (
             "p65 sheet 1.5 mm",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.049998900892930874),
-            Some(0.04999863592738836),
+            Some(0.04999890089294153),
+            Some(0.049998300684322615),
         ),
         (
             "p65 sheet 2 mm",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "2 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999890089294013),
-            Some(0.04999863592737853),
+            Some(0.04999863592738088),
         ),
         (
             "p65 sheet 2.5 mm",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "2.5 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049998395190603444),
-            Some(0.04999863592738208),
+            Some(0.04999816778232899),
         ),
         (
             "p65 sheet 3 mm",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
-            Some(0.049998900892926336),
-            Some(0.04999863592741323),
+            Some(0.04999890089292545),
+            Some(0.04999863104263793),
         ),
         (
             "p65 sheet 4 mm",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "4 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999869952221608),
-            Some(0.04999863592742273),
+            Some(0.04999863592740209),
         ),
         (
             "p124 ribs 8",
@@ -463,37 +464,37 @@ fn probe_the_spars_near_the_four_points() {
             "p65 spar 5",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "5", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999808839796638),
-            Some(0.04999863592740037),
+            Some(0.04999863592737077),
         ),
         (
             "p65 spar 6",
             json!({"camber_choice": "1", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "6", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999824298557765),
-            Some(0.049997886243888685),
+            Some(0.04999863592737602),
         ),
         (
             "p90 spar 3",
             json!({"camber_choice": "27", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999352413228494),
-            Some(0.04999999427200959),
+            Some(0.04999999427202157),
         ),
         (
             "p90 spar 5",
             json!({"camber_choice": "27", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "5", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999325928418),
-            Some(0.04999910655899362),
+            Some(0.049999517434922876),
         ),
         (
             "p90 spar 6",
             json!({"camber_choice": "27", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "6", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999543130659333),
-            Some(0.04999904975715513),
+            Some(0.049999575578678866),
         ),
         (
             "p124 spar 1",
             json!({"camber_choice": "18", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "1", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.04997910436977694),
-            Some(0.049996966669513296),
+            Some(0.04999696666952528),
         ),
         (
             "p124 spar 2",
@@ -511,37 +512,37 @@ fn probe_the_spars_near_the_four_points() {
             "p124 spar 4",
             json!({"camber_choice": "18", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "4", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.04998064766097945),
-            Some(0.0499963063975209),
+            Some(0.049996966669515065),
         ),
         (
             "p124 spar 5",
             json!({"camber_choice": "18", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "5", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
-            Some(0.04998064766094591),
+            Some(0.04997885253985891),
             Some(0.04999695178323898),
         ),
         (
             "p124 spar 6",
             json!({"camber_choice": "18", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "6", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
-            Some(0.0499788525399177),
+            Some(0.049979104369834444),
             Some(0.04999696666951392),
         ),
         (
             "p128 spar 1",
             json!({"camber_choice": "18", "covering": "2", "flying_weight": "560 g", "rib_count": "16", "rib_sheet": "2 mm", "root_chord": "210 mm", "spar_choice": "1", "sweep_angle": "15 deg", "thickness_digits": "13", "tip_chord": "130 mm", "washout": "1.5 deg", "wing_span": "1020 mm"}),
             Some(0.04999165054234965),
-            Some(0.04999835950862706),
+            Some(0.049998313157950953),
         ),
         (
             "p128 spar 3",
             json!({"camber_choice": "18", "covering": "2", "flying_weight": "560 g", "rib_count": "16", "rib_sheet": "2 mm", "root_chord": "210 mm", "spar_choice": "3", "sweep_angle": "15 deg", "thickness_digits": "13", "tip_chord": "130 mm", "washout": "1.5 deg", "wing_span": "1020 mm"}),
             Some(0.04999088756964408),
-            Some(0.049999546618434136),
+            Some(0.049999308202034715),
         ),
         (
             "p128 spar 4",
             json!({"camber_choice": "18", "covering": "2", "flying_weight": "560 g", "rib_count": "16", "rib_sheet": "2 mm", "root_chord": "210 mm", "spar_choice": "4", "sweep_angle": "15 deg", "thickness_digits": "13", "tip_chord": "130 mm", "washout": "1.5 deg", "wing_span": "1020 mm"}),
             Some(0.04999347327622861),
-            Some(0.049999546618434594),
+            Some(0.0499995466184498),
         ),
         (
             "p128 spar 5",
@@ -595,31 +596,31 @@ fn probe_the_spars_near_the_four_points() {
             "p65 camber 13",
             json!({"camber_choice": "13", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999614075160841),
-            Some(0.04999927598169592),
+            Some(0.04999903756439582),
         ),
         (
             "p65 camber 15",
             json!({"camber_choice": "15", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049996537419421394),
-            Some(0.04999929669222988),
+            Some(0.049999296692232326),
         ),
         (
             "p65 camber 17",
             json!({"camber_choice": "17", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049996851183058307),
-            Some(0.04999980656086851),
+            Some(0.04999980656087295),
         ),
         (
             "p65 camber 19",
             json!({"camber_choice": "19", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049995054537648194),
-            Some(0.04999975458893288),
+            Some(0.04999977187273108),
         ),
         (
             "p65 camber 21",
             json!({"camber_choice": "21", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049997423360376395),
-            Some(0.049999620237410815),
+            Some(0.04999962023740854),
         ),
         (
             "p65 camber 23",
@@ -631,13 +632,13 @@ fn probe_the_spars_near_the_four_points() {
             "p65 camber 25",
             json!({"camber_choice": "25", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049996665229145205),
-            Some(0.04999937016161627),
+            Some(0.04999984435741967),
         ),
         (
             "p65 camber 27",
             json!({"camber_choice": "27", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.04999352413228494),
-            Some(0.04999999427201444),
+            Some(0.04999999427202157),
         ),
         (
             "p65 camber 29",
@@ -649,13 +650,13 @@ fn probe_the_spars_near_the_four_points() {
             "p65 camber 31",
             json!({"camber_choice": "31", "covering": "2", "flying_weight": "950 g", "rib_count": "12", "rib_sheet": "3 mm", "root_chord": "200 mm", "spar_choice": "3", "sweep_angle": "6 deg", "thickness_digits": "12", "tip_chord": "130 mm", "washout": "2 deg", "wing_span": "1200 mm"}),
             Some(0.049995016844346034),
-            Some(0.04999988537673169),
+            Some(0.04999962525131275),
         ),
         (
             "p124 camber 1",
             json!({"camber_choice": "1", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.04998872865589484),
-            Some(0.04998634497103161),
+            Some(0.04998685515260529),
         ),
         (
             "p124 camber 3",
@@ -691,13 +692,13 @@ fn probe_the_spars_near_the_four_points() {
             "p124 camber 13",
             json!({"camber_choice": "13", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.049983530364317644),
-            Some(0.04999566203151245),
+            Some(0.04999566203151221),
         ),
         (
             "p124 camber 15",
             json!({"camber_choice": "15", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.049984836097427),
-            Some(0.04999445317729445),
+            Some(0.04999445317734063),
         ),
         (
             "p124 camber 17",
@@ -715,13 +716,13 @@ fn probe_the_spars_near_the_four_points() {
             "p124 camber 21",
             json!({"camber_choice": "21", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.049983551657285366),
-            Some(0.049995672690137605),
+            Some(0.049995384196581935),
         ),
         (
             "p124 camber 23",
             json!({"camber_choice": "23", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.04997371943493779),
-            Some(0.04999803861499711),
+            Some(0.04999803861499505),
         ),
         (
             "p124 camber 25",
@@ -733,13 +734,13 @@ fn probe_the_spars_near_the_four_points() {
             "p124 camber 27",
             json!({"camber_choice": "27", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.04997064527123499),
-            Some(0.0499979137870317),
+            Some(0.049998758023878834),
         ),
         (
             "p124 camber 29",
             json!({"camber_choice": "29", "covering": "1", "flying_weight": "1670 g", "rib_count": "12", "rib_sheet": "1.5 mm", "root_chord": "300 mm", "spar_choice": "2", "sweep_angle": "19 deg", "thickness_digits": "18", "tip_chord": "163 mm", "washout": "1 deg", "wing_span": "1270 mm"}),
             Some(0.0499755055413993),
-            Some(0.04999856425911946),
+            Some(0.049998599481956396),
         ),
         (
             "p124 camber 31",
