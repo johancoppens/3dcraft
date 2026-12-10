@@ -45,8 +45,8 @@
 //!
 //! **What is counted as a crossing.** The answer's curves as they stand
 //! after the box cut them, in the chart's parameters: between two marched
-//! points the cubic their tangents give, in four chords. A crossing is
-//! counted where a chord crosses the ray's line strictly between the two
+//! points the cubic their tangents give. A crossing is counted where
+//! that cubic crosses the ray's line strictly between the two
 //! places: both are exactly on a band's edge, twice the tolerance from
 //! `f = 0`, and a fitted curve lies within the tolerance of both
 //! surfaces. One crossing or more is asked, not an odd number: a curve
@@ -88,8 +88,9 @@ const INSIDE: f64 = 8.0;
 /// The samples of a stretch held to the box.
 const SAMPLES: u32 = 8;
 
-/// The chords a span between two marched points is counted in.
-const CHORDS: u32 = 4;
+/// The parts a span between two marched points is looked at in for a
+/// crossing of a ray's line.
+const PARTS: u32 = 8;
 
 /// The buckets along each parameter the chords are kept in.
 const BUCKETS: usize = 256;
@@ -495,10 +496,50 @@ impl Net {
     }
 }
 
-/// The chords of the answer's curves in the chart's parameters, in
+/// A span of a curve of the answer in the chart's parameters: the cubic
+/// through two marched points with their tangents (`m` the tangents over
+/// the span's length; a chord where they are the chord itself).
+struct Span {
+    p0: (f64, f64),
+    p1: (f64, f64),
+    m0: (f64, f64),
+    m1: (f64, f64),
+}
+
+impl Span {
+    fn at(&self, s: f64) -> (f64, f64) {
+        let (s2, s3) = (s * s, s * s * s);
+        let (h00, h10) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s);
+        let (h01, h11) = (-2.0 * s3 + 3.0 * s2, s3 - s2);
+        (
+            h00 * self.p0.0 + h10 * self.m0.0 + h01 * self.p1.0 + h11 * self.m1.0,
+            h00 * self.p0.1 + h10 * self.m0.1 + h01 * self.p1.1 + h11 * self.m1.1,
+        )
+    }
+
+    /// The rectangle its control points lie in, as (least, greatest).
+    fn reach(&self) -> ((f64, f64), (f64, f64)) {
+        let third = 1.0 / 3.0;
+        let hull = [
+            self.p0,
+            (self.p0.0 + third * self.m0.0, self.p0.1 + third * self.m0.1),
+            (self.p1.0 - third * self.m1.0, self.p1.1 - third * self.m1.1),
+            self.p1,
+        ];
+        let mut lo = (f64::INFINITY, f64::INFINITY);
+        let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for q in hull {
+            lo = (lo.0.min(q.0), lo.1.min(q.1));
+            hi = (hi.0.max(q.0), hi.1.max(q.1));
+        }
+        (lo, hi)
+    }
+}
+
+/// The curves of the answer in the chart's parameters, span by span, in
 /// buckets along each parameter.
 struct Chords {
-    all: Vec<((f64, f64), (f64, f64))>,
+    all: Vec<Span>,
     by_u: Vec<Vec<usize>>,
     by_v: Vec<Vec<usize>>,
     u: (f64, f64),
@@ -516,55 +557,47 @@ impl Chords {
     }
 
     fn of(curves: &[(Vec<Pt>, bool)], u: (f64, f64), v: (f64, f64)) -> Chords {
-        let mut all: Vec<((f64, f64), (f64, f64))> = Vec::new();
+        let mut all: Vec<Span> = Vec::new();
+        let chord = |p0: (f64, f64), p1: (f64, f64)| {
+            let m = (p1.0 - p0.0, p1.1 - p0.1);
+            Span {
+                p0,
+                p1,
+                m0: m,
+                m1: m,
+            }
+        };
         for (pts, closed) in curves {
             for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
                 // The cubic through the two points with their tangents,
                 // over the chord's length.
                 let len = a.p.distance(b.p);
                 let (p0, p1) = ((a.u, a.v), (b.u, b.v));
-                let (m0, m1) = ((len * a.du, len * a.dv), (len * b.du, len * b.dv));
-                let reach = (p1.0 - p0.0).abs().max((p1.1 - p0.1).abs());
-                let at = |s: f64| {
-                    let (s2, s3) = (s * s, s * s * s);
-                    let (h00, h10) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s);
-                    let (h01, h11) = (-2.0 * s3 + 3.0 * s2, s3 - s2);
-                    (
-                        h00 * p0.0 + h10 * m0.0 + h01 * p1.0 + h11 * m1.0,
-                        h00 * p0.1 + h10 * m0.1 + h01 * p1.1 + h11 * m1.1,
-                    )
+                let span = Span {
+                    p0,
+                    p1,
+                    m0: (len * a.du, len * a.dv),
+                    m1: (len * b.du, len * b.dv),
                 };
                 // (Tangents that do not go with the chord: the chord.)
-                let mid = at(0.5);
-                let fair = [m0.0, m0.1, m1.0, m1.1].iter().all(|x| x.is_finite())
+                let reach = (p1.0 - p0.0).abs().max((p1.1 - p0.1).abs());
+                let mid = span.at(0.5);
+                let fair = [span.m0.0, span.m0.1, span.m1.0, span.m1.1]
+                    .iter()
+                    .all(|x| x.is_finite())
                     && (mid.0 - 0.5 * (p0.0 + p1.0)).abs() <= reach
                     && (mid.1 - 0.5 * (p0.1 + p1.1)).abs() <= reach;
-                if !fair {
-                    all.push((p0, p1));
-                    continue;
-                }
-                let mut before = p0;
-                for k in 1..=CHORDS {
-                    let here = if k == CHORDS {
-                        p1
-                    } else {
-                        at(f64::from(k) / f64::from(CHORDS))
-                    };
-                    all.push((before, here));
-                    before = here;
-                }
+                all.push(if fair { span } else { chord(p0, p1) });
             }
             if let (true, Some(first), Some(last)) = (*closed, pts.first(), pts.last()) {
-                all.push(((last.u, last.v), (first.u, first.v)));
+                all.push(chord((last.u, last.v), (first.u, first.v)));
             }
         }
         let mut by_u = vec![Vec::new(); BUCKETS];
         let mut by_v = vec![Vec::new(); BUCKETS];
-        for (k, (a, b)) in all.iter().enumerate() {
-            for (list, lo, hi, range) in [
-                (&mut by_u, a.0.min(b.0), a.0.max(b.0), u),
-                (&mut by_v, a.1.min(b.1), a.1.max(b.1), v),
-            ] {
+        for (k, span) in all.iter().enumerate() {
+            let (lo, hi) = span.reach();
+            for (list, lo, hi, range) in [(&mut by_u, lo.0, hi.0, u), (&mut by_v, lo.1, hi.1, v)] {
                 for slot in Self::bucket(lo, range)..=Self::bucket(hi, range) {
                     if let Some(bucket) = list.get_mut(slot) {
                         bucket.push(k);
@@ -581,8 +614,10 @@ impl Chords {
         }
     }
 
-    /// How many chords cross the line of `u` (`along_u`: the other
-    /// parameter at `cross`) strictly between `a` and `b`.
+    /// How often the curves cross the line of `u` (`along_u`: the other
+    /// parameter at `cross`) strictly between `a` and `b`: each span's
+    /// cubic in [`PARTS`] parts, a part that goes from one side of the
+    /// line to the other bisected onto it.
     fn crossings(&self, along_u: bool, cross: f64, (a, b): (f64, f64)) -> usize {
         let (lo, hi) = (a.min(b), a.max(b));
         let bucket = if along_u {
@@ -593,23 +628,35 @@ impl Chords {
         let Some(bucket) = bucket else {
             return 0;
         };
+        // (Across the line, along it.)
+        let split = |q: (f64, f64)| if along_u { (q.1, q.0) } else { q };
         let mut n = 0;
         for k in bucket {
-            let Some(&(p, q)) = self.all.get(*k) else {
+            let Some(span) = self.all.get(*k) else {
                 continue;
             };
-            // (Across the line, along it.)
-            let ((pa, pl), (qa, ql)) = if along_u {
-                ((p.1, p.0), (q.1, q.0))
-            } else {
-                ((p.0, p.1), (q.0, q.1))
-            };
-            if (pa < cross) == (qa < cross) {
-                continue;
-            }
-            let at = pl + (cross - pa) / (qa - pa) * (ql - pl);
-            if at > lo && at < hi {
-                n += 1;
+            let mut before = (0.0, split(span.p0).0);
+            for part in 1..=PARTS {
+                let s = f64::from(part) / f64::from(PARTS);
+                let here = (s, split(span.at(s)).0);
+                let (mut s0, mut s1) = (before.0, here.0);
+                let below = before.1 < cross;
+                before = here;
+                if below == (here.1 < cross) {
+                    continue;
+                }
+                for _ in 0..48 {
+                    let mid = 0.5 * (s0 + s1);
+                    if (split(span.at(mid)).0 < cross) == below {
+                        s0 = mid;
+                    } else {
+                        s1 = mid;
+                    }
+                }
+                let at = split(span.at(0.5 * (s0 + s1))).1;
+                if at > lo && at < hi {
+                    n += 1;
+                }
             }
         }
         n
