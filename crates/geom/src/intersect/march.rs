@@ -2907,9 +2907,18 @@ impl Marcher {
                 }
             }
             // One side only, and on the rim mostly away from the other
-            // surface (not two surfaces that coincide there).
+            // surface (not two surfaces that coincide there). Under the
+            // limit of a bound, the rings having agreed so at a wider
+            // radius: nothing on the other side than theirs. (A rim that
+            // near the line of a gentle trough is within the slack of the
+            // other surface all round, and would never read as mostly
+            // away from it: the ninth review's dips 0.05 from the line.)
             let (most, least_side) = (above.max(below) + beyond, above.min(below));
-            if least_side == 0 && seen > 0 && 2 * most >= seen {
+            let agreed = match rings {
+                None => least_side == 0 && seen > 0 && 2 * most >= seen,
+                Some((_, side)) => seen > 0 && (if side > 0.0 { below } else { above }) == 0,
+            };
+            if agreed {
                 let disc = Disc {
                     u: s.u,
                     v: s.v,
