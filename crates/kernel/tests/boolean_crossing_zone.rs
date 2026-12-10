@@ -35,7 +35,7 @@ use craft3d_geom::NurbsSurface;
 use craft3d_kernel::boolean::BooleanOp::{self, Intersect, Subtract, Union};
 use craft3d_kernel::boolean::{Place, VerifyOptions, boolean, classify_points, verify};
 use craft3d_kernel::primitives;
-use craft3d_math::{Frame, Tolerance, Transform, Vec3};
+use craft3d_math::{Frame, Portable, Tolerance, Transform, Vec3};
 use craft3d_testkit::trimmed::block_under;
 use craft3d_topo::check;
 use std::collections::BTreeMap;
@@ -149,7 +149,7 @@ impl Roof {
     fn h(&self, x: f64, y: f64) -> f64 {
         let mut z = self.c0;
         for &(k, m, v) in &self.terms {
-            z += v * x.powi(i32::try_from(k).unwrap()) * y.powi(i32::try_from(m).unwrap());
+            z += v * x.ppowi(i32::try_from(k).unwrap()) * y.ppowi(i32::try_from(m).unwrap());
         }
         for &(i, j, d) in &self.dips {
             z += d * basis(&self.tx, self.p, i, x) * basis(&self.ty, self.p, j, y);
@@ -275,7 +275,7 @@ fn ring_with_dip(at: f64, depth: f64, rel: f64) -> (Roof, (f64, f64)) {
             (2, 2, 2.0 * a),
             (2, 0, -2.0 * a * r0 * r0),
             (0, 2, -2.0 * a * r0 * r0),
-            (0, 0, a * r0.powi(4)),
+            (0, 0, a * r0.ppowi(4)),
         ],
         c0: 0.0,
         dips: vec![(i, j, 0.0)],
