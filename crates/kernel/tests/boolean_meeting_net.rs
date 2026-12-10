@@ -477,4 +477,4 @@ fn a_crossing_the_surfaces_are_a_little_apart_at_is_built_as_before() {
 
 /// How many booleans of the crossings without a dip were built before
 /// the net.
-const BUILT_BEFORE: usize = 0;
+const BUILT_BEFORE: usize = 24;
