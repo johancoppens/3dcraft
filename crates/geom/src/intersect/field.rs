@@ -392,12 +392,12 @@ impl Projector {
         at(u, self.u) || at(v, self.v)
     }
 
-    /// The closest point of the surface to `p`: `(u, v, point)`.
     /// The surface the projector is of.
     pub(super) fn surface(&self) -> &Surface {
         &self.surface
     }
 
+    /// The closest point of the surface to `p`: `(u, v, point)`.
     pub(super) fn foot(&self, p: Vec3) -> (f64, f64, Vec3) {
         let best = match self.nearest_node(p) {
             Some((u, v, q)) => ((q - p).length_squared(), u, v, q),

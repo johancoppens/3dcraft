@@ -13,14 +13,23 @@
 //! touch along a curve is its rings' again (`docs/design/booleans.md` ›
 //! *A closed curve inside a disc*).
 //!
-//! Each clearance is held to what `main` before the bound (7e7d5052)
-//! answers by the same path (the Jig opened, the point set, both spars
-//! measured; Check 48473902699): clear, with its distance to 1e-12.
+//! Each clearance is held two ways. The proof, from the Jig's own
+//! dimensions: the spar lies `slot_floor_gap` (0.05 mm) over its slot's
+//! floor and the slot cuts the rib's skin away over it, so its least
+//! clearance to the ribs is more than 0 and no more than that gap plus the
+//! tolerance (0.01 mm; the Jig's assertion 10 measures the gap at 0.05 ±
+//! 0.02). The pin, a regression test only: what `main` before the bound
+//! (7e7d5052) answers by the same path (the Jig opened, the point set,
+//! both spars measured; Check 48473902699), to 1e-12.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
+
+/// The Jig's `slot_floor_gap` and its document's tolerance, in mm.
+const SLOT_FLOOR_GAP: f64 = 0.05;
+const TOLERANCE: f64 = 0.01;
 
 const JIG: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -53,7 +62,9 @@ fn held(what: &str, values: &Value, top: Option<f64>, bottom: Option<f64>) -> Ve
         let got = clearance(&mut s, spar);
         println!("WING {what} {spar}: {got:?} (main {main:?})");
         match (got, main) {
-            (Ok(c), Some(m)) if (c - m).abs() <= 1e-12 => {}
+            // The proof (the Jig's dimensions) and the pin (`main`'s digits).
+            (Ok(c), Some(m))
+                if c > 0.0 && c <= SLOT_FLOOR_GAP + TOLERANCE && (c - m).abs() <= 1e-12 => {}
             (Err(_), None) => {}
             (got, main) => wrong.push(format!("{what} {spar}: {got:?}, main {main:?}")),
         }
