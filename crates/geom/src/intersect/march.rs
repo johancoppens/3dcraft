@@ -283,6 +283,24 @@ const GRAZE: f64 = 4.0;
 /// shorter than any tolerance the box allows.
 const DIP_HALVINGS: u32 = 64;
 
+/// The most steps a seed's piece of `f = 0` is followed towards the arms
+/// of a crossing point ([`Marcher::to_the_arm`]): from a thousandth of the
+/// arm out to half of it in steps of a quarter of the distance takes 28.
+const JOIN_STEPS: usize = 96;
+/// The most the tangent may turn over one of those steps.
+const JOIN_TURN: f64 = 0.5;
+
+/// Where a seed's piece of `f = 0` comes out of the half of a crossing
+/// point's arm, followed one way ([`Marcher::to_the_arm`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Out {
+    /// Beside this arm of the zone, one a branch comes into the point
+    /// along.
+    Arm(usize),
+    /// On the chart's border, or at the edge of the other surface.
+    Border,
+}
+
 fn stalled() -> GeomError {
     GeomError::NoConvergence(
         "marching an intersection curve stalled (the surfaces are nearly tangent along it, or one of them has a crease)",
@@ -3198,6 +3216,117 @@ impl Marcher {
         })
     }
 
+    /// Whether the piece of `f = 0` through the seed at `(u, v)`, nearer
+    /// the point of zone `z` than half its arm, is the crossing's own: the
+    /// points it was followed through, where, followed both ways from the
+    /// seed in short steps, it comes out to half the arm beside arms that
+    /// branches come into the point along (`into`), two different ones, or
+    /// beside one such arm one way and to the chart's border (or the edge
+    /// of the other surface) the other. `None` where it does not: it
+    /// closes or stays inside (a closed curve the arms do not trace),
+    /// comes out beside no such arm, or cannot be followed.
+    ///
+    /// Where the surfaces are a little apart at a crossing point, `f = 0`
+    /// is two branches that each come in beside one arm, turn round the
+    /// point and go out beside the next: a seed where they turn lies
+    /// beside no arm, and is the crossing's own all the same. That it is
+    /// is not taken from the model: its curve is followed to the arms.
+    fn joins_arms(
+        &mut self,
+        z: usize,
+        (u, v): (f64, f64),
+        into: &[(usize, usize)],
+    ) -> Option<Vec<Pt>> {
+        let zone = self.zones.get(z)?.clone();
+        let e = self.eval(u, v)?;
+        let start = Self::point(&e, u, v, 1.0)?;
+        let mut forward = Vec::new();
+        let ahead = self.to_the_arm(&zone, z, &start, 1.0, into, &mut forward)?;
+        let mut backward = Vec::new();
+        let behind = self.to_the_arm(&zone, z, &start.reversed(), -1.0, into, &mut backward)?;
+        // (Beside two arms: the two a branch turns between. Beside one
+        // and the same both ways, or to a border both ways, the piece is
+        // not one the arms trace.)
+        if ahead == behind {
+            return None;
+        }
+        let mut pts: Vec<Pt> = backward.into_iter().rev().map(Pt::reversed).collect();
+        pts.push(start);
+        pts.extend(forward);
+        Some(pts)
+    }
+
+    /// One way of [`Marcher::joins_arms`], from `first` (travelling as
+    /// `sign` says): the arm of `into` beside which the piece comes out to
+    /// half the zone's arm, or that it ends on the chart's border or at
+    /// the edge of the other surface before that; `None` where it does
+    /// neither within
+    /// [`JOIN_STEPS`] steps, comes back to where it began, or cannot be
+    /// followed. The points it steps through are added to `pts`.
+    fn to_the_arm(
+        &mut self,
+        zone: &Zone,
+        z: usize,
+        first: &Pt,
+        sign: f64,
+        into: &[(usize, usize)],
+        pts: &mut Vec<Pt>,
+    ) -> Option<Out> {
+        let cos_turn = JOIN_TURN.pcos();
+        let mut cur = *first;
+        for _ in 0..JOIN_STEPS {
+            let d = cur.p.distance(zone.p);
+            if d >= zone.near {
+                let j = Self::arm_of(zone, cur.p)?;
+                return into.contains(&(z, j)).then_some(Out::Arm(j));
+            }
+            if !(d > self.on) {
+                return None;
+            }
+            // A quarter of the way to the point at most: the branches turn
+            // within about that.
+            let mut h = (0.25 * d).min(0.25 * self.hmax).max(self.hmin);
+            let next = loop {
+                self.spent().ok()?;
+                let (pu, pv) = (cur.u + h * cur.du, cur.v + h * cur.dv);
+                let stepped = if self.inside(pu, pv) {
+                    self.correct(pu, pv)
+                } else {
+                    None
+                };
+                let placed = stepped.and_then(|(e, u, v)| {
+                    let new = Self::point(&e, u, v, sign)?;
+                    let len = new.p.distance(cur.p);
+                    (self.inside(u, v)
+                        && !(e.dist > self.cut)
+                        && len >= 0.5 * h
+                        && len <= 2.0 * h
+                        && new.t.dot(cur.t) >= cos_turn)
+                        .then_some(new)
+                });
+                if let Some(new) = placed {
+                    break new;
+                }
+                if 0.5 * h < self.hmin {
+                    // No shorter step: the piece ends here on the chart's
+                    // border or at the edge of the other surface, or it
+                    // cannot be followed.
+                    let out = !self.inside(pu, pv)
+                        || stepped.is_some_and(|(e, u, v)| !self.inside(u, v) || e.dist > self.cut);
+                    return out.then_some(Out::Border);
+                }
+                h *= 0.5;
+            };
+            // Back where it began: a closed curve.
+            if pts.len() >= 2 && next.p.distance(first.p) <= h {
+                return None;
+            }
+            pts.push(next);
+            cur = next;
+        }
+        None
+    }
+
     /// `march` with the arms along which `other` (the points of the run
     /// the other way from `start`) comes into the point of a zone counted
     /// as traced ([`Marcher::passed`]).
@@ -5847,13 +5976,30 @@ impl Marcher {
     /// were left to them (the booleans built without the dip). So a seed
     /// left to a crossing point's arms is kept aside, and when everything
     /// is traced each must be explained by a curve that was: on a branch
-    /// ([`Marcher::on_branch`], as any seed is), or beside an arm a branch
+    /// ([`Marcher::on_branch`], as any seed is), beside an arm a branch
     /// comes into the point along inside the point's zone
-    /// ([`Marcher::along_arm`]). Where one is not, the reading as a
-    /// crossing is refuted as [`Marcher::arms_refuted`] refutes it, and
-    /// the march is made again without it: no seed is dropped over a
+    /// ([`Marcher::along_arm`]), or on a piece of `f = 0` that, followed
+    /// from the seed, leaves the half of the arm along such arms
+    /// ([`Marcher::joins_arms`]: where the surfaces are a little apart at
+    /// the point the branches turn round it between two arms, and a seed
+    /// where they turn lies beside no arm). Where one is not, the reading
+    /// as a crossing is refuted as [`Marcher::arms_refuted`] refutes it,
+    /// and the march is made again without it: no seed is dropped over a
     /// region except by a bound or because a curve that is traced
     /// explains it.
+    ///
+    /// **A march made again is checked.** With no crossing read at a
+    /// saddle within the tolerance, the branches about it are followed as
+    /// `f = 0` runs, a few tolerances from each other where they turn:
+    /// what the zone was made to avoid (a step onto the branch beside, a
+    /// stretch given twice). So what such a march gives is held to the
+    /// checks of an answer asked again ([`Marcher::check`]: nothing given
+    /// twice, every seed on a curve) and to its open curves ending on a
+    /// border or a crossing point ([`Marcher::loose`]); where they do not
+    /// hold, the meeting is refused ([`stalled`]). (The first form of this,
+    /// without the checks and without `joins_arms`, gave 21 meetings of
+    /// 1 436 that were not the crossing where a box's side passes through
+    /// a zone, `near_crossing_review.rs`.)
     fn solved(
         &mut self,
         within: &Bbox3,
@@ -5871,7 +6017,26 @@ impl Marcher {
         // traced explained (`unread`): no crossing is read there, no zone
         // is made and no seed is left to its arms.
         let mut refuted: Vec<usize> = unread.to_vec();
+        // The zone each crossing point read has, as (crossing, zone).
+        let mut zone_of: Vec<(usize, usize)> = Vec::new();
         for (i, s) in singular.iter().copied().enumerate() {
+            // (About a crossing point not read the checks keep out as
+            // about one marched through: the zone it would have had.)
+            if s.kind == SingularKind::Cross
+                && unread.contains(&i)
+                && s.turn > 0.5 * self.tol.linear
+            {
+                let arms = self.arms(&s, &mut Vec::new());
+                self.ghosts.push(Zone {
+                    u: s.u,
+                    v: s.v,
+                    p: s.p,
+                    radius: 1.25 * s.arm,
+                    near: 0.5 * s.arm,
+                    arms: arms.iter().map(|a| a.0).collect(),
+                    reach: arms.iter().map(|a| a.1).collect(),
+                });
+            }
             if s.kind == SingularKind::Cross && !unread.contains(&i) {
                 let mut own = Vec::new();
                 let arms = self.arms(&s, &mut own);
@@ -5904,6 +6069,7 @@ impl Marcher {
                         through.push(i);
                         self.ghosts.push(zone);
                     } else {
+                        zone_of.push((i, self.zones.len()));
                         self.zones.push(zone);
                     }
                 }
@@ -5926,9 +6092,9 @@ impl Marcher {
         }
         let mut branches: Vec<Branch> = Vec::new();
         // The seeds left to a crossing point's arms and to nothing else:
-        // the crossing point, the place on `f = 0` and how far from a
-        // branch a seed there is on it.
-        let mut left: Vec<(usize, Vec3, f64)> = Vec::new();
+        // the crossing point, the place on `f = 0` (in the chart and in
+        // space) and how far from a branch a seed there is on it.
+        let mut left: Vec<(usize, (f64, f64), Vec3, f64)> = Vec::new();
         for seed in seeds {
             self.spent()?;
             // On the curve first: a seed is only as good as its bracket.
@@ -5959,7 +6125,7 @@ impl Marcher {
             // (What the answer is checked against: every place of `f = 0`
             // a seed is brought onto inside the chart, not past the edge
             // of the field's surface or in a tacnode's disc.)
-            if self.checked
+            if (self.checked || !unread.is_empty())
                 && self.inside(u, v)
                 && !(e.dist > e.f.abs() + self.cut)
                 && !self.tac_inside(u, v)
@@ -6001,7 +6167,7 @@ impl Marcher {
                     && arms_of(&first)
                     && by.all(|c| arms_of(&c))
                 {
-                    left.push((first.0, e.p, slack));
+                    left.push((first.0, (u, v), e.p, slack));
                 }
                 continue;
             }
@@ -6073,12 +6239,22 @@ impl Marcher {
                 .flat_map(|b| self.arms_into_zones(&b.pts))
                 .collect();
             let mut unexplained: Vec<usize> = Vec::new();
-            for &(i, p, slack) in &left {
-                if !unexplained.contains(&i)
-                    && !branches.iter().any(|b| self.on_branch(p, &b.pts, slack))
-                    && !self.along_arm(p, &into)
+            // The pieces of `f = 0` followed to the arms (`joins_arms`): a
+            // seed on one of them is explained as the seed it was
+            // followed from.
+            let mut followed: Vec<Vec<Pt>> = Vec::new();
+            for &(i, at, p, slack) in &left {
+                if unexplained.contains(&i)
+                    || branches.iter().any(|b| self.on_branch(p, &b.pts, slack))
+                    || self.along_arm(p, &into)
+                    || followed.iter().any(|pts| Self::on_spans(p, pts, slack))
                 {
-                    unexplained.push(i);
+                    continue;
+                }
+                let zone = zone_of.iter().find(|&&(c, _)| c == i).map(|&(_, z)| z);
+                match zone.and_then(|z| self.joins_arms(z, at, &into)) {
+                    Some(pts) => followed.push(pts),
+                    None => unexplained.push(i),
                 }
             }
             if !unexplained.is_empty() {
@@ -6157,6 +6333,13 @@ impl Marcher {
             .filter(|s| s.kind != SingularKind::Cross)
             .map(|s| s.p)
             .collect();
+        // A march made again with a crossing point not read is believed
+        // only where its answer is checked: no open curve ends inside the
+        // box away from a crossing point and the chart's border, nothing
+        // is given twice and every seed is on a curve.
+        if !unread.is_empty() && (self.loose || !self.check(&curves).holds(self.tol.linear)) {
+            return Err(stalled());
+        }
         let points = singular
             .iter()
             .filter(|s| s.kind == SingularKind::Touch && within.contains(s.p, self.tol.linear))
