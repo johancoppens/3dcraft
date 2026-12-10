@@ -285,7 +285,7 @@ impl Net {
         if self.work > NET_PIECES {
             return Err(out_of_pieces());
         }
-        if self.work % 1024 == 0 && crate::allowance::exhausted() {
+        if self.work.is_multiple_of(1024) && crate::allowance::exhausted() {
             return Err(out_of_work());
         }
         Ok(())
@@ -296,14 +296,6 @@ impl Net {
             .cell
             .get(iu.checked_mul(self.vs.len())?.checked_add(iv)?)?;
         self.polys.get(k)
-    }
-
-    /// The value of the polynomial at `(u, v)`.
-    fn at(&self, u: f64, v: f64) -> f64 {
-        let Some(poly) = self.span(interval(&self.us, u), interval(&self.vs, v)) else {
-            return f64::NAN;
-        };
-        value(&line_of(poly, true, share(v, poly.v)), share(u, poly.u))
     }
 
     /// The deep places rays are taken from (the module's step 1).
@@ -393,7 +385,7 @@ impl Net {
                 let vary_v = dv.0.abs().max(dv.1.abs());
                 let longer_u = (piece.u.1 - piece.u.0) * whole.1.abs()
                     >= (piece.v.1 - piece.v.0) * whole.0.abs();
-                let along_u = if depth % 4 == 3 {
+                let along_u = if depth.is_multiple_of(4) {
                     longer_u
                 } else {
                     vary_u >= vary_v
@@ -881,7 +873,7 @@ impl Marcher {
                     if crossed == 0 {
                         return Ok(false);
                     }
-                    if crossed % 2 == 0 {
+                    if crossed.is_multiple_of(2) {
                         count(5, 1);
                     }
                 }
