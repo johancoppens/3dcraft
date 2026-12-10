@@ -777,6 +777,16 @@ pub(super) fn proofs() -> (u64, u64, u64, u64) {
 /// branches in the chart ([`Marcher::seek`]).
 type Begun = (Vec<Singular>, Vec<(f64, f64)>);
 
+/// What a march from its singular points and seeds came to
+/// ([`Marcher::solved`]).
+enum Solved {
+    /// The meeting.
+    Whole(Meeting),
+    /// Crossing points (their places among the singular points) to whose
+    /// arms a seed was left that no curve traced explains.
+    Unexplained(Vec<usize>),
+}
+
 /// What a march finds before it traces anything: the stretches of the
 /// chart's borders that lie on the field, the points of contact with
 /// arms, the singular points and the seeds, and the evaluations that
@@ -3175,11 +3185,16 @@ impl Marcher {
     /// given twice beside a crossing point the surfaces are a little apart
     /// at*).
     fn along_traced(&self, q: Vec3) -> bool {
+        self.along_arm(q, &self.traced_into)
+    }
+
+    /// [`Marcher::along_traced`] for the arms `into`, as (zone, arm).
+    fn along_arm(&self, q: Vec3, into: &[(usize, usize)]) -> bool {
         self.zones.iter().enumerate().any(|(z, zone)| {
             let d = q.distance(zone.p);
             d <= zone.radius
                 && d > self.on
-                && Self::arm_of(zone, q).is_some_and(|j| self.traced_into.contains(&(z, j)))
+                && Self::arm_of(zone, q).is_some_and(|j| into.contains(&(z, j)))
         })
     }
 
@@ -5772,17 +5787,92 @@ impl Marcher {
             Some(sought) => self.go_on_from(sought),
             None => self.seek()?,
         };
-        let merge = 8.0 * self.tol.linear;
         seeds.retain(|&(u, v)| !self.on_lying_border(u, v));
+        // The crossing points to whose arms a seed was left that no curve
+        // traced explains ([`Solved::Unexplained`]): the march is made
+        // again with no crossing read there, so that every seed about them
+        // is traced as any other. (Each time at least one crossing point
+        // more: one not read as a crossing is left no seed.)
+        let mut unread: Vec<usize> = Vec::new();
+        loop {
+            match self.solved(within, &singular, &seeds, &unread)? {
+                Solved::Whole(meeting) => return Ok(meeting),
+                Solved::Unexplained(more) => {
+                    let before = unread.len();
+                    for i in more {
+                        if !unread.contains(&i) {
+                            unread.push(i);
+                        }
+                    }
+                    if unread.len() == before {
+                        return Err(stalled());
+                    }
+                    self.begin_again();
+                }
+            }
+        }
+    }
+
+    /// Puts back what a march's tracing sets ([`Marcher::solved`]), for
+    /// the march to be made again from the same singular points and seeds.
+    fn begin_again(&mut self) {
+        self.zones.clear();
+        self.ghosts.clear();
+        self.traced_into.clear();
+        self.went_round.clear();
+        self.unfitted = None;
+        self.seen.clear();
+        self.off.clear();
+        self.ghost_off = false;
+        self.crossing_inside = false;
+        self.by_step = false;
+        self.loose = false;
+    }
+
+    /// The march from its singular points and seeds, with no crossing read
+    /// at the crossing points `unread`.
+    ///
+    /// **What a crossing point's zone stands on** (2026-12-10, the
+    /// sixteenth review's R16-1 and R16-2). A seed nearer a crossing point
+    /// than half its arm is left to the arms: the second-order model says
+    /// that `f = 0` there is the branches the arms' own seeds trace. That
+    /// is the model's word. A saddle of the gap within the tolerance is
+    /// read as a crossing point whatever lies about it: between two wells
+    /// 4e-4 apart its arms, seeded 9.8e-4 out, lay beyond both wells and
+    /// found nothing, and all 130 seeds of the wells' two closed curves
+    /// were left to them (no curve, the booleans built without the wells);
+    /// between a touch circle and a dip 20 tolerances deep, at a relative
+    /// tolerance of 1e-3, its arms came to rest on the circle 0.2 away and
+    /// the 176 seeds of the dip's curve, 0.007 to 0.022 from the point,
+    /// were left to them (the booleans built without the dip). So a seed
+    /// left to a crossing point's arms is kept aside, and when everything
+    /// is traced each must be explained by a curve that was: on a branch
+    /// ([`Marcher::on_branch`], as any seed is), or beside an arm a branch
+    /// comes into the point along inside the point's zone
+    /// ([`Marcher::along_arm`]). Where one is not, the reading as a
+    /// crossing is refuted as [`Marcher::arms_refuted`] refutes it, and
+    /// the march is made again without it: no seed is dropped over a
+    /// region except by a bound or because a curve that is traced
+    /// explains it.
+    fn solved(
+        &mut self,
+        within: &Bbox3,
+        singular: &[Singular],
+        seeds: &[(f64, f64)],
+        unread: &[usize],
+    ) -> Result<Solved, GeomError> {
+        let mut seeds = seeds.to_vec();
+        let merge = 8.0 * self.tol.linear;
         // The crossing points asked to be marched through (`through`): no
         // zone is made about them, and the runs do not end on them.
         let mut through: Vec<usize> = Vec::new();
         // The crossing points whose arms the surfaces refute
-        // (`arms_refuted`): no crossing is read there, no zone is made
-        // and no seed is left to its arms.
-        let mut refuted: Vec<usize> = Vec::new();
-        for (i, s) in singular.clone().into_iter().enumerate() {
-            if s.kind == SingularKind::Cross {
+        // (`arms_refuted`), and those a seed left to whose arms nothing
+        // traced explained (`unread`): no crossing is read there, no zone
+        // is made and no seed is left to its arms.
+        let mut refuted: Vec<usize> = unread.to_vec();
+        for (i, s) in singular.iter().copied().enumerate() {
+            if s.kind == SingularKind::Cross && !unread.contains(&i) {
                 let mut own = Vec::new();
                 let arms = self.arms(&s, &mut own);
                 if self.arms_refuted(&s, &own) {
@@ -5822,7 +5912,7 @@ impl Marcher {
         // (What the runs end on: every singular point but those, and but
         // the crossings refuted.)
         let ends: Vec<Singular> = if through.is_empty() && refuted.is_empty() {
-            singular.clone()
+            singular.to_vec()
         } else {
             singular
                 .iter()
@@ -5835,6 +5925,10 @@ impl Marcher {
             seeds.extend(tac.seeds.iter().copied());
         }
         let mut branches: Vec<Branch> = Vec::new();
+        // The seeds left to a crossing point's arms and to nothing else:
+        // the crossing point, the place on `f = 0` and how far from a
+        // branch a seed there is on it.
+        let mut left: Vec<(usize, Vec3, f64)> = Vec::new();
         for seed in seeds {
             self.spent()?;
             // On the curve first: a seed is only as good as its bracket.
@@ -5891,11 +5985,24 @@ impl Marcher {
             // (Inside the zone of a crossing point the surfaces are a
             // little apart at, beside an arm a branch comes into the point
             // along: on that branch, `along_traced`.)
-            if branches.iter().any(|b| self.on_branch(e.p, &b.pts, slack))
-                || singular.iter().enumerate().any(covered)
+            let on_traced = branches.iter().any(|b| self.on_branch(e.p, &b.pts, slack))
                 || self.tac_inside(u, v)
-                || self.along_traced(e.p)
-            {
+                || self.along_traced(e.p);
+            if on_traced || singular.iter().enumerate().any(covered) {
+                // Left to the arms of a crossing point alone (not on a
+                // branch already, and near no other singular point): to be
+                // explained by what is traced, below.
+                let arms_of = |&(i, s): &(usize, &Singular)| {
+                    s.kind == SingularKind::Cross && !through.contains(&i)
+                };
+                let mut by = singular.iter().enumerate().filter(|&c| covered(c));
+                if !on_traced
+                    && let Some(first) = by.next()
+                    && arms_of(&first)
+                    && by.all(|c| arms_of(&c))
+                {
+                    left.push((first.0, e.p, slack));
+                }
                 continue;
             }
             let pieces = self.trace((u, v), &ends)?;
@@ -5955,6 +6062,28 @@ impl Marcher {
                 ));
             }
             branches.extend(stubs);
+        }
+        // What was left to a crossing point's arms is theirs only where a
+        // curve traced explains it: on a branch, or beside an arm a branch
+        // (a stub among them) comes into the point along. A crossing point
+        // with a seed nothing explains is no crossing.
+        if !left.is_empty() {
+            let into: Vec<(usize, usize)> = branches
+                .iter()
+                .flat_map(|b| self.arms_into_zones(&b.pts))
+                .collect();
+            let mut unexplained: Vec<usize> = Vec::new();
+            for &(i, p, slack) in &left {
+                if !unexplained.contains(&i)
+                    && !branches.iter().any(|b| self.on_branch(p, &b.pts, slack))
+                    && !self.along_arm(p, &into)
+                {
+                    unexplained.push(i);
+                }
+            }
+            if !unexplained.is_empty() {
+                return Ok(Solved::Unexplained(unexplained));
+            }
         }
         let mut curves = self.lying_curves(&branches);
         // The ends of the curves on the box (`off_the_crossing`).
@@ -6033,7 +6162,7 @@ impl Marcher {
             .filter(|s| s.kind == SingularKind::Touch && within.contains(s.p, self.tol.linear))
             .map(|s| s.p)
             .collect();
-        Ok(Meeting { curves, points })
+        Ok(Solved::Whole(Meeting { curves, points }))
     }
 
     /// What the march finds before it traces anything: its singular
