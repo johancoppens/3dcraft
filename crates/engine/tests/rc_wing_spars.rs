@@ -16,7 +16,7 @@
 //! Each clearance is held to what `main` before the bound (7e7d5052)
 //! answered: clear, with its distance to 1e-12.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use craft3d_engine::{Session, Workspace};
 use serde_json::{Value, json};
