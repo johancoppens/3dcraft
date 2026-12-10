@@ -2852,17 +2852,30 @@ impl Marcher {
     /// a crossing leave the disc, are found outside it and are marched to
     /// the point (`a_degenerate_contact_that_crosses_in_a_cusp_is_not_a_touch`).
     /// What a disc could hide is a closed curve wholly inside it that
-    /// every one of its 48 samples misses (owed: a bound of the side `f`
-    /// keeps refused what this answers, `proven.rs`). With the disc, the
-    /// side its samples found `f` on (`1` over the other surface, `-1`
-    /// under it; where none was beyond the slack on either, the side of
-    /// the point itself).
+    /// every one of its 48 samples misses (the ninth review's R9-5: a dip
+    /// 20 tolerances through a plane beside the line a trough touches it
+    /// along). So where a bound is had (`proven.rs` ›
+    /// [`Marcher::touch_limit`]) the disc is no wider than the bound
+    /// proves that no dip of twice the tolerance or more lies in it: the
+    /// first disc the rings take stands where it lies within that limit
+    /// (the disc taken without the bound, to the bit); beyond it the next
+    /// radius of the same halving under the limit is sampled again. Where
+    /// the bound yields no disc of at least the march's least, or none is
+    /// had, the disc is the one the rings took first, as before: the
+    /// bound cuts a disc, it refuses none. With the disc, the side its
+    /// samples found `f` on (`1` over the other surface, `-1` under it;
+    /// where none was beyond the slack on either, the side of the point
+    /// itself).
     fn one_sided(&mut self, s: &Stationary, finest: f64) -> Option<(Disc, f64)> {
         let c = &self.chart;
         let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
         let least = 8.0 * finest;
         let slack = self.cut;
         let mut radius = widest;
+        // The first disc the rings take, with its side, and how wide the
+        // bound lets a disc be (asked once, of that side).
+        let mut rings: Option<(Disc, f64)> = None;
+        let mut limit = f64::INFINITY;
         'radius: while radius.is_finite() && radius >= least {
             let (mut above, mut below, mut beyond, mut seen) = (0_u32, 0_u32, 0_u32, 0_u32);
             for (ring, count) in [(1.0, 24_u32), (2.0 / 3.0, 16), (1.0 / 3.0, 8)] {
@@ -2897,8 +2910,6 @@ impl Marcher {
             // surface (not two surfaces that coincide there).
             let (most, least_side) = (above.max(below) + beyond, above.min(below));
             if least_side == 0 && seen > 0 && 2 * most >= seen {
-                let under = below > above || (below == above && s.e.f < 0.0);
-                let side = if under { -1.0 } else { 1.0 };
                 let disc = Disc {
                     u: s.u,
                     v: s.v,
@@ -2906,11 +2917,33 @@ impl Marcher {
                     lv: s.lv,
                     radius: 0.9 * radius,
                 };
-                return Some((disc, side));
+                let side = match rings {
+                    Some((_, side)) => side,
+                    None => {
+                        let under = below > above || (below == above && s.e.f < 0.0);
+                        let side = if under { -1.0 } else { 1.0 };
+                        rings = Some((disc, side));
+                        // No bound: the rings' disc, as before.
+                        let Some(bound) = self.touch_limit(s, side) else {
+                            return rings;
+                        };
+                        limit = if bound.is_nan() { 0.0 } else { bound };
+                        side
+                    }
+                };
+                if disc.radius <= limit {
+                    return Some((disc, side));
+                }
+                while radius.is_finite() && radius >= least && 0.9 * radius > limit {
+                    radius *= 0.5;
+                }
+                continue 'radius;
             }
             radius *= 0.5;
         }
-        None
+        // No disc within the limit (or the rings never agreed, and there
+        // is none): the one the rings took first.
+        rings
     }
 
     /// The largest disc around a stationary point on whose rim, and
@@ -2949,9 +2982,13 @@ impl Marcher {
         // bit, and only a disc the bound cuts changes (a limit taken as the
         // first radius moved every disc after it, and the corpus's tangent
         // pairs, near `MAX_CELLS` already, with them).
-        let (limit, holds) = self.disc_limit(s, touching);
-        held.extend(holds);
+        let limit = self.disc_limit(s, touching);
         let limit = if limit.is_nan() { 0.0 } else { limit };
+        // A touch about an extremum (the side its Hessian's) that a bound
+        // holds: no seed is taken there (`proven::Held`).
+        if touching && ha * hc - hb * hb > 0.0 {
+            held.extend(self.touch_held(s, if ha > 0.0 { 1.0 } else { -1.0 }));
+        }
         let mut radius = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
         while radius.is_finite() && radius >= least && radius > limit {
             radius *= 0.5;

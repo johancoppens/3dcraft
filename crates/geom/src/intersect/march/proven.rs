@@ -155,7 +155,7 @@ enum Form {
 /// larger of the two steps in the chart's parameters, each by the chart's
 /// speed there: a rectangle) the two surfaces go through each other no
 /// deeper than at the point itself and a quarter of the tolerance more
-/// (`side · f ≥ min(side · f(p), 0) − cut`: [`touch_floor`]). Whatever
+/// (`side · f ≥ min(side · f(p), 0) − cut`: [`touch_band`]). Whatever
 /// of `f = 0` lies in it is that touch, which the march reports as the
 /// point: no seed is taken there (`march.rs` › `seeds`).
 ///
@@ -270,21 +270,12 @@ impl Marcher {
     /// of length: by the bound where the chart is a polynomial spline and
     /// the field a plane (or a flat spline), a cylinder or a ball;
     /// unlimited where no bound is had (the rings alone decide, as before:
-    /// owed, see the module). With it, at a touch about an extremum that a
-    /// bound holds, how far the touch is held ([`Held`]): out to the limit.
-    pub(super) fn disc_limit(&self, s: &Stationary, touching: bool) -> (f64, Option<Held>) {
-        let (limit, side) = self.disc_limit_of(s, touching);
-        let held = (touching && limit > 0.0 && side.is_some()).then(|| Held::about(s, limit));
-        (limit, held)
-    }
-
-    /// [`Marcher::disc_limit`]'s limit, and the side `f` keeps about the
-    /// point where a bound was had and the point is an extremum.
-    fn disc_limit_of(&self, s: &Stationary, touching: bool) -> (f64, Option<f64>) {
+    /// owed, see the module).
+    pub(super) fn disc_limit(&self, s: &Stationary, touching: bool) -> f64 {
         let c = &self.chart;
         let spans = match spans_of(&c.surface) {
             Spans::Of(spans) => spans,
-            Spans::Analytic | Spans::Unknown => return (f64::INFINITY, None),
+            Spans::Analytic | Spans::Unknown => return f64::INFINITY,
         };
         let (form, form_cap) = match self.form(s) {
             Some((form, cap)) => (Some(form), cap),
@@ -296,7 +287,7 @@ impl Marcher {
         let Some(form) = proven else {
             // No bound: the rings alone (see the module: the cap that stood
             // here refused what `main` builds, three times over).
-            return (f64::INFINITY, None);
+            return f64::INFINITY;
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
         // (times its factor), and its weaker eigenvalue.
@@ -314,7 +305,7 @@ impl Marcher {
         let spread = (0.25 * (h.0 - h.2) * (h.0 - h.2) + h.1 * h.1).sqrt();
         let budget = DISC_MODEL * (mean.abs() - spread).abs();
         if budget.is_nan() || budget <= 0.0 {
-            return (0.0, None);
+            return 0.0;
         }
         let reach = |poly: &Poly| {
             let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
@@ -394,19 +385,18 @@ impl Marcher {
             .filter(|side: &f64| !(s.e.f.abs() > self.tol.linear && s.e.f * side < 0.0));
         let mut limit = hessian;
         if let Some(side) = side {
+            // What `side · f` must keep above: zero about an extremum
+            // clear of the other surface; at a touch the band of a dip
+            // (`dip_band`: what goes through the other surface by less
+            // than twice the tolerance beside a touch is taken with the
+            // touch, as the rings took it; the touch's own crossing, which
+            // reaches past the rectangle along a weak direction, would
+            // otherwise cut the disc short of itself).
+            let band = touching.then(|| self.dip_band());
             // The model's rectangle, or the larger one over which `f`
             // keeps above its tangent plane at the point (`convex_reach`).
-            let hessian = hessian.max(self.convex_reach(s, &spans, &pieces, &form, side, touching));
-            // What a piece beyond the rectangle must keep above: zero
-            // about an extremum clear of the other surface; at a touch the
-            // band the rectangle itself claims (`touch_floor`), or the
-            // touch's own crossing, which reaches past the rectangle along
-            // a weak direction, would cut the disc short of itself.
-            let floor = if touching {
-                touch_floor(&form, s.e.f * side, self.cut, side)
-            } else {
-                Some(0.0)
-            };
+            let hessian = hessian.max(self.convex_reach(s, &spans, &pieces, &form, side, band));
+            let floor = floor_of(&form, band.unwrap_or(0.0), side);
             limit = f64::INFINITY;
             for poly in pieces.iter().flatten() {
                 let mut todo = vec![(poly.clone(), 0_u32)];
@@ -454,21 +444,56 @@ impl Marcher {
         }
         let limit = limit.min(form_cap);
         if r0.is_nan() || 4.0 * r0 > limit {
-            return (0.0, None);
+            return 0.0;
         }
-        (limit, side)
+        limit
+    }
+
+    /// The band of a dip beside a touch, as what `side · f` keeps above:
+    /// twice the tolerance on the far side of the other surface. Through
+    /// each other by twice the tolerance or more two faces cross, and
+    /// nearer than that the kernel does not tell two places apart
+    /// (`docs/decisions.md`, the edge of tolerance): a dip that deep
+    /// beside a touch is a crossing, which a disc may not hide, and a
+    /// shallower one is taken with the touch, as the rings took it. (A
+    /// touch is itself within the tolerance, so the piece that holds the
+    /// point keeps the band wherever the touch lies in its own: the bound
+    /// of 2026-12-08, which asked for half the tolerance from zero,
+    /// failed on the RC wing's crest, 0.5 to 0.66 tolerances beyond its
+    /// own touch.)
+    fn dip_band(&self) -> f64 {
+        -2.0 * self.tol.linear
     }
 
     /// How far a touch along a curve, or one too flat for its Hessian to
     /// classify (`march.rs` › `one_sided`), is held by a bound ([`Held`]):
-    /// `f` on the side `side` of zero around the point `s`. Out to the
-    /// nearest piece (halved up to [`SIGN_DEPTH`] times) on which `side`
-    /// times the polynomial may fall below the band of the touch
-    /// ([`touch_floor`], measured from the point's own value), beyond the
-    /// rectangle over which it is convex and so keeps above its tangent
-    /// plane at the point ([`Marcher::convex_reach`]); `None` where no
-    /// bound is had (as [`Marcher::disc_limit`]) or it holds nothing.
+    /// `f` on the side `side` of zero around the point `s`, the band that
+    /// of the touch itself ([`touch_band`], measured from the point's own
+    /// value). `None` where no bound is had (as [`Marcher::disc_limit`])
+    /// or it holds nothing.
     pub(super) fn touch_held(&self, s: &Stationary, side: f64) -> Option<Held> {
+        let band = touch_band(s.e.f * side, self.cut);
+        let reach = self.kept_above(s, side, band)?;
+        (reach > 0.0).then(|| Held::about(s, reach))
+    }
+
+    /// How wide a disc about a touch along a curve (`march.rs` ›
+    /// `one_sided`) may be for no dip of twice the tolerance or more
+    /// through the other surface to lie in it ([`Marcher::dip_band`]);
+    /// `None` where no bound is had.
+    pub(super) fn touch_limit(&self, s: &Stationary, side: f64) -> Option<f64> {
+        self.kept_above(s, side, self.dip_band())
+    }
+
+    /// How far from the point `s` `side · f` is proven to keep above
+    /// `band` (not positive): out to the nearest piece (halved up to
+    /// [`SIGN_DEPTH`] times) on which `side` times the polynomial may fall
+    /// below it ([`floor_of`]), beyond the rectangle over which it is
+    /// convex and so keeps above its tangent plane at the point
+    /// ([`Marcher::convex_reach`]). `None` where no bound is had: the
+    /// chart no polynomial spline or closed on itself, the field none of
+    /// a plane, a flat spline, a cylinder or a ball.
+    fn kept_above(&self, s: &Stationary, side: f64, band: f64) -> Option<f64> {
         let c = &self.chart;
         let Spans::Of(spans) = spans_of(&c.surface) else {
             return None;
@@ -477,10 +502,12 @@ impl Marcher {
         if c.periodic_u || c.periodic_v || !spans.iter().all(|sp| sp.patch.is_polynomial()) {
             return None;
         }
-        let floor = touch_floor(&form, s.e.f * side, self.cut, side)?;
+        let Some(floor) = floor_of(&form, band, side) else {
+            return Some(0.0);
+        };
         let spans = nearest_first(&spans, s);
         let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
-        let inner = self.convex_reach(s, &spans, &pieces, &form, side, true);
+        let inner = self.convex_reach(s, &spans, &pieces, &form, side, Some(band));
         let mut limit = f64::INFINITY;
         for (sp, poly) in spans.iter().zip(&pieces) {
             if reach(s, sp.u, sp.v) >= limit {
@@ -518,8 +545,7 @@ impl Marcher {
                 }
             }
         }
-        let limit = limit.min(form_cap);
-        (limit > 0.0).then(|| Held::about(s, limit))
+        Some(limit.min(form_cap))
     }
 
     /// What the bound is taken of, with how far the disc may reach where
@@ -594,18 +620,16 @@ impl Marcher {
     /// ([`convex`]), to the nearest line of knots across which its slope
     /// may jump, and to where the tangent plane's tilt (`|∇f|`, next to
     /// nothing where the search for the point converged) could take it
-    /// past what is claimed: nothing on the other side (`touching` false:
-    /// a minimum over the other surface, a maximum under it), or no more
-    /// than the slack beyond the point's own value (a touch: a crossing by
-    /// less than the slack is a touch to a boolean anyway). Against a
-    /// cylinder or a ball the polynomial is `g = ρ² − r²`, whose tilt is
-    /// `2 ρ` times `f`'s, and the band of a touch is taken in `g` exactly
-    /// ([`touch_floor`]; `f ≥ g / r` where `g < 0`, which stood here
-    /// until 2026-12-10, loses the factor two of `ρ + r` and left no room
-    /// once the surfaces went through each other by more than the slack:
-    /// the fourteenth review's R14-1, a rod 0.3 tolerances into a crest).
-    /// The samples of a disc (`march.rs` › `disc`) still decide within
-    /// this.
+    /// past what is claimed: nothing on the other side (`band` none: a
+    /// minimum over the other surface, a maximum under it), or `side · f`
+    /// no lower than `band` (a touch: [`touch_band`], [`Marcher::dip_band`]).
+    /// Against a cylinder or a ball the polynomial is `g = ρ² − r²`, whose
+    /// tilt is `2 ρ` times `f`'s, and the band is taken in `g` exactly
+    /// ([`floor_of`]; `f ≥ g / r` where `g < 0`, which stood here until
+    /// 2026-12-10, loses the factor two of `ρ + r` and left no room once
+    /// the surfaces went through each other by more than the slack: the
+    /// fourteenth review's R14-1, a rod 0.3 tolerances into a crest). The
+    /// samples of a disc (`march.rs` › `disc`) still decide within this.
     fn convex_reach(
         &self,
         s: &Stationary,
@@ -613,30 +637,21 @@ impl Marcher {
         pieces: &[Option<Poly>],
         form: &Form,
         side: f64,
-        touching: bool,
+        band: Option<f64>,
     ) -> f64 {
         let tilt = s.g.0.phypot(s.g.1) * std::f64::consts::SQRT_2;
         let fp = s.e.f * side;
         let room = match form {
-            Form::Linear { .. } => {
-                let room = if touching { fp.max(0.0) + self.cut } else { fp };
-                room / tilt
-            }
+            Form::Linear { .. } => (fp - band.unwrap_or(0.0)) / tilt,
             Form::Squares { r2, factor, .. } => {
                 let (r, rho) = (r2.max(0.0).sqrt(), 0.5 * factor);
                 if !(r > 0.0 && rho > 0.0) {
                     return 0.0;
                 }
-                let gp = fp * (rho + r);
-                let room = if touching {
-                    match touch_floor(form, fp, self.cut, side) {
-                        Some(floor) => gp - floor,
-                        None => return 0.0,
-                    }
-                } else {
-                    gp
+                let Some(floor) = floor_of(form, band.unwrap_or(0.0), side) else {
+                    return 0.0;
                 };
-                room / (2.0 * rho * tilt)
+                (fp * (rho + r) - floor) / (2.0 * rho * tilt)
             }
         };
         if room.is_nan() || room <= 0.0 {
@@ -855,26 +870,29 @@ fn keeps_above(poly: &Poly, side: f64, floor: f64) -> bool {
     !poly.c.is_empty() && poly.c.iter().all(|x| x * side - floor > margin)
 }
 
+/// The band of a touch itself, as what `side · f` keeps above where the
+/// touch is held ([`Held`]): the point's own value where the surfaces go
+/// through each other there, less the slack, a quarter of the tolerance
+/// (measured from the point, not from zero). `fp` is `side · f(p)`.
+fn touch_band(fp: f64, slack: f64) -> f64 {
+    fp.min(0.0) - slack
+}
+
 /// What `side` times the polynomial of `form` keeps above wherever
-/// `side · f` keeps above the band of a touch, `l = min(side · f(p), 0) −
-/// slack`: the point's own value where the surfaces go through each other
-/// there (measured from the point, not from zero: the RC wing's crest,
-/// 0.5 to 0.66 tolerances on the far side of its own touch), less the
-/// slack, a quarter of the tolerance. Against a plane the polynomial is
-/// `f`, and the floor is `l`. Against a cylinder or a ball it is `g = ρ² −
-/// r² = f (2 r + f)`, which grows with `f` past `−r`: `side · f ≥ l`
-/// exactly where `side · g ≥ l (2 r + side · l)` (`ρ ≥ r + l` outside,
-/// `ρ ≤ r − l` inside), and `None` where the band reaches the axis or the
-/// centre (a radius within the tolerance: no floor is had). `fp` is `side
-/// · f(p)`.
-fn touch_floor(form: &Form, fp: f64, slack: f64, side: f64) -> Option<f64> {
-    let l = fp.min(0.0) - slack;
+/// `side · f` keeps above `band` (not positive). Against a plane the
+/// polynomial is `f`, and the floor is the band. Against a cylinder or a
+/// ball it is `g = ρ² − r² = f (2 r + f)`, which grows with `f` past
+/// `−r`: `side · f ≥ l` exactly where `side · g ≥ l (2 r + side · l)`
+/// (`ρ ≥ r + l` outside, `ρ ≤ r − l` inside), and `None` where the band
+/// reaches the axis or the centre (a radius within the tolerance: no
+/// floor is had).
+fn floor_of(form: &Form, band: f64, side: f64) -> Option<f64> {
     match form {
-        Form::Linear { .. } => l.is_finite().then_some(l),
+        Form::Linear { .. } => band.is_finite().then_some(band),
         Form::Squares { r2, .. } => {
             let r = r2.max(0.0).sqrt();
-            let floor = l * (2.0 * r + side * l);
-            (r + l > 0.0 && floor.is_finite()).then_some(floor)
+            let floor = band * (2.0 * r + side * band);
+            (r + band > 0.0 && floor.is_finite()).then_some(floor)
         }
     }
 }
