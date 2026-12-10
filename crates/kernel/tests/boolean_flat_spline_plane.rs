@@ -18,7 +18,9 @@
 //! plate whose bottom is a plane or a flat bilinear spline, the gap swept
 //! across both lines of the band (0.45 to 2.1 tolerances), at 1e-3, 1 and
 //! 1e6 model units. The two answer alike: the same refusal, or a body of
-//! the same counts.
+//! the same counts. Before the rule's change the flat spline plate 0.66
+//! tolerances over the weakest crest at 1e-3 units was refused by the band
+//! rule, all three booleans, and its plane twin answered.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -32,6 +34,7 @@ use craft3d_topo::Body;
 
 const ROOF: f64 = 3.0;
 const A: f64 = 0.1;
+const T: f64 = 0.6;
 const X0: f64 = 0.11;
 const Y0: f64 = 0.23;
 
@@ -42,9 +45,13 @@ fn knots(n: usize) -> Vec<f64> {
     t
 }
 
-/// The roof `z = 3 − (A (x − X0)² + b (y − Y0)²)` over [-1, 1]² at scale
-/// `k`: a quadratic spline of 12 by 4 spans, exact (its control points by
-/// blossoming), a crest along y with its top at `(X0, Y0)`.
+/// The roof `z = 3 − (A (1 + T (y − Y0)) (x − X0)² + b (y − Y0)²)` over
+/// [-1, 1]² at scale `k`: a quadratic spline of 12 by 4 spans, exact (its
+/// control points by blossoming), a crest along y with its top at `(X0,
+/// Y0)` whose curvature across tapers along it (the fourteenth review's
+/// roof: with `b` = 1.5e-4 at a scale of 1e-3 and a tolerance of 1e-6 the
+/// march reads no touch 0.66 tolerances under the flat spline, the
+/// meeting is none, and the band rule was asked).
 fn roof(b: f64, k: f64) -> NurbsSurface {
     let (tu, tv) = (knots(12), knots(4));
     let (mu, mv) = (14, 6);
@@ -53,8 +60,10 @@ fn roof(b: f64, k: f64) -> NurbsSurface {
     for i in 0..mu {
         for j in 0..mv {
             let ((x1, x2), (y1, y2)) = (pair(&tu, i), pair(&tv, j));
-            let z = ROOF - A * (x1 - X0) * (x2 - X0) - b * (y1 - Y0) * (y2 - Y0);
-            ctrl.push(Vec3::new(0.5 * (x1 + x2), 0.5 * (y1 + y2), z) * k);
+            let (x, y) = (0.5 * (x1 + x2), 0.5 * (y1 + y2));
+            let across = A * (1.0 + T * (y - Y0)) * (x1 - X0) * (x2 - X0);
+            let z = ROOF - across - b * (y1 - Y0) * (y2 - Y0);
+            ctrl.push(Vec3::new(x, y, z) * k);
         }
     }
     NurbsSurface::new(2, 2, tu, tv, mu, mv, ctrl, vec![1.0; mu * mv]).unwrap()
