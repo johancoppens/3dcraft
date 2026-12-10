@@ -312,6 +312,11 @@ struct Marched {
     sound: Checked,
     crossing_inside: bool,
     out_of_work: bool,
+    /// The answer leaves a seed to a crossing point's arms that no curve
+    /// traced explains (`Marcher::unexplained`): it stands nowhere, and
+    /// what it is asked again gives is taken where it is checked, whether
+    /// or not its ends moved.
+    unexplained: bool,
 }
 
 /// Whether a march's answer is checked as a crossing (`Marcher::sound_of`):
@@ -349,6 +354,7 @@ impl Marched {
             sound: Checked::Is(false),
             crossing_inside: false,
             out_of_work: false,
+            unexplained: false,
         }
     }
 
@@ -452,6 +458,7 @@ fn asked_again(
     let Some(base) = base else {
         return before.unwrap_or(start.gave);
     };
+    let unexplained = start.unexplained;
     let mut named: Vec<(Vec3, f64)> = Vec::new();
     let mut through: Vec<Vec3> = Vec::new();
     let mut off = start.off;
@@ -475,14 +482,19 @@ fn asked_again(
             })
         };
         let take = next.but_for_the_checks()
-            && matches!(&next.gave, Ok(Some(m)) if small || moved(m))
+            && !next.unexplained
+            && matches!(&next.gave, Ok(Some(m)) if small || unexplained || moved(m))
             && next.sound();
         // (The checks may have run out of the allowance.)
         if next.out_of_work {
             return out_of_work(before);
         }
+        // (An answer with a seed nothing traced explains does not stand
+        // where what it was asked again is not taken: refused.)
         return if take {
             next.gave
+        } else if unexplained && before.is_none() {
+            Err(super::march::stalled())
         } else {
             before.unwrap_or(Ok(Some(base)))
         };
@@ -623,6 +635,7 @@ fn numeric(
             sound: Checked::Is(false),
             crossing_inside: marcher.crossing_inside(),
             out_of_work: marcher.out_of_work(),
+            unexplained: marcher.unexplained(),
         };
         // The checks of the answer, for when they are asked.
         if checked.is_some() && matches!(made.gave, Ok(Some(_))) {
@@ -685,8 +698,19 @@ fn numeric(
         left.set(ALLOWANCE);
         sought.replace(None);
         let first = marched(bounded, &[], false, None)?;
+        // What a first march gave with a seed left to a crossing point's
+        // arms that nothing traced explains stands nowhere: where no march
+        // it is asked again by is taken in its place, the pair is refused.
+        let unexplained = first.unexplained;
+        let stood = move |gave: Result<Option<Meeting>, GeomError>| {
+            if unexplained && gave.is_ok() {
+                Err(super::march::stalled())
+            } else {
+                gave
+            }
+        };
         if first.out_of_work {
-            return first.gave;
+            return stood(first.gave);
         }
         // The bound in force on this thread's work reached during the
         // march (`crate::allowance::exhausted`): nothing more is asked,
@@ -707,17 +731,17 @@ fn numeric(
             let no_zones: &[(Vec3, f64)] = &[];
             let mut small = marched(bounded, &[], true, Some((&nothing, no_zones)))?;
             if small.out_of_work {
-                return out_of_work(Some(first.gave));
+                return out_of_work(Some(stood(first.gave)));
             }
             if small.gave.is_err() || small.off.is_empty() {
                 let take = small.taken();
                 // (The checks may have run out of the allowance.)
                 if small.out_of_work {
-                    return out_of_work(Some(first.gave));
+                    return out_of_work(Some(stood(first.gave)));
                 }
-                return if take { small.gave } else { first.gave };
+                return if take { small.gave } else { stood(first.gave) };
             }
-            return again(bounded, small, Some(first.gave));
+            return again(bounded, small, Some(stood(first.gave)));
         }
         if first.off.is_empty() {
             return first.gave;
@@ -1149,6 +1173,7 @@ mod tests {
             sound: Checked::Is(true),
             crossing_inside: false,
             out_of_work: false,
+            unexplained: false,
         }
     }
 

@@ -301,7 +301,7 @@ enum Out {
     Border,
 }
 
-fn stalled() -> GeomError {
+pub(super) fn stalled() -> GeomError {
     GeomError::NoConvergence(
         "marching an intersection curve stalled (the surfaces are nearly tangent along it, or one of them has a crease)",
     )
@@ -933,6 +933,10 @@ pub(super) struct Marcher {
     /// An open curve ends inside the box away from a crossing point and
     /// the chart's border ([`Marcher::loose`]).
     loose: bool,
+    /// A seed left to a crossing point's arms is explained by no curve
+    /// traced, in an answer whose curves end about a zone not as `f = 0`
+    /// crosses the box ([`Marcher::unexplained`]).
+    unexplained: bool,
 }
 
 impl Marcher {
@@ -1005,6 +1009,7 @@ impl Marcher {
             small_arms: false,
             by_step: false,
             loose: false,
+            unexplained: false,
         })
     }
 
@@ -5956,6 +5961,7 @@ impl Marcher {
         self.crossing_inside = false;
         self.by_step = false;
         self.loose = false;
+        self.unexplained = false;
     }
 
     /// The march from its singular points and seeds, with no crossing read
@@ -5986,7 +5992,11 @@ impl Marcher {
     /// as a crossing is refuted as [`Marcher::arms_refuted`] refutes it,
     /// and the march is made again without it: no seed is dropped over a
     /// region except by a bound or because a curve that is traced
-    /// explains it.
+    /// explains it. (Where the march names points about which its curves
+    /// end on the box not as `f = 0` crosses it, it is asked again with
+    /// those marched through, as it was before this, and what it is asked
+    /// again gives is checked; it is not made again here, and what it
+    /// gave stands nowhere: [`Marcher::unexplained`], `meet.rs`.)
     ///
     /// **A march made again is checked.** With no crossing read at a
     /// saddle within the tolerance, the branches about it are followed as
@@ -6233,6 +6243,7 @@ impl Marcher {
         // curve traced explains it: on a branch, or beside an arm a branch
         // (a stub among them) comes into the point along. A crossing point
         // with a seed nothing explains is no crossing.
+        let mut pending: Vec<usize> = Vec::new();
         if !left.is_empty() {
             let into: Vec<(usize, usize)> = branches
                 .iter()
@@ -6257,9 +6268,7 @@ impl Marcher {
                     None => unexplained.push(i),
                 }
             }
-            if !unexplained.is_empty() {
-                return Ok(Solved::Unexplained(unexplained));
-            }
+            pending = unexplained;
         }
         let mut curves = self.lying_curves(&branches);
         // The ends of the curves on the box (`off_the_crossing`).
@@ -6323,6 +6332,16 @@ impl Marcher {
         if !self.zones.is_empty() {
             let zones = self.zones.clone();
             self.off = self.off_the_crossing(&on_box, within, &zones);
+        }
+        // A seed nothing explains: the march is made again with no
+        // crossing read there, unless it names points to be marched
+        // through, where it is asked again as it is and what it gave
+        // stands nowhere.
+        if !pending.is_empty() {
+            if self.off.is_empty() {
+                return Ok(Solved::Unexplained(pending));
+            }
+            self.unexplained = true;
         }
         if !self.ghosts.is_empty() {
             let ghosts = self.ghosts.clone();
@@ -6622,6 +6641,14 @@ impl Marcher {
             self.sound = Some(self.check(curves));
         }
         self.sound.is_some_and(|s| s.holds(self.tol.linear))
+    }
+
+    /// Whether the march's answer leaves a seed to a crossing point's arms
+    /// that no curve traced explains ([`Marcher::solved`]), while it
+    /// names points to be marched through ([`Marcher::off`]): the answer
+    /// is to be asked again so, and stands nowhere as it is.
+    pub(super) fn unexplained(&self) -> bool {
+        self.unexplained
     }
 
     /// The points of the march's zones, with their radii.
