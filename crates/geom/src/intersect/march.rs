@@ -5992,8 +5992,7 @@ impl Marcher {
     /// as a crossing is refuted as [`Marcher::arms_refuted`] refutes it,
     /// and the march is made again without it: no seed is dropped over a
     /// region except by a bound or because a curve that is traced
-    /// explains it. A seed outside the box is not asked: the box cuts
-    /// what lies there. (Where the march names points about which its curves
+    /// explains it. (Where the march names points about which its curves
     /// end on the box not as `f = 0` crosses it, it is asked again with
     /// those marched through, as it was before this, and what it is asked
     /// again gives is checked; it is not made again here, and what it
@@ -6168,18 +6167,12 @@ impl Marcher {
             if on_traced || singular.iter().enumerate().any(covered) {
                 // Left to the arms of a crossing point alone (not on a
                 // branch already, and near no other singular point): to be
-                // explained by what is traced, below. (Not a seed outside
-                // the box: what lies there is cut off whatever it is, and
-                // a curve that comes into the box has seeds of its own
-                // there. A crossing point on a side of the box has arms
-                // that run outside it, where the cells still seed and no
-                // branch need be traced.)
+                // explained by what is traced, below.
                 let arms_of = |&(i, s): &(usize, &Singular)| {
                     s.kind == SingularKind::Cross && !through.contains(&i)
                 };
                 let mut by = singular.iter().enumerate().filter(|&c| covered(c));
                 if !on_traced
-                    && within.contains(e.p, self.tol.linear)
                     && let Some(first) = by.next()
                     && arms_of(&first)
                     && by.all(|c| arms_of(&c))
