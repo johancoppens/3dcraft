@@ -284,14 +284,14 @@ const GRAZE: f64 = 4.0;
 const DIP_HALVINGS: u32 = 64;
 
 /// The most steps a seed's piece of `f = 0` is followed towards the arms
-/// of a crossing point ([`Marcher::to_the_arm`]): from a thousandth of the
+/// of a crossing point ([`Marcher::followed_out`]): from a thousandth of the
 /// arm out to half of it in steps of a quarter of the distance takes 28.
 const JOIN_STEPS: usize = 96;
 /// The most the tangent may turn over one of those steps.
 const JOIN_TURN: f64 = 0.5;
 
 /// Where a seed's piece of `f = 0` comes out of the half of a crossing
-/// point's arm, followed one way ([`Marcher::to_the_arm`]).
+/// point's arm, followed one way ([`Marcher::followed_out`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Out {
     /// Beside this arm of the zone, one a branch comes into the point
@@ -3246,9 +3246,9 @@ impl Marcher {
         let e = self.eval(u, v)?;
         let start = Self::point(&e, u, v, 1.0)?;
         let mut forward = Vec::new();
-        let ahead = self.to_the_arm(&zone, z, &start, 1.0, into, &mut forward)?;
+        let ahead = self.followed_out(&zone, z, &start, 1.0, into, &mut forward)?;
         let mut backward = Vec::new();
-        let behind = self.to_the_arm(&zone, z, &start.reversed(), -1.0, into, &mut backward)?;
+        let behind = self.followed_out(&zone, z, &start.reversed(), -1.0, into, &mut backward)?;
         // (Beside two arms: the two a branch turns between. Beside one
         // and the same both ways, or to a border both ways, the piece is
         // not one the arms trace.)
@@ -3268,7 +3268,7 @@ impl Marcher {
     /// neither within
     /// [`JOIN_STEPS`] steps, comes back to where it began, or cannot be
     /// followed. The points it steps through are added to `pts`.
-    fn to_the_arm(
+    fn followed_out(
         &mut self,
         zone: &Zone,
         z: usize,
