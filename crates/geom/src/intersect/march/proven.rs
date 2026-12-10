@@ -106,10 +106,13 @@
 //! is flat) is bound in the fall-back form ([`Marcher::touch_limit`]): the
 //! disc its rings take first stands where it lies within the reach over
 //! which `side · f` keeps above the band (the disc taken without a bound,
-//! to the bit); beyond it the next radius of the same halving under the
-//! limit is sampled again, and passes on nothing seen on the other side;
-//! where no disc of at least the march's least passes, the rings' first
-//! disc stands. The bound cuts a disc, it refuses none. A first bound of
+//! to the bit); beyond it the disc is the widest of the same halving under
+//! the limit, on the bound's word alone (its rings are not asked again:
+//! they would see the touch's own shallow crossing, which says nothing of
+//! a dip); where no disc of at least the march's least lies under the
+//! limit, the rings' disc stands. The bound cuts a disc, it refuses none
+//! (owed: a dip whose edge lies nearer the touch than the march's least
+//! disc stays in the rings' disc, as before). A first bound of
 //! the side `f` keeps (2026-12-08 to the morning of 2026-12-10) asked for
 //! a quarter, then half, of the tolerance from zero, made no disc where a
 //! piece failed, and refused three times what `main` answers: a plane

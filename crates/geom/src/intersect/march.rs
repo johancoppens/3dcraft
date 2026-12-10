@@ -2858,11 +2858,17 @@ impl Marcher {
     /// [`Marcher::touch_limit`]) the disc is no wider than the bound
     /// proves that no dip of twice the tolerance or more lies in it: the
     /// first disc the rings take stands where it lies within that limit
-    /// (the disc taken without the bound, to the bit); beyond it the next
-    /// radius of the same halving under the limit is sampled again. Where
-    /// the bound yields no disc of at least the march's least, or none is
-    /// had, the disc is the one the rings took first, as before: the
-    /// bound cuts a disc, it refuses none. With the disc, the side its
+    /// (the disc taken without the bound, to the bit); beyond it the disc
+    /// is the widest of the same halving under the limit, on the bound's
+    /// word alone. (Its rings are not asked again: they would see the
+    /// touch's own shallow crossing, or nothing beyond the slack at all
+    /// so near a gentle trough's line, and neither says anything of a dip.
+    /// Asked again and the first disc kept where they did not agree, a
+    /// dip 20 tolerances deep 0.006 from a touch 0.3 tolerances through
+    /// stayed in the first disc and the booleans were built without it:
+    /// the fifteenth review's R15-1.) Where the bound yields no disc of
+    /// at least the march's least, or none is had, the disc is the one
+    /// the rings took, as before. With the disc, the side its
     /// samples found `f` on (`1` over the other surface, `-1` under it;
     /// where none was beyond the slack on either, the side of the point
     /// itself).
@@ -2872,10 +2878,6 @@ impl Marcher {
         let least = 8.0 * finest;
         let slack = self.cut;
         let mut radius = widest;
-        // The first disc the rings take, with its side, and how wide the
-        // bound lets a disc be (asked once, of that side).
-        let mut rings: Option<(Disc, f64)> = None;
-        let mut limit = f64::INFINITY;
         'radius: while radius.is_finite() && radius >= least {
             let (mut above, mut below, mut beyond, mut seen) = (0_u32, 0_u32, 0_u32, 0_u32);
             for (ring, count) in [(1.0, 24_u32), (2.0 / 3.0, 16), (1.0 / 3.0, 8)] {
@@ -2907,52 +2909,35 @@ impl Marcher {
                 }
             }
             // One side only, and on the rim mostly away from the other
-            // surface (not two surfaces that coincide there). Under the
-            // limit of a bound, the rings having agreed so at a wider
-            // radius: nothing on the other side than theirs. (A rim that
-            // near the line of a gentle trough is within the slack of the
-            // other surface all round, and would never read as mostly
-            // away from it: the ninth review's dips 0.05 from the line.)
+            // surface (not two surfaces that coincide there).
             let (most, least_side) = (above.max(below) + beyond, above.min(below));
-            let agreed = match rings {
-                None => least_side == 0 && seen > 0 && 2 * most >= seen,
-                Some((_, side)) => seen > 0 && (if side > 0.0 { below } else { above }) == 0,
-            };
-            if agreed {
-                let disc = Disc {
+            if least_side == 0 && seen > 0 && 2 * most >= seen {
+                let under = below > above || (below == above && s.e.f < 0.0);
+                let side = if under { -1.0 } else { 1.0 };
+                let disc = |radius: f64| Disc {
                     u: s.u,
                     v: s.v,
                     lu: s.lu,
                     lv: s.lv,
                     radius: 0.9 * radius,
                 };
-                let side = match rings {
-                    Some((_, side)) => side,
-                    None => {
-                        let under = below > above || (below == above && s.e.f < 0.0);
-                        let side = if under { -1.0 } else { 1.0 };
-                        rings = Some((disc, side));
-                        // No bound: the rings' disc, as before.
-                        let Some(bound) = self.touch_limit(s, side) else {
-                            return rings;
-                        };
-                        limit = if bound.is_nan() { 0.0 } else { bound };
-                        side
-                    }
+                // No bound, or the rings' disc within its limit: that disc,
+                // as before.
+                let Some(limit) = self.touch_limit(s, side) else {
+                    return Some((disc(radius), side));
                 };
-                if disc.radius <= limit {
-                    return Some((disc, side));
+                let mut within = radius;
+                while within.is_finite() && within >= least && !(0.9 * within <= limit) {
+                    within *= 0.5;
                 }
-                while radius.is_finite() && radius >= least && 0.9 * radius > limit {
-                    radius *= 0.5;
-                }
-                continue 'radius;
+                // (No disc of the march's least under the limit: the
+                // rings' own.)
+                let held = within.is_finite() && within >= least;
+                return Some((disc(if held { within } else { radius }), side));
             }
             radius *= 0.5;
         }
-        // No disc within the limit (or the rings never agreed, and there
-        // is none): the one the rings took first.
-        rings
+        None
     }
 
     /// The largest disc around a stationary point on whose rim, and
