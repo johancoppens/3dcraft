@@ -151,6 +151,54 @@ enum Form {
     },
 }
 
+/// A touch held by a bound: within `reach` of the point `(u, v)` (the
+/// larger of the two steps in the chart's parameters, each by the chart's
+/// speed there: a rectangle) the two surfaces go through each other no
+/// deeper than at the point itself and a quarter of the tolerance more
+/// (`side · f ≥ min(side · f(p), 0) − cut`: [`touch_floor`]). Whatever
+/// of `f = 0` lies in it is that touch, which the march reports as the
+/// point: no seed is taken there (`march.rs` › `seeds`).
+///
+/// **Why** (2026-12-10, the fourteenth review's R14-1). A crest 0.3
+/// tolerances through a flat spline face has a disc that covers the small
+/// closed curve where the two cross, but cells about the crest were taken
+/// as leaves before the disc was made (larger cells look for the
+/// stationary point only once enough that are not simple have piled up),
+/// and a leaf is not looked at again: its edges seeded the curve, the
+/// meeting was the touch and the curve, and the boolean refused the
+/// sliver inside it as lying within the tolerance of a face it is not on,
+/// where the same crest with its disc made first is a touch. Which of the
+/// two a pair got hung on the order its cells were taken in. A leaf a
+/// disc covers cannot simply be dropped where the disc stands on its
+/// samples (it may have caught what the samples miss); where a bound
+/// holds the touch, what the leaf would seed is the touch.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Held {
+    u: f64,
+    v: f64,
+    lu: f64,
+    lv: f64,
+    reach: f64,
+}
+
+impl Held {
+    fn about(s: &Stationary, reach: f64) -> Held {
+        Held {
+            u: s.u,
+            v: s.v,
+            lu: s.lu,
+            lv: s.lv,
+            reach,
+        }
+    }
+
+    /// Whether the place `(u, v)` of the chart lies where the touch is
+    /// held.
+    pub(super) fn holds(&self, u: f64, v: f64) -> bool {
+        ((u - self.u).abs() * self.lu).max((v - self.v).abs() * self.lv) < self.reach
+    }
+}
+
 /// A polynomial on a piece of a span: its degrees and its Bernstein
 /// coefficients, row-major (`(degree_v + 1)` to a row), and the piece's
 /// rectangle of parameters.
@@ -222,12 +270,21 @@ impl Marcher {
     /// of length: by the bound where the chart is a polynomial spline and
     /// the field a plane (or a flat spline), a cylinder or a ball;
     /// unlimited where no bound is had (the rings alone decide, as before:
-    /// owed, see the module).
-    pub(super) fn disc_limit(&self, s: &Stationary, touching: bool) -> f64 {
+    /// owed, see the module). With it, at a touch about an extremum that a
+    /// bound holds, how far the touch is held ([`Held`]): out to the limit.
+    pub(super) fn disc_limit(&self, s: &Stationary, touching: bool) -> (f64, Option<Held>) {
+        let (limit, side) = self.disc_limit_of(s, touching);
+        let held = (touching && limit > 0.0 && side.is_some()).then(|| Held::about(s, limit));
+        (limit, held)
+    }
+
+    /// [`Marcher::disc_limit`]'s limit, and the side `f` keeps about the
+    /// point where a bound was had and the point is an extremum.
+    fn disc_limit_of(&self, s: &Stationary, touching: bool) -> (f64, Option<f64>) {
         let c = &self.chart;
         let spans = match spans_of(&c.surface) {
             Spans::Of(spans) => spans,
-            Spans::Analytic | Spans::Unknown => return f64::INFINITY,
+            Spans::Analytic | Spans::Unknown => return (f64::INFINITY, None),
         };
         let (form, form_cap) = match self.form(s) {
             Some((form, cap)) => (Some(form), cap),
@@ -239,7 +296,7 @@ impl Marcher {
         let Some(form) = proven else {
             // No bound: the rings alone (see the module: the cap that stood
             // here refused what `main` builds, three times over).
-            return f64::INFINITY;
+            return (f64::INFINITY, None);
         };
         // The Hessian of `f` in the chart's parameters, of the polynomial
         // (times its factor), and its weaker eigenvalue.
@@ -257,7 +314,7 @@ impl Marcher {
         let spread = (0.25 * (h.0 - h.2) * (h.0 - h.2) + h.1 * h.1).sqrt();
         let budget = DISC_MODEL * (mean.abs() - spread).abs();
         if budget.is_nan() || budget <= 0.0 {
-            return 0.0;
+            return (0.0, None);
         }
         let reach = |poly: &Poly| {
             let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
@@ -397,9 +454,72 @@ impl Marcher {
         }
         let limit = limit.min(form_cap);
         if r0.is_nan() || 4.0 * r0 > limit {
-            return 0.0;
+            return (0.0, None);
         }
-        limit
+        (limit, side)
+    }
+
+    /// How far a touch along a curve, or one too flat for its Hessian to
+    /// classify (`march.rs` › `one_sided`), is held by a bound ([`Held`]):
+    /// `f` on the side `side` of zero around the point `s`. Out to the
+    /// nearest piece (halved up to [`SIGN_DEPTH`] times) on which `side`
+    /// times the polynomial may fall below the band of the touch
+    /// ([`touch_floor`], measured from the point's own value), beyond the
+    /// rectangle over which it is convex and so keeps above its tangent
+    /// plane at the point ([`Marcher::convex_reach`]); `None` where no
+    /// bound is had (as [`Marcher::disc_limit`]) or it holds nothing.
+    pub(super) fn touch_held(&self, s: &Stationary, side: f64) -> Option<Held> {
+        let c = &self.chart;
+        let Spans::Of(spans) = spans_of(&c.surface) else {
+            return None;
+        };
+        let (form, form_cap) = self.form(s)?;
+        if c.periodic_u || c.periodic_v || !spans.iter().all(|sp| sp.patch.is_polynomial()) {
+            return None;
+        }
+        let floor = touch_floor(&form, s.e.f * side, self.cut, side)?;
+        let spans = nearest_first(&spans, s);
+        let pieces: Vec<Option<Poly>> = spans.iter().map(|sp| poly_of(sp, &form)).collect();
+        let inner = self.convex_reach(s, &spans, &pieces, &form, side, true);
+        let mut limit = f64::INFINITY;
+        for (sp, poly) in spans.iter().zip(&pieces) {
+            if reach(s, sp.u, sp.v) >= limit {
+                break;
+            }
+            let Some(poly) = poly else {
+                limit = limit.min(reach(s, sp.u, sp.v).max(inner));
+                continue;
+            };
+            let mut todo = vec![(poly.clone(), 0_u32)];
+            while let Some((piece, depth)) = todo.pop() {
+                let near = reach(s, piece.u, piece.v);
+                if near >= limit
+                    || far(s, piece.u, piece.v) < inner
+                    || keeps_above(&piece, side, floor)
+                {
+                    continue;
+                }
+                if depth >= SIGN_DEPTH {
+                    limit = near.max(inner);
+                    continue;
+                }
+                match piece.halves((piece.u.1 - piece.u.0) * s.lu >= (piece.v.1 - piece.v.0) * s.lv)
+                {
+                    Some((a, b)) => {
+                        let (later, first) = if reach(s, a.u, a.v) <= reach(s, b.u, b.v) {
+                            (b, a)
+                        } else {
+                            (a, b)
+                        };
+                        todo.push((later, depth + 1));
+                        todo.push((first, depth + 1));
+                    }
+                    None => limit = near.max(inner),
+                }
+            }
+        }
+        let limit = limit.min(form_cap);
+        (limit > 0.0).then(|| Held::about(s, limit))
     }
 
     /// What the bound is taken of, with how far the disc may reach where
@@ -617,6 +737,13 @@ fn spans_of(surface: &Surface) -> Spans {
 fn reach(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
     let gap = |x: f64, (lo, hi): (f64, f64)| (lo - x).max(x - hi).max(0.0);
     (gap(s.u, u) * s.lu).max(gap(s.v, v) * s.lv)
+}
+
+/// How far the farthest corner of the rectangle `(u, v)` lies from the
+/// point `s`, by the speeds at the point (the larger of the two).
+fn far(s: &Stationary, u: (f64, f64), v: (f64, f64)) -> f64 {
+    let most = |x: f64, (lo, hi): (f64, f64)| (x - lo).abs().max((hi - x).abs());
+    (most(s.u, u) * s.lu).max(most(s.v, v) * s.lv)
 }
 
 /// The spans nearest the point first (ties in their order): a limit that

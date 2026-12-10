@@ -2354,6 +2354,8 @@ impl Marcher {
             (self.chart.u, self.chart.periodic_u),
             (self.chart.v, self.chart.periodic_v),
         );
+        // Touches a bound holds (`proven::Held`): no seed is taken there.
+        let mut held: Vec<proven::Held> = Vec::new();
         // Stationary points already looked at, in space.
         let mut looked: Vec<Vec3> = Vec::new();
         let (mut waiting, mut patience) = (0_usize, FIRST_LOOK);
@@ -2466,7 +2468,11 @@ impl Marcher {
                                 .filter(|on| on.flat && self.touches(on, finest))
                                 .filter(|on| !self.near_tacnode(on, finest))
                         };
-                        s.and_then(|s| Some((s, self.one_sided(&s, finest)?)))
+                        s.and_then(|s| {
+                            let (disc, side) = self.one_sided(&s, finest)?;
+                            held.extend(self.touch_held(&s, side));
+                            Some((s, disc))
+                        })
                     }
                     _ => None,
                 };
@@ -2519,7 +2525,7 @@ impl Marcher {
                     }
                     if !looked.iter().any(|p| p.distance(found.e.p) <= merge) {
                         looked.push(found.e.p);
-                        if let Some(disc) = self.disc(&found, finest) {
+                        if let Some(disc) = self.disc(&found, finest, &mut held) {
                             settled = self.disc_covers(&disc, u, v, hu, hv);
                             discs.push(disc);
                             patience = FIRST_LOOK;
@@ -2585,6 +2591,10 @@ impl Marcher {
                 seeds.extend(self.edge_root(&grid, along_u, fixed, (lo, hi), (fa, fb)));
             }
         }
+        // Where a bound holds a touch, what crosses there is the touch,
+        // reported as its point: a leaf taken before the touch was found
+        // seeds nothing in it (`proven::Held`).
+        seeds.retain(|&(u, v)| !held.iter().any(|h| h.holds(u, v)));
         Ok(seeds)
     }
 
@@ -2843,8 +2853,11 @@ impl Marcher {
     /// the point (`a_degenerate_contact_that_crosses_in_a_cusp_is_not_a_touch`).
     /// What a disc could hide is a closed curve wholly inside it that
     /// every one of its 48 samples misses (owed: a bound of the side `f`
-    /// keeps refused what this answers, `proven.rs`).
-    fn one_sided(&mut self, s: &Stationary, finest: f64) -> Option<Disc> {
+    /// keeps refused what this answers, `proven.rs`). With the disc, the
+    /// side its samples found `f` on (`1` over the other surface, `-1`
+    /// under it; where none was beyond the slack on either, the side of
+    /// the point itself).
+    fn one_sided(&mut self, s: &Stationary, finest: f64) -> Option<(Disc, f64)> {
         let c = &self.chart;
         let widest = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
         let least = 8.0 * finest;
@@ -2884,13 +2897,16 @@ impl Marcher {
             // surface (not two surfaces that coincide there).
             let (most, least_side) = (above.max(below) + beyond, above.min(below));
             if least_side == 0 && seen > 0 && 2 * most >= seen {
-                return Some(Disc {
+                let under = below > above || (below == above && s.e.f < 0.0);
+                let side = if under { -1.0 } else { 1.0 };
+                let disc = Disc {
                     u: s.u,
                     v: s.v,
                     lu: s.lu,
                     lv: s.lv,
                     radius: 0.9 * radius,
-                });
+                };
+                return Some((disc, side));
             }
             radius *= 0.5;
         }
@@ -2904,8 +2920,9 @@ impl Marcher {
     /// through it, or nothing. `None` where the zero set is not one of
     /// those (a critical point off the other surface around which `f`
     /// changes sign), or where no disc of at least a few floor cells
-    /// (`finest` is the size of one) passes.
-    fn disc(&mut self, s: &Stationary, finest: f64) -> Option<Disc> {
+    /// (`finest` is the size of one) passes. A touch a bound holds is
+    /// added to `held`, whether or not a disc passes.
+    fn disc(&mut self, s: &Stationary, finest: f64, held: &mut Vec<proven::Held>) -> Option<Disc> {
         let (ha, hb, hc) = s.h;
         let size = ha.abs().max(hb.abs()).max(hc.abs());
         let tangent = s.g.0.phypot(s.g.1) <= 1e-6_f64.max(TOUCH * size * self.tol.linear);
@@ -2932,7 +2949,8 @@ impl Marcher {
         // bit, and only a disc the bound cuts changes (a limit taken as the
         // first radius moved every disc after it, and the corpus's tangent
         // pairs, near `MAX_CELLS` already, with them).
-        let limit = self.disc_limit(s, touching);
+        let (limit, holds) = self.disc_limit(s, touching);
+        held.extend(holds);
         let limit = if limit.is_nan() { 0.0 } else { limit };
         let mut radius = 0.25 * ((c.u.1 - c.u.0) * s.lu).min((c.v.1 - c.v.0) * s.lv);
         while radius.is_finite() && radius >= least && radius > limit {
