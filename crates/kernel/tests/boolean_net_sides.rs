@@ -476,6 +476,16 @@ fn a_dent_beside_a_touch_with_dents_on_its_lines_is_built_or_refused() {
         );
     }
     tally.report("a dent beside a touch with dents on its lines");
+    // What the net refuses is refused in its own words, also where the
+    // faces lie on one another over part (the bowl on the plate).
+    assert!(
+        tally
+            .refused
+            .keys()
+            .any(|words| words.contains("leaves out a curve")),
+        "no refusal names the curve left out: {:?}",
+        tally.refused
+    );
 }
 
 /// The four dents without the one beside the touch: what was built

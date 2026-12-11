@@ -491,7 +491,7 @@ fn dents_about_a_touch_without_the_one_beside_it_pass_the_net() {
 
 /// How many meetings of the four dents alone were answered with their four
 /// curves before the net counted.
-const ANSWERED_BEFORE: usize = 0;
+const ANSWERED_BEFORE: usize = 24;
 
 /// Two dents 12 tolerances apart with the bowl between them within the
 /// band: 1.5 tolerances above the plane there (each dent its own closed
@@ -534,5 +534,5 @@ fn two_dents_joined_or_parted_within_the_band_pass_the_net() {
 
 /// How many meetings of the two dents were answered before the net
 /// counted: parted (two curves) and joined (one).
-const PARTED_BEFORE: usize = 0;
-const JOINED_BEFORE: usize = 0;
+const PARTED_BEFORE: usize = 6;
+const JOINED_BEFORE: usize = 6;
