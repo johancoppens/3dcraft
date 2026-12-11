@@ -81,6 +81,15 @@ pub fn net_counts() -> [u64; 8] {
     march::net_counts()
 }
 
+/// Whether `error` is the refusal of an intersection whose answer leaves
+/// out a curve (`march/proven/net.rs`): a place where one surface is
+/// through the other by more than twice the tolerance lies on the wrong
+/// side of the curves found. For a caller that goes on to ask something
+/// else of the pair and would otherwise report what that came to.
+pub fn leaves_out_a_curve(error: &GeomError) -> bool {
+    march::net_refused(error)
+}
+
 /// What the numeric intersections asked for so far took, process-wide, in
 /// evaluations of the walked surface: counted per question, whether it
 /// was marched or found among those kept, so the count is a function of

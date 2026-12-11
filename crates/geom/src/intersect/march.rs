@@ -785,6 +785,12 @@ pub(super) fn net_counts() -> [u64; 8] {
     proven::net_counts()
 }
 
+/// Whether `error` is the refusal of the net on an answer (`proven/net.rs`
+/// › `refused`).
+pub(super) fn net_refused(error: &GeomError) -> bool {
+    proven::net_refused(error)
+}
+
 /// How many checks of answers were asked so far in this process, how
 /// many of them were proved to hold, and how many of those the checks
 /// made besides ([`check_proofs`]) refuted, and could not read.

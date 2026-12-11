@@ -142,6 +142,7 @@ use std::sync::Arc;
 
 mod net;
 pub(super) use net::counts as net_counts;
+pub(super) use net::refused as net_refused;
 
 /// How often a span that fails the Hessian's model (or convexity) is
 /// halved before its piece is taken as failing: ten times each way. The

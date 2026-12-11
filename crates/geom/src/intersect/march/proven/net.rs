@@ -170,12 +170,18 @@ const GRAZE_STEPS: u32 = 24;
 /// stand above for the net to run ([`Net::told`]).
 const TOLD: f64 = 4.0;
 
+/// The words of [`unseparated`].
+const UNSEPARATED: &str = "the intersection of two faces leaves out a curve: a region where one face passes through the other by more than twice the tolerance was found with no intersection curve about it";
+
 /// The refusal of an answer that leaves a deep place of one side not cut
 /// off from a deep place of the other.
 fn unseparated() -> GeomError {
-    GeomError::NoConvergence(
-        "the intersection of two faces leaves out a curve: a region where one face passes through the other by more than twice the tolerance was found with no intersection curve about it",
-    )
+    GeomError::NoConvergence(UNSEPARATED)
+}
+
+/// Whether `error` is the net's refusal of an answer ([`unseparated`]).
+pub(in crate::intersect) fn refused(error: &GeomError) -> bool {
+    matches!(error, GeomError::NoConvergence(words) if *words == UNSEPARATED)
 }
 
 /// The refusal of a net that needs more pieces than it may ask.
