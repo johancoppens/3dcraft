@@ -25,6 +25,13 @@
     <mediatype>application/x-craft3d-assembly</mediatype>
   </provides>
   <releases>
+    <release version="0.4.0" date="2026-12-12">
+      <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.4.0</url>
+      <description>
+        <p>Slots, regular polygons and rectangles by their centre, corners of a sketch rounded or chamfered, and half a profile mirrored into the whole, each in one command; many more fillets, chamfers, revolves, joins and cuts that 0.3.x refused are built; and craft3d-cli mcp setup connects the AI tools on your computer to 3DCraft in one go.</p>
+        <p>Some results changed: many bodies that 0.3.x built wrong while the feature said ok are built right now, or refused with what to do. If you checked a design with 0.3, check it again. Files saved by 0.4.0 do not open in 0.3.x.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-01">
       <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.3.1</url>
       <description>

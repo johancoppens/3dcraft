@@ -4,6 +4,10 @@ All notable changes to 3DCraft are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+Slots, regular polygons and rectangles by their centre, corners of a sketch rounded or chamfered, and half a profile mirrored into the whole, each in one command; many more fillets, chamfers, revolves, joins and cuts that 0.3.x refused are built; and `craft3d-cli mcp setup` connects the AI tools on your computer to 3DCraft in one go. Results that changed come first: many bodies that 0.3.x built wrong while the feature said ok are built right now, or refused with what to do. Files saved by this version do not open in 0.3.x. The 180 items 3DCraft has published (the 112 documents and scripts measured for 0.3.0, and the 68 documents its example, Jig and assembly repositories hold today) were compared on 0.3.1 and on this version, each check, measure, assertion, output and STEP export: no check, assertion or output changes its verdict, and 164 answer as before but for what 0.3.1 did not print; the ship propeller's sections move in their seventh or eighth digit and one section of the RC wing Jig in its fifth, while no figure printed on their pages moves; the driver cone of a loudspeaker box takes its colour on the whole cone; and six more documents move in their last digits. 3DCraft's 33 Jigs pass their checks at all 3 538 points of their ranges that were tried. Some limits are known and listed below, under *Known limitations*: among them, a small dent between two faces that nearly lie on one another can in some cases still be left out with no message, as in 0.3.x.
+
 ### Results that changed
 
 What 3DCraft answered before can differ now: a measure, a proof, a check, a body that was built wrong while it looked right, or a body that was built and is now refused. If you relied on one of these, check it again.
@@ -448,7 +452,8 @@ The first release for people outside the project. 3DCraft is a parametric 3D CAD
 - An AI agent cannot drive the web version yet.
 - Some modelling cases are refused rather than built (the message says which): among them some booleans and freeform fillets, curved sheet-metal bends along a spline and some sharp ones, curved origami creases, and text wrapped onto a surface other than a cylinder or a cone. Text is laid out glyph by glyph with kerning; shaping for complex scripts (such as Arabic or the Indic scripts) is for a later version. Every refusal reported helps.
 
-[Unreleased]: https://github.com/johancoppens/3dcraft/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/johancoppens/3dcraft/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/johancoppens/3dcraft/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/johancoppens/3dcraft/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/johancoppens/3dcraft/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/johancoppens/3dcraft/compare/v0.2.0...v0.2.1
