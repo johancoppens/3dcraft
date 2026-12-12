@@ -24,7 +24,8 @@ name: CI
 # GPU tests draw on Microsoft's software rasteriser (WARP) and the rest
 # runs about 1.4 times slower than on Linux. In one job Windows was
 # cancelled at the six-hour limit twice, so it runs in three jobs, by
-# crate (`plan` below), and the tests are built optimised (`env`).
+# crate (`plan` below), and the tests are built optimised (`env`); macOS
+# too runs in those three jobs since its one job ran out on 2026-12-12.
 on:
   workflow_dispatch:
     inputs:
@@ -116,12 +117,20 @@ jobs:
             # The full gate: fmt, clippy, tests, layering, wasm.
             want linux && add linux "gate (linux)" ubuntu-latest "xtask ci" 330
             # 330 minutes, as Linux: the workspace's tests took macOS 3 h 57
-            # on 2026-11-27 (0.2.1) and ran out at 4 h on 0.3.0.
-            want macos && add macos "test (macos)" macos-15 \
-              "test --workspace --no-fail-fast" 330
-            # Windows in three jobs that together are the workspace: the
-            # engine, the kernel, and every other crate (keep the
-            # exclusions in step with the first two).
+            # on 2026-11-27 (0.2.1) and ran out at 4 h on 0.3.0. On
+            # 2026-12-12 (0.4.0) one job ran out at 330 minutes in its last
+            # test binary, so macOS runs in three jobs, as Windows.
+            if want macos; then
+              add macos-engine "test (macos, engine)" macos-15 \
+                "test -p craft3d-engine --no-fail-fast" 330
+              add macos-kernel "test (macos, kernel)" macos-15 \
+                "test -p craft3d-kernel --no-fail-fast" 330
+              add macos-others "test (macos, others)" macos-15 \
+                "test --workspace --exclude craft3d-engine --exclude craft3d-kernel --no-fail-fast" 330
+            fi
+            # On both systems three jobs that together are the workspace:
+            # the engine, the kernel, and every other crate (keep the
+            # exclusions in step with the first two, on both).
             if want windows; then
               add windows-engine "test (windows, engine)" windows-latest \
                 "test -p craft3d-engine --no-fail-fast" 300
