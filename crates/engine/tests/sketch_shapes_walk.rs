@@ -1322,11 +1322,27 @@ fn step(
     left
 }
 
+/// An empty scratch directory for the walk `case` of `shape`, named after
+/// both with every character but `A-Z a-z 0-9 . _ -` written `-`, one for
+/// one: a case can name an id as JSON writes it, in double quotes
+/// (`remove-"e3"`), which Windows refuses in a file name. The ids are `e`
+/// or `c` and digits, so the names stay as distinct as the cases.
+fn scratch(shape: &Shape, case: &str) -> std::path::PathBuf {
+    let name: String = format!("{}-{case}", shape.name)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    workdir("sketch-shapes-walk", &name)
+}
+
 fn walk(shape: &Shape, case: &str, steps: &[(&str, Value, May)], walked: &mut BTreeSet<String>) {
-    let dir = workdir(
-        "sketch-shapes-walk",
-        &format!("{}-{case}", shape.name.replace([' ', ','], "-")),
-    );
+    let dir = scratch(shape, case);
     let (mut s, made) = drawn(shape, &dir);
     for (id, params, may) in steps {
         step(&mut s, shape, &made, id, params, *may, walked);
@@ -1395,10 +1411,7 @@ fn every_command_against_every_held_shape() {
 fn walk_shape(shape: &Shape) -> BTreeSet<String> {
     let mut walked: BTreeSet<String> = BTreeSet::new();
     {
-        let dir = workdir(
-            "sketch-shapes-walk",
-            &format!("{}-look", shape.name.replace([' ', ','], "-")),
-        );
+        let dir = scratch(shape, "look");
         let (mut s, made) = drawn(shape, &dir);
         let inspected = sketch_inspect(&mut s).unwrap();
         assert_eq!(
@@ -1649,10 +1662,7 @@ fn walk_shape(shape: &Shape) -> BTreeSet<String> {
         }
         {
             // A text added beside the shape, then changed.
-            let dir = workdir(
-                "sketch-shapes-walk",
-                &format!("{}-text-edit", shape.name.replace([' ', ','], "-")),
-            );
+            let dir = scratch(shape, "text-edit");
             let (mut s, made) = drawn(shape, &dir);
             let text = json!({"sketch": "S", "text": "Ab", "size": "5 mm", "font": "stroke", "at": [300, 300]});
             step(
@@ -2174,10 +2184,7 @@ fn walk_values(
     };
     // What each step of a walk left.
     let mut run = |case: &str, steps: &[(&str, Value, May)]| -> Vec<Left> {
-        let dir = workdir(
-            "sketch-shapes-walk",
-            &format!("{}-{case}", shape.name.replace([' ', ','], "-")),
-        );
+        let dir = scratch(shape, case);
         let (mut s, made) = drawn(shape, &dir);
         steps
             .iter()
