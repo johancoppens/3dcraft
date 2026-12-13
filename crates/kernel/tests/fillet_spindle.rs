@@ -1110,9 +1110,9 @@ fn clear_of_axis(rim: f64) -> f64 {
 /// own radius that the flat it leaves lies within sixteen times the
 /// tolerance of the ball: not built, with the radius up to which the
 /// border is clear
-/// (which builds) and the rod's own radius. The rod's own radius and
-/// more: too large (the flat end would go), with that same radius as
-/// what was found to fit.
+/// (which builds) and the rod's own radius. The rod's own radius builds
+/// (since 2026-12-14: the flat end goes, a half ball); more is too large,
+/// with the rod's own radius as what fits.
 #[test]
 fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
     for k in SCALES {
@@ -1139,13 +1139,28 @@ fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
         let made = domed(k, r, None).unwrap_or_else(|e| panic!("{what}: {e}"));
         let (volume, area) = domed_mass(r);
         held(&made, k, volume, area, &what);
-        for r in [1.0, 1.2, 2.5] {
+        // The rod's own radius: the ball's centre on the axis, the flat
+        // end used up into the one point where the ball touches it, and
+        // the rod ends in a half ball, `π (3 − 1) + 2π/3` (Pappus,
+        // `domed_mass`, gives the same). An expectation changed on
+        // 2026-12-14: until then too large with `limit` as what fits, a
+        // refusal of a body that exists (the end used up exactly,
+        // `docs/design/blends.md` › *Faces the tools use up exactly*).
+        let what = format!("the rod's own radius at scale {k}");
+        let made = domed(k, ROD.0, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (volume, area) = domed_mass(ROD.0);
+        assert_close(volume, 8.0 * PI / 3.0, "the half ball by hand");
+        held(&made, k, volume, area, &what);
+        assert_eq!(made.body.faces.len(), 3, "{what}");
+        // Past it, two tolerances and more: too large, with the rod's own
+        // radius, which builds, as what fits (until 2026-12-14 `limit`).
+        for r in [ROD.0 + 2e-6, 1.2, 2.5] {
             match domed(k, r, None) {
                 Err(KernelError::FilletTooLarge {
                     radius, largest, ..
                 }) => {
                     assert_close(radius, r * k, "radius");
-                    assert_close(largest, limit * k, "largest");
+                    assert_close(largest, ROD.0 * k, "largest");
                 }
                 other => panic!("{r} at scale {k}: expected too large, got {other:?}"),
             }

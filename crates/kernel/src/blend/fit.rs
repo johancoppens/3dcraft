@@ -1054,7 +1054,8 @@ struct Proof {
     /// How far past the size asked it may lie, as a multiple of it: an
     /// event one tolerance from the size asked (which failed) is at it, to
     /// the rounding of the measure (a chamfer exactly as large as its wall
-    /// is high).
+    /// is high). The sizes up to as far past the bound are the bound, and
+    /// are not built to prove it.
     slack: f64,
     /// Whether every failure between has to show no room ([`no_room`]),
     /// or any failure will do.
@@ -1095,7 +1096,12 @@ fn proven(
     }
     for step in 1..PROOFS {
         let at = bound + (1.0 - bound) * f64::from(step) / f64::from(PROOFS);
-        if at <= bound || at >= 1.0 {
+        // A size within `slack` past the bound is the bound, to the
+        // tolerance: a build there shows no room past it. Where the
+        // bound is an event at which the blend builds (a face it uses up
+        // exactly, since 2026-12-14), the sizes up to a tolerance past it
+        // build as it does.
+        if at <= bound + slack || at >= 1.0 {
             continue;
         }
         match search.attempt(at) {

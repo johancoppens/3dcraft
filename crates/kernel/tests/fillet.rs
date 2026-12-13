@@ -1066,24 +1066,39 @@ fn the_mouth_of_a_hole_loses_material_and_the_foot_of_a_boss_gains_it() {
             (24.0 - PI * rh * rh * 1.0 + added) * k * k * k,
             "volume",
         );
-        // A ball that does not fit in the hole: the bottom's tangent
-        // circle would run into the axis at the hole's own radius. What
-        // fits is what keeps that circle clear of the axis
-        // (`clear_of_axis`). An expectation changed on 2026-12-03: until
-        // then half the hole's radius, the kernel's limit where the
-        // ball's torus comes to reach its own axis, which is built now.
-        match fillet(
-            &blind,
-            &[round(&blind, k, [2.0 - rh, 1.5, 1.0], 0.6)],
-            &tolerance(k),
-        ) {
-            Err(KernelError::FilletTooLarge {
-                radius, largest, ..
-            }) => {
-                assert_close(radius, 0.6 * k, "radius");
-                assert_close(largest, clear_of_axis(rh) * k, "largest");
+        // The hole's own radius: the ball's centre on the axis, the
+        // bottom used up into the point where the ball touches it, a
+        // ball-ended hole: what is drilled is `π rh² (1 − rh)` and a half
+        // ball, so `π rh³ / 3` of the flat-bottomed hole's corner stays
+        // (built since 2026-12-14).
+        let made = solve(&blind, &[round(&blind, k, [2.0 - rh, 1.5, 1.0], rh)], k);
+        assert_close(
+            mass(&made.body).volume,
+            (24.0 - PI * rh * rh * 1.0 + PI * rh * rh * rh / 3.0) * k * k * k,
+            "volume at the hole's own radius",
+        );
+        // A ball that does not fit in the hole, and one two tolerances
+        // past its radius: what fits is the hole's own radius, which
+        // builds. Expectations changed on 2026-12-03 (until then half the
+        // hole's radius, the kernel's limit where the ball's torus comes
+        // to reach its own axis, which is built now) and on 2026-12-14
+        // (until then what keeps the bottom's tangent circle clear of the
+        // axis, `clear_of_axis`, a refusal of the ball-ended hole, which
+        // exists).
+        for r in [0.6, rh + 2e-6] {
+            match fillet(
+                &blind,
+                &[round(&blind, k, [2.0 - rh, 1.5, 1.0], r)],
+                &tolerance(k),
+            ) {
+                Err(KernelError::FilletTooLarge {
+                    radius, largest, ..
+                }) => {
+                    assert_close(radius, r * k, "radius");
+                    assert_close(largest, rh * k, "largest");
+                }
+                other => panic!("{r}: expected too large, got {other:?}"),
             }
-            other => panic!("expected too large, got {other:?}"),
         }
         // Past half the hole's radius the ball's centre (rh - r from the
         // axis) is nearer the axis than its radius: the face is a piece
@@ -1356,24 +1371,33 @@ fn a_radius_too_large_names_the_edge_the_face_and_what_fits() {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
-        // Far too large: what fits is what keeps the end's tangent
-        // circle clear of the axis (`clear_of_axis`). An expectation
-        // changed on 2026-12-03: until then half the rod's radius, the
+        // The rod's own radius: the ball's centre on the axis, the end
+        // used up into the point where the ball touches it, a half ball:
+        // `π (3 − 1) + 2π/3` (built since 2026-12-14).
+        let made = solve(&part, &[round(&part, k, [-1.0, 0.0, 3.0], 1.0)], k);
+        assert_close(
+            mass(&made.body).volume,
+            8.0 * PI / 3.0 * k * k * k,
+            "volume at the rod's own radius",
+        );
+        // Far too large, and two tolerances past the rod's radius: what
+        // fits is the rod's own radius, which builds. Expectations
+        // changed on 2026-12-03 (until then half the rod's radius, the
         // kernel's limit where the ball's torus comes to reach its own
-        // axis, which is built now.
-        match fillet(
-            &part,
-            &[round(&part, k, [-1.0, 0.0, 3.0], 1.5)],
-            &tolerance(k),
-        ) {
-            Err(KernelError::FilletTooLarge { largest, .. }) => {
-                assert_close(
-                    largest,
-                    clear_of_axis(1.0) * k,
-                    "largest on the end of a rod",
-                );
+        // axis, which is built now) and on 2026-12-14 (until then what
+        // keeps the end's tangent circle clear of the axis,
+        // `clear_of_axis`, a refusal of the half ball, which exists).
+        for r in [1.5, 1.0 + 2e-6] {
+            match fillet(
+                &part,
+                &[round(&part, k, [-1.0, 0.0, 3.0], r)],
+                &tolerance(k),
+            ) {
+                Err(KernelError::FilletTooLarge { largest, .. }) => {
+                    assert_close(largest, k, "largest on the end of a rod");
+                }
+                other => panic!("{r}: expected too large, got {other:?}"),
             }
-            other => panic!("expected too large, got {other:?}"),
         }
         let r = 0.49;
         let made = solve(&part, &[round(&part, k, [-1.0, 0.0, 3.0], r)], k);

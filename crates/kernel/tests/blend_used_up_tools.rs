@@ -264,6 +264,31 @@ fn too_large(result: Result<Body, KernelError>, asked: f64, what: &str) {
     }
 }
 
+/// A size one tolerance past a point on the axis, which is on it to the
+/// tolerance (the kernel's test for a cut's foot or a ball's centre on
+/// the axis, and for a border drawn into a point there): built, valid and
+/// as large as at the size on the axis (`volume` at scale 1) to within
+/// the tolerance over its area, or refused as too large; never other.
+#[track_caller]
+fn on_axis_or_too_large(
+    result: Result<Body, KernelError>,
+    asked: f64,
+    volume: f64,
+    k: f64,
+    what: &str,
+) {
+    let tol = tolerance(k);
+    match result {
+        Ok(body) => {
+            assert_eq!(check(&body, &tol), [], "{what}");
+            let m = mass(&body);
+            let off = (m.volume - volume * k * k * k).abs();
+            assert!(off <= m.area * tol.linear, "{what}: off by {off:e}");
+        }
+        other => too_large(other, asked, what),
+    }
+}
+
 /// The sizes a case is tried at about the exact size `exact` (at scale
 /// `k`, tolerance `tol`): one ulp under and over it, which are it within
 /// the tolerance and build to its closed form; ten tolerances under it,
@@ -614,6 +639,16 @@ fn a_rods_top_used_up_into_a_point_on_its_axis() {
                 over,
                 &what,
             );
+            // One tolerance past the axis: on it, to the tolerance.
+            let what = format!("chamfered one tolerance over at scale {k}, frame {index}");
+            let d = exact + tol.linear;
+            on_axis_or_too_large(
+                chamfer(&body, &[cut(d)], &tol).map(|m| m.body),
+                d,
+                12.0 * PI + 8.0 * PI / 3.0,
+                k,
+                &what,
+            );
             // The half ball.
             let what = format!("rounded {exact} at scale {k}, frame {index}");
             let made = fillet(
@@ -632,6 +667,27 @@ fn a_rods_top_used_up_into_a_point_on_its_axis() {
                 "{what}: the top is left"
             );
             assert_eq!(made.body.faces.len(), 3, "{what}");
+            // Past the axis: two tolerances over the rod's radius the
+            // ball's centre lies past the axis by more than the tolerance,
+            // and the round is too large, with the rod's radius as what
+            // fits; one tolerance over it is on the axis to the tolerance.
+            let round = |r: f64| fillet(&body, &[FilletEdge { edge, radius: r }], &tol);
+            let what = format!("rounded just over at scale {k}, frame {index}");
+            match round(over) {
+                Err(KernelError::FilletTooLarge { largest, .. }) => {
+                    assert_close(largest, exact, &what);
+                }
+                other => panic!("{what}: expected too large, got {other:?}"),
+            }
+            let what = format!("rounded one tolerance over at scale {k}, frame {index}");
+            let r = exact + tol.linear;
+            on_axis_or_too_large(
+                round(r).map(|m| m.body),
+                r,
+                12.0 * PI + 16.0 * PI / 3.0,
+                k,
+                &what,
+            );
             // Both rims: a capsule, the side 1 long between two half balls
             // (`4π + 32π/3`; random designs 20857375 and 20831234).
             let base = rim_at(&body, frame, k, 0.0);
