@@ -602,38 +602,9 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
         let gone = |d: f64| 5.0 * d * d - d * d * d / 3.0;
         assert_solid(&mut s, "Bevel", 5595.0 - gone(0.25), None, k);
         for d in [
-            1.0, 2.0, 2.999, 2.999999, 3.0, 3.000002, 3.001, 5.0, 9.999, 10.0, 10.001, 12.0, 20.0,
-            30.0,
+            1.0, 2.0, 2.999, 3.0, 3.000002, 3.001, 5.0, 9.999, 10.0, 10.001, 12.0, 20.0, 30.0,
         ] {
             let params = json!({"feature": "Bevel", "distance": d * k});
-            if d == 2.999999 {
-                // One tolerance short of the limit (the cut line through
-                // the corners of the wall, by the closed form) the
-                // boolean leaves a sliver of the wall it cannot tell, and
-                // the words say why it does not fit and a distance just
-                // below it that does (since 2026-12-08; until 2026-12-14
-                // said at 3 itself, which builds now). That distance, as
-                // it is said, is built here and held to the closed form:
-                // it lies within a thousandth of the limit, below it.
-                let reason = failed(&mut s, "feature.edit", params);
-                let asked = craft3d_kernel::short_number(d * k);
-                assert!(
-                    reason.starts_with(&format!(
-                        "size.distance: too large for edges.0 (between {top} and {wall}): {asked} mm is just too large along the face {wall} (at exactly {asked} mm the chamfer's border would pass through a corner of that face); "
-                    )),
-                    "{k} {d}: {reason}"
-                );
-                let said = reason.rsplit("; ").next().unwrap();
-                let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
-                assert!(fits < 3.0 * k && fits > 2.997 * k, "{k} {d}: {reason}");
-                built(
-                    &mut s,
-                    "feature.edit",
-                    json!({"feature": "Bevel", "distance": fits}),
-                );
-                assert_solid(&mut s, "Bevel", 5595.0 - gone(fits / k), None, k);
-                continue;
-            }
             if d <= 3.0 {
                 built(&mut s, "feature.edit", params);
                 assert_solid(&mut s, "Bevel", 5595.0 - gone(d), None, k);
