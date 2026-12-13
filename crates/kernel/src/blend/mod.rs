@@ -110,7 +110,7 @@ use crate::profile::{Curve2, SketchCurve, detect_profiles};
 use crate::revolve::revolve;
 use crate::shared::index_u32;
 use craft3d_geom::certify::{CurveBound, Within, curve_on_surface};
-use craft3d_geom::{Curve3, Cylinder, GeomError, Plane, Surface};
+use craft3d_geom::{Circle, Curve3, Cylinder, GeomError, Line, Plane, Surface};
 use craft3d_math::Portable;
 use craft3d_math::{Frame, Tolerance, Vec3};
 use craft3d_topo::{Body, BodyKind, EdgeId, EdgeUse as Use, FaceId, VertexId, edge_uses};
@@ -2847,6 +2847,92 @@ fn shared_on(
     any
 }
 
+/// The border along which the blend of `plan` leaves the face on `side`,
+/// over the extent of its edge: the line through its foot there along
+/// the edge, or the circle its foot turns along about the axis, as a
+/// curve and the range of its parameter. `None` where the circle is
+/// within `tol` of a point on the axis or a frame cannot be had.
+fn border_curve(plan: &Plan, side: usize, tol: f64) -> Option<(Curve3, (f64, f64))> {
+    let foot = plan.feet().get(side).copied()?;
+    match &plan.path {
+        Path::Line {
+            start,
+            along,
+            length,
+        } => {
+            let line = Line::new(*start + foot, *along).ok()?;
+            Some((Curve3::Line(line), (0.0, *length)))
+        }
+        Path::Circle {
+            centre,
+            axis,
+            radial,
+            radius,
+            arc,
+        } => {
+            let axis = axis.normalized()?;
+            let ring = radius + foot.dot(*radial);
+            if ring.is_nan() || ring <= tol {
+                return None;
+            }
+            let (from, sweep) = arc.unwrap_or((*radial, TAU));
+            let frame = Frame::new(*centre + axis * foot.dot(axis), axis, from)?;
+            let circle = Circle::new(frame, ring).ok()?;
+            Some((Curve3::Circle(circle), (0.0, sweep)))
+        }
+    }
+}
+
+/// Whether the blends of `plan` and `with` leave one face along one
+/// border, the first on its `side`, the second on its `with_side`: the
+/// first's border ([`border_curve`]) proven within `tol` of the two
+/// surfaces that cross through the second's ([`border_surfaces`]).
+fn one_border(plan: &Plan, side: usize, with: &Plan, with_side: usize, tol: f64) -> bool {
+    let (Some((curve, range)), Some(surfaces)) = (
+        border_curve(plan, side, tol),
+        border_surfaces(with, with_side, tol),
+    ) else {
+        return false;
+    };
+    let within = Within {
+        target: tol,
+        most: rolling::PROOF_PIECES,
+    };
+    let bound = CurveBound::new(&curve);
+    surfaces
+        .iter()
+        .all(|surface| curve_on_surface(&bound, range, surface, None, &[], within).is_ok())
+}
+
+/// Whether the face on `side` of `plan` (the `index`th of `plans`) is used
+/// up exactly between its blend and another blend of that face that is
+/// one face with it (`owners`, the blends the face `own` of the result is
+/// made of: fillet faces on one surface the boolean made one): the two
+/// leave the face along one border ([`one_border`]), so that nothing of
+/// the face lies between them, and no edge either.
+fn used_within(
+    plans: &[Plan],
+    index: usize,
+    side: usize,
+    owners: &BTreeSet<usize>,
+    tol: f64,
+) -> bool {
+    let Some(plan) = plans.get(index) else {
+        return false;
+    };
+    let Some(face) = plan.faces.get(side) else {
+        return false;
+    };
+    owners.iter().filter(|i| **i != index).any(|i| {
+        plans.get(*i).is_some_and(|with| {
+            with.faces
+                .iter()
+                .position(|f| f == face)
+                .is_some_and(|with_side| one_border(plan, side, with, with_side, tol))
+        })
+    })
+}
+
 /// The side of `plan` (the `index`th of `plans`) whose face the blend
 /// used up exactly where its face `own` meets `other` (faces of the body
 /// `state` holds, whose edge uses are `now`), which is neither a face of
@@ -2960,8 +3046,25 @@ fn finish(
         let Some([own]) = of_plan.get(index).map(Vec::as_slice) else {
             return Err(refused(plan.edge, Reason::InPieces));
         };
-        let ends: Vec<VertexId> = plan.ends.into_iter().flatten().collect();
-        let mut allowed: BTreeSet<FaceId> = plan.faces.into_iter().collect();
+        // The blends the face is made of: this one, and those whose faces
+        // lie on one surface with it and were made one face with it. What
+        // borders the face is fine where it is fine for one of them.
+        let owners = state
+            .faces
+            .get(*own)
+            .map(|made| made.blends.clone())
+            .unwrap_or_default();
+        let ends: Vec<VertexId> = owners
+            .iter()
+            .filter_map(|i| plans.get(*i))
+            .flat_map(|p| p.ends.into_iter().flatten())
+            .collect();
+        let mut allowed: BTreeSet<FaceId> = owners
+            .iter()
+            .filter_map(|i| plans.get(*i))
+            .flat_map(|p| p.faces)
+            .collect();
+        allowed.extend(plan.faces);
         for vertex in &ends {
             allowed.extend(faces_at(at, uses, *vertex));
         }
@@ -3027,6 +3130,11 @@ fn finish(
             // faces that lay across its other edges, or another blend of
             // it, on its surface (`used_through`).
             *flag |= !still && through.get(side).copied().unwrap_or(false);
+            // A face of the edge used up exactly between the blend and
+            // another blend of it that is one face with this one: the two
+            // leave it along one border, inside the face they make
+            // (`used_within`).
+            *flag |= !still && used_within(plans, index, side, &owners, tolerance.linear);
             // A border drawn into a point on the axis meets its face there
             // only, at a vertex, where the face is there still; where it
             // is not, the blend used it up exactly into that point (a

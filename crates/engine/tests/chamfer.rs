@@ -576,8 +576,12 @@ fn a_distance_too_large_names_the_edge_the_face_and_what_fits() {
 /// form: across the rim the triangle `u + w ≤ d` (u along the top, w down
 /// the wall) is taken from the square end at y = 5 to the ramp's plane,
 /// which it meets at y = 15 − u − w, so `10 d²/2 − d³/3` goes (10 times
-/// the triangle's area less the integral of u + w over it). From 3 on it
-/// is too large, with 3 as the largest that fits, at every distance
+/// the triangle's area less the integral of u + w over it). At 3 the cut
+/// line on the wall is its foot, the wall is used up exactly, and that is
+/// built too: until 2026-12-14 it was refused as just too large, with a
+/// distance just below it that fits (an expectation changed: the body
+/// exists, and it is the closed form). Past 3 (two tolerances on) it is
+/// too large, with 3 as the largest that fits, at every distance
 /// tried: also from 10 on, the rim's length, from which the ramp's plane
 /// leaves nothing of the tool's chamfer face. There the chamfer failed
 /// with a bug's words, "the chamfer lost track of an entity", until
@@ -598,10 +602,10 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
         let gone = |d: f64| 5.0 * d * d - d * d * d / 3.0;
         assert_solid(&mut s, "Bevel", 5595.0 - gone(0.25), None, k);
         for d in [
-            1.0, 2.0, 2.999, 3.0, 3.001, 5.0, 9.999, 10.0, 10.001, 12.0, 20.0, 30.0,
+            1.0, 2.0, 2.999, 3.0, 3.000002, 3.001, 5.0, 9.999, 10.0, 10.001, 12.0, 20.0, 30.0,
         ] {
             let params = json!({"feature": "Bevel", "distance": d * k});
-            if d < 3.0 {
+            if d <= 3.0 {
                 built(&mut s, "feature.edit", params);
                 assert_solid(&mut s, "Bevel", 5595.0 - gone(d), None, k);
                 continue;
@@ -610,36 +614,9 @@ fn a_chamfer_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_distanc
             assert!(!reason.contains(craft3d_engine::BUG), "{k} {d}: {reason}");
             // What the builds showed (until 2026-11-25 "the cut line …
             // leaves that face; the largest distance that fits there is
-            // below 3 mm"); at 3 itself, the distance asked alone.
+            // below 3 mm").
             let begins =
                 format!("size.distance: too large for edges.0 (between {top} and {wall}): ");
-            if d == 3.0 {
-                // At the limit itself (the cut line through the corners of
-                // the wall, by the closed form) "the largest found to fit
-                // is just below 3 mm" of the 3 mm asked read as a
-                // contradiction: since 2026-12-08 the words say why 3
-                // does not fit and a distance just below it that does (an
-                // expectation changed: the words). That distance, as it
-                // is said, is built here and held to the closed form: it
-                // lies within a thousandth of the limit, below it.
-                let asked = 3.0 * k;
-                assert!(
-                    reason.starts_with(&format!(
-                        "{begins}{asked} mm is just too large along the face {wall} (at exactly {asked} mm the chamfer's border would pass through a corner of that face); "
-                    )),
-                    "{k} {d}: {reason}"
-                );
-                let said = reason.rsplit("; ").next().unwrap();
-                let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
-                assert!(fits < 3.0 * k && fits > 2.997 * k, "{k} {d}: {reason}");
-                built(
-                    &mut s,
-                    "feature.edit",
-                    json!({"feature": "Bevel", "distance": fits}),
-                );
-                assert_solid(&mut s, "Bevel", 5595.0 - gone(fits / k), None, k);
-                continue;
-            }
             assert!(
                 reason.starts_with(&format!("{begins}the ")),
                 "{k} {d}: {reason}"

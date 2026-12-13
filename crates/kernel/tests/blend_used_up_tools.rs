@@ -33,7 +33,7 @@ use craft3d_geom::Surface;
 use craft3d_kernel::KernelError;
 use craft3d_kernel::boolean::{BooleanOp, boolean};
 use craft3d_kernel::chamfer::{ChamferEdge, ChamferFace, ChamferSize, chamfer};
-use craft3d_kernel::fillet::{FilletEdge, FilletFace, fillet};
+use craft3d_kernel::fillet::{FilletEdge, FilletFace, FilletResult, fillet};
 use craft3d_kernel::primitives;
 use craft3d_math::{Frame, Vec3};
 use craft3d_tess::{SelfCheckParams, TessParams, body_self_intersections, tessellate_body};
@@ -486,12 +486,147 @@ fn a_rods_side_used_up_by_the_round_or_chamfer_of_its_top_rim() {
     }
 }
 
+/// The block of the first case with the front's top and bottom edges
+/// rounded with half its height: the two rounds lie on one cylinder (its
+/// axis 2 in from the front, 2 up) and are one face of it, the front used
+/// up between them; what goes is two spandrels `(1 − π/4) 2²` along the
+/// 10 of the block: `320 − 10π − 80 (1 − π/4) = 240 + 10π`. Both edges
+/// chamfered by 2 on both faces use the front up too, the two chamfers
+/// meeting in its middle: `320 − 10π − 40`.
+#[test]
+fn a_front_used_up_by_two_rounds_on_one_cylinder_or_two_chamfers() {
+    for k in SCALES {
+        let tol = tolerance(k);
+        for (index, frame) in frames(k).iter().enumerate() {
+            let at = Frame::new(frame.origin(), frame.z(), frame.x()).unwrap();
+            let solid = primitives::block(&at, 10.0 * k, 8.0 * k, 4.0 * k).unwrap();
+            let bore = Frame::new(frame.point(-k, 6.0 * k, 2.0 * k), frame.x(), frame.y()).unwrap();
+            let hole = primitives::cylinder(&bore, k, 12.0 * k).unwrap();
+            let body = boolean(&solid, &hole, BooleanOp::Subtract, &tol)
+                .unwrap()
+                .body;
+            let top = edge_at(&body, frame, k, [5.0, 0.0, 4.0]);
+            let base = edge_at(&body, frame, k, [5.0, 0.0, 0.0]);
+            let front = shared(&body, top, base);
+            let left = 320.0 - 10.0 * PI;
+            let exact = 2.0 * k;
+            let (ulps, under, over) = guards(exact, tol.linear);
+            let rounds = |a: f64, b: f64| {
+                [
+                    FilletEdge {
+                        edge: top,
+                        radius: a,
+                    },
+                    FilletEdge {
+                        edge: base,
+                        radius: b,
+                    },
+                ]
+            };
+            for (a, b) in [(exact, exact), (ulps[0], ulps[1]), (ulps[1], ulps[0])] {
+                let what = format!("rounded {a} and {b} at scale {k}, frame {index}");
+                let made =
+                    fillet(&body, &rounds(a, b), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_volume(&made.body, 240.0 + 10.0 * PI, k, &what);
+                assert!(
+                    !kept_fillet(&made.faces).contains(&front),
+                    "{what}: the front is left"
+                );
+                let rounds = fillet_faces(&made.faces);
+                match rounds[..] {
+                    [one] => assert_eq!(
+                        made.faces[one.0 as usize],
+                        FilletFace::Fillet(vec![0, 1]),
+                        "{what}"
+                    ),
+                    [one, other] => assert!(neighbours(&made.body, one, other), "{what}"),
+                    _ => panic!("{what}: rounds {rounds:?}"),
+                }
+            }
+            let what = format!("rounded just under at scale {k}, frame {index}");
+            let made = fillet(&body, &rounds(under, under), &tol)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            let r = under / k;
+            assert_volume(
+                &made.body,
+                left - 2.0 * 10.0 * (1.0 - PI / 4.0) * r * r,
+                k,
+                &what,
+            );
+            let what = format!("rounded just over at scale {k}, frame {index}");
+            too_large(
+                fillet(&body, &rounds(over, over), &tol).map(|m| m.body),
+                over,
+                &what,
+            );
+            let cuts = |d: f64| {
+                [top, base].map(|edge| ChamferEdge {
+                    edge,
+                    first: front,
+                    size: ChamferSize::Distances {
+                        first: d,
+                        second: d,
+                    },
+                })
+            };
+            for d in [exact, ulps[0], ulps[1]] {
+                let what = format!("chamfered {d} at scale {k}, frame {index}");
+                let made = chamfer(&body, &cuts(d), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_volume(&made.body, left - 40.0, k, &what);
+                assert!(
+                    !kept_chamfer(&made.faces).contains(&front),
+                    "{what}: the front is left"
+                );
+            }
+            let what = format!("chamfered just under at scale {k}, frame {index}");
+            let made = chamfer(&body, &cuts(under), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            let d = under / k;
+            assert_volume(&made.body, left - 10.0 * d * d, k, &what);
+            let what = format!("chamfered just over at scale {k}, frame {index}");
+            too_large(
+                chamfer(&body, &cuts(over), &tol).map(|m| m.body),
+                over,
+                &what,
+            );
+        }
+    }
+}
+
+/// The two rounds of a result, each of one edge, that share an edge (four
+/// faces left of a rod, `faces` of them in all); or, where they lie on
+/// one surface (two rims of a rod rounded with half its height: one
+/// torus), the one face the two became, one face fewer.
+#[track_caller]
+fn two_rounds(made: &FilletResult, what: &str) {
+    let rounds = fillet_faces(&made.faces);
+    match rounds[..] {
+        [one, other] => {
+            assert!(neighbours(&made.body, one, other), "{what}");
+            assert_eq!(made.body.faces.len(), 4, "{what}");
+        }
+        [one] => {
+            assert_eq!(
+                made.faces[one.0 as usize],
+                FilletFace::Fillet(vec![0, 1]),
+                "{what}"
+            );
+            assert_eq!(made.body.faces.len(), 3, "{what}");
+        }
+        _ => panic!("{what}: rounds {rounds:?}"),
+    }
+}
+
 /// A rod of radius 6 and height 4, both rims rounded so that the two
-/// rounds meet on the side, which they use up: 2 and 2, and 1.5 at the
-/// top with 2.5 at the base (the balls touch the side at one height, 2.5
-/// up; ring tori, the balls' centres off the axis by more than their
-/// radii). The two rounds share an edge, and four faces are left. Both rims
-/// chamfered by 2 on both faces use up the side as well.
+/// rounds meet on the side, which they use up: 2 and 2 (one torus, the
+/// rounds one face of it), and 1.5 at the top with 2.5 at the base (the
+/// balls touch the side at one height, 2.5 up; ring tori, the balls'
+/// centres off the axis by more than their radii; the two rounds share an
+/// edge, and four faces are left). Both rims chamfered by 2 on both faces
+/// use up the side as well.
 #[test]
 fn a_rods_side_used_up_by_two_rounds_or_chamfers_that_meet_on_it() {
     let (radius, height) = (6.0, 4.0);
@@ -533,11 +668,7 @@ fn a_rods_side_used_up_by_two_rounds_or_chamfers_that_meet_on_it() {
                     !kept_fillet(&made.faces).contains(&side),
                     "{what}: the side is left"
                 );
-                let [one, other] = fillet_faces(&made.faces)[..] else {
-                    panic!("{what}: not two rounds");
-                };
-                assert!(neighbours(&made.body, one, other), "{what}");
-                assert_eq!(made.body.faces.len(), 4, "{what}");
+                two_rounds(&made, &what);
             }
             let what = format!("rounded just under at scale {k}, frame {index}");
             let made = fillet(&body, &rounds(under, under), &tol)

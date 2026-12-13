@@ -342,9 +342,28 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
         "the largest round",
     );
     deep_ok(&mut s, "the largest round");
-    // The pin's own radius and more: too large, with that radius as what
-    // was found to fit.
-    for radius in [10.0, 12.5] {
+    // The pin's own radius: the ball's centre on the axis, the end used
+    // up into the point where the ball touches it, a half ball:
+    // `π 10² (30 − 10) + 2π 10³ / 3`. An expectation changed on
+    // 2026-12-14: until then too large, with 9.98212 as what was found to
+    // fit, a refusal of the half ball, which exists.
+    let own = run(
+        &mut s,
+        "feature.edit",
+        json!({"feature": "Dome", "radius": 10.0}),
+    );
+    assert_eq!(own["status"], "ok", "{own}");
+    close(
+        only_body(&mut s)["volume"].as_f64().unwrap(),
+        PI * 100.0 * 20.0 + 2.0 * PI * 1000.0 / 3.0,
+        1e-9,
+        "the pin's own radius",
+    );
+    deep_ok(&mut s, "the pin's own radius");
+    // Two tolerances past it and more: too large, with the pin's own
+    // radius, which builds, as what fits (until 2026-12-14 just below
+    // 9.98212).
+    for radius in [10.000002, 12.5] {
         let large = run(
             &mut s,
             "feature.edit",
@@ -352,7 +371,10 @@ fn radii_that_do_not_fit_a_rim_say_what_does() {
         );
         assert_eq!(large["status"], "failed", "{large}");
         let reason = large["error"].as_str().unwrap();
-        for words in ["radius: too large for edges.0", "just below 9.98212 mm"] {
+        for words in [
+            "radius: too large for edges.0",
+            "the largest radius that fits there is 10 mm, which puts it on that axis",
+        ] {
             assert!(reason.contains(words), "{radius}: {words}: {reason}");
         }
     }
