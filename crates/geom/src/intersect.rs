@@ -71,11 +71,12 @@ pub fn proofs() -> (u64, u64, u64, u64) {
 }
 
 /// What the nets on the answers of this thread's marches came to so far
-/// (`march/proven/net.rs`): nets run, pieces asked, deep places rays were
-/// taken from, stretches judged, stretches not judged, stretches crossed
-/// an even number of times that is not zero, answers refused as leaving
-/// out a curve, and nets refused for their pieces. For tests that count
-/// the net's work.
+/// (`march/proven/net.rs`): nets run, pieces asked (with the evaluations
+/// of the chart), deep places walks were taken from, stretches judged,
+/// stretches not judged, evaluations of the chart the counts of crossings
+/// took (the feet of the curves' points), answers refused as leaving out a
+/// curve, and nets refused for their pieces or a piece not told. For tests
+/// that count the net's work.
 #[doc(hidden)]
 pub fn net_counts() -> [u64; 8] {
     march::net_counts()
