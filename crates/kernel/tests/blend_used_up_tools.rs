@@ -292,12 +292,7 @@ fn a_face_beside_a_straight_edge_used_up_by_its_round_or_chamfer() {
         for (index, frame) in frames(k).iter().enumerate() {
             let at = Frame::new(frame.origin(), frame.z(), frame.x()).unwrap();
             let solid = primitives::block(&at, 10.0 * k, 8.0 * k, 4.0 * k).unwrap();
-            let bore = Frame::new(
-                frame.point(-1.0 * k, 6.0 * k, 2.0 * k),
-                frame.x(),
-                frame.y(),
-            )
-            .unwrap();
+            let bore = Frame::new(frame.point(-k, 6.0 * k, 2.0 * k), frame.x(), frame.y()).unwrap();
             let hole = primitives::cylinder(&bore, k, 12.0 * k).unwrap();
             let body = boolean(&solid, &hole, BooleanOp::Subtract, &tol)
                 .unwrap()
@@ -572,7 +567,8 @@ fn a_rods_side_used_up_by_two_rounds_or_chamfers_that_meet_on_it() {
 /// is used up into the apex of the cone, and the rod ends in a cone of
 /// height 2 (`12π + 8π/3`). Rounded with its radius the top is used up
 /// into the point where the ball touches it, and the rod ends in a half
-/// ball (`12π + 16π/3`).
+/// ball (`12π + 16π/3`; random designs 20814295 and 20852608, which were
+/// refused as too large).
 #[test]
 fn a_rods_top_used_up_into_a_point_on_its_axis() {
     let (radius, height) = (2.0, 5.0);
@@ -634,6 +630,24 @@ fn a_rods_top_used_up_into_a_point_on_its_axis() {
             assert!(
                 !kept_fillet(&made.faces).contains(&end),
                 "{what}: the top is left"
+            );
+            assert_eq!(made.body.faces.len(), 3, "{what}");
+            // Both rims: a capsule, the side 1 long between two half balls
+            // (`4π + 32π/3`; random designs 20857375 and 20831234).
+            let base = rim_at(&body, frame, k, 0.0);
+            let bottom = across(&body, base, side);
+            let what = format!("both rims rounded {exact} at scale {k}, frame {index}");
+            let rims = [edge, base].map(|edge| FilletEdge {
+                edge,
+                radius: exact,
+            });
+            let made = fillet(&body, &rims, &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            sound(&made.body, k, &what);
+            assert_volume(&made.body, 4.0 * PI + 32.0 * PI / 3.0, k, &what);
+            let kept = kept_fillet(&made.faces);
+            assert!(
+                !kept.contains(&end) && !kept.contains(&bottom),
+                "{what}: an end is left"
             );
             assert_eq!(made.body.faces.len(), 3, "{what}");
         }
