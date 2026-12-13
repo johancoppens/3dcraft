@@ -1071,7 +1071,13 @@ fn the_mouth_of_a_hole_loses_material_and_the_foot_of_a_boss_gains_it() {
         // ball-ended hole: what is drilled is `π rh² (1 − rh)` and a half
         // ball, so `π rh³ / 3` of the flat-bottomed hole's corner stays
         // (built since 2026-12-14).
-        let made = solve(&blind, &[round(&blind, k, [2.0 - rh, 1.5, 1.0], rh)], k);
+        let made = fillet(
+            &blind,
+            &[round(&blind, k, [2.0 - rh, 1.5, 1.0], rh)],
+            &tolerance(k),
+        )
+        .unwrap_or_else(|e| panic!("the hole's own radius at scale {k}: {e}"));
+        assert_eq!(check(&made.body, &tolerance(k)), [], "at scale {k}");
         assert_close(
             mass(&made.body).volume,
             (24.0 - PI * rh * rh * 1.0 + PI * rh * rh * rh / 3.0) * k * k * k,
@@ -1374,7 +1380,13 @@ fn a_radius_too_large_names_the_edge_the_face_and_what_fits() {
         // The rod's own radius: the ball's centre on the axis, the end
         // used up into the point where the ball touches it, a half ball:
         // `π (3 − 1) + 2π/3` (built since 2026-12-14).
-        let made = solve(&part, &[round(&part, k, [-1.0, 0.0, 3.0], 1.0)], k);
+        let made = fillet(
+            &part,
+            &[round(&part, k, [-1.0, 0.0, 3.0], 1.0)],
+            &tolerance(k),
+        )
+        .unwrap_or_else(|e| panic!("the rod's own radius at scale {k}: {e}"));
+        assert_eq!(check(&made.body, &tolerance(k)), [], "at scale {k}");
         assert_close(
             mass(&made.body).volume,
             8.0 * PI / 3.0 * k * k * k,

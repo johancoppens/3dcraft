@@ -2904,6 +2904,45 @@ fn one_border(plan: &Plan, side: usize, with: &Plan, with_side: usize, tol: f64)
         .all(|surface| curve_on_surface(&bound, range, surface, None, &[], within).is_ok())
 }
 
+/// Whether `other`, a face of the result that the face `own` borders,
+/// is met there by another blend `own` is made of (`owners`, fillet faces
+/// on one surface the boolean made one face): a face of that blend's
+/// edge, kept, and every edge `own` and `other` share proven to lie on
+/// the border along which that blend leaves it ([`border_surfaces`],
+/// [`shared_on`]). The part of `own` there is the other blend's, and
+/// what it meets is its own business, held to its own plan.
+fn partner_border(
+    plans: &[Plan],
+    index: usize,
+    owners: &BTreeSet<usize>,
+    state: &State,
+    now: &[Vec<Use>],
+    [own, other]: [usize; 2],
+    tol: f64,
+) -> bool {
+    let Some(made) = state.faces.get(other) else {
+        return false;
+    };
+    owners.iter().filter(|i| **i != index).any(|i| {
+        plans.get(*i).is_some_and(|with| {
+            (0..2).any(|side| {
+                with.faces
+                    .get(side)
+                    .is_some_and(|face| made.kept.contains(face))
+                    && border_surfaces(with, side, tol).is_some_and(|surfaces| {
+                        shared_on(
+                            &state.body,
+                            now,
+                            [FaceId(index_u32(own)), FaceId(index_u32(other))],
+                            &surfaces,
+                            tol,
+                        )
+                    })
+            })
+        })
+    })
+}
+
 /// Whether the face on `side` of `plan` (the `index`th of `plans`) is used
 /// up exactly between its blend and another blend of that face that is
 /// one face with it (`owners`, the blends the face `own` of the result is
@@ -3046,28 +3085,19 @@ fn finish(
         let Some([own]) = of_plan.get(index).map(Vec::as_slice) else {
             return Err(refused(plan.edge, Reason::InPieces));
         };
+        let ends: Vec<VertexId> = plan.ends.into_iter().flatten().collect();
+        let mut allowed: BTreeSet<FaceId> = plan.faces.into_iter().collect();
+        for vertex in &ends {
+            allowed.extend(faces_at(at, uses, *vertex));
+        }
         // The blends the face is made of: this one, and those whose faces
-        // lie on one surface with it and were made one face with it. What
-        // borders the face is fine where it is fine for one of them.
+        // lie on one surface with it and that the boolean made one face
+        // with it.
         let owners = state
             .faces
             .get(*own)
             .map(|made| made.blends.clone())
             .unwrap_or_default();
-        let ends: Vec<VertexId> = owners
-            .iter()
-            .filter_map(|i| plans.get(*i))
-            .flat_map(|p| p.ends.into_iter().flatten())
-            .collect();
-        let mut allowed: BTreeSet<FaceId> = owners
-            .iter()
-            .filter_map(|i| plans.get(*i))
-            .flat_map(|p| p.faces)
-            .collect();
-        allowed.extend(plan.faces);
-        for vertex in &ends {
-            allowed.extend(faces_at(at, uses, *vertex));
-        }
         let mut met = [false, false];
         // Per side, whether the blend meets, in place of the face there,
         // a face it used up exactly gave way to (`used_through`).
@@ -3096,6 +3126,19 @@ fn finish(
                 })
             };
             if fine {
+                continue;
+            }
+            // A face of another blend the face is made of, met along that
+            // blend's own border with it (`partner_border`).
+            if partner_border(
+                plans,
+                index,
+                &owners,
+                &state,
+                &now,
+                [*own, other],
+                tolerance.linear,
+            ) {
                 continue;
             }
             // Where the blend used up a face of its edge exactly (or a
