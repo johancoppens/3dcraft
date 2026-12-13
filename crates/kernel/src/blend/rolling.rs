@@ -2042,7 +2042,7 @@ fn cut_curve_from(
 /// Most pieces a proof that a fitted curve lies on a surface may take
 /// (`geom::certify`): bounded work; a proof that needs more is not had,
 /// and the curve is refined or refused.
-const PROOF_PIECES: usize = 1 << 16;
+pub(super) const PROOF_PIECES: usize = 1 << 16;
 
 /// Most pieces a proof that a border is clear of its face's other edges,
 /// or of itself, may take once [`PROOF_PIECES`] did not settle it: a
