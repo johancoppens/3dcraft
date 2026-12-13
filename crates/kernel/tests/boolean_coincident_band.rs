@@ -419,6 +419,7 @@ const PARTLY: &str =
 /// within the tolerance hid the crossings beside it*, Owed).
 const INVALID: &str = "boolean produced an invalid body";
 const LOST: &str = "imprint lost";
+const LEFT_OUT: &str = "the intersection of two faces leaves out a curve";
 /// A stretch of a curve on a face's boundary over part of its length and
 /// off it over the rest, with no cut between (`section::along_boundary`).
 const AMBIGUOUS: &str = "a curve that is partly on and partly off a face boundary";
@@ -932,7 +933,15 @@ fn patch_held(
     // some placings, a loop that runs over itself: owed, docs/design/
     // booleans.md › *A band within the tolerance hid the crossings beside
     // it* › *Owed*.)
-    let words: &'static [&'static str] = &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS, INVALID];
+    // (The needle's four settings in which the intersection of the strip
+    // and the block's bottom leaves out the crossing at s = 10.03, which
+    // lies on the strip's first knot line: refused before by `NOT_FIT` or
+    // `AMBIGUOUS`, since the net on the answer by `LEFT_OUT`.)
+    let words: &'static [&'static str] = if case.starts_with("patch/needle") {
+        &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS, INVALID, LEFT_OUT]
+    } else {
+        &[ZERO, WITHIN, NOT_FIT, LOST, AMBIGUOUS, INVALID]
+    };
     let value = |op: BooleanOp, swapped: bool| match (op, swapped) {
         (Intersect, _) => above,
         (Subtract, false) => strip - above,

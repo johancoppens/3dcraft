@@ -23,7 +23,8 @@ use craft3d_geom::certify::{
 };
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{
-    MeetingCurve, SurfaceMeeting, is_flat_spline, meet_surfaces, meet_surfaces_once,
+    MeetingCurve, SurfaceMeeting, is_flat_spline, leaves_out_a_curve, meet_surfaces,
+    meet_surfaces_once,
 };
 use craft3d_geom::swept::{same_surface, swept};
 use craft3d_geom::{Curve3, GeomError, Surface};
@@ -3119,11 +3120,11 @@ fn section_with(
             // surfaces as one from its grid of samples (`by_samples`, then
             // held to the faces below).
             let meet = || -> Result<(SurfaceMeeting, bool), Stop> {
-                match meet_in((box_a, box_b), near, (&within, room), tol, once) {
+                let refused = match meet_in((box_a, box_b), near, (&within, room), tol, once) {
                     Ok(met) => return Ok((met, true)),
-                    Err(GeomError::NoConvergence(_) | GeomError::Unsupported(_)) => {}
+                    Err(error @ (GeomError::NoConvergence(_) | GeomError::Unsupported(_))) => error,
                     Err(error) => return Err(geometry(error, &named)),
-                }
+                };
                 // Past a bound in force on the work (the pair's own, for
                 // two faces that both have a pole; the operation's), nothing
                 // more is asked of the pair: whoever holds the bound refuses
@@ -3145,6 +3146,13 @@ fn section_with(
                     match coincide(a, fa, b, fb, tol).map_err(|s| s.at(&named))? {
                         Coincidence::Faces(same_normal) => {
                             (SurfaceMeeting::Coincident { same_normal }, false)
+                        }
+                        // (An intersection refused because its answer
+                        // leaves out a curve is refused in those words: the
+                        // faces lie on one another over part, but what was
+                        // found is the curve left out beside that part.)
+                        Coincidence::Partly if leaves_out_a_curve(&refused) => {
+                            return Err(geometry(refused, &named));
                         }
                         Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
                         Coincidence::NearlyOn => return Err(Stop::of(NEARLY_ON).at(&named)),

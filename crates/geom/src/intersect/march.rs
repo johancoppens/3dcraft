@@ -779,6 +779,18 @@ fn proofs_are_checked() -> bool {
     CHECKED.load(AtomicOrdering::Relaxed)
 }
 
+/// What the nets on this thread's answers came to (`proven/net.rs` ›
+/// `counts`).
+pub(super) fn net_counts() -> [u64; 8] {
+    proven::net_counts()
+}
+
+/// Whether `error` is the refusal of the net on an answer (`proven/net.rs`
+/// › `refused`).
+pub(super) fn net_refused(error: &GeomError) -> bool {
+    proven::net_refused(error)
+}
+
 /// How many checks of answers were asked so far in this process, how
 /// many of them were proved to hold, and how many of those the checks
 /// made besides ([`check_proofs`]) refuted, and could not read.
@@ -937,6 +949,9 @@ pub(super) struct Marcher {
     /// traced, in an answer whose curves end about a zone not as `f = 0`
     /// crosses the box ([`Marcher::unexplained`]).
     unexplained: bool,
+    /// What the net on the answer came to, where it refuses
+    /// ([`Marcher::net_refusal`], `proven/net.rs`).
+    net: Option<GeomError>,
 }
 
 impl Marcher {
@@ -1010,6 +1025,7 @@ impl Marcher {
             by_step: false,
             loose: false,
             unexplained: false,
+            net: None,
         })
     }
 
@@ -5963,6 +5979,7 @@ impl Marcher {
         self.by_step = false;
         self.loose = false;
         self.unexplained = false;
+        self.net = None;
     }
 
     /// The march from its singular points and seeds, with no crossing read
@@ -6284,6 +6301,9 @@ impl Marcher {
             pending = unexplained;
         }
         let mut curves = self.lying_curves(&branches);
+        // The curves as they stand after the box cut them, in the chart's
+        // parameters: what the net judges (`proven/net.rs`).
+        let mut netted: Vec<(Vec<Pt>, bool)> = Vec::new();
         // The ends of the curves on the box (`off_the_crossing`).
         let mut on_box: Vec<Vec3> = Vec::new();
         for branch in &branches {
@@ -6340,6 +6360,7 @@ impl Marcher {
                     exact: false,
                     deviation,
                 });
+                netted.push((pts, closed));
             }
         }
         if !self.zones.is_empty() {
@@ -6372,6 +6393,11 @@ impl Marcher {
         if !unread.is_empty() && (self.loose || !self.check(&curves).holds(self.tol.linear)) {
             return Err(stalled());
         }
+        // The net on the answer: every place where one surface is surely
+        // through the other is cut off from the other side by a curve
+        // (`proven/net.rs`). What it refuses is told where the answer
+        // would stand (`meet.rs`).
+        self.net = self.net(&netted);
         let points = singular
             .iter()
             .filter(|s| s.kind == SingularKind::Touch && within.contains(s.p, self.tol.linear))
@@ -6654,6 +6680,14 @@ impl Marcher {
             self.sound = Some(self.check(curves));
         }
         self.sound.is_some_and(|s| s.holds(self.tol.linear))
+    }
+
+    /// The refusal of the net on the march's answer, where it refuses:
+    /// a place where one surface is surely through the other is not cut
+    /// off from the other side by a curve of the answer, or the net could
+    /// not finish (`proven/net.rs`). The answer stands nowhere then.
+    pub(super) fn net_refusal(&self) -> Option<GeomError> {
+        self.net.clone()
     }
 
     /// Whether the march's answer leaves a seed to a crossing point's arms
