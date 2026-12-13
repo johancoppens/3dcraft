@@ -596,6 +596,91 @@ fn a_front_used_up_by_two_rounds_on_one_cylinder_or_two_chamfers() {
     }
 }
 
+/// A block 2.5 × 7.5 × 7.5, two edges of its bottom that meet at a corner
+/// rounded with 2.5, the bottom's width: the round along the long edge
+/// uses the bottom up (random designs 20800918 and 20803358, refused as
+/// just too large), and the round along the short edge, which has the
+/// bottom too, ends in it where the bottom was. What goes is the union of
+/// the two spandrels: `(1 − π/4) r²` along 7.5 and along 2.5, less what
+/// they share at the corner, `∫ w(z)² dz = r³ (5/3 − π/2)` (`w` the
+/// spandrel's width at the height `z`). Chamfered by 2.5 on both faces,
+/// the triangles `d²/2` along both, less `d³/3`.
+#[test]
+fn two_blends_at_a_corner_the_one_using_up_a_face_of_both() {
+    let whole = 2.5 * 7.5 * 7.5;
+    let rounded = |r: f64| (1.0 - PI / 4.0) * r * r * 10.0 - r * r * r * (5.0 / 3.0 - PI / 2.0);
+    let cut = |d: f64| d * d / 2.0 * 10.0 - d * d * d / 3.0;
+    for k in SCALES {
+        let tol = tolerance(k);
+        for (index, frame) in frames(k).iter().enumerate() {
+            let at = Frame::new(frame.origin(), frame.z(), frame.x()).unwrap();
+            let body = primitives::block(&at, 2.5 * k, 7.5 * k, 7.5 * k).unwrap();
+            let long = edge_at(&body, frame, k, [0.0, 3.75, 0.0]);
+            let short = edge_at(&body, frame, k, [1.25, 7.5, 0.0]);
+            let bottom = shared(&body, long, short);
+            let exact = 2.5 * k;
+            let (ulps, under, over) = guards(exact, tol.linear);
+            let rounds = |r: f64| [long, short].map(|edge| FilletEdge { edge, radius: r });
+            for r in [exact, ulps[0], ulps[1]] {
+                let what = format!("rounded {r} at scale {k}, frame {index}");
+                let made =
+                    fillet(&body, &rounds(r), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_volume(&made.body, whole - rounded(2.5), k, &what);
+                assert!(
+                    !kept_fillet(&made.faces).contains(&bottom),
+                    "{what}: the bottom is left"
+                );
+                let [one, other] = fillet_faces(&made.faces)[..] else {
+                    panic!("{what}: not two rounds");
+                };
+                assert!(neighbours(&made.body, one, other), "{what}");
+            }
+            let what = format!("rounded just under at scale {k}, frame {index}");
+            let made =
+                fillet(&body, &rounds(under), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            assert_volume(&made.body, whole - rounded(under / k), k, &what);
+            let what = format!("rounded just over at scale {k}, frame {index}");
+            too_large(
+                fillet(&body, &rounds(over), &tol).map(|m| m.body),
+                over,
+                &what,
+            );
+            let cuts = |d: f64| {
+                [long, short].map(|edge| ChamferEdge {
+                    edge,
+                    first: bottom,
+                    size: ChamferSize::Distances {
+                        first: d,
+                        second: d,
+                    },
+                })
+            };
+            for d in [exact, ulps[0], ulps[1]] {
+                let what = format!("chamfered {d} at scale {k}, frame {index}");
+                let made = chamfer(&body, &cuts(d), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_volume(&made.body, whole - cut(2.5), k, &what);
+                assert!(
+                    !kept_chamfer(&made.faces).contains(&bottom),
+                    "{what}: the bottom is left"
+                );
+            }
+            let what = format!("chamfered just under at scale {k}, frame {index}");
+            let made = chamfer(&body, &cuts(under), &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&made.body, &tol), [], "{what}");
+            assert_volume(&made.body, whole - cut(under / k), k, &what);
+            let what = format!("chamfered just over at scale {k}, frame {index}");
+            too_large(
+                chamfer(&body, &cuts(over), &tol).map(|m| m.body),
+                over,
+                &what,
+            );
+        }
+    }
+}
+
 /// The two rounds of a result, each of one edge, that share an edge (four
 /// faces left of a rod, `faces` of them in all); or, where they lie on
 /// one surface (two rims of a rod rounded with half its height: one

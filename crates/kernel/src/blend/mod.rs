@@ -2991,34 +2991,123 @@ fn used_through(
     index: usize,
     state: &State,
     now: &[Vec<Use>],
-    [own, other]: [usize; 2],
+    pair: [usize; 2],
     tol: f64,
 ) -> Option<usize> {
-    let plan = plans.get(index)?;
-    let made = state.faces.get(other)?;
-    (0..2).find(|side| {
-        let Some(face) = plan.faces.get(*side) else {
+    (0..2).find(|side| used_through_side(uses, plans, index, state, now, pair, *side, tol))
+}
+
+/// [`used_through`] for the side `side` alone.
+#[allow(clippy::too_many_arguments)]
+fn used_through_side(
+    uses: &[Vec<Use>],
+    plans: &[Plan],
+    index: usize,
+    state: &State,
+    now: &[Vec<Use>],
+    [own, other]: [usize; 2],
+    side: usize,
+    tol: f64,
+) -> bool {
+    let (Some(plan), Some(made)) = (plans.get(index), state.faces.get(other)) else {
+        return false;
+    };
+    let Some(face) = plan.faces.get(side) else {
+        return false;
+    };
+    let stands = if made.kept.is_empty() {
+        made.blends
+            .iter()
+            .any(|i| *i != index && plans.get(*i).is_some_and(|p| p.faces.contains(face)))
+    } else {
+        let near = around(uses, *face);
+        made.kept.iter().any(|f| near.contains(f))
+    };
+    stands
+        && border_surfaces(plan, side, tol).is_some_and(|surfaces| {
+            shared_on(
+                &state.body,
+                now,
+                [FaceId(index_u32(own)), FaceId(index_u32(other))],
+                &surfaces,
+                tol,
+            )
+        })
+}
+
+/// What [`finish`] reads the result by: the body's edge uses, the faces
+/// across the edges of each face, and the faces each blend is made of.
+struct Read<'a> {
+    uses: &'a [Vec<Use>],
+    plans: &'a [Plan],
+    state: &'a State,
+    now: &'a [Vec<Use>],
+    beside: &'a [BTreeSet<usize>],
+    of_plan: &'a [Vec<usize>],
+    tol: f64,
+}
+
+impl Read<'_> {
+    /// Whether the blend of the `index`th plan is proven to have used up
+    /// its face on `side` exactly, on its own: its border drawn into a
+    /// point on the axis, one with another blend of the face that is one
+    /// face with it ([`used_within`]), or its face meets what lay beyond
+    /// the face along its border ([`used_through_side`]), a face of the
+    /// result other than `but` (the face of the blend that asks, so that
+    /// no proof rests on itself).
+    fn used_up(&self, index: usize, side: usize, but: usize) -> bool {
+        let Some(plan) = self.plans.get(index) else {
             return false;
         };
-        let stands = if made.kept.is_empty() {
-            made.blends
-                .iter()
-                .any(|i| *i != index && plans.get(*i).is_some_and(|p| p.faces.contains(face)))
-        } else {
-            let near = around(uses, *face);
-            made.kept.iter().any(|f| near.contains(f))
+        let Some([own]) = self.of_plan.get(index).map(Vec::as_slice) else {
+            return false;
         };
-        stands
-            && border_surfaces(plan, *side, tol).is_some_and(|surfaces| {
-                shared_on(
-                    &state.body,
-                    now,
-                    [FaceId(index_u32(own)), FaceId(index_u32(other))],
-                    &surfaces,
-                    tol,
-                )
+        let owners = self
+            .state
+            .faces
+            .get(*own)
+            .map(|made| made.blends.clone())
+            .unwrap_or_default();
+        plan.border_on_axis(side, self.tol)
+            || used_within(self.plans, index, side, &owners, self.tol)
+            || self.beside.get(*own).into_iter().flatten().any(|other| {
+                *other != but
+                    && used_through_side(
+                        self.uses,
+                        self.plans,
+                        index,
+                        self.state,
+                        self.now,
+                        [*own, *other],
+                        side,
+                        self.tol,
+                    )
             })
-    })
+    }
+
+    /// Whether the face on `side` of the `index`th plan, gone from the
+    /// result, was used up exactly by the blend of another edge of it
+    /// whose face the blend's face `own` borders ([`Read::used_up`]): the
+    /// blend ends in that one where the face was.
+    fn used_beside(&self, index: usize, side: usize, own: usize) -> bool {
+        let Some(face) = self.plans.get(index).and_then(|plan| plan.faces.get(side)) else {
+            return false;
+        };
+        self.beside.get(own).into_iter().flatten().any(|other| {
+            self.state.faces.get(*other).is_some_and(|made| {
+                made.kept.is_empty()
+                    && made.blends.iter().any(|j| {
+                        *j != index
+                            && self.plans.get(*j).is_some_and(|with| {
+                                with.faces
+                                    .iter()
+                                    .position(|f| f == face)
+                                    .is_some_and(|with_side| self.used_up(*j, with_side, own))
+                            })
+                    })
+            })
+        })
+    }
 }
 
 /// Holds the result against what a blend is (see the module
@@ -3081,6 +3170,15 @@ fn finish(
             }
         }
     }
+    let read = Read {
+        uses,
+        plans,
+        state: &state,
+        now: &now,
+        beside: &beside,
+        of_plan: &of_plan,
+        tol: tolerance.linear,
+    };
     for (index, plan) in plans.iter().enumerate() {
         let Some([own]) = of_plan.get(index).map(Vec::as_slice) else {
             return Err(refused(plan.edge, Reason::InPieces));
@@ -3178,6 +3276,11 @@ fn finish(
             // leave it along one border, inside the face they make
             // (`used_within`).
             *flag |= !still && used_within(plans, index, side, &owners, tolerance.linear);
+            // A face of the edge used up exactly by the blend of another
+            // edge of it, which this blend ends in where the face was
+            // (two blends at a corner, the one using up a face of both):
+            // that blend's own proof of it (`Read::used_beside`).
+            *flag |= !still && read.used_beside(index, side, *own);
             // A border drawn into a point on the axis meets its face there
             // only, at a vertex, where the face is there still; where it
             // is not, the blend used it up exactly into that point (a
