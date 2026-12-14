@@ -1353,8 +1353,11 @@ mod tests {
 
     /// A journal fits only where putting it in ends below the bound in
     /// force; what it measures of the count and the ledger inside is what
-    /// it charged; a question inside a question is that one's; the
-    /// caller's own things come back in order; under a bound on the count,
+    /// it charged; the caller's own things come back in order (a question
+    /// asked inside another gives the journal up since the review of
+    /// 2026-12-14, J1: `a_question_asked_inside_another_gives_the_journal_up`;
+    /// until then this test asked one here and took it for the outer
+    /// one's); under a bound on the count,
     /// and inside a region that holds the ledger back, nothing is written
     /// down and the work is charged where it is done.
     #[test]
@@ -1367,11 +1370,7 @@ mod tests {
                 });
                 assert_eq!((units, asked), (4, 6), "measured inside as charged");
                 assert!(journal_event(7, 1, 2));
-                question(2, 5, usize::MAX, |_| {
-                    // Inside: not written down on its own.
-                    ask(11);
-                    ((), (5, 9), (5, 0))
-                });
+                question(2, 5, usize::MAX, |_| ((), (5, 9), (5, 0)));
                 assert!(journal_event(7, 3, 4));
             });
             assert_eq!(journal.most(), (4 + 5, 6 + 9));
