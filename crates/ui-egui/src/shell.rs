@@ -68,8 +68,8 @@ pub use params::{
 pub use popover::{cube_out_of_the_way, popover_place, split_chip};
 pub use recent::{MAX_RECENT, RecentEntry, RecentFiles};
 pub use start::{
-    AgentSetup, ClientSetup, EXAMPLE_LABEL, EXAMPLES, EXAMPLES_URL, Example, ExampleSection,
-    MCP_SERVER_NAME, McpClient, example_step_failed, example_steps, run_example,
+    AgentSetup, CLI_NAME, ClientSetup, EXAMPLE_LABEL, EXAMPLES, EXAMPLES_URL, Example,
+    ExampleSection, MCP_SERVER_NAME, McpClient, example_step_failed, example_steps, run_example,
 };
 pub use tabs::{
     CLOSE_MARK, CloseAnswer, ClosingWords, DocAction, TabPart, UNSAVED_MARK, close_shortcut,

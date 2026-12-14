@@ -736,10 +736,7 @@ impl Shell {
         let labels: Vec<&str> = clients.iter().map(|client| client.label()).collect();
         // The kit's list is an area of its own over the popover: its layer,
         // so a click on it does not count as one outside the popover.
-        self.agents.client_list = Some(egui::LayerId::new(
-            egui::Order::Foreground,
-            ui.make_persistent_id(LIST).with("menu"),
-        ));
+        self.agents.client_list = Some(Kit::dropdown_layer(ui, LIST));
         let width = ui.available_width().min(t.menu_width * 1.5);
         let list = kit
             .dropdown(ui, LIST, &mut chosen, &labels, width)
@@ -754,24 +751,24 @@ impl Shell {
         kit.paragraph(ui, &shown.place, true);
         kit.code_block(ui, shown.program, &shown.text);
         if let Some(key) = shown.servers_key {
-            kit.paragraph(
-                ui,
-                &format!(
-                    "If the file already has \"{key}\", put only the \"{MCP_SERVER_NAME}\" entry inside it."
-                ),
-                true,
-            );
+            kit.paragraph(ui, &merge_advice(key), true);
+        }
+        // `mcp setup` writes the plain bridge, which finds a window by
+        // discovery: never one started with a port and token file of its
+        // own, whose texts above name them. There it is not offered.
+        let offer_setup = setup.window.is_none();
+        if !setup.cli_prefix.is_empty() {
+            kit.paragraph(ui, &appimage_advice(offer_setup), true);
         }
         let copy = self
             .copy_button(ui, kit, &shown.text, true)
             .on_hover_text(format!("Copy this for {}", shown.client.label()));
         hits.push(("copy-connect".to_string(), copy.rect));
+        if !offer_setup {
+            return hits;
+        }
         // Every tool at once, from a terminal (`craft3d-cli mcp setup`).
-        kit.paragraph(
-            ui,
-            "Several of these tools? Add 3DCraft to all of them on this computer at once, in a terminal (with --dry-run it only shows what it would change):",
-            true,
-        );
+        kit.paragraph(ui, &setup_advice(setup.setup_for_powershell()), true);
         let line = setup.setup_command();
         kit.code_block(ui, "", &line);
         let copy = self.copy_button(ui, kit, &line, false).on_hover_text(
@@ -1185,6 +1182,37 @@ fn client_card(
             .inner
         })
         .inner
+}
+
+/// What the panel says under a tool's JSON: how it goes into a file that
+/// already holds settings, or already the object of servers `key`.
+pub fn merge_advice(key: &str) -> String {
+    format!(
+        "If the file already holds other settings, leave out the outer {{ and }} of this text and paste the rest inside the file's own braces, with a comma after the setting before it. If the file already has \"{key}\", put only the \"{MCP_SERVER_NAME}\" entry inside it."
+    )
+}
+
+/// What the panel says under the text when the program is an AppImage,
+/// whose file name holds its version: `setup_below` when the `mcp setup`
+/// line is shown under it.
+pub fn appimage_advice(setup_below: bool) -> String {
+    if setup_below {
+        "This names this AppImage file: after you update 3DCraft to a new AppImage, copy this again (or run the line below again).".to_string()
+    } else {
+        "This names this AppImage file: after you update 3DCraft to a new AppImage, copy this again.".to_string()
+    }
+}
+
+/// The sentence over the `mcp setup` line; `powershell` when the line is
+/// PowerShell's form, with `&` in front.
+pub fn setup_advice(powershell: bool) -> String {
+    let mut text = "Use several of these tools? Run this line in a terminal: it adds 3DCraft to each one it finds on this computer, and prints the line to run for Claude Code and Codex. To see first what it would change, add --dry-run at the end.".to_string();
+    if powershell {
+        text.push_str(
+            " The line is for PowerShell; in Command Prompt, leave out the & at the start.",
+        );
+    }
+    text
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@
 )]
 
 use craft3d_engine::{Session, Workspace};
+use craft3d_ui_egui::shell::agents::{appimage_advice, merge_advice, setup_advice};
 use craft3d_ui_egui::shell::{AgentSetup, McpClient};
 use craft3d_ui_egui::{AgentClient, AgentRoot, AgentsStatus, Shell};
 use egui::{Event, Pos2, vec2};
@@ -139,6 +140,7 @@ fn setup() -> AgentSetup {
         cli: "/opt/3D Craft/craft3d-cli".to_string(),
         cli_prefix: Vec::new(),
         windows: false,
+        cli_on_path: false,
         window: None,
     }
 }
@@ -195,6 +197,20 @@ fn the_panel_shows_and_copies_the_text_of_the_tool_chosen() {
             window.texts()
         );
         assert!(window.painted(&shown.place), "{client:?}: {}", shown.place);
+        // Under JSON, how it goes into a file that holds other settings
+        // already, or the object of servers (2026-12-14, the review: only
+        // the second was said).
+        match shown.servers_key {
+            Some(key) => {
+                let advice = merge_advice(key);
+                assert!(advice.contains("outer { and }"), "{advice}");
+                assert!(window.painted(&advice), "{client:?}: {advice}");
+            }
+            None => assert!(
+                !window.texts().iter().any(|(t, _)| t.contains("outer {")),
+                "{client:?}"
+            ),
+        }
         // Its name in the list's field.
         assert!(window.painted(client.label()), "{client:?}");
         // No other tool's text (three tools share one JSON).
@@ -284,6 +300,9 @@ fn the_panel_offers_mcp_setup_for_every_tool_at_once() {
     let line = setup().setup_command();
     assert_eq!(line, "'/opt/3D Craft/craft3d-cli' mcp setup");
     assert!(window.painted_whole(&line), "{:#?}", window.texts());
+    // What it does, and where --dry-run goes; no shell named.
+    assert!(window.painted(&setup_advice(false)));
+    assert!(!setup_advice(false).contains("PowerShell"));
     let copy = hit(&shell, "copy-setup");
     window.copied.clear();
     window.click(&mut shell, &mut session, copy.center());
@@ -358,4 +377,137 @@ fn the_popover_grows_with_its_text_at_once() {
             .iter()
             .any(|(name, _)| name == "disconnect-all")
     );
+}
+
+/// The popover with agents on and `setup`, at 1400 x 1200 (tall enough
+/// for every text without scrolling).
+fn popover_with(setup: AgentSetup) -> (Session, Shell, Window) {
+    let mut session = Session::new(Workspace::none());
+    session.execute("file.new", &json!({})).unwrap();
+    let mut shell = Shell::new();
+    shell.set_agent_setup(setup);
+    shell.set_agents_status(on());
+    shell.show_agents_popover(true);
+    let mut window = Window::sized(1400.0, 1200.0);
+    window.frames(&mut shell, &mut session, 4);
+    (session, shell, window)
+}
+
+/// On Windows the `mcp setup` line runs in the shell a person opens
+/// (2026-12-14, the review: a quoted path first on a line is an expression
+/// in PowerShell, which then stops at `mcp`). Installed by the MSI, whose
+/// folder is on the PATH: `craft3d-cli mcp setup`, which PowerShell and
+/// Command Prompt both run. A copy elsewhere, in a folder with a space:
+/// PowerShell's `& "…" mcp setup`, and the sentence says so and how Command
+/// Prompt takes it. Neither was tried on a real Windows.
+#[test]
+fn on_windows_the_setup_line_runs_in_the_shell_it_names() {
+    let installed = AgentSetup {
+        cli: r"C:\Program Files\3DCraft\craft3d-cli.exe".to_string(),
+        cli_prefix: Vec::new(),
+        windows: true,
+        cli_on_path: true,
+        window: None,
+    };
+    let (mut session, mut shell, mut window) = popover_with(installed.clone());
+    let line = installed.setup_command();
+    assert_eq!(line, "craft3d-cli mcp setup");
+    assert!(window.painted_whole(&line), "{:#?}", window.texts());
+    assert!(window.painted(&setup_advice(false)));
+    window.copied.clear();
+    let copy = hit(&shell, "copy-setup");
+    window.click(&mut shell, &mut session, copy.center());
+    assert_eq!(window.copied, [line.as_str()]);
+    // The tool's own text keeps the path, quoted as an argument.
+    assert!(
+        installed
+            .claude_command()
+            .contains(r#"-- "C:\Program Files\3DCraft\craft3d-cli.exe" mcp --bridge"#)
+    );
+    let portable = AgentSetup {
+        cli: r"C:\Users\me\Downloads\3DCraft 0.4.0\craft3d-cli.exe".to_string(),
+        cli_on_path: false,
+        ..installed
+    };
+    let (mut session, mut shell, mut window) = popover_with(portable.clone());
+    let line = portable.setup_command();
+    assert_eq!(
+        line,
+        r#"& "C:\Users\me\Downloads\3DCraft 0.4.0\craft3d-cli.exe" mcp setup"#
+    );
+    assert!(window.painted_whole(&line), "{:#?}", window.texts());
+    let advice = setup_advice(true);
+    assert!(
+        advice.contains("PowerShell") && advice.contains("Command Prompt"),
+        "{advice}"
+    );
+    assert!(window.painted(&advice));
+    window.copied.clear();
+    let copy = hit(&shell, "copy-setup");
+    window.click(&mut shell, &mut session, copy.center());
+    assert_eq!(window.copied, [line.as_str()]);
+}
+
+/// A window started with a port and token file of its own: the tools'
+/// texts name them, and the `mcp setup` line, which writes the plain bridge
+/// that finds windows by discovery and never this one, is not offered
+/// (2026-12-14, the review).
+#[test]
+fn a_window_with_its_own_port_offers_no_setup_line() {
+    let own = AgentSetup {
+        window: Some((7911, "/home/me/my token".to_string())),
+        ..setup()
+    };
+    let (_session, shell, window) = popover_with(own.clone());
+    let shown = own.client_setup(McpClient::ClaudeCode);
+    assert!(
+        shown.text.contains("--control-token-file"),
+        "{}",
+        shown.text
+    );
+    assert!(window.painted_whole(&shown.text));
+    assert!(!window.painted(&own.setup_command()));
+    assert!(!window.painted(&setup_advice(false)));
+    assert!(
+        shell
+            .agents_popover_hits()
+            .iter()
+            .all(|(name, _)| name != "copy-setup"),
+        "{:?}",
+        shell.agents_popover_hits()
+    );
+    assert!(
+        shell
+            .agents_popover_hits()
+            .iter()
+            .any(|(name, _)| name == "copy-connect")
+    );
+}
+
+/// The AppImage's file name holds its version: the panel says to copy the
+/// text again after an update (2026-12-14, the review). Not said for a
+/// program installed under a name of its own.
+#[test]
+fn the_appimage_says_to_copy_again_after_an_update() {
+    let appimage = AgentSetup {
+        cli: "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage".to_string(),
+        cli_prefix: vec!["cli".to_string()],
+        ..setup()
+    };
+    let (_session, _shell, window) = popover_with(appimage.clone());
+    assert!(
+        window.painted(&appimage_advice(true)),
+        "{:#?}",
+        window.texts()
+    );
+    let (_session, _shell, window) = popover_with(setup());
+    assert!(!window.painted(&appimage_advice(true)));
+    assert!(!window.painted(&appimage_advice(false)));
+    // With a window of its own there is no line below to run again.
+    let own = AgentSetup {
+        window: Some((7911, "/home/me/my token".to_string())),
+        ..appimage
+    };
+    let (_session, _shell, window) = popover_with(own);
+    assert!(window.painted(&appimage_advice(false)));
 }

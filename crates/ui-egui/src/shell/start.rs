@@ -440,6 +440,13 @@ pub struct AgentSetup {
     pub cli_prefix: Vec<String>,
     /// Quote command lines for Windows (`"…"`) rather than a POSIX shell.
     pub windows: bool,
+    /// The installer put `cli`'s folder on the `PATH` (the Windows MSI:
+    /// `packaging/windows/craft3d.wxs`, whose `PathEntry` adds the install
+    /// folder to the system `PATH`): the line that runs `mcp setup` names
+    /// the program by its name alone, which PowerShell and Command Prompt
+    /// both run, where a quoted path first on a line is an expression in
+    /// PowerShell.
+    pub cli_on_path: bool,
     /// The window's own port and token file, when it was started with
     /// `--control PORT` (`--control-token-file FILE`): such a window is not
     /// announced for discovery, so the bridge is told where it is.
@@ -452,10 +459,14 @@ impl Default for AgentSetup {
             cli: "craft3d-cli".to_string(),
             cli_prefix: Vec::new(),
             windows: cfg!(windows),
+            cli_on_path: false,
             window: None,
         }
     }
 }
+
+/// The command line's program by its name, as on the `PATH`.
+pub const CLI_NAME: &str = "craft3d-cli";
 
 /// The name the MCP server goes by in a client's configuration.
 pub const MCP_SERVER_NAME: &str = "3dcraft";
@@ -489,6 +500,10 @@ pub struct ClientSetup {
     /// What to do with [`Self::text`], in a sentence: where it goes and
     /// what to do after.
     pub place: String,
+    /// The file the sentence names, as it names it (`~/.cursor/mcp.json`,
+    /// `%APPDATA%\Zed\settings.json`, `claude_desktop_config.json`);
+    /// `None` for the bare command.
+    pub file: Option<String>,
     /// What is shown and copied: a line to run in a terminal, or the JSON
     /// for the tool's file.
     pub text: String,
@@ -561,101 +576,126 @@ impl AgentSetup {
         let command = || Field::Text(self.cli.clone());
         let args = || Field::Texts(self.args());
         let stdio = || Field::Text("stdio".to_string());
-        let json =
-            |key: &'static str, fields: Vec<(&'static str, Field)>, place: String| ClientSetup {
-                client,
-                place,
-                text: json_entry(Some(key), &fields),
-                program: "",
-                servers_key: Some(key),
-            };
+        let json = |key: &'static str,
+                    fields: Vec<(&'static str, Field)>,
+                    file: String,
+                    place: String| ClientSetup {
+            client,
+            place,
+            file: Some(file),
+            text: json_entry(Some(key), &fields),
+            program: "",
+            servers_key: Some(key),
+        };
+        // What to do after, in the words `craft3d-cli mcp setup` prints
+        // (`Client::next_step`; apps/craft3d's pin test compares them).
         match client {
             McpClient::ClaudeCode => ClientSetup {
                 client,
-                place: "Run this in a terminal, once. Claude Code then finds 3DCraft in every folder you start it in.".to_string(),
+                place: "Run this in a terminal, once, then start Claude Code again if it is running. It then finds 3DCraft in every folder you start it in.".to_string(),
+                file: None,
                 text: self.claude_command(),
                 program: "claude",
                 servers_key: None,
             },
-            McpClient::Codex => ClientSetup {
-                client,
-                place: format!(
-                    "Run this in a terminal, once. Codex keeps it in {}.",
-                    self.home_file(&[".codex", "config.toml"])
-                ),
-                text: format!("codex mcp add {MCP_SERVER_NAME} -- {}", self.server_command()),
-                program: "codex",
-                servers_key: None,
-            },
-            McpClient::ClaudeDesktop => json(
-                "mcpServers",
-                vec![("command", command()), ("args", args())],
+            McpClient::Codex => {
+                let file = self.home_file(&[".codex", "config.toml"]);
+                ClientSetup {
+                    client,
+                    place: format!(
+                        "Run this in a terminal, once, then start Codex again if it is running. Codex keeps it in {file}."
+                    ),
+                    file: Some(file),
+                    text: format!("codex mcp add {MCP_SERVER_NAME} -- {}", self.server_command()),
+                    program: "codex",
+                    servers_key: None,
+                }
+            }
+            McpClient::ClaudeDesktop => {
+                let file = "claude_desktop_config.json".to_string();
+                let mut place = format!(
+                    "Add this to {file} (Settings › Developer › Edit Config opens it), then quit Claude Desktop completely and start it again."
+                );
                 if self.windows {
-                    "Add this to claude_desktop_config.json, then quit Claude Desktop completely and start it again. Installed from claude.ai/download, it may read the copy under %LOCALAPPDATA%\\Packages\\Claude_…\\LocalCache\\Roaming\\Claude instead of the file Settings › Developer › Edit Config opens.".to_string()
+                    place.push_str(" If 3DCraft does not show up and your Claude Desktop came from claude.ai/download or the Microsoft Store, add it also to the copy in %LOCALAPPDATA%\\Packages\\Claude_…\\LocalCache\\Roaming\\Claude, which it may read instead.");
+                }
+                json(
+                    "mcpServers",
+                    vec![("command", command()), ("args", args())],
+                    file,
+                    place,
+                )
+            }
+            McpClient::Cursor => {
+                let file = self.home_file(&[".cursor", "mcp.json"]);
+                json(
+                    "mcpServers",
+                    vec![("type", stdio()), ("command", command()), ("args", args())],
+                    file.clone(),
+                    format!("Add this to {file}, for every project, then restart Cursor (Grok Build)."),
+                )
+            }
+            McpClient::VsCode => {
+                let file = self.home_file(&[".copilot", "mcp-config.json"]);
+                json(
+                    "mcpServers",
+                    vec![
+                        ("type", stdio()),
+                        ("command", command()),
+                        ("args", args()),
+                        ("tools", Field::Texts(vec!["*".to_string()])),
+                    ],
+                    file.clone(),
+                    format!(
+                        "Add this to {file}, GitHub Copilot's file, which VS Code's Copilot harness reads (the default for new sessions since VS Code 1.143; an older VS Code may not), then restart VS Code and GitHub Copilot CLI."
+                    ),
+                )
+            }
+            McpClient::Gemini => {
+                let file = self.home_file(&[".gemini", "settings.json"]);
+                json(
+                    "mcpServers",
+                    vec![("command", command()), ("args", args())],
+                    file.clone(),
+                    format!("Add this to {file}, then start Gemini CLI again."),
+                )
+            }
+            McpClient::Devin => {
+                let file = if self.windows {
+                    "%APPDATA%\\devin\\mcp_config.json".to_string()
                 } else {
-                    "Add this to Claude Desktop's configuration file (Settings › Developer › Edit Config), then quit Claude Desktop completely and start it again.".to_string()
-                },
-            ),
-            McpClient::Cursor => json(
-                "mcpServers",
-                vec![("type", stdio()), ("command", command()), ("args", args())],
-                format!(
-                    "Add this to {}, for every project, then restart Cursor.",
-                    self.home_file(&[".cursor", "mcp.json"])
-                ),
-            ),
-            McpClient::VsCode => json(
-                "mcpServers",
-                vec![
-                    ("type", stdio()),
-                    ("command", command()),
-                    ("args", args()),
-                    ("tools", Field::Texts(vec!["*".to_string()])),
-                ],
-                format!(
-                    "Add this to {}, GitHub Copilot's file, which VS Code reads from version 1.143 on, then restart VS Code.",
-                    self.home_file(&[".copilot", "mcp-config.json"])
-                ),
-            ),
-            McpClient::Gemini => json(
-                "mcpServers",
-                vec![("command", command()), ("args", args())],
-                format!(
-                    "Add this to {}, then start Gemini CLI again.",
-                    self.home_file(&[".gemini", "settings.json"])
-                ),
-            ),
-            McpClient::Devin => json(
-                "mcpServers",
-                vec![("command", command()), ("args", args())],
-                format!(
-                    "Add this to {}, then restart Devin Desktop and the Devin CLI.",
-                    if self.windows {
-                        "%APPDATA%\\devin\\mcp_config.json".to_string()
-                    } else {
-                        "~/.config/devin/mcp_config.json".to_string()
-                    }
-                ),
-            ),
-            McpClient::Zed => json(
-                "context_servers",
-                vec![
-                    ("command", command()),
-                    ("args", args()),
-                    ("env", Field::Empty),
-                ],
-                format!(
-                    "Add this to Zed's settings file, {}, then restart Zed.",
-                    if self.windows {
-                        "%APPDATA%\\Zed\\settings.json"
-                    } else {
-                        "~/.config/zed/settings.json"
-                    }
-                ),
-            ),
+                    "~/.config/devin/mcp_config.json".to_string()
+                };
+                json(
+                    "mcpServers",
+                    vec![("command", command()), ("args", args())],
+                    file.clone(),
+                    format!("Add this to {file}, then restart Devin Desktop and the Devin CLI."),
+                )
+            }
+            McpClient::Zed => {
+                let file = if self.windows {
+                    "%APPDATA%\\Zed\\settings.json".to_string()
+                } else {
+                    "~/.config/zed/settings.json".to_string()
+                };
+                json(
+                    "context_servers",
+                    vec![
+                        ("command", command()),
+                        ("args", args()),
+                        ("env", Field::Empty),
+                    ],
+                    file.clone(),
+                    format!(
+                        "Add this to Zed's settings file ({file}; \"zed: open settings file\" in Zed's command palette opens it), then restart Zed."
+                    ),
+                )
+            }
             McpClient::Stdio => ClientSetup {
                 client,
                 place: "For any other tool that starts an MCP server over stdio: this program, with these arguments.".to_string(),
+                file: None,
                 text: json_entry(None, &[("command", command()), ("args", args())]),
                 program: "",
                 servers_key: None,
@@ -714,18 +754,46 @@ impl AgentSetup {
         words.join(" ")
     }
 
-    /// `craft3d-cli mcp setup`, the program written as the configuration
-    /// starts it (the AppImage with `cli`), quoted for the platform: the
-    /// line that adds 3DCraft to every AI tool it finds on the computer.
+    /// `craft3d-cli mcp setup`, the line that adds 3DCraft to every AI
+    /// tool it finds on the computer: the program by its name where the
+    /// installer put it on the `PATH` ([`Self::cli_on_path`]), else
+    /// written as the configuration starts it (the AppImage with `cli`),
+    /// quoted for the platform. On Windows a quoted path first on the line
+    /// gets PowerShell's call operator, `& "C:\…\craft3d-cli.exe" mcp
+    /// setup`: without it PowerShell reads the line as an expression and
+    /// stops at `mcp` ([`Self::setup_for_powershell`]).
     pub fn setup_command(&self) -> String {
-        let mut words = vec![shell_word(&self.cli, self.windows)];
+        let program = if self.cli_on_path {
+            CLI_NAME.to_string()
+        } else {
+            shell_word(&self.cli, self.windows)
+        };
+        let mut words = vec![program];
+        let prefix: &[String] = if self.cli_on_path {
+            &[]
+        } else {
+            &self.cli_prefix
+        };
         words.extend(
-            self.cli_prefix
+            prefix
                 .iter()
-                .chain(["mcp".to_string(), "setup".to_string()].iter())
+                .map(String::as_str)
+                .chain(["mcp", "setup"])
                 .map(|w| shell_word(w, self.windows)),
         );
-        words.join(" ")
+        let line = words.join(" ");
+        if self.setup_for_powershell() {
+            format!("& {line}")
+        } else {
+            line
+        }
+    }
+
+    /// True when [`Self::setup_command`] is PowerShell's form, with `&` in
+    /// front (Windows, a path that needs quotes and is not on the `PATH`):
+    /// Command Prompt runs it without the `&`.
+    pub fn setup_for_powershell(&self) -> bool {
+        self.windows && !self.cli_on_path && shell_word(&self.cli, true).starts_with('"')
     }
 }
 
@@ -1895,6 +1963,7 @@ mod tests {
             cli: "/opt/3dcraft/craft3d-cli".to_string(),
             cli_prefix: Vec::new(),
             windows: false,
+            cli_on_path: false,
             window: Some((7911, "/home/me/my token".to_string())),
         };
         let config: Value = serde_json::from_str(&setup.mcp_config()).unwrap();
@@ -1927,6 +1996,7 @@ mod tests {
             cli: "/opt/3dcraft/craft3d-cli".to_string(),
             cli_prefix: Vec::new(),
             windows: false,
+            cli_on_path: false,
             window: None,
         };
         let config: Value = serde_json::from_str(&setup.mcp_config()).unwrap();
@@ -1955,6 +2025,7 @@ mod tests {
             cli: r#"C:\3D "Craft"\craft3d-cli.exe"#.to_string(),
             cli_prefix: Vec::new(),
             windows: true,
+            cli_on_path: false,
             window: None,
         };
         let config: Value = serde_json::from_str(&odd.mcp_config()).unwrap();
@@ -1967,6 +2038,7 @@ mod tests {
             cli: "/home/me/Apps/3DCraft-0.1.0-x86_64.AppImage".to_string(),
             cli_prefix: vec!["cli".to_string()],
             windows: false,
+            cli_on_path: false,
             window: None,
         };
         let config: Value = serde_json::from_str(&appimage.mcp_config()).unwrap();
@@ -1999,6 +2071,7 @@ mod tests {
             cli: r"C:\Program Files\3DCraft\craft3d-cli.exe".to_string(),
             cli_prefix: Vec::new(),
             windows: true,
+            cli_on_path: false,
             window: None,
         };
         // With `--scope user` since 2026-12-14 (see above).
@@ -2010,6 +2083,7 @@ mod tests {
             cli: "/opt/3D Craft/craft3d-cli".to_string(),
             cli_prefix: Vec::new(),
             windows: false,
+            cli_on_path: false,
             window: None,
         };
         assert_eq!(
@@ -2034,6 +2108,7 @@ mod tests {
             cli: cli.to_string(),
             cli_prefix: Vec::new(),
             windows: false,
+            cli_on_path: false,
             window: None,
         };
         let bridge = json!(["mcp", "--bridge"]);
@@ -2095,10 +2170,21 @@ mod tests {
             (McpClient::Gemini, "~/.gemini/settings.json"),
             (McpClient::Devin, "~/.config/devin/mcp_config.json"),
             (McpClient::Zed, "~/.config/zed/settings.json"),
-            (McpClient::ClaudeDesktop, "Edit Config"),
+            (McpClient::ClaudeDesktop, "claude_desktop_config.json"),
+            (McpClient::Codex, "~/.codex/config.toml"),
         ] {
-            let place = setup.client_setup(client).place;
-            assert!(place.contains(file), "{client:?}: {place}");
+            let shown = setup.client_setup(client);
+            assert!(shown.place.contains(file), "{client:?}: {}", shown.place);
+            assert_eq!(shown.file.as_deref(), Some(file), "{client:?}");
+        }
+        assert!(
+            setup
+                .client_setup(McpClient::ClaudeDesktop)
+                .place
+                .contains("Edit Config")
+        );
+        for client in [McpClient::ClaudeCode, McpClient::Stdio] {
+            assert_eq!(setup.client_setup(client).file, None, "{client:?}");
         }
         // Each tool its own sentence.
         let mut distinct = places.clone();
@@ -2115,6 +2201,7 @@ mod tests {
             cli: r"C:\Program Files\3DCraft\craft3d-cli.exe".to_string(),
             cli_prefix: Vec::new(),
             windows: true,
+            cli_on_path: false,
             window: None,
         };
         assert_eq!(
@@ -2151,6 +2238,7 @@ mod tests {
             cli: "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage".to_string(),
             cli_prefix: vec!["cli".to_string()],
             windows: false,
+            cli_on_path: false,
             window: None,
         };
         for client in McpClient::ALL {
@@ -2170,9 +2258,33 @@ mod tests {
             appimage.setup_command(),
             "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage cli mcp setup"
         );
+        // On Windows (2026-12-14, the review; an expectation changed: the
+        // line was `"C:\…\craft3d-cli.exe" mcp setup`, which PowerShell
+        // reads as an expression and refuses at `mcp`). Where the installer
+        // put the program on the PATH: by its name, in every shell.
+        let installed = AgentSetup {
+            cli_on_path: true,
+            ..windows.clone()
+        };
+        assert_eq!(installed.setup_command(), "craft3d-cli mcp setup");
+        assert!(!installed.setup_for_powershell());
+        // A quoted path elsewhere: PowerShell's call operator in front.
         assert_eq!(
             windows.setup_command(),
-            r#""C:\Program Files\3DCraft\craft3d-cli.exe" mcp setup"#
+            r#"& "C:\Program Files\3DCraft\craft3d-cli.exe" mcp setup"#
+        );
+        assert!(windows.setup_for_powershell());
+        // A path without a space needs neither.
+        let plain = AgentSetup {
+            cli: r"C:\Tools\craft3d-cli.exe".to_string(),
+            ..windows.clone()
+        };
+        assert_eq!(plain.setup_command(), r"C:\Tools\craft3d-cli.exe mcp setup");
+        assert!(!plain.setup_for_powershell() && !setup.setup_for_powershell());
+        // The other lines keep the path: an argument, not the line's start.
+        assert_eq!(
+            installed.client_setup(McpClient::Codex).text,
+            windows.client_setup(McpClient::Codex).text
         );
     }
 }

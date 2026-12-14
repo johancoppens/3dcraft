@@ -209,7 +209,7 @@ starts it, and through it the agent can run every 3DCraft command.
 
 With the steps below, **the agent models in the window you are watching**. That is the way to use it.
 
-![The agent panel: Allow AI agents switched on, the work folder, and the buttons that copy the configuration for your AI tool](images/agent-panel.png)
+![The agent panel: Allow AI agents switched on, the work folder, and the list of AI tools with what to give the one chosen and its Copy](images/agent-panel.png)
 
 1. **Allow AI agents.** Click the **agent pill** at the right end of the status bar. It says **Agents
    off**. The panel *Connect an AI agent* opens; turn on its switch, **Allow AI agents**. (The start
@@ -228,8 +228,8 @@ With the steps below, **the agent models in the window you are watching**. That 
 
    It looks for the AI tools on your computer and writes the `3dcraft` entry into each one's MCP
    configuration file: **Claude Desktop**, **Cursor** (now Grok Build), **VS Code** and the **GitHub
-   Copilot CLI** (through GitHub Copilot's file, `~/.copilot/mcp-config.json`, which VS Code reads from
-   version 1.143 on), **Gemini CLI**, **Devin Desktop** (formerly Windsurf) with the **Devin CLI**, and
+   Copilot CLI** (through GitHub Copilot's file, `~/.copilot/mcp-config.json`, which VS Code's Copilot
+   harness reads: the default for new sessions since VS Code 1.143; an older VS Code may not), **Gemini CLI**, **Devin Desktop** (formerly Windsurf) with the **Devin CLI**, and
    **Zed**. Only that entry changes, with the object of servers it goes in when the file has none (taking
    the entry out leaves that object, empty): every other server and setting in the file stays exactly as
    it was, and so does anything you set in the entry besides its `command` and `args`. Before the first
@@ -251,7 +251,9 @@ With the steps below, **the agent models in the window you are watching**. That 
 
    Or copy it from the panel: with the switch on, under **Add 3DCraft to your AI tool**, choose your
    tool in the list. The panel shows what to give it, whole, with a sentence on where it goes; **Copy**
-   copies exactly that, and says **Copied**. It is what `craft3d-cli mcp setup` writes for that tool:
+   copies exactly that, and says **Copied**. For each tool `craft3d-cli mcp setup` knows, it is what that
+   command writes for the tool (in a window started with a port of its own, with that port and its token
+   file added):
    - For **Claude Code** (the first in the list), a line to paste into a terminal:
 
      ```sh
@@ -261,10 +263,11 @@ With the steps below, **the agent models in the window you are watching**. That 
      **Codex** gets its own line, `codex mcp add 3dcraft -- …`.
    - For **Claude Desktop**, **Cursor**, **VS Code and the GitHub Copilot CLI**, **Gemini CLI**,
      **Devin Desktop (Windsurf)** and **Zed**, the JSON for the tool's configuration file, which the
-     panel names: Claude Desktop's `claude_desktop_config.json` (Settings › Developer › Edit Config),
+     panel names: Claude Desktop's `claude_desktop_config.json` (Settings › Developer › Edit Config opens it),
      `~/.cursor/mcp.json`, `~/.copilot/mcp-config.json`, `~/.gemini/settings.json`,
      `~/.config/devin/mcp_config.json`, Zed's `settings.json` (`~/.config/zed/settings.json`, on Windows
-     `%APPDATA%\Zed\settings.json`). For Claude Desktop, Gemini CLI and Devin it is:
+     `%APPDATA%\Zed\settings.json`; **zed: open settings file** in Zed's command palette opens it). For
+     Claude Desktop, Gemini CLI and Devin it is:
 
      ```text
      {
@@ -278,15 +281,25 @@ With the steps below, **the agent models in the window you are watching**. That 
      ```
 
      Cursor's entry adds `"type": "stdio"`; GitHub Copilot's adds `"type": "stdio"` and `"tools": ["*"]`;
-     Zed's goes under `"context_servers"`. If the file already has that object of servers, put only the
-     `"3dcraft"` entry inside it.
+     Zed's goes under `"context_servers"` and adds `"env": {}`. If the file already holds other settings,
+     leave out the outer `{` and `}` of this text and paste the rest inside the file's own braces, with a
+     comma after the setting before it. If the file already has that object of servers (`"mcpServers"`,
+     Zed's `"context_servers"`), put only the `"3dcraft"` entry inside it.
    - **Another tool (stdio)** shows the bare command and its arguments, for any tool that starts an MCP
      server over stdio.
 
-   Below it the panel shows the `craft3d-cli mcp setup` line above, with its own **Copy**. The path is
-   filled in for your computer: on Linux with the AppImage it is the AppImage itself, followed by `cli`.
-   Nothing secret is in it: there is no password to copy or keep. Restart your AI tool after you change
-   its configuration.
+   Below it the panel shows the `craft3d-cli mcp setup` line above, with its own **Copy**; add `--dry-run`
+   at its end to see first what it would change. The path is filled in for your computer: on Linux with
+   the AppImage it is the AppImage itself, followed by `cli`. The AppImage's file name holds its version,
+   so after you update to a new AppImage, copy the text again (or run `mcp setup` again). On Windows,
+   installed with the installer, the line is just `craft3d-cli mcp setup`: the installer puts its folder
+   on your `PATH`, and PowerShell and Command Prompt both run it. A copy unpacked from the zip into a
+   folder whose name has a space gets PowerShell's form, `& "C:\…\craft3d-cli.exe" mcp setup`; in Command
+   Prompt, leave out the `&` at the start. Neither Windows line has been tried yet on a real Windows. A
+   window started with a port and token file of its own (`--control PORT --control-token-file FILE`)
+   shows no `mcp setup` line: what it writes finds windows by **Allow AI agents**, and the tools' texts
+   above name that window's port and file instead. Nothing secret is in the panel: there is no password
+   to copy or keep. Restart your AI tool after you change its configuration.
 3. **Ask the agent something** ([Working with an AI agent](agent.md)), such as "Make a 40 × 20 × 10 mm
    block in 3DCraft". The block appears in the window. The pill turns indigo and says **Claude Code
    connected**. While the agent works, the pill names each command it runs, with a turning mark

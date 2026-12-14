@@ -18,7 +18,7 @@
 
 use craft3d_engine::{Session, Workspace};
 use craft3d_ui_egui::direct::headless_render_state;
-use craft3d_ui_egui::shell::AgentSetup;
+use craft3d_ui_egui::shell::{AgentSetup, EXAMPLES, run_example};
 use craft3d_ui_egui::{AgentRoot, AgentsStatus, Shell};
 use egui::{Event, PointerButton, Pos2, vec2};
 use egui_wgpu::wgpu;
@@ -367,6 +367,7 @@ fn the_agents_panel_in_pictures() {
         cli: "/home/me/.local/bin/craft3d-cli".to_string(),
         cli_prefix: Vec::new(),
         windows: false,
+        cli_on_path: false,
         window: None,
     };
     let window = |state, size| Window {
@@ -442,13 +443,16 @@ fn the_agents_panel_in_pictures() {
                     w.scroll(&mut shell, &mut session, at, -600.0);
                     w.show("popover-on-scrolled");
                 }
-                // An agent connects while the popover is open.
+                // An agent connects while the popover is open, four
+                // minutes ago by the agents' clock.
+                let since = 1_765_700_000_000;
+                shell.set_agents_clock(Some(since + 240_000));
                 shell.set_agents_status(AgentsStatus {
                     clients: vec![craft3d_ui_egui::AgentClient {
                         name: "Claude Code".to_string(),
-                        since_ms: 1,
+                        since_ms: since,
                         last_command: Some("feature.fillet".to_string()),
-                        last_ms: 1,
+                        last_ms: since + 200_000,
                         cwd: None,
                         key: Some("MCP bridge (process 7)".to_string()),
                     }],
@@ -458,5 +462,89 @@ fn the_agents_panel_in_pictures() {
                 w.show("popover-connected");
             }
         }
+    }
+    // On Windows: installed by the MSI (its folder on the PATH), and a copy
+    // unpacked into a folder with a space (PowerShell's `&` form).
+    for (name, cli, on_path) in [
+        (
+            "popover-on-windows-installed",
+            r"C:\Program Files\3DCraft\craft3d-cli.exe",
+            true,
+        ),
+        (
+            "popover-on-windows-portable",
+            r"C:\Users\me\Downloads\3DCraft 0.4.0\craft3d-cli.exe",
+            false,
+        ),
+    ] {
+        let mut session = Session::new(Workspace::none());
+        session.execute("file.new", &json!({})).unwrap();
+        session
+            .execute("feature.block", &json!({"size": [40, 20, 10]}))
+            .unwrap();
+        let mut shell = Shell::new();
+        shell.attach_gpu(&state).unwrap();
+        shell.set_agent_setup(AgentSetup {
+            cli: cli.to_string(),
+            cli_prefix: Vec::new(),
+            windows: true,
+            cli_on_path: on_path,
+            window: None,
+        });
+        shell.set_agents_status(AgentsStatus {
+            work_folder: Some(r"C:\Users\me\Documents\3DCraft".to_string()),
+            roots: vec![AgentRoot {
+                path: r"C:\Users\me\Documents\3DCraft".to_string(),
+                from: "chosen".to_string(),
+                read: true,
+                write: true,
+            }],
+            home: Some(r"C:\Users\me".to_string()),
+            ..on()
+        });
+        let mut w = window(&state, [1400, 900]);
+        w.frames(&mut shell, &mut session, 3);
+        set(
+            &mut shell,
+            &mut session,
+            json!({"dialogs": {"agents": true}}),
+        );
+        w.frames(&mut shell, &mut session, 6);
+        w.show(name);
+    }
+    // The guide's picture (docs/guide/images/agent-panel.png): the Steel
+    // bookend example open, agents allowed, the popover over the pill, as
+    // the picture before it was made by `window_picture` (painted the same
+    // way, by egui's wgpu renderer into a texture).
+    if let Some(bookend) = EXAMPLES.iter().find(|e| e.id == "steel-bookend") {
+        let mut session = Session::new(Workspace::none());
+        let opened = run_example(&mut session, bookend);
+        let mut shell = Shell::new();
+        shell.attach_gpu(&state).unwrap();
+        shell.example_opened(&opened);
+        shell.set_agent_setup(AgentSetup {
+            cli: "/home/you/.local/bin/craft3d-cli".to_string(),
+            ..setup.clone()
+        });
+        shell.set_agents_status(AgentsStatus {
+            work_folder: Some("/home/you/Documents/3DCraft".to_string()),
+            roots: vec![AgentRoot {
+                path: "/home/you/Documents/3DCraft".to_string(),
+                from: "chosen".to_string(),
+                read: true,
+                write: true,
+            }],
+            home: Some("/home/you".to_string()),
+            ..on()
+        });
+        let mut w = window(&state, [1400, 900]);
+        w.frames(&mut shell, &mut session, 4);
+        set(
+            &mut shell,
+            &mut session,
+            json!({"dialogs": {"agents": true}}),
+        );
+        w.frames(&mut shell, &mut session, 8);
+        w.show("guide-agent-panel");
     }
 }

@@ -737,8 +737,21 @@ impl Kit {
         response | place
     }
 
+    /// The layer of [`Self::dropdown`]'s open list, the dropdown of
+    /// `id_salt` in `ui`: an area of its own over what holds the dropdown,
+    /// so a popover can tell a click on the list from one outside it.
+    pub fn dropdown_layer(
+        ui: &Ui,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) -> egui::LayerId {
+        egui::LayerId::new(
+            egui::Order::Foreground,
+            ui.make_persistent_id(id_salt).with("menu"),
+        )
+    }
+
     /// A dropdown: the chosen option in a field with a chevron; a click
-    /// opens the options as a menu under it.
+    /// opens the options as a menu under it ([`Self::dropdown_layer`]).
     pub fn dropdown(
         &self,
         ui: &mut Ui,
@@ -816,6 +829,7 @@ impl Kit {
         }
         if open {
             let menu = Kit::new(&self.t, Ground::Plate);
+            // The layer `dropdown_layer` names.
             let area = egui::Area::new(id.with("menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(rect.left_bottom() + vec2(0.0, 2.0))
