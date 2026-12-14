@@ -857,22 +857,33 @@ fn a_radius_said_to_fit_just_below_the_one_asked_builds_as_said() {
     let long_edge = weighted * h / 3.0;
     let short_edge = (c * 3.0_f64.sqrt() * c / 2.0 - PI * c * c / 4.0) * 0.005;
     let sector = 0.75 * PI * (outer * outer - c * c) * 0.005;
-    assert_solid(&mut s, "N1", sector - long_edge - short_edge, None, 1.0);
-    // Two tolerances over: too large.
+    let volume = sector - long_edge - short_edge;
+    assert_solid(&mut s, "N1", volume, None, 1.0);
+    // Two tolerances over: too large, in words that name the end and
+    // 0.005 as where the room ends (the review of 2026-12-14, its F2: the
+    // whole refusal, where only its beginning was held); and 0.005, the
+    // radius they name, builds as said, the volume above.
+    let asked = 0.005 + 2e-9;
     let result = s
-        .execute(
-            "feature.edit",
-            &json!({"feature": "N1", "radius": 0.005 + 2e-9}),
-        )
+        .execute("feature.edit", &json!({"feature": "N1", "radius": asked}))
         .unwrap();
     assert_eq!(result["status"], "failed", "{result}");
     let reason = result["error"].as_str().unwrap();
-    assert!(
-        reason.starts_with(&format!(
-            "radius: too large for edges.0 (between {side} and {end}): "
-        )),
-        "{reason}"
+    assert_eq!(
+        reason,
+        format!(
+            "radius: too large for edges.0 (between {side} and {end}): the {} mm asked does not fit beside the face {end}, nor the radii tried from 0.005 mm up to it; the largest found to fit is just below 0.005 mm",
+            craft3d_kernel::short_number(asked)
+        ),
     );
+    let result = s
+        .execute("feature.edit", &json!({"feature": "N1", "radius": 0.005}))
+        .unwrap();
+    assert_eq!(result["status"], "ok", "at 0.005: {result}");
+    assert_solid(&mut s, "N1", volume, None, 1.0);
+    let check = s.execute("document.check", &json!({"deep": true})).unwrap();
+    assert_eq!(check["ok"], true, "at 0.005: {check}");
+    assert_eq!(check["problems"], json!([]), "at 0.005: {check}");
 }
 
 #[test]

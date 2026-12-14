@@ -1019,3 +1019,191 @@ fn a_border_on_the_axis_stands_for_a_face_only_where_that_point_is_on_it() {
         }
     }
 }
+
+/// The words of a size *just too large*, one tolerance short of the exact
+/// size (where the band under it still refuses), each held to what it
+/// says: the size it names builds, and is the closed form (the review of
+/// 2026-12-14, its F2: since the exact sizes build, the tests of these
+/// words had gone with them). A rod of radius 5 and height 2 whose top rim
+/// is rounded with 2 less a tolerance ([`crate::Shown::Hair`]); the block
+/// of the first case whose top front edge is chamfered or rounded with 4
+/// less a tolerance, the border then at the front's bottom corners
+/// (`Shown::HairCorner`). At the settings where the band gives these words
+/// (measured on the probe branch `check/blend-exact-size-diag3`: at scale
+/// 1e-3 the block's case is refused by the tool's boolean instead).
+#[test]
+fn the_words_of_a_size_just_too_large_name_one_that_builds() {
+    use craft3d_kernel::Shown;
+    // The rod.
+    let (radius, height) = (5.0, 2.0);
+    let whole = PI * radius * radius * height;
+    for (k, index) in [(1e-3, 0), (1.0, 0), (1.0, 1), (1.0, 2), (1e6, 0)] {
+        let tol = tolerance(k);
+        let all = frames(k);
+        let frame = &all[index];
+        let body = primitives::cylinder(frame, radius * k, height * k).unwrap();
+        let edge = rim_at(&body, frame, k, height);
+        let asked = height * k - tol.linear;
+        let what = format!("the rod rounded {asked} at scale {k}, frame {index}");
+        let refused = fillet(
+            &body,
+            &[FilletEdge {
+                edge,
+                radius: asked,
+            }],
+            &tol,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{what}: built"));
+        let KernelError::FilletTooLarge {
+            edge: named,
+            face,
+            radius: said,
+            largest,
+            shown: Shown::Hair,
+        } = refused
+        else {
+            panic!("{what}: {refused:?}");
+        };
+        assert_eq!((named, face), (edge, side_of(&body, edge)), "{what}");
+        assert_close(said, asked, &what);
+        assert!(
+            largest < asked && largest > asked - 1e-4 * k,
+            "{what}: {largest}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the fillet of edge {} is just too large for face {}: {} does not fit; {largest} fits",
+                edge.0,
+                face.0,
+                craft3d_kernel::short_number(asked)
+            ),
+            "{what}"
+        );
+        let what = format!("{what}, at the {largest} said to fit");
+        let made = fillet(
+            &body,
+            &[FilletEdge {
+                edge,
+                radius: largest,
+            }],
+            &tol,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(check(&made.body, &tol), [], "{what}");
+        assert_volume(&made.body, whole - ring(radius, largest / k), k, &what);
+    }
+    // The block.
+    let left = 320.0 - 10.0 * PI;
+    for (k, index) in [(1.0, 0), (1.0, 1), (1.0, 2), (1e6, 0)] {
+        let tol = tolerance(k);
+        let all = frames(k);
+        let frame = &all[index];
+        let at = Frame::new(frame.origin(), frame.z(), frame.x()).unwrap();
+        let solid = primitives::block(&at, 10.0 * k, 8.0 * k, 4.0 * k).unwrap();
+        let bore = Frame::new(frame.point(-k, 6.0 * k, 2.0 * k), frame.x(), frame.y()).unwrap();
+        let hole = primitives::cylinder(&bore, k, 12.0 * k).unwrap();
+        let body = boolean(&solid, &hole, BooleanOp::Subtract, &tol)
+            .unwrap()
+            .body;
+        let edge = edge_at(&body, frame, k, [5.0, 0.0, 4.0]);
+        let below = edge_at(&body, frame, k, [5.0, 0.0, 0.0]);
+        let front = shared(&body, edge, below);
+        let top = across(&body, edge, front);
+        let asked = 4.0 * k - tol.linear;
+        let cut = |d: f64| ChamferEdge {
+            edge,
+            first: top,
+            size: ChamferSize::Distances {
+                first: d,
+                second: d,
+            },
+        };
+        let what = format!("the block chamfered {asked} at scale {k}, frame {index}");
+        let refused = chamfer(&body, &[cut(asked)], &tol)
+            .err()
+            .unwrap_or_else(|| panic!("{what}: built"));
+        let KernelError::ChamferTooLarge {
+            edge: named,
+            face,
+            distance,
+            largest,
+            shown: Shown::HairCorner,
+        } = refused
+        else {
+            panic!("{what}: {refused:?}");
+        };
+        assert_eq!((named, face), (edge, front), "{what}");
+        assert_close(distance, asked, &what);
+        assert!(
+            largest < asked && largest > asked - 1e-4 * k,
+            "{what}: {largest}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the chamfer of edge {} is just too large for face {}: {} does not fit (at it the chamfer's border would pass through a corner of the face); {largest} fits",
+                edge.0,
+                front.0,
+                craft3d_kernel::short_number(asked)
+            ),
+            "{what}"
+        );
+        let what = format!("{what}, at the {largest} said to fit");
+        let made = chamfer(&body, &[cut(largest)], &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(check(&made.body, &tol), [], "{what}");
+        let d = largest / k;
+        assert_volume(&made.body, left - 10.0 * d * d / 2.0, k, &what);
+        let what = format!("the block rounded {asked} at scale {k}, frame {index}");
+        let refused = fillet(
+            &body,
+            &[FilletEdge {
+                edge,
+                radius: asked,
+            }],
+            &tol,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{what}: built"));
+        let KernelError::FilletTooLarge {
+            edge: named,
+            face,
+            radius: said,
+            largest,
+            shown: Shown::HairCorner,
+        } = refused
+        else {
+            panic!("{what}: {refused:?}");
+        };
+        assert_eq!((named, face), (edge, front), "{what}");
+        assert_close(said, asked, &what);
+        assert!(
+            largest < asked && largest > asked - 1e-4 * k,
+            "{what}: {largest}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the fillet of edge {} is just too large for face {}: {} does not fit (at it the fillet's border would pass through a corner of the face); {largest} fits",
+                edge.0,
+                front.0,
+                craft3d_kernel::short_number(asked)
+            ),
+            "{what}"
+        );
+        let what = format!("{what}, at the {largest} said to fit");
+        let made = fillet(
+            &body,
+            &[FilletEdge {
+                edge,
+                radius: largest,
+            }],
+            &tol,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(check(&made.body, &tol), [], "{what}");
+        let r = largest / k;
+        assert_volume(&made.body, left - 10.0 * (1.0 - PI / 4.0) * r * r, k, &what);
+    }
+}
