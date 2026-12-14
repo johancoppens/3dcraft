@@ -924,6 +924,7 @@ impl Shell {
             .unwrap_or_else(|| StartLayout::for_room(egui::vec2(width, ROOMY_HEIGHT)));
         // Less space between the parts in the compact layout.
         let space = tokens.inset * layout.spacing;
+        let top = ui.cursor().top();
         ui.set_width(width);
         // The header: the app icon, the name and the version.
         ui.horizontal(|ui| {
