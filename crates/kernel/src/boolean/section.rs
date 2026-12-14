@@ -66,21 +66,13 @@ pub(super) struct Lazy {
     reversed: bool,
     loops: Vec<Vec<Seg>>,
     margin: f64,
-    /// The outline as the section has it, from where it first asked.
-    made: OnceLock<Taken>,
+    /// The outline as the section has it, from where it first asked:
+    /// made there, or `None` for the one made ahead, charged there.
+    made: OnceLock<Option<Result<Outline, Reason>>>,
     /// The outline made ahead of the section, for its helpers, with what
     /// making it asked, for the section to put in its ledger where it
     /// first asks ([`Lazy::ahead`]).
     ahead: OnceLock<MadeAhead>,
-}
-
-/// The outline as the section took it, where it first asked
-/// ([`Lazy::get`]).
-enum Taken {
-    /// The one made ahead ([`Lazy::ahead`]), charged there.
-    Ahead,
-    /// Made there.
-    Own(Result<Outline, Reason>),
 }
 
 /// An outline made ahead of the section ([`Lazy::ahead`]).
@@ -118,15 +110,14 @@ impl Lazy {
                         // Holds: `would_hold` said so.
                         let _ = super::freeform::held_again(kind, id, size);
                     });
-                    Taken::Ahead
+                    None
                 }
-                _ => Taken::Own(self.new_outline()),
+                _ => Some(self.new_outline()),
             }
         });
-        let made = match taken {
-            Taken::Ahead => self.ahead.get().map(|(made, _)| made),
-            Taken::Own(made) => Some(made),
-        };
+        let made = taken
+            .as_ref()
+            .or_else(|| self.ahead.get().map(|(made, _)| made));
         made.ok_or(LOST)?.as_ref().map_err(|reason| *reason)
     }
 
@@ -151,20 +142,22 @@ impl Lazy {
     /// The outline if it has been made (by the section, or ahead of it),
     /// without making it: for the helpers.
     fn made(&self) -> Option<&Outline> {
-        let made = match self.made.get() {
-            Some(Taken::Own(made)) => Some(made),
-            Some(Taken::Ahead) | None => self.ahead.get().map(|(made, _)| made),
-        };
+        let made = self
+            .made
+            .get()
+            .and_then(Option::as_ref)
+            .or_else(|| self.ahead.get().map(|(made, _)| made));
         made?.as_ref().ok()
     }
 
     /// The outline if the section has asked for it ([`Lazy::get`]),
     /// without making it: what the section has without helpers.
     fn taken(&self) -> Option<&Outline> {
-        let made = match self.made.get()? {
-            Taken::Own(made) => Some(made),
-            Taken::Ahead => self.ahead.get().map(|(made, _)| made),
-        };
+        let made = self
+            .made
+            .get()?
+            .as_ref()
+            .or_else(|| self.ahead.get().map(|(made, _)| made));
         made?.as_ref().ok()
     }
 }
