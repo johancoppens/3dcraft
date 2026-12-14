@@ -442,6 +442,20 @@ fn the_agents_panel_in_pictures() {
                     w.scroll(&mut shell, &mut session, at, -600.0);
                     w.show("popover-on-scrolled");
                 }
+                // An agent connects while the popover is open.
+                shell.set_agents_status(AgentsStatus {
+                    clients: vec![craft3d_ui_egui::AgentClient {
+                        name: "Claude Code".to_string(),
+                        since_ms: 1,
+                        last_command: Some("feature.fillet".to_string()),
+                        last_ms: 1,
+                        cwd: None,
+                        key: Some("MCP bridge (process 7)".to_string()),
+                    }],
+                    ..on()
+                });
+                w.frames(&mut shell, &mut session, 3);
+                w.show("popover-connected");
             }
         }
     }

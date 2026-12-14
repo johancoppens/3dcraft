@@ -1014,10 +1014,16 @@ impl Shell {
             .show(ctx, |ui| {
                 ui.style_mut().visuals = tokens.plate_visuals();
                 kit.popover_frame_pointing(ui, width, Some(pointer), true, |ui| {
-                    // Tall on a short window: it scrolls.
+                    // Tall on a short window: it scrolls. As tall as its
+                    // content at once when that grows (another AI tool's
+                    // longer text, an agent that connects), up to the room:
+                    // a scroll area keeps to the height the popover had in
+                    // the frame before, which let it grow a few points a
+                    // frame (2026-12-14).
                     let room = (anchor.top() - screen.top() - 3.0 * tokens.inset).max(120.0);
                     egui::ScrollArea::vertical()
                         .max_height(room)
+                        .min_scrolled_height(room)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             hits = self.agents_panel(ui, &kit);

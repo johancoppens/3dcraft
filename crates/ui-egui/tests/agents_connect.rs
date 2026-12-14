@@ -16,7 +16,7 @@
 
 use craft3d_engine::{Session, Workspace};
 use craft3d_ui_egui::shell::{AgentSetup, McpClient};
-use craft3d_ui_egui::{AgentRoot, AgentsStatus, Shell};
+use craft3d_ui_egui::{AgentClient, AgentRoot, AgentsStatus, Shell};
 use egui::{Event, Pos2, vec2};
 use serde_json::json;
 
@@ -304,4 +304,58 @@ fn the_panel_offers_mcp_setup_for_every_tool_at_once() {
     }
     assert!(window.painted_whole(&line));
     assert!(window.painted_whole(&setup().claude_command()));
+}
+
+/// The popover is as tall as its text at once when that grows: another AI
+/// tool's JSON in place of Claude Code's line, then an agent that
+/// connects. Every control lies above the pill two frames later (until
+/// 2026-12-14 the popover's scroll area kept to the height of the frame
+/// before, so the popover grew a few points a frame and its last controls
+/// were out of sight meanwhile).
+#[test]
+fn the_popover_grows_with_its_text_at_once() {
+    let (mut session, mut shell, mut window) = open_popover(1400.0, 900.0);
+    let pill = shell.agents_pill_rect().unwrap();
+    let above_the_pill = |shell: &Shell, what: &str| {
+        let hits = shell.agents_popover_hits();
+        assert!(!hits.is_empty(), "{what}");
+        for (name, rect) in hits {
+            assert!(
+                rect.bottom() <= pill.top() + 0.5 && rect.top() >= 0.0,
+                "{what}: {name} at {rect:?}, the pill at {pill:?}"
+            );
+        }
+    };
+    above_the_pill(&shell, "Claude Code");
+    for client in ["cursor", "zed"] {
+        shell
+            .handle_method(
+                &mut session,
+                "ui.set",
+                Some(&json!({"agentsPanel": {"client": client}})),
+            )
+            .unwrap()
+            .unwrap();
+        window.frames(&mut shell, &mut session, 2);
+        above_the_pill(&shell, client);
+    }
+    shell.set_agents_status(AgentsStatus {
+        clients: vec![AgentClient {
+            name: "Claude Code".to_string(),
+            since_ms: 1,
+            last_command: None,
+            last_ms: 0,
+            cwd: None,
+            key: Some("MCP bridge (process 7)".to_string()),
+        }],
+        ..on()
+    });
+    window.frames(&mut shell, &mut session, 2);
+    above_the_pill(&shell, "an agent connected");
+    assert!(
+        shell
+            .agents_popover_hits()
+            .iter()
+            .any(|(name, _)| name == "disconnect-all")
+    );
 }
