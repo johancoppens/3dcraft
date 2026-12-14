@@ -620,6 +620,15 @@ impl Net {
     /// crossings (the feet of the answer's curves, the answer's tree) is
     /// no piece of the chart: it is charged with the pieces ([`Net::settle`])
     /// and bounded with the operation's work.
+    ///
+    /// *Measured* (the nineteenth review's egg-crate: 40 by 40 quadratic
+    /// spans over a plate, a dimple through it in each cell, at a relative
+    /// tolerance of 1e-6): 4 037 deep places and an allowance of 2.29
+    /// billion pieces, 14.7 million of them the spans'; the net asked 3.67
+    /// million (12 626 in the halving), 3.87 million units with the feet
+    /// and the lookups. The walks' share is what they could ask at most,
+    /// far above what they do: it stops nothing honest, and what bounds
+    /// the walks in practice is the operation's work they are charged to.
     fn allowed(&self, places: u64) -> u64 {
         let spans = self.polys.iter().fold(0_u64, |sum, poly| {
             sum.saturating_add(span_allowance(poly, self.hi.min(-self.lo)))
