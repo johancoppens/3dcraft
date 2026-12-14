@@ -204,7 +204,7 @@ fn the_panel_shows_and_copies_the_text_of_the_tool_chosen() {
         window.copied.clear();
         let copy = hit(&shell, "copy-connect");
         window.click(&mut shell, &mut session, copy.center());
-        assert_eq!(window.copied, [shown.text.clone()], "{client:?}");
+        assert_eq!(window.copied, [shown.text.as_str()], "{client:?}");
         assert!(window.painted("Copied"), "{client:?}: no Copied after Copy");
         // A moment later: Copy again.
         window.frames(&mut shell, &mut session, 120);
@@ -287,7 +287,7 @@ fn the_panel_offers_mcp_setup_for_every_tool_at_once() {
     let copy = hit(&shell, "copy-setup");
     window.copied.clear();
     window.click(&mut shell, &mut session, copy.center());
-    assert_eq!(window.copied, [line.clone()]);
+    assert_eq!(window.copied, [line.as_str()]);
     // The start screen: the same controls.
     let mut session = Session::new(Workspace::none());
     let mut shell = Shell::new();
