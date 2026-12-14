@@ -2827,12 +2827,12 @@ pub(super) fn operation_work() -> u64 {
 /// In work done ahead of the operation's place (an outline the section
 /// makes for its helpers, `craft3d_geom::allowance::journaled`) the
 /// question is written down, to be asked where that work is put in
-/// ([`would_hold`], [`held_again`]), and the tree is held at once (in the
-/// process's share too, as before 2026-12-14): where the trees made ahead,
-/// with those counted, pass the budget, that work is given up, to be done
-/// again in its place, and refused here, so that no tree is built ahead
-/// past the budget, as none is in place. The operation itself is not
-/// refused for it.
+/// ([`would_hold`], [`held_again`]), and the tree is held at once, among
+/// the trees made ahead and in the process's share: where the trees made
+/// ahead, with those counted, pass the budget, that work is given up, to
+/// be done again in its place, and refused here, so that no more trees are
+/// built ahead past the budget than in place. The operation itself is not
+/// refused for it (review F2, 2026-12-14).
 fn held_within_budget(tree: Option<(u64, usize)>) -> Result<(), Reason> {
     let (id, size) = tree.map_or((0, 0), |(id, size)| {
         (id, u64::try_from(size).unwrap_or(u64::MAX))
@@ -2925,10 +2925,11 @@ pub(super) fn would_hold(events: impl Iterator<Item = (u64, u64, u64)>) -> bool 
 /// section and not taken yet ([`held_within_budget`]), are still within
 /// its budget of held trees: past it the section makes no more outlines
 /// ahead (`section.rs` › `Ahead::reached`), as past it the operation builds
-/// no more trees ([`PatchTree::shared`] asks first). So an operation holds
-/// at most its budget and one tree more, with helpers or without (until
-/// the review of 2026-12-14, F2, the trees of every outline within the
-/// helpers' lead, which no budget counted until the section took them).
+/// no more trees ([`PatchTree::shared`] asks first). So the trees made
+/// ahead, with those the operation holds, pass its budget by one tree at
+/// most, as the trees it builds in its place do (until the review of
+/// 2026-12-14, F2, the trees of every outline within the helpers' lead,
+/// which no budget counted until the section took them).
 /// Outside an operation, always.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) fn room_ahead() -> bool {
