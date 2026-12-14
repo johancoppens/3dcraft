@@ -16,9 +16,10 @@
     clippy::indexing_slicing
 )]
 
+use craft3d_engine::changelog::{Changelog, Seen, Version};
 use craft3d_engine::{Session, Workspace};
 use craft3d_ui_egui::direct::headless_render_state;
-use craft3d_ui_egui::shell::{AgentSetup, EXAMPLES, run_example};
+use craft3d_ui_egui::shell::{AgentSetup, EXAMPLES, RecentFiles, WhatsNew, run_example};
 use craft3d_ui_egui::{AgentRoot, AgentsStatus, Shell};
 use egui::{Event, PointerButton, Pos2, vec2};
 use egui_wgpu::wgpu;
@@ -547,4 +548,113 @@ fn the_agents_panel_in_pictures() {
         w.frames(&mut shell, &mut session, 8);
         w.show("guide-agent-panel");
     }
+}
+
+// Pictures only: run with `cargo test -p craft3d-ui-egui --test
+// agents_panel_evidence -- --ignored --nocapture the_guides_start_screen`.
+/// The guide's first picture (docs/guide/images/start-screen.png,
+/// 2026-12-15): the whole start screen at the size of the picture before
+/// it (1400 × 960, taken 2026-11-11 from the 0.1.0 window), and taller,
+/// for the whole agent panel, which has grown since. Agents allowed, with
+/// a made-up home; three recent files with made-up names, changed 3 h, a
+/// day and 4 days ago; the release's notes already seen, so no card
+/// *New in*.
+#[test]
+#[ignore = "prints the guide's start screen for a person to look at; run with --ignored"]
+fn the_guides_start_screen_in_pictures() {
+    let state = match headless_render_state() {
+        Ok(state) => state,
+        Err(e) => {
+            println!("no graphics adapter, no pictures: {e}");
+            return;
+        }
+    };
+    // The recent files: they exist (a missing one is drawn greyed), in a
+    // folder of the test's own.
+    let dir = std::env::temp_dir()
+        .join(format!("craft3d-guide-start-{}", std::process::id()))
+        .join("Documents")
+        .join("3DCraft");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = std::time::SystemTime::now();
+    let mut recent = RecentFiles::default();
+    for (name, age) in [
+        ("cable-clip.3dcraft", 4 * 86_400 + 3_600),
+        ("lamp-arm.3dcraft", 86_400 + 7_200),
+        ("shelf-bracket.3dcraft", 3 * 3_600 + 600),
+    ] {
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(now - std::time::Duration::from_secs(age))
+            .unwrap();
+        recent.note(path.to_str().unwrap());
+    }
+    // The notes of the version running, seen: Help › What's new offers
+    // them, the start screen shows no card.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let version = craft3d_engine::VERSION;
+    let from = text.find(&format!("## [{version}]")).unwrap();
+    let changelog = Changelog::parse(&text[from..]).unwrap();
+    let running = Version::parse(version).unwrap();
+    let notes = WhatsNew::for_start(&changelog, running, Seen::Version(running)).unwrap();
+    assert!(!notes.offered);
+    for (name, size) in [
+        ("guide-start-screen", [1400, 960]),
+        ("guide-start-screen", [1400, 1180]),
+    ] {
+        let mut session = Session::new(Workspace::none());
+        let mut shell = Shell::new();
+        shell.attach_gpu(&state).unwrap();
+        shell.set_recent_files(recent.clone());
+        shell.set_whats_new(Some(notes.clone()));
+        shell.set_agent_setup(AgentSetup {
+            cli: "/home/you/.local/bin/craft3d-cli".to_string(),
+            cli_prefix: Vec::new(),
+            windows: false,
+            cli_on_path: false,
+            window: None,
+        });
+        shell.set_agents_status(AgentsStatus {
+            work_folder: Some("/home/you/Documents/3DCraft".to_string()),
+            roots: vec![AgentRoot {
+                path: "/home/you/Documents/3DCraft".to_string(),
+                from: "chosen".to_string(),
+                read: true,
+                write: true,
+            }],
+            home: Some("/home/you".to_string()),
+            ..on()
+        });
+        let mut w = Window {
+            state: &state,
+            ctx: egui::Context::default(),
+            time: 0.0,
+            size,
+            jobs: Vec::new(),
+            shapes: Vec::new(),
+            copied: Vec::new(),
+        };
+        w.frames(&mut shell, &mut session, 8);
+        println!(
+            "START {name}: version {version} painted: {} | New in painted: {} | recent: {:?} | Copy command: {} | How it works at: {:?}",
+            w.text_at(&format!("Version {version}")).is_some(),
+            w.text_at(&format!("New in {version}")).is_some(),
+            [
+                "shelf-bracket.3dcraft",
+                "lamp-arm.3dcraft",
+                "cable-clip.3dcraft",
+                "3 h ago",
+                "yesterday",
+                "4 days ago"
+            ]
+            .iter()
+            .map(|t| (*t, w.text_at(t).is_some()))
+            .collect::<Vec<_>>(),
+            w.text_at("Copy command").is_some(),
+            w.text_at("How it works"),
+        );
+        w.show(name);
+    }
+    std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).ok();
 }
