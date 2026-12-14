@@ -288,6 +288,10 @@ impl Solid<'_> {
     /// The boxes that cover a face at the linear tolerance `tol`, or
     /// `None` when its box stands for it ([`Cover`]).
     pub fn cover(&self, face: usize, tol: f64) -> Option<(&Cover, CoverFace<'_>)> {
+        #[cfg(test)]
+        if tests::NO_COVERS.with(std::cell::Cell::get) {
+            return None;
+        }
         self.cover_in(&self.covers, face, self.outline(face).ok(), tol)
     }
 

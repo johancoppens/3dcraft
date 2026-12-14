@@ -658,15 +658,12 @@ pub fn journaled<R>(work: impl FnOnce() -> R) -> (R, Journal) {
     let journal = JOURNAL
         .try_with(|j| {
             j.try_borrow_mut().ok().and_then(|mut j| {
-                std::mem::replace(
-                    &mut *j,
-                    Some(Journaling {
-                        entries: Vec::new(),
-                        overflowed: false,
-                        mark: (spent0, asked0),
-                        depth: 0,
-                    }),
-                )
+                j.replace(Journaling {
+                    entries: Vec::new(),
+                    overflowed: false,
+                    mark: (spent0, asked0),
+                    depth: 0,
+                })
             })
         })
         .ok()
