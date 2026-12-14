@@ -82,6 +82,27 @@ pub fn net_counts() -> [u64; 8] {
     march::net_counts()
 }
 
+/// What the net's refusals end with (`march/proven/net.rs`: an answer
+/// whose curves do not divide the faces as they lie, [`UNSEPARATED`], or
+/// one the net could not finish checking): which way to move a body for
+/// the boolean to be built. As measured by the nineteenth review's second
+/// look (2026-12-14) on a row of wells in a spline face resting on a
+/// plate, which the net refused: moved toward or away from the other
+/// body, across the faces, by a fraction of the tolerance either way, the
+/// booleans were built right; slid along the faces by one to a hundred
+/// tolerances, they were refused word for word; moved across by one to
+/// ten tolerances, they met other refusals (faces lying on one another
+/// over part, a piece within the tolerance of a face) or were built,
+/// depending on the way. So the advice names the direction and the size
+/// that worked both ways, without a number (the tolerance is the
+/// document's).
+macro_rules! not_built_advice {
+    () => {
+        "not built yet: move one body a fraction of the tolerance toward or away from the other where their faces nearly meet; sliding it along those faces does not help"
+    };
+}
+pub(crate) use not_built_advice;
+
 /// The words of the refusal of an intersection whose curves do not divide
 /// the two surfaces as they lie (`march/proven/net.rs`): along a line of
 /// one surface, the curves are crossed an odd number of times between two
@@ -89,8 +110,12 @@ pub fn net_counts() -> [u64; 8] {
 /// one side, or an even number between two such places on opposite sides.
 /// One text for both of the ways an answer comes to that, a curve left out
 /// and a curve given twice (the net cannot tell which), ending with what
-/// can be done, as the kernel's refusals of what is not built yet do.
-pub const UNSEPARATED: &str = "the curves where two faces cross do not divide them as they lie: along a line of one face they are crossed an odd number of times between two places where that face lies twice the tolerance or more to one side of the other, or an even number of times between two such places on opposite sides (often a curve left out, or one given twice); not built yet: move one body a little";
+/// can be done (`not_built_advice`), as the kernel's refusals of what is
+/// not built yet do.
+pub const UNSEPARATED: &str = concat!(
+    "the curves where two faces cross do not divide them as they lie: along a line of one face they are crossed an odd number of times between two places where that face lies twice the tolerance or more to one side of the other, or an even number of times between two such places on opposite sides (often a curve left out, or one given twice); ",
+    not_built_advice!()
+);
 
 /// Whether `error` is the net's refusal of a march's answer
 /// (`march/proven/net.rs`): its curves do not divide the two surfaces as
