@@ -463,11 +463,16 @@ impl Journaling {
         self.mark = now;
     }
 
+    /// Never to be put in: the work is done again in its place.
+    fn give_up(&mut self) {
+        self.overflowed = true;
+        self.entries = Vec::new();
+    }
+
     /// Writes `entry` down, while the journal keeps any more.
     fn push(&mut self, entry: Entry) {
         if self.entries.len() >= JOURNAL_MOST {
-            self.overflowed = true;
-            self.entries = Vec::new();
+            self.give_up();
         }
         if !self.overflowed {
             self.entries.push(entry);
@@ -512,6 +517,12 @@ impl Open {
                 journal.depth = journal.depth.saturating_add(1);
                 if outermost {
                     journal.plain_until((spent(), asked()));
+                } else {
+                    // A question asked while another is answered: written
+                    // into that one, it would not be asked of the
+                    // operation's marks where the journal is put in, and
+                    // charged again there. Given up.
+                    journal.give_up();
                 }
                 Open {
                     outermost,
@@ -595,8 +606,13 @@ impl Open {
 /// the caller keeps of its own beside the ledger (a budget of held trees)
 /// it writes down with [`journal_event`] and asks again in order when it
 /// is put in. A journal that would hold more than [`JOURNAL_MOST`]
-/// entries, or whose work opens marks of its own ([`asked_within`] where
-/// the operation has none), is given up: it never fits.
+/// entries, whose work opens a bound of its own ([`asked_within`],
+/// [`within`]: reached there, it may not be where the journal is put in)
+/// or asks a question while it answers another ([`question`] inside
+/// [`question`] or [`once_asked`]: the inner one would not be asked of the
+/// operation's marks where the journal is put in), is given up: it never
+/// fits, and the work is done again in its place (the review of
+/// 2026-12-14, J1 and J2; neither happens in today's work).
 ///
 /// Outside an ordinary region (inside an [`uncounted`] or [`unasked`]
 /// one, or under a bound on the count, [`within`], whose marks are the
@@ -697,6 +713,21 @@ pub fn journaled<R>(work: impl FnOnce() -> R) -> (R, Journal) {
         });
     drop(back);
     (made, journal)
+}
+
+/// Gives up the journal being kept on this thread, if any ([`journaled`]):
+/// it never fits, and the work is done again in its place. For what a
+/// journal cannot put in as it would be done there: a bound or a question
+/// opened inside the work, or what the caller's own bookkeeping
+/// ([`journal_event`]) cannot allow ahead of the place.
+pub fn give_up_journal() {
+    let _ = JOURNAL.try_with(|journal| {
+        if let Ok(mut journal) = journal.try_borrow_mut()
+            && let Some(journal) = journal.as_mut()
+        {
+            journal.give_up();
+        }
+    });
 }
 
 /// Writes down something of the caller's own (its `kind` and two
@@ -865,18 +896,10 @@ pub fn asked_within<R>(units: u64, work: impl FnOnce() -> R) -> R {
             _ => false,
         })
         .unwrap_or(false);
-    if outermost {
-        // Marks of its own, which a journal being kept cannot ask again
-        // where it is put in: that journal is given up.
-        let _ = JOURNAL.try_with(|journal| {
-            if let Ok(mut journal) = journal.try_borrow_mut()
-                && let Some(journal) = journal.as_mut()
-            {
-                journal.overflowed = true;
-                journal.entries = Vec::new();
-            }
-        });
-    }
+    // A bound of its own inside work done ahead, or marks of its own:
+    // reached there, or asked of there, it may not be where the work is
+    // put in (`journaled`).
+    give_up_journal();
     let _forget = Forget(outermost);
     work()
 }
@@ -1109,6 +1132,9 @@ pub fn within<R>(units: u64, work: impl FnOnce() -> R) -> R {
             }
         }
     }
+    // A bound of its own inside work done ahead: reached there, it may
+    // not be where the work is put in (`journaled`).
+    give_up_journal();
     let earlier = LIMIT.try_with(Cell::get).unwrap_or(u64::MAX);
     let ends = spent().saturating_add(units).min(earlier);
     let _ = LIMIT.try_with(|limit| limit.set(ends));
@@ -1373,6 +1399,54 @@ mod tests {
             let before = spent();
             let ((), journal) = journaled(|| charge(3));
             assert_eq!((spent() - before, journal.most()), (3, (0, 0)));
+        });
+    }
+
+    /// A question asked while another is answered (J1 of the review of
+    /// 2026-12-14): written into the outer one, the inner one would not be
+    /// asked of the operation's marks where the journal is put in, and
+    /// asked again later there it would be paid twice (in place the
+    /// ledger grows by 6 here, put in by 11). The journal is given up, so
+    /// the work is done again in its place; questions one after the other
+    /// are kept.
+    #[test]
+    fn a_question_asked_inside_another_gives_the_journal_up() {
+        let nested = || {
+            question(1, 20, usize::MAX, |first| {
+                if first {
+                    charge(1);
+                }
+                ask(21);
+                ((), (3, 6), (0, 0))
+            });
+        };
+        asked_within(u64::MAX, || {
+            let ((), journal) = journaled(nested);
+            assert!(!journal.fits(), "a question inside a question was kept");
+            assert!(journal.is_empty());
+            let ((), journal) = journaled(|| {
+                ask(22);
+                ask(23);
+            });
+            assert!(journal.fits() && journal.len() == 2, "{journal:?}");
+        });
+    }
+
+    /// A bound opened inside work done ahead (J2 of the review of
+    /// 2026-12-14): the work asks every question of marks of its own, so it
+    /// can reach a bound of its own there where in its place it would not,
+    /// and what the journal fits under is only the bounds in force where
+    /// it is put in. The journal is given up, on the ledger and on the
+    /// count alike.
+    #[test]
+    fn a_bound_opened_inside_work_done_ahead_gives_the_journal_up() {
+        asked_within(u64::MAX, || {
+            let ((), journal) = journaled(|| asked_within(10, || ask(30)));
+            assert!(!journal.fits(), "a bound on the ledger inside was kept");
+            let ((), journal) = journaled(|| within(10, || charge(1)));
+            assert!(!journal.fits(), "a bound on the count inside was kept");
+            let ((), journal) = journaled(|| ask(31));
+            assert!(journal.fits());
         });
     }
 
