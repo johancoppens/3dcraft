@@ -206,7 +206,10 @@ pub(in crate::intersect) fn refused(error: &GeomError) -> bool {
 }
 
 /// The words of [`out_of_pieces`].
-const OUT_OF_PIECES: &str = "the curves where two faces cross could not be checked against how the faces lie: the check needs more pieces of the faces than their spans and the places it found allow; not built yet: move one body a little";
+const OUT_OF_PIECES: &str = concat!(
+    "the curves where two faces cross could not be checked against how the faces lie: the check needs more pieces of the faces than their spans and the places it found allow; ",
+    crate::intersect::not_built_advice!()
+);
 
 /// The refusal of a net that needs more pieces than its allowance
 /// ([`Net::allowed`]).
@@ -215,7 +218,10 @@ fn out_of_pieces() -> GeomError {
 }
 
 /// The words of [`untold`].
-const UNTOLD: &str = "the curves where two faces cross could not be checked against how the faces lie: on a piece of them, which side of the other face one lies on could not be told; not built yet: move one body a little";
+const UNTOLD: &str = concat!(
+    "the curves where two faces cross could not be checked against how the faces lie: on a piece of them, which side of the other face one lies on could not be told; ",
+    crate::intersect::not_built_advice!()
+);
 
 /// The refusal of a net that meets a piece it cannot close.
 fn untold() -> GeomError {
@@ -1783,5 +1789,23 @@ impl Marcher {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The net's three refusals end in one advice, the one the review
+    /// measured (`crate::intersect::not_built_advice`).
+    #[test]
+    fn the_net_refusals_end_in_one_advice() {
+        let advice = crate::intersect::not_built_advice!();
+        for words in [
+            crate::intersect::UNSEPARATED,
+            super::OUT_OF_PIECES,
+            super::UNTOLD,
+        ] {
+            assert!(words.ends_with(advice), "{words}");
+            assert!(!words.contains("a little"), "{words}");
+        }
     }
 }
