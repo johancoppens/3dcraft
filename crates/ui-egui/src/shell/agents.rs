@@ -715,7 +715,8 @@ impl Shell {
     /// its text goes and what to do after; the text itself, whole (wrapped,
     /// never cut), which is exactly what its Copy copies; Copy, which says
     /// Copied for a moment. Then `craft3d-cli mcp setup`, which adds 3DCraft
-    /// to every tool it finds on the computer at once, with its own Copy.
+    /// to every tool it finds on the computer at once, with its own Copy;
+    /// in a window with a port of its own, a sentence in its place.
     /// Their places, by name: `agent-client`, `copy-connect`, `copy-setup`.
     fn agents_connect(
         &mut self,
@@ -753,22 +754,23 @@ impl Shell {
         if let Some(key) = shown.servers_key {
             kit.paragraph(ui, &merge_advice(key), true);
         }
-        // `mcp setup` writes the plain bridge, which finds a window by
-        // discovery: never one started with a port and token file of its
-        // own, whose texts above name them. There it is not offered.
-        let offer_setup = setup.window.is_none();
-        if !setup.cli_prefix.is_empty() {
-            kit.paragraph(ui, &appimage_advice(offer_setup), true);
+        if let Some(advice) = copy_again_advice(setup) {
+            kit.paragraph(ui, &advice, true);
         }
         let copy = self
             .copy_button(ui, kit, &shown.text, true)
             .on_hover_text(format!("Copy this for {}", shown.client.label()));
         hits.push(("copy-connect".to_string(), copy.rect));
-        if !offer_setup {
+        // `mcp setup` writes the plain bridge, which finds a window by
+        // discovery: never one started with a port and token file of its
+        // own, whose texts above name them. There a sentence stands in its
+        // place.
+        if setup.window.is_some() {
+            kit.paragraph(ui, OWN_PORT_ADVICE, true);
             return hits;
         }
         // Every tool at once, from a terminal (`craft3d-cli mcp setup`).
-        kit.paragraph(ui, &setup_advice(setup.setup_for_powershell()), true);
+        kit.paragraph(ui, &setup_advice(setup), true);
         let line = setup.setup_command();
         kit.code_block(ui, "", &line);
         let copy = self.copy_button(ui, kit, &line, false).on_hover_text(
@@ -1192,6 +1194,24 @@ pub fn merge_advice(key: &str) -> String {
     )
 }
 
+/// What the panel says under the text when that names a copy of 3DCraft
+/// whose path an update changes, so the text is to be copied again then:
+/// an AppImage, whose file name holds its version
+/// ([`appimage_advice`]), or on Windows a copy that is not the installer's,
+/// such as one unzipped into a folder of its own, whose name holds the
+/// version too ([`unzipped_advice`]). `None` for a program an update
+/// leaves where it is (installed, or by its name on the `PATH`).
+pub fn copy_again_advice(setup: &AgentSetup) -> Option<String> {
+    let setup_below = setup.window.is_none();
+    if !setup.cli_prefix.is_empty() {
+        Some(appimage_advice(setup_below))
+    } else if setup.windows && !setup.cli_on_path && setup.cli.contains(['\\', '/']) {
+        Some(unzipped_advice(setup_below))
+    } else {
+        None
+    }
+}
+
 /// What the panel says under the text when the program is an AppImage,
 /// whose file name holds its version: `setup_below` when the `mcp setup`
 /// line is shown under it.
@@ -1203,13 +1223,37 @@ pub fn appimage_advice(setup_below: bool) -> String {
     }
 }
 
-/// The sentence over the `mcp setup` line; `powershell` when the line is
-/// PowerShell's form, with `&` in front.
-pub fn setup_advice(powershell: bool) -> String {
+/// What the panel says under the text for a Windows copy that is not the
+/// installer's, such as the zip's, whose folder holds its version:
+/// `setup_below` when the `mcp setup` line is shown under it.
+pub fn unzipped_advice(setup_below: bool) -> String {
+    if setup_below {
+        "This names this copy's folder: after you unzip a newer 3DCraft into another folder, copy this again (or run the line below again).".to_string()
+    } else {
+        "This names this copy's folder: after you unzip a newer 3DCraft into another folder, copy this again.".to_string()
+    }
+}
+
+/// What the panel says in place of the `mcp setup` line in a window
+/// started with a port and token file of its own, which that line's
+/// configurations never reach.
+pub const OWN_PORT_ADVICE: &str = "This window has a port of its own: give each AI tool the text above. craft3d-cli mcp setup connects tools to windows that allow agents with the switch.";
+
+/// The sentence over the `mcp setup` line of `setup`: what the line does;
+/// for PowerShell's form, with `&` in front, how Command Prompt takes it;
+/// for the bare `craft3d-cli` the installer put on the `PATH`, what to do
+/// in a terminal that was open before the installation and so does not
+/// know it.
+pub fn setup_advice(setup: &AgentSetup) -> String {
     let mut text = "Use several of these tools? Run this line in a terminal: it adds 3DCraft to each one it finds on this computer, and prints the line to run for Claude Code and Codex. To see first what it would change, add --dry-run at the end.".to_string();
-    if powershell {
+    if setup.setup_for_powershell() {
         text.push_str(
             " The line is for PowerShell; in Command Prompt, leave out the & at the start.",
+        );
+    }
+    if setup.cli_on_path {
+        text.push_str(
+            " If the terminal says it does not know craft3d-cli, close it and open a new one: it was open before 3DCraft was installed.",
         );
     }
     text

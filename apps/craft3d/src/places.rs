@@ -678,6 +678,8 @@ mod tests {
                 vec![
                     (r"C:\Program Files\3DCraft\craft3d-cli.exe", Vec::new()),
                     (r"C:\Users\me\it's\craft3d-cli.exe", Vec::new()),
+                    // Quoted on Windows by both crates (the second look's S1).
+                    (r"C:\Tools\a,b=c\craft3d-cli.exe", Vec::new()),
                 ],
             ),
         ] {

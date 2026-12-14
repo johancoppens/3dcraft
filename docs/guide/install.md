@@ -293,12 +293,16 @@ With the steps below, **the agent models in the window you are watching**. That 
    the AppImage it is the AppImage itself, followed by `cli`. The AppImage's file name holds its version,
    so after you update to a new AppImage, copy the text again (or run `mcp setup` again). On Windows,
    installed with the installer, the line is just `craft3d-cli mcp setup`: the installer puts its folder
-   on your `PATH`, and PowerShell and Command Prompt both run it. A copy unpacked from the zip into a
-   folder whose name has a space gets PowerShell's form, `& "C:\…\craft3d-cli.exe" mcp setup`; in Command
-   Prompt, leave out the `&` at the start. Neither Windows line has been tried yet on a real Windows. A
-   window started with a port and token file of its own (`--control PORT --control-token-file FILE`)
-   shows no `mcp setup` line: what it writes finds windows by **Allow AI agents**, and the tools' texts
-   above name that window's port and file instead. Nothing secret is in the panel: there is no password
+   on your `PATH`, and PowerShell and Command Prompt both run it in a terminal opened after the
+   installation (a terminal that was already open does not know it yet: close it and open a new one). A
+   copy unpacked from the zip into a folder whose path needs quotes (a space, a letter such as é, or a
+   sign such as `&` or `'`) gets PowerShell's form, `& "C:\…\craft3d-cli.exe" mcp setup`; in Command
+   Prompt, leave out the `&` at the start. The zip's folder holds its version too, so after you unzip a
+   newer 3DCraft, copy the text again (or run `mcp setup` again). Neither Windows line has been tried yet
+   on a real Windows. A window started with a port and token file of its own (`--control PORT
+   --control-token-file FILE`) shows no `mcp setup` line, and says why in its place: what that line
+   writes finds windows by **Allow AI agents**, and the tools' texts above name that window's port and
+   file instead. Nothing secret is in the panel: there is no password
    to copy or keep. Restart your AI tool after you change its configuration.
 3. **Ask the agent something** ([Working with an AI agent](agent.md)), such as "Make a 40 × 20 × 10 mm
    block in 3DCraft". The block appears in the window. The pill turns indigo and says **Claude Code

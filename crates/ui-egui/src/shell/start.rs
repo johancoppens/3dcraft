@@ -474,11 +474,15 @@ pub const MCP_SERVER_NAME: &str = "3dcraft";
 /// `text` as one word of a command line: as it is when it needs no
 /// quotes; else in single quotes for a POSIX shell (a `'` in it written
 /// `'\''`), or in double quotes for Windows (where a path cannot hold a
-/// `"`).
+/// `"`). On Windows a `,` or `=` needs them too: Command Prompt splits a
+/// word at either, and PowerShell ends a bare word at a `,`.
 pub fn shell_word(text: &str, windows: bool) -> String {
     let plain = !text.is_empty()
         && text.chars().all(|c| {
-            c.is_ascii_alphanumeric() || "_-./:=@+,".contains(c) || (windows && c == '\\')
+            c.is_ascii_alphanumeric()
+                || "_-./:@+".contains(c)
+                || (!windows && "=,".contains(c))
+                || (windows && c == '\\')
         });
     if plain {
         text.to_string()
@@ -2063,6 +2067,35 @@ mod tests {
         assert_eq!(
             posix.claude_command(),
             "claude mcp add --scope user 3dcraft -- '/opt/3D Craft/craft3d-cli' mcp --bridge"
+        );
+    }
+
+    /// A `,` or `=` in a Windows path: Command Prompt splits a word at
+    /// either, PowerShell ends a bare word at a `,`; so the path is quoted
+    /// and the `mcp setup` line is PowerShell's form. A POSIX shell takes
+    /// both as they are (2026-12-14, the second look's S1).
+    #[test]
+    fn on_windows_a_comma_or_an_equals_sign_is_quoted_too() {
+        let path = r"C:\Tools\a,b=c\craft3d-cli.exe";
+        assert_eq!(shell_word(path, true), format!("\"{path}\""));
+        assert_eq!(shell_word(r"C:\a,b\t", true), r#""C:\a,b\t""#);
+        assert_eq!(shell_word(r"C:\a=b\t", true), r#""C:\a=b\t""#);
+        assert_eq!(shell_word("/opt/a,b=c/cli", false), "/opt/a,b=c/cli");
+        let setup = AgentSetup {
+            cli: path.to_string(),
+            cli_prefix: Vec::new(),
+            windows: true,
+            cli_on_path: false,
+            window: None,
+        };
+        assert!(setup.setup_for_powershell());
+        assert_eq!(
+            setup.setup_command(),
+            r#"& "C:\Tools\a,b=c\craft3d-cli.exe" mcp setup"#
+        );
+        assert_eq!(
+            setup.claude_command(),
+            r#"claude mcp add --scope user 3dcraft -- "C:\Tools\a,b=c\craft3d-cli.exe" mcp --bridge"#
         );
     }
 

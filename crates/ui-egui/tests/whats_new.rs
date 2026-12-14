@@ -117,6 +117,8 @@ struct Window {
     ctx: egui::Context,
     time: f64,
     size: egui::Vec2,
+    /// What the last frame painted.
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Window {
@@ -125,7 +127,24 @@ impl Window {
             ctx: egui::Context::default(),
             time: 0.0,
             size: vec2(width, height),
+            shapes: Vec::new(),
         }
+    }
+
+    /// The texts the last frame painted, each as one piece.
+    fn texts(&self) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &self.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
     }
 
     fn frame(&mut self, shell: &mut Shell, session: &mut Session, events: Vec<Event>) {
@@ -138,6 +157,7 @@ impl Window {
         };
         let mut output = self.ctx.run_ui(input, |ui| shell.ui(ui, session));
         output.textures_delta.clear();
+        self.shapes = output.shapes;
     }
 
     fn frames(&mut self, shell: &mut Shell, session: &mut Session, count: usize) {
@@ -952,34 +972,39 @@ fn the_low_line_counts_the_known_limitations_apart_for_every_release() {
         let added = of("Added");
         let others = section.entries.len() - limits - results - added;
         let (lead, tail) = notes.low_line();
-        let line = format!("{lead}{tail}");
-        println!("{running} after {before}: {line}");
-        let said = |n: usize, what: &str| line.contains(&format!("{n} {what}"));
-        assert_eq!(
-            limits > 0,
-            line.contains("known limitation"),
-            "{running}: {line}"
-        );
-        if limits > 0 {
-            assert!(said(limits, "known limitation"), "{running}: {line}");
-        }
-        assert_eq!(
-            others > 0,
-            line.contains("changed and fixed"),
-            "{running}: {line}"
-        );
-        if others > 0 {
-            assert!(said(others, "changed and fixed"), "{running}: {line}");
-        }
+        println!("{running} after {before}: {lead}{tail}");
+        // The whole line, built from those counts: no count can pass for
+        // another that ends in it (2026-12-14, the second look's S7: *15
+        // new* passed for 5).
+        let expected_lead = match results {
+            0 => String::new(),
+            1 => "1 result may differ from before".to_string(),
+            n => format!("{n} results may differ from before"),
+        };
+        let mut parts = Vec::new();
         if added > 0 {
-            assert!(said(added, "new"), "{running}: {line}");
+            parts.push(format!("{added} new"));
         }
-        if results > 0 {
-            assert!(
-                lead.starts_with(&format!("{results} result")),
-                "{running}: {line}"
-            );
+        if others > 0 {
+            parts.push(format!("{others} changed and fixed"));
         }
+        match limits {
+            0 => {}
+            1 => parts.push("1 known limitation".to_string()),
+            n => parts.push(format!("{n} known limitations")),
+        }
+        let expected_tail = if parts.is_empty() {
+            String::new()
+        } else if expected_lead.is_empty() {
+            parts.join(", ")
+        } else {
+            format!(", {}", parts.join(", "))
+        };
+        assert_eq!(
+            (lead.as_str(), tail.as_str()),
+            (expected_lead.as_str(), expected_tail.as_str()),
+            "{running}"
+        );
     }
 }
 
@@ -1029,6 +1054,44 @@ fn a_card_whose_line_cannot_carry_its_notes_comes_up_whole() {
         let (shell, _, _) = started(Some(counted.clone()), width, height);
         assert!(shell.whats_new_low(), "{at}");
     }
+}
+
+/// A group of words with no entry has no count beside its heading
+/// (2026-12-14, the second look's S4: *Results that may differ from
+/// before 0* stood over words saying a result may differ, and *New 0* over
+/// words on what is new). A group with entries keeps its count.
+#[test]
+fn a_heading_over_words_alone_has_no_count() {
+    let one = |text: &str| {
+        WhatsNew::for_start(&Changelog::parse(text).unwrap(), v("0.2.0"), Seen::Earlier).unwrap()
+    };
+    let words = one(
+        "## [0.2.0]\n\n### Results that changed\n\nA volume measured before may differ now.\n\n### Added\n\nSeveral small things.\n\n### Fixed\n\n- **x.**\n\n## [0.1.0]\n",
+    );
+    assert!(!words.starts_low());
+    let (shell, _, window) = started(Some(words), 1920.0, 1080.0);
+    assert!(!shell.whats_new_low());
+    let texts = window.texts();
+    for title in [RESULTS_TITLE, NEW_TITLE] {
+        assert!(texts.iter().any(|t| t == title), "{title}: {texts:#?}");
+    }
+    assert!(!texts.iter().any(|t| t == "0"), "{texts:#?}");
+    // With entries, the count stands beside the heading.
+    let counted = one(
+        "## [0.2.0]\n\n### Results that changed\n\nA volume measured before may differ now.\n\n- **v.**\n- **w.**\n\n### Added\n\n- **a.**\n- **b.**\n- **c.**\n\n## [0.1.0]\n",
+    );
+    let (mut shell, mut session, mut window) = started(Some(counted), 1920.0, 1080.0);
+    call(
+        &mut shell,
+        &mut session,
+        "ui.set",
+        json!({"whatsNew": {"expanded": true}}),
+    );
+    window.frames(&mut shell, &mut session, 2);
+    assert!(!shell.whats_new_low());
+    let texts = window.texts();
+    assert!(texts.iter().any(|t| t == "2"), "{texts:#?}");
+    assert!(texts.iter().any(|t| t == "3"), "{texts:#?}");
 }
 
 /// `ui.set {"whatsNew": {"expanded": false}}` folds an unfolded card back

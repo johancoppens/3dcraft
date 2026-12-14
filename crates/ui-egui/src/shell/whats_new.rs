@@ -641,12 +641,14 @@ impl Shell {
         let results_said = notes.said(|kind| kind == Kind::Results);
         if !results.is_empty() || !results_said.is_empty() {
             let top = ui.cursor().top();
+            // A count only over entries: a group of words alone has none
+            // to count, and a 0 beside the warning would contradict them.
             heading(
                 ui,
                 kit,
                 Some((Glyph::Warning, s.attention)),
                 RESULTS_TITLE,
-                Some(results.len()),
+                (!results.is_empty()).then_some(results.len()),
             );
             // The changelog's own words for what such an entry means, or
             // ours where it has none.
@@ -675,7 +677,13 @@ impl Shell {
         let added_said = notes.said(|kind| kind == Kind::Added);
         if !added.is_empty() || !added_said.is_empty() {
             let top = ui.cursor().top();
-            heading(ui, kit, None, NEW_TITLE, Some(added.len()));
+            heading(
+                ui,
+                kit,
+                None,
+                NEW_TITLE,
+                (!added.is_empty()).then_some(added.len()),
+            );
             let texts: Vec<&str> = added_said.iter().map(|(_, text)| *text).collect();
             said(ui, &texts);
             for line in &added {

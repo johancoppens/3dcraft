@@ -15,7 +15,10 @@
 )]
 
 use craft3d_engine::{Session, Workspace};
-use craft3d_ui_egui::shell::agents::{appimage_advice, merge_advice, setup_advice};
+use craft3d_ui_egui::shell::agents::{
+    OWN_PORT_ADVICE, appimage_advice, copy_again_advice, merge_advice, setup_advice,
+    unzipped_advice,
+};
 use craft3d_ui_egui::shell::{AgentSetup, McpClient};
 use craft3d_ui_egui::{AgentClient, AgentRoot, AgentsStatus, Shell};
 use egui::{Event, Pos2, vec2};
@@ -301,8 +304,10 @@ fn the_panel_offers_mcp_setup_for_every_tool_at_once() {
     assert_eq!(line, "'/opt/3D Craft/craft3d-cli' mcp setup");
     assert!(window.painted_whole(&line), "{:#?}", window.texts());
     // What it does, and where --dry-run goes; no shell named.
-    assert!(window.painted(&setup_advice(false)));
-    assert!(!setup_advice(false).contains("PowerShell"));
+    let advice = setup_advice(&setup());
+    assert!(window.painted(&advice));
+    assert!(!advice.contains("PowerShell"), "{advice}");
+    assert!(!advice.contains("open a new one"), "{advice}");
     let copy = hit(&shell, "copy-setup");
     window.copied.clear();
     window.click(&mut shell, &mut session, copy.center());
@@ -413,7 +418,17 @@ fn on_windows_the_setup_line_runs_in_the_shell_it_names() {
     let line = installed.setup_command();
     assert_eq!(line, "craft3d-cli mcp setup");
     assert!(window.painted_whole(&line), "{:#?}", window.texts());
-    assert!(window.painted(&setup_advice(false)));
+    // It relies on the installer's PATH, which a terminal open from before
+    // the installation does not know (the second look's S2).
+    let advice = setup_advice(&installed);
+    assert!(
+        advice.ends_with(
+            " If the terminal says it does not know craft3d-cli, close it and open a new one: it was open before 3DCraft was installed."
+        ),
+        "{advice}"
+    );
+    assert!(!advice.contains("PowerShell"), "{advice}");
+    assert!(window.painted(&advice));
     window.copied.clear();
     let copy = hit(&shell, "copy-setup");
     window.click(&mut shell, &mut session, copy.center());
@@ -436,11 +451,12 @@ fn on_windows_the_setup_line_runs_in_the_shell_it_names() {
         r#"& "C:\Users\me\Downloads\3DCraft 0.4.0\craft3d-cli.exe" mcp setup"#
     );
     assert!(window.painted_whole(&line), "{:#?}", window.texts());
-    let advice = setup_advice(true);
+    let advice = setup_advice(&portable);
     assert!(
         advice.contains("PowerShell") && advice.contains("Command Prompt"),
         "{advice}"
     );
+    assert!(!advice.contains("open a new one"), "{advice}");
     assert!(window.painted(&advice));
     window.copied.clear();
     let copy = hit(&shell, "copy-setup");
@@ -467,7 +483,12 @@ fn a_window_with_its_own_port_offers_no_setup_line() {
     );
     assert!(window.painted_whole(&shown.text));
     assert!(!window.painted(&own.setup_command()));
-    assert!(!window.painted(&setup_advice(false)));
+    assert!(!window.painted(&setup_advice(&own)));
+    // A sentence in its place, so the person knows why and what to do
+    // (the second look's S11).
+    assert!(window.painted(OWN_PORT_ADVICE), "{:#?}", window.texts());
+    let (_session, _shell, window) = popover_with(setup());
+    assert!(!window.painted(OWN_PORT_ADVICE));
     assert!(
         shell
             .agents_popover_hits()
@@ -510,4 +531,47 @@ fn the_appimage_says_to_copy_again_after_an_update() {
     };
     let (_session, _shell, window) = popover_with(own);
     assert!(window.painted(&appimage_advice(false)));
+}
+
+/// A Windows copy that is not the installer's, such as the zip's, whose
+/// folder holds its version: the panel says to copy the text again after
+/// unzipping a newer 3DCraft, as for the AppImage (2026-12-14, the second
+/// look's S8). Not said for the installer's copy, which an update keeps
+/// where it is, nor elsewhere than on Windows.
+#[test]
+fn the_windows_zip_says_to_copy_again_after_an_update() {
+    let unzipped = AgentSetup {
+        cli: r"C:\Users\me\Downloads\3dcraft-0.4.0-x86_64-windows\craft3d-cli.exe".to_string(),
+        cli_prefix: Vec::new(),
+        windows: true,
+        cli_on_path: false,
+        window: None,
+    };
+    assert_eq!(copy_again_advice(&unzipped), Some(unzipped_advice(true)));
+    let (_session, _shell, window) = popover_with(unzipped.clone());
+    assert!(
+        window.painted(&unzipped_advice(true)),
+        "{:#?}",
+        window.texts()
+    );
+    assert!(!window.painted(&appimage_advice(true)));
+    let installed = AgentSetup {
+        cli: r"C:\Program Files\3DCraft\craft3d-cli.exe".to_string(),
+        cli_on_path: true,
+        ..unzipped.clone()
+    };
+    assert_eq!(copy_again_advice(&installed), None);
+    let (_session, _shell, window) = popover_with(installed);
+    assert!(!window.painted(&unzipped_advice(true)));
+    assert!(!window.painted(&unzipped_advice(false)));
+    assert_eq!(copy_again_advice(&setup()), None);
+    let (_session, _shell, window) = popover_with(setup());
+    assert!(!window.painted(&unzipped_advice(true)));
+    // With a window of its own there is no line below to run again.
+    let own = AgentSetup {
+        window: Some((7911, r"C:\Users\me\my token".to_string())),
+        ..unzipped
+    };
+    let (_session, _shell, window) = popover_with(own);
+    assert!(window.painted(&unzipped_advice(false)));
 }

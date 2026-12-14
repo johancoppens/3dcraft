@@ -746,7 +746,7 @@ impl Kit {
     ) -> egui::LayerId {
         egui::LayerId::new(
             egui::Order::Foreground,
-            ui.make_persistent_id(id_salt).with("menu"),
+            dropdown_list_id(ui.make_persistent_id(id_salt)),
         )
     }
 
@@ -830,7 +830,7 @@ impl Kit {
         if open {
             let menu = Kit::new(&self.t, Ground::Plate);
             // The layer `dropdown_layer` names.
-            let area = egui::Area::new(id.with("menu"))
+            let area = egui::Area::new(dropdown_list_id(id))
                 .order(egui::Order::Foreground)
                 .fixed_pos(rect.left_bottom() + vec2(0.0, 2.0))
                 .show(ui.ctx(), |ui| {
@@ -868,6 +868,12 @@ impl Kit {
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, &label));
         response
     }
+}
+
+/// The id of the area that holds the open list of the dropdown whose id is
+/// `id`: [`Kit::dropdown`] shows it, [`Kit::dropdown_layer`] names it.
+fn dropdown_list_id(id: egui::Id) -> egui::Id {
+    id.with("menu")
 }
 
 /// The corner radius that makes a pill of height `h`.

@@ -1312,6 +1312,41 @@ fn places_for_print(root: &Path, platform: Platform) -> Places {
     places(root, platform)
 }
 
+/// A `,` or `=` in a Windows path is quoted: Command Prompt splits a word
+/// at either, PowerShell ends a bare word at a `,`. A POSIX shell takes
+/// both as they are (2026-12-14).
+#[test]
+fn on_windows_a_comma_or_an_equals_sign_is_quoted_too() {
+    assert_eq!(
+        shell_word(r"C:\Tools\a,b=c\craft3d-cli.exe", true),
+        r#""C:\Tools\a,b=c\craft3d-cli.exe""#
+    );
+    assert_eq!(shell_word(r"C:\a,b\t", true), r#""C:\a,b\t""#);
+    assert_eq!(shell_word(r"C:\a=b\t", true), r#""C:\a=b\t""#);
+    assert_eq!(shell_word("/opt/a,b=c/cli", false), "/opt/a,b=c/cli");
+    let root = root("print-comma");
+    let before = snapshot(&root);
+    let windows = places_for_print(&root, Platform::Windows);
+    make_folder(&windows, Client::ClaudeCode);
+    let after_folder = snapshot(&root);
+    assert_ne!(before, after_folder);
+    let command = ServerCommand::bridge(r"C:\Tools\a,b=c\craft3d-cli.exe".to_string(), Vec::new());
+    let Outcome::PrintOnly { run, .. } =
+        plan(&windows, &command, &[Client::ClaudeCode], Mode::Connect)
+            .remove(0)
+            .outcome
+    else {
+        panic!();
+    };
+    assert_eq!(
+        run.as_deref(),
+        Some(
+            r#"claude mcp add --scope user 3dcraft -- "C:\Tools\a,b=c\craft3d-cli.exe" mcp --bridge"#
+        )
+    );
+    assert_eq!(snapshot(&root), after_folder);
+}
+
 #[test]
 fn notes_go_with_claude_desktop_on_windows_and_with_vs_code() {
     let root = root("notes");

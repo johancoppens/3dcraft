@@ -102,8 +102,9 @@ version since your last visit.
 The card starts as its title and one line, such as *28 results may differ from before, 5 new, 39
 changed and fixed, 8 known limitations*, so that New, Open and the examples stay where they are. A
 click on that line (**Show**) unfolds the card; **Help › What's new** opens it unfolded. Once unfolded,
-it stays unfolded until you close it. Notes with nothing for that line to count, such as a release
-with only a few words about itself, come up unfolded.
+it stays unfolded until you close it. Notes the line cannot carry come up unfolded: a release with
+only a few words about itself, or one whose results that may differ are described in words with no
+entry under them.
 
 Unfolded, it says:
 
@@ -114,8 +115,9 @@ Unfolded, it says:
 2. **About** the version, when the card is of one version: what its release notes say of it as a
    whole.
 3. **New**: what the version adds.
-4. **Also changed and fixed**, folded away: a click on it unfolds the rest, the known limitations
-   included.
+4. **Also changed and fixed**, folded away: a click on it unfolds the rest. When the notes have known
+   limitations it is named **Also changed and fixed, and known limitations**, or **Known limitations**
+   when they are all it holds.
 
 A click on a line unfolds what the release notes say about it. When you skipped versions, the card
 holds them all, the newest first, and each line says which version it is of; its title then says
