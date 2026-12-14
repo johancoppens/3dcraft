@@ -969,7 +969,17 @@ fn remembered(
     // time, its count kept with it, and a hit charges that count.
     let thing = crate::allowance::number_of(&key);
     let first = crate::allowance::first_time(thing);
-    if let Some((result, units, evaluations)) = shelf_find(&key) {
+    // Taken from the shelf only where marching it here would end below
+    // the bound in force (`crate::allowance::fits`): a march asks for the
+    // bound at every step, and past it would have been cut short where the
+    // bound was reached, so it is marched here, as it would be with no
+    // shelf (2026-12-14: an intersection a helper of the section kept, or
+    // an earlier operation, was taken whole past the bound).
+    let marching_fits = |units: u64| {
+        let price = if first { units } else { 0 };
+        crate::allowance::fits(price, price)
+    };
+    if let Some((result, units, evaluations)) = shelf_find_if(&key, marching_fits) {
         if first {
             crate::allowance::charge(units);
         }
@@ -978,18 +988,25 @@ fn remembered(
     }
     let marched = || MARCHED.try_with(std::cell::Cell::get).unwrap_or(0);
     let before = marched();
-    let (result, units) = if first {
-        crate::allowance::measured(|| numeric(a, b, within, tol, taken_up))
+    let ((result, units), asked) = if first {
+        crate::allowance::measured_asked(|| {
+            crate::allowance::measured(|| numeric(a, b, within, tol, taken_up))
+        })
     } else {
         // Paid for already in this operation.
         (
-            crate::allowance::uncounted(|| numeric(a, b, within, tol, taken_up)),
+            (
+                crate::allowance::uncounted(|| numeric(a, b, within, tol, taken_up)),
+                0,
+            ),
             0,
         )
     };
     let evaluations = marched().saturating_sub(before);
     count_march(evaluations);
-    if first && crate::allowance::counting() {
+    // A hit charges what is kept to the count and the ledger alike: an
+    // intersection whose march asked the ledger otherwise is not kept.
+    if first && crate::allowance::counting() && asked == units {
         shelf_put(key, &result, units, evaluations);
     }
     result
@@ -997,12 +1014,25 @@ fn remembered(
 
 /// The intersection asked for by `key`, with the work and the evaluations
 /// it took, from the shelf.
+#[cfg(test)]
 fn shelf_find(key: &str) -> Option<(Result<SurfaceMeeting, GeomError>, u64, u64)> {
+    shelf_find_if(key, |_| true)
+}
+
+/// The intersection asked for by `key`, with the work and the evaluations
+/// it took, from the shelf, where `take` of the work says to take it.
+fn shelf_find_if(
+    key: &str,
+    take: impl FnOnce(u64) -> bool,
+) -> Option<(Result<SurfaceMeeting, GeomError>, u64, u64)> {
     let mut guard = SHELF.lock().unwrap_or_else(PoisonError::into_inner);
     let shelf = &mut *guard;
     shelf.clock = shelf.clock.wrapping_add(1);
     let clock = shelf.clock;
     let kept = shelf.by_key.get_mut(key)?;
+    if !take(kept.units) {
+        return None;
+    }
     let found = (kept.result.clone(), kept.units, kept.evaluations);
     let before = kept.used;
     kept.used = clock;

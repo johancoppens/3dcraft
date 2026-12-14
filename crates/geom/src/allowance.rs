@@ -75,6 +75,24 @@
 //! [`stopping_when`]). The operations of `craft3d_kernel` that enter
 //! through its budget of held trees (the boolean, interference, and the
 //! classification of points) are held to it.
+//!
+//! **Work done ahead** ([`journaled`], 2026-12-14). What an operation is
+//! charged, and so everything decided from its ledger, is what doing its
+//! work in its own order on its own thread charges, whatever other
+//! threads did for it and when. Work done before its place (the outlines
+//! `craft3d_kernel`'s section makes for its helpers) is charged neither
+//! when it is done nor by its cost alone: it is written down (a journal of
+//! what it charged plainly and of every question it asked of the
+//! operation's marks) and put in where the work would have been done,
+//! asking those questions again of the marks as they are there; where it
+//! does not fit under the bound there, it is done again in its place.
+//! And an answer a cache kept whose making asks for the bound (a march)
+//! is taken only where making it would fit ([`fits`]): past that the
+//! making would have been cut short. Until then the ledger of a boolean
+//! refused before its end grew by the outlines of the pairs its helpers
+//! could run ahead, as many as the pool had threads free: the same
+//! boolean was refused at a bound in other words with the pool free and
+//! held (the nineteenth review's dome).
 
 use std::cell::Cell;
 
@@ -120,6 +138,9 @@ thread_local! {
     static SCOPE_ENDS: std::cell::RefCell<Vec<fn()>> = const { std::cell::RefCell::new(Vec::new()) };
     static ONCE: std::cell::RefCell<(u64, std::collections::HashSet<u64>)> =
         std::cell::RefCell::new((0, std::collections::HashSet::new()));
+    /// The journal this thread keeps of work done ahead of its place
+    /// ([`journaled`]); `None` outside one.
+    static JOURNAL: std::cell::RefCell<Option<Journaling>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Charges `units` for the thing numbered `thing` (a tree of a surface, a
@@ -135,8 +156,11 @@ pub fn once(thing: u64, units: u64) {
 
 /// [`once`], and in the ledger what making the thing asked beyond its
 /// count (`asked`, at least `units`: [`costs_of`]) at the operation's first
-/// question for it ([`asked_first_time`]).
+/// question for it ([`asked_first_time`]). In a journal ([`journaled`])
+/// it is written down as asked, to be asked again where the journal is
+/// put in the ledger.
 pub fn once_asked(thing: u64, units: u64, asked: u64) {
+    let open = Open::now();
     let first = first_time(thing);
     if asked_first_time(thing) {
         if first {
@@ -148,6 +172,11 @@ pub fn once_asked(thing: u64, units: u64, asked: u64) {
     } else if first {
         unasked(|| charge(units));
     }
+    open.close(Entry::Once {
+        thing,
+        units,
+        asked,
+    });
 }
 
 /// Whether the operation under the outermost bound in force asks for the
@@ -318,8 +347,476 @@ pub fn asked_first_time_in(group: u64, thing: u64, most: usize) -> bool {
         .unwrap_or(true)
 }
 
-/// This thread's ledger so far (only ever grows): every unit charged and
-/// every unit replayed ([`replay`]).
+/// A question to a cache whose answers an operation pays for once
+/// ([`asked_first_time_in`] of `group`, `thing`, `most`): `answer` is told
+/// whether the operation asks it for the first time, charges as it should
+/// and gives back the answer with what the question costs asked first and
+/// asked again (each the count and the ledger it adds). In a journal
+/// ([`journaled`]) the question is written down with both, so that where
+/// the journal is put in the ledger it is asked again of the operation's
+/// own marks ([`Journal::charge`]).
+pub fn question<V>(
+    group: u64,
+    thing: u64,
+    most: usize,
+    answer: impl FnOnce(bool) -> (V, (u64, u64), (u64, u64)),
+) -> V {
+    let open = Open::now();
+    let (found, first, again) = answer(asked_first_time_in(group, thing, most));
+    open.close(Entry::Question {
+        group,
+        thing,
+        most,
+        first,
+        again,
+    });
+    found
+}
+
+/// Whether work that adds `units` to the count and `more_asked` to the
+/// ledger ends below the bounds in force on this thread (and is not called off,
+/// [`stopping_when`]): then nothing that asks for a bound while it is done
+/// ([`exhausted`]) is told one is reached. What a region holds back is not
+/// added ([`uncounted`], [`unasked`]). For a cache whose making asks for
+/// the bound (a march): an answer found made is taken only where making
+/// it would fit, for past that the making would have been cut short where
+/// the bound was reached.
+pub fn fits(units: u64, more_asked: u64) -> bool {
+    let frozen = FROZEN.try_with(Cell::get).unwrap_or(0) > 0;
+    let held_back = UNASKED.try_with(Cell::get).unwrap_or(0) > 0;
+    let units = if frozen { 0 } else { units };
+    let more_asked = if frozen || held_back { 0 } else { more_asked };
+    let below = |now: u64, more: u64, limit: u64| {
+        limit == u64::MAX || now.checked_add(more).is_some_and(|end| end < limit)
+    };
+    !stopped()
+        && below(
+            spent(),
+            units,
+            LIMIT.try_with(Cell::get).unwrap_or(u64::MAX),
+        )
+        && below(
+            asked(),
+            more_asked,
+            ASKED_LIMIT.try_with(Cell::get).unwrap_or(u64::MAX),
+        )
+}
+
+/// What work done ahead of its place asked of the count and the ledger
+/// ([`journaled`]), in order, for the thread that would have done it to
+/// put in them where it would have ([`Journal::charge`]).
+#[derive(Clone, Debug, Default)]
+pub struct Journal {
+    entries: Vec<Entry>,
+    /// More was asked than a journal keeps ([`JOURNAL_MOST`]), or the
+    /// work opened marks of its own: it is not put in, the work is done
+    /// again in its place ([`Journal::fits`]).
+    overflowed: bool,
+}
+
+/// The most entries a journal keeps: past that it is given up, so that
+/// what work done ahead holds is bounded.
+const JOURNAL_MOST: usize = 1 << 16;
+
+/// One thing a [`Journal`] holds.
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    /// Work charged as it was done: to the count and to the ledger.
+    Plain { count: u64, asked: u64 },
+    /// A question paid for once per operation ([`question`]): what it adds
+    /// to the count and the ledger asked first, and asked again.
+    Question {
+        group: u64,
+        thing: u64,
+        most: usize,
+        first: (u64, u64),
+        again: (u64, u64),
+    },
+    /// A thing asked for with [`once_asked`].
+    Once { thing: u64, units: u64, asked: u64 },
+    /// Something of the caller's own written down ([`journal_event`]).
+    Event { kind: u64, a: u64, b: u64 },
+}
+
+/// A journal being kept ([`journaled`]).
+struct Journaling {
+    entries: Vec<Entry>,
+    /// More was asked than a journal keeps, or the work opened marks of
+    /// its own ([`asked_within`]): it is given up.
+    overflowed: bool,
+    /// The count and the ledger where the last entry ends: what grows past
+    /// them was charged plainly.
+    mark: (u64, u64),
+    /// How many questions are open ([`Open`]): what a question asks inside
+    /// another is that one's.
+    depth: u32,
+}
+
+impl Journaling {
+    /// What was charged plainly since the last entry, written down.
+    fn plain_until(&mut self, now: (u64, u64)) {
+        let count = now.0.saturating_sub(self.mark.0);
+        let asked = now.1.saturating_sub(self.mark.1);
+        if count > 0 || asked > 0 {
+            self.push(Entry::Plain { count, asked });
+        }
+        self.mark = now;
+    }
+
+    /// Writes `entry` down, while the journal keeps any more.
+    fn push(&mut self, entry: Entry) {
+        if self.entries.len() >= JOURNAL_MOST {
+            self.overflowed = true;
+            self.entries = Vec::new();
+        }
+        if !self.overflowed {
+            self.entries.push(entry);
+        }
+    }
+}
+
+/// A question opened in a journal being kept ([`question`],
+/// [`once_asked`]): what was charged plainly before it is written down,
+/// and what the question itself charges is not (it is written down as the
+/// question). Outside a journal, nothing.
+struct Open {
+    /// Open in a journal, outermost (written down when closed).
+    outermost: bool,
+    /// Open in a journal at all (its depth to be lowered when closed).
+    inside: bool,
+    /// Asked in an [`uncounted`] region: it charges and marks nothing, and
+    /// nothing is written down.
+    frozen: bool,
+    /// Asked in an [`unasked`] region: it marks, and charges the count
+    /// alone, and is written down so.
+    unasked: bool,
+}
+
+impl Open {
+    fn now() -> Open {
+        const OUTSIDE: Open = Open {
+            outermost: false,
+            inside: false,
+            frozen: false,
+            unasked: false,
+        };
+        JOURNAL
+            .try_with(|journal| {
+                let Ok(mut journal) = journal.try_borrow_mut() else {
+                    return OUTSIDE;
+                };
+                let Some(journal) = journal.as_mut() else {
+                    return OUTSIDE;
+                };
+                let outermost = journal.depth == 0;
+                journal.depth = journal.depth.saturating_add(1);
+                if outermost {
+                    journal.plain_until((spent(), asked()));
+                }
+                Open {
+                    outermost,
+                    inside: true,
+                    frozen: FROZEN.try_with(Cell::get).unwrap_or(0) > 0,
+                    unasked: UNASKED.try_with(Cell::get).unwrap_or(0) > 0,
+                }
+            })
+            .unwrap_or(OUTSIDE)
+    }
+
+    fn close(self, entry: Entry) {
+        if !self.inside {
+            return;
+        }
+        // In an unasked region the ledger is not charged: the count alone,
+        // and the marks, as there.
+        let entry = match entry {
+            _ if !self.unasked => entry,
+            Entry::Question {
+                group,
+                thing,
+                most,
+                first,
+                again,
+            } => Entry::Question {
+                group,
+                thing,
+                most,
+                first: (first.0, 0),
+                again: (again.0, 0),
+            },
+            Entry::Once { thing, units, .. } => Entry::Question {
+                group: 0,
+                thing,
+                most: usize::MAX,
+                first: (units, 0),
+                again: (units, 0),
+            },
+            other => other,
+        };
+        let now = (spent(), asked());
+        let _ = JOURNAL.try_with(|journal| {
+            if let Ok(mut journal) = journal.try_borrow_mut()
+                && let Some(journal) = journal.as_mut()
+            {
+                journal.depth = journal.depth.saturating_sub(1);
+                if self.outermost {
+                    if !self.frozen {
+                        journal.push(entry);
+                    }
+                    journal.mark = now;
+                }
+            }
+        });
+    }
+}
+
+/// Runs `work` as work done ahead of the place where this thread would
+/// have done it (a face's outline made for helpers before the section
+/// reaches it: `craft3d_kernel`'s section), and gives back what it
+/// returned with its journal: what it asked of the count and the ledger,
+/// in order, put in neither now ([`Journal::charge`] puts them where the
+/// work would have been done).
+///
+/// **Exact.** Inside, the work runs as it would: the count and the ledger
+/// grow from where they are (what it measures of them is right, and the
+/// bounds in force read them), and a question paid for once per operation
+/// is asked of marks of its own, fresh, so that it is written down as
+/// asked first or again within the work alone, with what it costs either
+/// way ([`question`], [`once_asked`]). Afterwards the count, the ledger
+/// and the operation's marks are as they were. Put in later, the journal
+/// adds what was charged plainly as it was and asks each question again,
+/// in order, of the operation's marks as they are then: what doing the
+/// work there would have added, mark for mark. The work's own reading of
+/// the bounds is the same as there where the journal fits there
+/// ([`Journal::fits`]: [`Journal::most`], at least what the work added
+/// either way, ends below them): the counters only grow between, so no
+/// reading inside the work found a bound reached, and none would there.
+/// Where it does not fit, the work is to be done again in its place. What
+/// the caller keeps of its own beside the ledger (a budget of held trees)
+/// it writes down with [`journal_event`] and asks again in order when it
+/// is put in. A journal that would hold more than [`JOURNAL_MOST`]
+/// entries, or whose work opens marks of its own ([`asked_within`] where
+/// the operation has none), is given up: it never fits.
+///
+/// Outside an ordinary region (inside an [`uncounted`] or [`unasked`]
+/// one, or under a bound on the count, [`within`], whose marks are the
+/// count's own) nothing is written down: the work is charged where it is
+/// done, and the journal is empty.
+pub fn journaled<R>(work: impl FnOnce() -> R) -> (R, Journal) {
+    let held_back = FROZEN.try_with(Cell::get).unwrap_or(0) > 0
+        || UNASKED.try_with(Cell::get).unwrap_or(0) > 0
+        || scope().is_some();
+    if held_back {
+        return (work(), Journal::default());
+    }
+    /// What a journal set aside, put back however the work ends.
+    struct Back {
+        spent: u64,
+        asked: u64,
+        marks: Option<AskedOnce>,
+        journal: Option<Journaling>,
+    }
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let _ = SPENT.try_with(|s| s.set(self.spent));
+            let _ = ASKED.try_with(|a| a.set(self.asked));
+            let marks = self.marks.take();
+            let _ = ASKED_ONCE.try_with(|once| {
+                if let Ok(mut once) = once.try_borrow_mut() {
+                    *once = marks;
+                }
+            });
+            let journal = self.journal.take();
+            let _ = JOURNAL.try_with(|j| {
+                if let Ok(mut j) = j.try_borrow_mut() {
+                    *j = journal;
+                }
+            });
+        }
+    }
+    let (spent0, asked0) = (spent(), asked());
+    // Both set aside, or the work is charged where it is done (neither is
+    // borrowed outside this module's own calls, so both always are).
+    let set_aside = ASKED_ONCE
+        .try_with(|once| once.try_borrow_mut().is_ok())
+        .unwrap_or(false)
+        && JOURNAL
+            .try_with(|j| j.try_borrow_mut().is_ok())
+            .unwrap_or(false);
+    if !set_aside {
+        return (work(), Journal::default());
+    }
+    let marks = ASKED_ONCE
+        .try_with(|once| {
+            once.try_borrow_mut().ok().and_then(|mut once| {
+                let fresh = once.as_ref().map(|_| AskedOnce::default());
+                std::mem::replace(&mut *once, fresh)
+            })
+        })
+        .ok()
+        .flatten();
+    let journal = JOURNAL
+        .try_with(|j| {
+            j.try_borrow_mut().ok().and_then(|mut j| {
+                j.replace(Journaling {
+                    entries: Vec::new(),
+                    overflowed: false,
+                    mark: (spent0, asked0),
+                    depth: 0,
+                })
+            })
+        })
+        .ok()
+        .flatten();
+    let back = Back {
+        spent: spent0,
+        asked: asked0,
+        marks,
+        journal,
+    };
+    let made = work();
+    let now = (spent(), asked());
+    let journal = JOURNAL
+        .try_with(|j| {
+            j.try_borrow_mut().ok().and_then(|mut j| {
+                j.as_mut().map(|j| {
+                    j.plain_until(now);
+                    Journal {
+                        entries: std::mem::take(&mut j.entries),
+                        overflowed: j.overflowed,
+                    }
+                })
+            })
+        })
+        .ok()
+        .flatten()
+        // (Never: the journal was set aside above.)
+        .unwrap_or(Journal {
+            entries: Vec::new(),
+            overflowed: true,
+        });
+    drop(back);
+    (made, journal)
+}
+
+/// Writes down something of the caller's own (its `kind` and two
+/// numbers) in the journal this thread keeps ([`journaled`]), in its
+/// order among the questions, and says whether it did: if so, the caller
+/// leaves its own bookkeeping as it is now and does it where the journal
+/// is put in ([`Journal::events`], [`Journal::charge`]).
+pub fn journal_event(kind: u64, a: u64, b: u64) -> bool {
+    JOURNAL
+        .try_with(|journal| {
+            let Ok(mut journal) = journal.try_borrow_mut() else {
+                return false;
+            };
+            let Some(journal) = journal.as_mut() else {
+                return false;
+            };
+            if journal.depth == 0 {
+                // After what was charged plainly before it.
+                journal.plain_until((spent(), asked()));
+            }
+            journal.push(Entry::Event { kind, a, b });
+            true
+        })
+        .unwrap_or(false)
+}
+
+impl Journal {
+    /// At most what putting it in adds to the count and to the ledger:
+    /// every question as dear as it can be.
+    pub fn most(&self) -> (u64, u64) {
+        self.entries
+            .iter()
+            .fold((0_u64, 0_u64), |(count, asked), entry| {
+                let (c, a) = match *entry {
+                    Entry::Plain { count, asked } => (count, asked),
+                    Entry::Question { first, again, .. } => {
+                        (first.0.max(again.0), first.1.max(again.1))
+                    }
+                    Entry::Once { units, asked, .. } => (units, asked.max(units)),
+                    Entry::Event { .. } => (0, 0),
+                };
+                (count.saturating_add(c), asked.saturating_add(a))
+            })
+    }
+
+    /// Whether putting it in here ends below the bounds in force
+    /// ([`fits`] of [`Journal::most`]), and it kept all it was asked
+    /// ([`JOURNAL_MOST`]).
+    pub fn fits(&self) -> bool {
+        let (count, asked) = self.most();
+        !self.overflowed && fits(count, asked)
+    }
+
+    /// How many entries it holds.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether it holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The caller's own things written down ([`journal_event`]), in order.
+    pub fn events(&self) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
+        self.entries.iter().filter_map(|entry| match *entry {
+            Entry::Event { kind, a, b } => Some((kind, a, b)),
+            _ => None,
+        })
+    }
+
+    /// Puts what the work asked in the count and the ledger of this
+    /// thread, here, in order: what was charged plainly as it was, each
+    /// question asked again of the operation's marks as they are now,
+    /// and each of the caller's own things handed to `event`.
+    pub fn charge(self, mut event: impl FnMut(u64, u64, u64)) {
+        for entry in self.entries {
+            match entry {
+                Entry::Plain { count, asked } => add(count, asked),
+                Entry::Question {
+                    group,
+                    thing,
+                    most,
+                    first,
+                    again,
+                } => question(group, thing, most, |asked_first| {
+                    let (count, asked) = if asked_first { first } else { again };
+                    add(count, asked);
+                    ((), first, again)
+                }),
+                Entry::Once {
+                    thing,
+                    units,
+                    asked,
+                } => once_asked(thing, units, asked),
+                Entry::Event { kind, a, b } => {
+                    if !journal_event(kind, a, b) {
+                        event(kind, a, b);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adds `count` to this thread's count and `asked` to its ledger, as
+/// [`charge`] and [`replay`] would (held back where they are).
+fn add(count: u64, asked: u64) {
+    if FROZEN.try_with(Cell::get).unwrap_or(0) > 0 {
+        return;
+    }
+    let _ = SPENT.try_with(|spent| spent.set(spent.get().saturating_add(count)));
+    if UNASKED.try_with(Cell::get).unwrap_or(0) == 0 {
+        let _ = ASKED.try_with(|a| a.set(a.get().saturating_add(asked)));
+    }
+}
+
+/// This thread's ledger so far: every unit charged and every unit
+/// replayed ([`replay`]). It only ever grows, but for work done ahead of
+/// its place, taken back where that work ends ([`journaled`]).
 pub fn asked() -> u64 {
     ASKED.try_with(Cell::get).unwrap_or(0)
 }
@@ -368,11 +865,25 @@ pub fn asked_within<R>(units: u64, work: impl FnOnce() -> R) -> R {
             _ => false,
         })
         .unwrap_or(false);
+    if outermost {
+        // Marks of its own, which a journal being kept cannot ask again
+        // where it is put in: that journal is given up.
+        let _ = JOURNAL.try_with(|journal| {
+            if let Ok(mut journal) = journal.try_borrow_mut()
+                && let Some(journal) = journal.as_mut()
+            {
+                journal.overflowed = true;
+                journal.entries = Vec::new();
+            }
+        });
+    }
     let _forget = Forget(outermost);
     work()
 }
 
-/// The units this thread has done so far (only ever grows).
+/// The units this thread has done so far. It only ever grows, but for
+/// work done ahead of its place, taken back where that work ends
+/// ([`journaled`]).
 pub fn spent() -> u64 {
     SPENT.try_with(Cell::get).unwrap_or(0)
 }
@@ -742,6 +1253,127 @@ mod tests {
             assert_eq!(asked() - before, 5);
         });
         asked_within(u64::MAX, || assert!(asked_first_time(7), "a new operation"));
+    }
+
+    /// A question as a memo asks it: first, it charges 2 to the count and
+    /// 5 to the ledger; again, 2 to the count alone.
+    fn ask(thing: u64) {
+        question(1, thing, usize::MAX, |first| {
+            if first {
+                charge(2);
+                replay(3);
+            } else {
+                unasked(|| charge(2));
+            }
+            ((), (2, 5), (2, 0))
+        });
+    }
+
+    /// Work done ahead of its place is charged where its journal is put
+    /// in, as doing it there would have charged it: what it charged
+    /// plainly as it was, and its questions asked again of the
+    /// operation's marks as they are there (here one the operation asked
+    /// itself in between, free the second time), in order.
+    #[test]
+    fn work_done_ahead_is_charged_where_it_is_put_in_as_there() {
+        let work = || {
+            charge(3);
+            ask(10);
+            // Asked again within the work: free there and when put in.
+            ask(10);
+            charge(1);
+            once_asked(20, 4, 6);
+            replay(7);
+        };
+        let measure = |run: &dyn Fn()| {
+            asked_within(u64::MAX, || {
+                let (spent0, asked0) = (spent(), asked());
+                run();
+                (spent() - spent0, asked() - asked0)
+            })
+        };
+        // In order: the operation asks question 10, then does the work.
+        let in_order = measure(&|| {
+            ask(10);
+            work();
+        });
+        // Ahead: the work done first (nothing charged, nothing marked),
+        // then the operation's question, then the journal put in.
+        let ahead = measure(&|| {
+            let (spent0, asked0) = (spent(), asked());
+            let ((), journal) = journaled(work);
+            assert_eq!(
+                (spent(), asked()),
+                (spent0, asked0),
+                "nothing charged ahead"
+            );
+            assert_eq!(journal.most(), (3 + 2 + 2 + 1 + 4, 3 + 5 + 5 + 1 + 6 + 7));
+            ask(10);
+            assert_eq!(asked() - asked0, 5, "not marked by the work ahead");
+            assert!(journal.fits());
+            journal.charge(|_, _, _| panic!("no event"));
+        });
+        assert_eq!(in_order, ahead);
+        assert_eq!(in_order, (2 + 3 + 2 + 2 + 1 + 4, 5 + 3 + 1 + 6 + 7));
+        // Without the operation's own question first, the work's first
+        // asking of it pays.
+        let alone = measure(&|| {
+            let ((), journal) = journaled(work);
+            journal.charge(|_, _, _| {});
+        });
+        assert_eq!(alone, measure(&work));
+        assert_eq!(alone, (3 + 2 + 2 + 1 + 4, 3 + 5 + 1 + 6 + 7));
+    }
+
+    /// A journal fits only where putting it in ends below the bound in
+    /// force; what it measures of the count and the ledger inside is what
+    /// it charged; a question inside a question is that one's; the
+    /// caller's own things come back in order; under a bound on the count,
+    /// and inside a region that holds the ledger back, nothing is written
+    /// down and the work is charged where it is done.
+    #[test]
+    fn a_journal_fits_below_the_bound_and_keeps_its_order() {
+        asked_within(20, || {
+            let ((), journal) = journaled(|| {
+                let (_, units, asked) = costs_of(|| {
+                    charge(4);
+                    replay(2);
+                });
+                assert_eq!((units, asked), (4, 6), "measured inside as charged");
+                assert!(journal_event(7, 1, 2));
+                question(2, 5, usize::MAX, |_| {
+                    // Inside: not written down on its own.
+                    ask(11);
+                    ((), (5, 9), (5, 0))
+                });
+                assert!(journal_event(7, 3, 4));
+            });
+            assert_eq!(journal.most(), (4 + 5, 6 + 9));
+            assert_eq!(
+                journal.events().collect::<Vec<_>>(),
+                vec![(7, 1, 2), (7, 3, 4)]
+            );
+            assert!(journal.fits() && fits(0, 0) == !exhausted());
+            replay(5);
+            assert!(!journal.fits(), "5 + 15 reaches 20");
+            let mut seen = Vec::new();
+            journal.charge(|kind, a, b| seen.push((kind, a, b)));
+            assert_eq!(seen, vec![(7, 1, 2), (7, 3, 4)]);
+            assert!(exhausted());
+        });
+        assert!(!journal_event(7, 0, 0), "outside a journal");
+        // Under a bound on the count: charged where done.
+        within(u64::MAX / 2, || {
+            let before = spent();
+            let ((), journal) = journaled(|| charge(3));
+            assert_eq!(spent() - before, 3);
+            assert_eq!(journal.most(), (0, 0));
+        });
+        unasked(|| {
+            let before = spent();
+            let ((), journal) = journaled(|| charge(3));
+            assert_eq!((spent() - before, journal.most()), (3, (0, 0)));
+        });
     }
 
     #[test]
