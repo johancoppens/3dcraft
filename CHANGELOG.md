@@ -12,7 +12,7 @@ What 3DCraft answered before can differ now: a measure, a proof, a check, a body
 
 ### Changed
 
-- **After an update the card *New in* on the start screen is one line until you open it.** It shows its title and how many results may differ from before, with how much is new, changed and fixed; a click on that line (**Show**) opens the notes in place, and **Help › What's new** opens them at once. Until now the card came up whole wherever the window had the room: on a large screen the card with the notes of 0.4.0 took about half the start screen's height, some 30 lines of text between **New part** and the examples. In a window too low for them it was already one line.
+- **After an update the card *New in* on the start screen is one line until you open it.** The line says how many results may differ from before, after a warning sign, and how much is new, changed and fixed, and how many known limitations there are; a click on it (**Show**) unfolds the notes in place, and **Help › What's new** opens them unfolded. Until now the card came up whole wherever the window had the room: on a large screen the notes of 0.4.0 took about half the start screen's height, some 30 lines of text between **New part** and the examples. In a window too low for the whole card and the first row of examples it was already one line. Unfolded, a release's own summary now follows the results that may differ, where it stood above them; the known limitations are no longer counted as changed and fixed; and after skipped versions the card's title says since which version it counts, such as *New since 0.3.1*.
 
 ### Fixed
 

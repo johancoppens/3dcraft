@@ -246,7 +246,11 @@ fn started(notes: Option<WhatsNew>, width: f32, height: f32) -> (Shell, Session,
 fn after_an_update_the_start_screen_shows_the_card_with_what_changes_an_answer_first() {
     let offered = notes(Seen::Version(v("0.2.1")));
     assert!(offered.offered);
-    assert_eq!(offered.title(), "New in 0.3.0");
+    // Two sections (what is not released yet, and 0.3.0), so the title
+    // says since which version the card counts (2026-12-14, the
+    // coordinator; an expectation changed: it read *New in 0.3.0* while
+    // its line counted the entries of both).
+    assert_eq!(offered.title(), "New since 0.2.1");
     let (mut shell, mut session, mut window) = started(Some(offered), 1100.0, 760.0);
     assert!(shell.start_shown());
     assert_eq!(shell.whats_new_shown(), Some("card"));
@@ -415,6 +419,7 @@ fn the_same_version_a_first_start_and_a_downgrade_show_no_card() {
 fn several_skipped_versions_are_all_in_the_card_newest_first() {
     let skipped = notes(Seen::Version(v("0.1.0")));
     assert!(skipped.offered);
+    assert_eq!(skipped.title(), "New since 0.1.0");
     assert_eq!(
         skipped.subtitle(),
         "What changed in what is not released yet, 0.3.0, 0.2.1 and 0.2.0."
@@ -483,7 +488,10 @@ fn several_skipped_versions_are_all_in_the_card_newest_first() {
         json!(["unreleased", "0.3.0", "0.2.1", "0.2.0"])
     );
     assert_eq!(got["whatsNew"]["changesAnswers"], 3);
-    // One release alone is summed up by its own words, when it has some.
+    // One release alone is summed up by its own words, when it has some:
+    // in the list, after the results, under *About <version>* (2026-12-14,
+    // the review; an expectation changed: they were the line above the
+    // list, before the results). Its title names it.
     let one = WhatsNew::for_start(
         &Changelog::parse("## [0.2.0]\n\nOne fix.\n\n### Fixed\n\n- **x.**\n\n## [0.1.0]\n")
             .unwrap(),
@@ -491,7 +499,14 @@ fn several_skipped_versions_are_all_in_the_card_newest_first() {
         Seen::Earlier,
     )
     .unwrap();
-    assert_eq!(one.subtitle(), "One fix.");
+    assert_eq!(one.subtitle(), "");
+    assert_eq!(one.summary(), Some(("About 0.2.0".to_string(), "One fix.")));
+    assert_eq!(one.title(), "New in 0.2.0");
+    // After a 3DCraft that kept no note of its version: since the first
+    // release.
+    assert_eq!(notes(Seen::Earlier).title(), "New since 0.1.0");
+    // Help's notes, not offered: the running version's.
+    assert_eq!(notes(Seen::Never).title(), "New in 0.3.0");
 }
 
 #[test]
@@ -631,7 +646,7 @@ fn first_row(shell: &Shell) -> Vec<Rect> {
 /// title and one line that says how many results may differ; a click on
 /// the line unfolds it. Closed, the start screen is the one from before.
 #[test]
-fn the_card_and_the_first_row_of_examples_are_in_sight_and_the_card_starts_low_in_a_low_window() {
+fn the_card_and_the_first_row_of_examples_are_in_sight_and_the_card_starts_low() {
     let real = next_release();
     assert!(real.offered);
     // Everything after 0.1.1, newest first.
@@ -736,15 +751,25 @@ fn the_card_and_the_first_row_of_examples_are_in_sight_and_the_card_starts_low_i
                 "{at}: {results:?} in {list:?}"
             );
         }
-        // Unfolding its rest or an entry does not make it low again.
+        // Unfolding its rest keeps it whole; `expanded` false folds it back
+        // to its line (2026-12-14, the review; an expectation changed: it
+        // stayed whole while it was shown, so that `ui.set` did nothing).
         call(
             &mut shell,
             &mut session,
             "ui.set",
-            json!({"whatsNew": {"rest": true, "expanded": false}}),
+            json!({"whatsNew": {"rest": true}}),
         );
         window.frames(&mut shell, &mut session, 3);
-        assert!(!shell.whats_new_low(), "{at}: whole while it is shown");
+        assert!(!shell.whats_new_low(), "{at}: whole with its rest");
+        call(
+            &mut shell,
+            &mut session,
+            "ui.set",
+            json!({"whatsNew": {"expanded": false}}),
+        );
+        window.frames(&mut shell, &mut session, 3);
+        assert!(shell.whats_new_low(), "{at}: folded back");
         // Closed, the start screen is exactly the one without notes: its
         // ten examples where they were.
         let close = hit(&shell, "close").unwrap();
@@ -828,12 +853,18 @@ fn the_card_is_one_line_until_asked_and_help_opens_it_whole() {
 #[test]
 fn the_low_cards_line_says_how_many_results_may_differ() {
     let all = notes(Seen::Version(v("0.1.0")));
+    // The known limitation counted apart (2026-12-14, the review; an
+    // expectation changed: it was one of *4 changed and fixed*).
     assert_eq!(
         all.low_line(),
         (
             "3 results may differ from before".to_string(),
-            ", 3 new, 4 changed and fixed".to_string()
+            ", 3 new, 3 changed and fixed, 1 known limitation".to_string()
         )
+    );
+    assert_eq!(
+        all.rest_title(),
+        "Also changed and fixed, and known limitations"
     );
     let one = |text: &str| {
         WhatsNew::for_start(&Changelog::parse(text).unwrap(), v("0.2.0"), Seen::Earlier).unwrap()
@@ -851,6 +882,26 @@ fn the_low_cards_line_says_how_many_results_may_differ() {
             .low_line(),
         (String::new(), "1 new, 1 changed and fixed".to_string())
     );
+    let limits = one(
+        "## [0.2.0]\n\n### Fixed\n\n- **x.**\n\n### Known limitations\n\n- **y.**\n- **z.**\n\n## [0.1.0]\n",
+    );
+    assert_eq!(
+        limits.low_line(),
+        (
+            String::new(),
+            "1 changed and fixed, 2 known limitations".to_string()
+        )
+    );
+    let only_limits = one("## [0.2.0]\n\n### Known limitations\n\n- **y.**\n\n## [0.1.0]\n");
+    assert_eq!(
+        only_limits.low_line(),
+        (String::new(), "1 known limitation".to_string())
+    );
+    assert_eq!(only_limits.rest_title(), "Known limitations");
+    assert_eq!(
+        one("## [0.2.0]\n\n### Fixed\n\n- **x.**\n\n## [0.1.0]\n").rest_title(),
+        "Also changed and fixed"
+    );
     // Short notes start low too, as every card does since 2026-12-14 (an
     // expectation changed: until then short notes were whole even in a
     // low window, where they fitted): one form after every update.
@@ -861,6 +912,238 @@ fn the_low_cards_line_says_how_many_results_may_differ() {
     for example in first_row(&shell) {
         assert!(shell.viewport_rect().unwrap().contains_rect(example));
     }
+}
+
+/// Every release the repository's changelog has notes for, as the card
+/// shows it to someone who saw the release before: the line's counts are
+/// all its entries, the known limitations named apart and never in *changed
+/// and fixed* (2026-12-14, the review: 0.4.0's line said *47 changed and
+/// fixed* of 39 such entries and 8 known limitations).
+#[test]
+fn the_low_line_counts_the_known_limitations_apart_for_every_release() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    let changelog = Changelog::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let released: Vec<Version> = changelog
+        .sections()
+        .iter()
+        .filter_map(|section| section.version)
+        .collect();
+    assert!(released.len() >= 3, "{released:?}");
+    for pair in released.windows(2) {
+        let (running, before) = (pair[0], pair[1]);
+        // That release alone (what is not released yet left out).
+        let section = changelog.version(running).unwrap();
+        let notes = WhatsNew {
+            version: running.to_string(),
+            sections: vec![section.clone()],
+            offered: true,
+            since: Some(before),
+        };
+        // Counted by the file's own headings, not by the card's kinds.
+        let of = |heading: &str| {
+            section
+                .entries
+                .iter()
+                .filter(|entry| entry.heading == heading)
+                .count()
+        };
+        let limits = of("Known limitations");
+        let results = of("Results that changed");
+        let added = of("Added");
+        let others = section.entries.len() - limits - results - added;
+        let (lead, tail) = notes.low_line();
+        let line = format!("{lead}{tail}");
+        println!("{running} after {before}: {line}");
+        let said = |n: usize, what: &str| line.contains(&format!("{n} {what}"));
+        assert_eq!(
+            limits > 0,
+            line.contains("known limitation"),
+            "{running}: {line}"
+        );
+        if limits > 0 {
+            assert!(said(limits, "known limitation"), "{running}: {line}");
+        }
+        assert_eq!(
+            others > 0,
+            line.contains("changed and fixed"),
+            "{running}: {line}"
+        );
+        if others > 0 {
+            assert!(said(others, "changed and fixed"), "{running}: {line}");
+        }
+        if added > 0 {
+            assert!(said(added, "new"), "{running}: {line}");
+        }
+        if results > 0 {
+            assert!(
+                lead.starts_with(&format!("{results} result")),
+                "{running}: {line}"
+            );
+        }
+    }
+}
+
+/// A card whose one line would have nothing to say comes up whole
+/// (2026-12-14, the review): a release with only its summary, and a results
+/// group with words but no entry, whose words are the warning. With
+/// something to count it starts low.
+#[test]
+fn a_card_whose_line_cannot_carry_its_notes_comes_up_whole() {
+    let one = |text: &str| {
+        WhatsNew::for_start(&Changelog::parse(text).unwrap(), v("0.2.0"), Seen::Earlier).unwrap()
+    };
+    let summary_only = one("## [0.2.0]\n\nA quiet release.\n\n## [0.1.0]\n");
+    let words_only = one(
+        "## [0.2.0]\n\n### Results that changed\n\nA volume measured before may differ now.\n\n### Fixed\n\n- **x.**\n\n## [0.1.0]\n",
+    );
+    let counted = one("## [0.2.0]\n\n### Fixed\n\n- **x.**\n\n## [0.1.0]\n");
+    assert_eq!(summary_only.low_line(), (String::new(), String::new()));
+    assert!(!summary_only.starts_low() && !words_only.starts_low() && counted.starts_low());
+    for (width, height) in [(1920.0, 1080.0), (1024.0, 700.0)] {
+        let at = format!("{width} x {height}");
+        // Only a summary: its words in the list, under *About 0.2.0*.
+        let (mut shell, mut session, _) = started(Some(summary_only.clone()), width, height);
+        assert_eq!(shell.whats_new_shown(), Some("card"), "{at}");
+        assert!(!shell.whats_new_low(), "{at}");
+        assert!(hit(&shell, "summary").is_none(), "{at}");
+        let list = hit(&shell, "list").unwrap();
+        let about = hit(&shell, "about").unwrap();
+        assert!(
+            list.expand(0.5).contains_rect(about),
+            "{at}: {about:?} in {list:?}"
+        );
+        assert!(about.height() > 20.0, "{at}: {about:?}");
+        let got = call(&mut shell, &mut session, "ui.get", json!({}));
+        assert_eq!(got["whatsNew"]["low"], false, "{at}");
+        // A results group with words and no entry: the warning's heading
+        // and its words, in sight.
+        let (shell, _, _) = started(Some(words_only.clone()), width, height);
+        assert!(!shell.whats_new_low(), "{at}");
+        let results = hit(&shell, "results").unwrap();
+        assert!(
+            shell.viewport_rect().unwrap().contains_rect(results),
+            "{at}"
+        );
+        assert!(results.height() > 30.0, "{at}: {results:?}");
+        // Something to count: low.
+        let (shell, _, _) = started(Some(counted.clone()), width, height);
+        assert!(shell.whats_new_low(), "{at}");
+    }
+}
+
+/// `ui.set {"whatsNew": {"expanded": false}}` folds an unfolded card back
+/// to its line, and `true` unfolds it, while it is shown (2026-12-14, the
+/// review: the card stayed whole while it was shown, whatever the state
+/// said). Folding it is not closing it: the version is not seen.
+#[test]
+fn ui_set_folds_the_card_back_to_its_line_and_unfolds_it() {
+    let (mut shell, mut session, mut window) =
+        started(Some(notes(Seen::Version(v("0.2.1")))), 1400.0, 900.0);
+    assert!(shell.whats_new_low());
+    let line = hit(&shell, "summary").unwrap();
+    window.click(&mut shell, &mut session, line.center());
+    assert!(!shell.whats_new_low() && shell.state.whats_new.expanded);
+    for expanded in [false, true, false] {
+        call(
+            &mut shell,
+            &mut session,
+            "ui.set",
+            json!({"whatsNew": {"expanded": expanded}}),
+        );
+        window.frames(&mut shell, &mut session, 2);
+        assert_eq!(shell.whats_new_low(), !expanded, "expanded {expanded}");
+        assert_eq!(
+            hit(&shell, "list").is_some(),
+            expanded,
+            "expanded {expanded}"
+        );
+        let got = call(&mut shell, &mut session, "ui.get", json!({}));
+        assert_eq!(got["whatsNew"]["low"], !expanded);
+        assert_eq!(got["state"]["whatsNew"]["expanded"], expanded);
+    }
+    assert_eq!(shell.whats_new_shown(), Some("card"));
+    assert!(!shell.take_whats_new_closed());
+}
+
+/// One release's summary stands in the list after the results that may
+/// differ, under *About <version>*, not above the list (2026-12-14, the
+/// review: 0.4.0's ten rows stood between the title and the results): in
+/// the card, as Help opens it, and in the window over a document. Notes of
+/// several versions keep their one line above the list.
+#[test]
+fn one_releases_summary_stands_after_the_results() {
+    let text = "\
+## [0.2.0] - 2026-12-01
+
+What this release is about, in a few words that take a line or two on the card.
+
+### Results that changed
+
+- **A measure was wrong.**
+
+### Added
+
+- **A thing.**
+
+## [0.1.0] - 2026-11-11
+";
+    let read = |text: &str| {
+        WhatsNew::for_start(&Changelog::parse(text).unwrap(), v("0.2.0"), Seen::Never).unwrap()
+    };
+    let one = read(text);
+    assert!(!one.offered);
+    // Where the list starts under the title's row, as Help opens the card.
+    let opened = |notes: WhatsNew| {
+        let (mut shell, mut session, mut window) = started(Some(notes), 1400.0, 900.0);
+        window.help(&mut shell, &mut session, MENU_ITEM);
+        window.frames(&mut shell, &mut session, 2);
+        assert_eq!(shell.whats_new_shown(), Some("card"));
+        let gap = hit(&shell, "list").unwrap().top() - hit(&shell, "close").unwrap().bottom();
+        (shell, session, window, gap)
+    };
+    let (_, _, _, bare) = opened(read(&text.replace(
+        "What this release is about, in a few words that take a line or two on the card.\n\n",
+        "",
+    )));
+    let (mut shell, mut session, mut window, gap) = opened(one);
+    let order = |shell: &Shell, at: &str| {
+        let list = hit(shell, "list").unwrap();
+        let results = hit(shell, "results").unwrap();
+        let about = hit(shell, "about").unwrap();
+        let new = hit(shell, "new").unwrap();
+        assert!(
+            (results.top() - list.top()).abs() < 2.0,
+            "{at}: {results:?} in {list:?}"
+        );
+        assert!(
+            about.top() >= results.bottom() - 0.5,
+            "{at}: {about:?} after {results:?}"
+        );
+        assert!(
+            new.top() >= about.bottom() - 0.5,
+            "{at}: {new:?} after {about:?}"
+        );
+        assert!(about.height() > 20.0, "{at}: {about:?}");
+    };
+    order(&shell, "card");
+    // Nothing between the title's row and the list: it starts where it
+    // does for the same notes without a summary.
+    assert!((gap - bare).abs() < 0.5, "{gap} and {bare}");
+    // Over a document, in the window.
+    let close = hit(&shell, "close").unwrap();
+    window.click(&mut shell, &mut session, close.center());
+    run(&mut session, "file.new", json!({}));
+    run(&mut session, "feature.block", json!({"size": [10, 10, 10]}));
+    window.frames(&mut shell, &mut session, 3);
+    assert!(!shell.start_shown());
+    window.help(&mut shell, &mut session, MENU_ITEM);
+    window.frames(&mut shell, &mut session, 2);
+    assert_eq!(shell.whats_new_shown(), Some("window"));
+    order(&shell, "window");
+    // Several versions: the line above the list says which, and no
+    // release's summary stands in it.
+    let several = notes(Seen::Version(v("0.1.0")));
+    assert!(several.summary().is_none() && !several.subtitle().is_empty());
 }
 
 /// What a group says of itself in the changelog (the text under its

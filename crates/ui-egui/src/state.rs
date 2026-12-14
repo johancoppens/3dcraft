@@ -1209,7 +1209,9 @@ pub struct WhatsNewView {
     /// how many results may differ), and a click on that line sets this,
     /// as Help › What's new does (2026-12-14; until then the card started
     /// low only in a window too low for it and the first row of examples).
-    /// Cleared when the person closes the notes.
+    /// Cleared, it folds the card back to its line; cleared when the
+    /// person closes the notes. Notes that line cannot carry are whole
+    /// whatever this says.
     pub expanded: bool,
 }
 

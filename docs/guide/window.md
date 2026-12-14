@@ -99,10 +99,11 @@ After you installed a newer version, the start screen shows a card **New in** wi
 under **New part** and **Open…**. In the browser the card comes up when the page has moved to a newer
 version since your last visit.
 
-The card starts as its title and one line, such as *28 results may differ from before, 5 new, 47
-changed and fixed*, so that New, Open and the examples stay where they are. A click on that line
-(**Show**) unfolds the card; **Help › What's new** opens it unfolded. A card shown whole stays whole
-while it is shown.
+The card starts as its title and one line, such as *28 results may differ from before, 5 new, 39
+changed and fixed, 8 known limitations*, so that New, Open and the examples stay where they are. A
+click on that line (**Show**) unfolds the card; **Help › What's new** opens it unfolded. Once unfolded,
+it stays unfolded until you close it. Notes with nothing for that line to count, such as a release
+with only a few words about itself, come up unfolded.
 
 Unfolded, it says:
 
@@ -110,11 +111,15 @@ Unfolded, it says:
    measure, a proof or a check that can come out differently now, or a body that an earlier version
    built wrong and that is now built right or refused. If you relied on one of them in a design, check
    that design again.
-2. **New**: what the version adds.
-3. **Also changed and fixed**, folded away: a click on it unfolds the rest.
+2. **About** the version, when the card is of one version: what its release notes say of it as a
+   whole.
+3. **New**: what the version adds.
+4. **Also changed and fixed**, folded away: a click on it unfolds the rest, the known limitations
+   included.
 
 A click on a line unfolds what the release notes say about it. When you skipped versions, the card
-holds them all, the newest first, and each line says which version it is of.
+holds them all, the newest first, and each line says which version it is of; its title then says
+since which version, such as **New since 0.3.1**.
 
 The **×** closes the card, and 3DCraft remembers that you have seen this version. Until you close it,
 the card comes back with the start screen. **Esc** does not close the card; it closes the window that

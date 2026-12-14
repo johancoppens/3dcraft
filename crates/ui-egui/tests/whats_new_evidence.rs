@@ -402,4 +402,67 @@ fn the_card_new_in_in_pictures() {
             }
         }
     }
+    // The line for each of the last releases alone, as someone who had the
+    // release before sees it.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let all = Changelog::parse(&text).unwrap();
+    let v = |text: &str| Version::parse(text).unwrap();
+    for (running, before) in [("0.4.0", "0.3.1"), ("0.3.1", "0.3.0"), ("0.2.0", "0.1.3")] {
+        if let Some(section) = all.version(v(running)) {
+            let notes = WhatsNew {
+                version: running.to_string(),
+                sections: vec![section.clone()],
+                offered: true,
+                since: Some(v(before)),
+            };
+            let (lead, tail) = notes.low_line();
+            println!("MEASURE line {running} after {before}: {lead}{tail}");
+        }
+    }
+    // Skipped versions: the notes from 0.4.0 down for someone who saw
+    // 0.2.1; and two shapes the one line cannot carry.
+    let from = text.find("## [0.4.0]").unwrap();
+    let released = Changelog::parse(&text[from..]).unwrap();
+    let skipped = WhatsNew::for_start(&released, v("0.4.0"), Seen::Version(v("0.2.1"))).unwrap();
+    println!(
+        "MEASURE skipped: title {:?}, line {:?}",
+        skipped.title(),
+        skipped.low_line()
+    );
+    let one = |text: &str| {
+        WhatsNew::for_start(&Changelog::parse(text).unwrap(), v("0.2.0"), Seen::Earlier).unwrap()
+    };
+    let shapes = [
+        ("whatsnew-skipped", skipped),
+        (
+            "whatsnew-summary-only",
+            one(
+                "## [0.2.0]\n\nA quiet release: the window starts faster, and nothing else changed.\n\n## [0.1.0]\n",
+            ),
+        ),
+        (
+            "whatsnew-results-words-only",
+            one(
+                "## [0.2.0]\n\n### Results that changed\n\nA volume measured before may differ now.\n\n### Fixed\n\n- **A fix.**\n\n## [0.1.0]\n",
+            ),
+        ),
+    ];
+    for (name, notes) in shapes {
+        let mut session = Session::new(Workspace::none());
+        let mut shell = Shell::new();
+        shell.attach_gpu(&state).unwrap();
+        shell.set_whats_new(Some(notes));
+        let mut w = Window {
+            state: &state,
+            ctx: egui::Context::default(),
+            time: 0.0,
+            size: [1400, 900],
+            jobs: Vec::new(),
+            shapes: Vec::new(),
+        };
+        w.frames(&mut shell, &mut session, 8);
+        w.show(name);
+        w.measure(&shell, name);
+    }
 }
