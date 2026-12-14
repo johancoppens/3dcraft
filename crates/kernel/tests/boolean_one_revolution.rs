@@ -157,11 +157,16 @@ fn assert_empty(result: &Result<Body, KernelError>, what: &str) {
     }
 }
 
-/// The slowest answer allowed: what a march took before was 13 s at the
-/// least in release, 6 to 30 minutes for most of these cases; they take
-/// up to 1.7 s in release (2.6 to 5.1 s on a busy runner), and a debug
-/// build is some ten times slower.
-const QUICK: f64 = 60.0;
+/// The slowest answer allowed: a guard against a march that runs for
+/// minutes (what a march took before was 13 s to 21 minutes in release,
+/// `docs/design/booleans.md` › *Faces on one surface of revolution*), not
+/// the measure of what a case costs, since the time moves with the build
+/// and with what else the machine runs. The slowest case took 2.8 to 3.0 s
+/// in a release build, and once 60.1 s in the build `cargo xtask ci`
+/// tests, which is not a release build and runs this file beside the
+/// other test binaries. The bound that is the same on every run and
+/// machine is the count of work below.
+const QUICK: f64 = 120.0;
 
 /// The most work a case may ask for: two hundred million units of the
 /// ledger, the same on every run and machine (the time above is not). The
