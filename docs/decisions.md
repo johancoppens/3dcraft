@@ -1,12 +1,21 @@
 # Decisions
 
-> **Last updated:** 2026-12-13
+> **Last updated:** 2026-12-14
 
 This is the record of the decisions taken while 3DCraft was built, written at the time and kept as it was. "The developer" is the project's maintainer; "an agent" and "the coordinator" are the AI agents that built it (the coordinator plans the others' work and merges it). A decision made by an agent "for the developer to overturn" (some of them overnight, while nobody could be asked) stood unless it was overturned, and a later entry says so where it was; dates are when a decision was taken, ids of runs and commits are the workshop's evidence of the day. From outside the project, an open decision is raised in an issue.
 
 Decisions that shape the project, newest first, each with its reason. An agent that needs something listed under *Open decisions* asks the developer; it does not pick silently. When one is settled, move it up with the date.
 
 ## Taken
+
+### 2026-12-14: 0.4.1 is cut from `main` (decided by the developer; sets the 2026-12-13 rule for a 0.4.x aside for this release)
+
+On 2026-12-14 the developer asked for a quick release of what was ready ("we gaan nu niet wachten tot vrijdag. als er nu al verbeteringen zijn doen we snel 0.4.1": not to wait until Friday, and if there are improvements already, to do 0.4.1 quickly), "zeker rond de ui" (certainly around the window). Shown that same evening that what `main` held went beyond what a 0.4.x may hold by the rule of 2026-12-13 ("only what is wrong, crashes or spoils the first impression; no change to the file format and no new command parameters"), and offered 0.4.1 with this line or 0.5.0, he chose 0.4.1 ("0.4.1 met die regel erbij": 0.4.1, with this line added).
+
+- **What goes beyond the rule.** It is cut from `main`, not from `release/0.4`, and every change landed on `main` first. A check on the curves where two faces cross refuses bodies 0.4.0 built (most of them wrong, two of them right ones) and costs rebuild time (the RC wing Jig about 13 % a setting). Fillets and chamfers at an exact size are built. The window's card *New in* and its agent panel changed. The control channel has one new key (`agentsPanel.client`) and two whose meaning widened (`whatsNew.expanded`, `whatsNew.low`).
+- **What stays within it.** The file format (79) is unchanged, so files open in both versions, and no command gained a parameter.
+- **What it does not change.** The rule of 2026-12-13 stands for later 0.4.x releases unless the developer says otherwise, and so do a patch release at most once a week (2026-11-20) and a minor version at most every two to three weeks (2026-11-28), which 0.5.0 would have broken.
+- **Open, the developer's:** whether `release/0.4` moves to 0.4.1's commit after the release.
 
 ### 2026-12-13: After 0.4.0: fixes for 0.4 from `release/0.4`, and the 0.3 line ends (decided by the developer; amends 2026-11-28)
 
