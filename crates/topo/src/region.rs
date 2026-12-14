@@ -761,8 +761,13 @@ fn remembered_fault(body: &Body, face: &Face, tol: &Tolerance, near: f64) -> Opt
     });
     {
         let passed = PASSED_FACES.lock().unwrap_or_else(PoisonError::into_inner);
+        // Taken only where checking the face here would end below the
+        // bound in force (`allowance::fits`): a check that reaches the
+        // bound is cut short, so past it the face is checked here, as with
+        // nothing kept (2026-12-14).
         if let Some((kept, units)) = passed.by_hash.get(&hash)
             && *kept == key
+            && allowance::fits(*units, *units)
         {
             allowance::charge(*units);
             return None;

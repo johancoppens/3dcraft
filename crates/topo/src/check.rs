@@ -564,7 +564,16 @@ pub fn check_remembered_capped(body: &Body, tolerance: &Tolerance, cap: f64) -> 
     let first = allowance::first_time(thing);
     {
         let mut passed = PASSED.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = passed.iter().position(|(k, _)| *k == key) {
+        // Taken only where checking the body here would end below the
+        // bound in force (`allowance::fits`): a check that reaches the
+        // bound is cut short, so past it the body is checked here, as with
+        // nothing kept (2026-12-14).
+        if let Some(at) = passed.iter().position(|(k, units)| {
+            *k == key && {
+                let price = if first { *units } else { 0 };
+                allowance::fits(price, price)
+            }
+        }) {
             let entry = passed.remove(at);
             if first {
                 allowance::charge(entry.1);

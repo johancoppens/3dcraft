@@ -111,3 +111,65 @@ fn the_feet_of_weighted_sheets_are_found_within_the_tolerance() {
     println!("searches that went on: {}", finished() - before);
     assert!(finished() > before);
 }
+
+/// A projection kept with the work finding it took is taken only where
+/// finding it here would end below the bound in force
+/// ([`allowance::fits`]): past it, the search over the pieces
+/// ([`super::Surface::nearest_by_pieces`]) ends with what it has, and so
+/// does the projection asked again (2026-12-14: one kept was taken whole
+/// past the bound, so that what a projection gave and counted under a
+/// bound depended on whether an earlier operation, or another thread, had
+/// asked for it before). On the long block's weighted sheets, at the
+/// points along two borders whose search goes on: under bounds of an
+/// eighth to seven eighths of what finding each took, the same foot and
+/// the same count, asked first and asked again once it was kept.
+#[test]
+fn a_projection_kept_is_taken_only_where_finding_it_would_fit() {
+    let mut cut_short = 0;
+    let mut points = 0;
+    for (length, width) in [(30.0, 900.0), (900.0, 20.0)] {
+        // Two of one sheet: what finding a foot takes is measured on the
+        // one, so that nothing is kept on the other before it is asked.
+        let mut state = 5_u64;
+        let measure = pin_sheet(PLACES[0], (length, width), &mut state);
+        let mut state = 5_u64;
+        let sheet = pin_sheet(PLACES[0], (length, width), &mut state);
+        for k in 0..32 {
+            let t = (k as f64 + 0.5) / 32.0;
+            for (x, y) in [(length * t, 0.0), (0.0, width * t)] {
+                let foot = sheet.frame.point(x, y, 0.0);
+                let p = foot + sheet.frame.z() * ([1e-7, 0.05][k % 2] * width.min(length));
+                let before = finished();
+                let (_, whole) = allowance::measured(|| measure.surface.project(p));
+                if finished() == before || whole < 8 {
+                    continue;
+                }
+                points += 1;
+                let bounds: Vec<u64> = (1..8).map(|i| whole / 8 * i).collect();
+                let asked = |bound: u64| {
+                    allowance::within(bound, || {
+                        let (found, units) = allowance::measured(|| sheet.surface.project(p));
+                        (found.map(|(u, v)| (u.to_bits(), v.to_bits())).ok(), units)
+                    })
+                };
+                // First, nothing kept: the bounds from the least, so that
+                // one that ends short keeps nothing for the next.
+                let first: Vec<_> = bounds.iter().map(|&bound| asked(bound)).collect();
+                // Kept.
+                sheet.surface.project(p).unwrap();
+                for (&bound, first) in bounds.iter().zip(&first) {
+                    if first.1 < whole {
+                        cut_short += 1;
+                    }
+                    assert_eq!(
+                        asked(bound),
+                        *first,
+                        "{length} x {width}, {p:?}: under {bound} of {whole}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(points > 0, "no search went on");
+    assert!(cut_short > 0, "no bound ended a search short");
+}
