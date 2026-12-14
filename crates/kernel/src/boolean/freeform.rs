@@ -2206,24 +2206,28 @@ impl<K: Ord, V: Copy> Memo<K, V> {
     /// go of. What a search asked is measured as if counted (`costs_of`),
     /// also inside an uncounted region. An answer found while a bound in
     /// force was reached is not kept (a search cut short by it may answer
-    /// less sharply).
+    /// less sharply). Asked in work done ahead of the operation's place
+    /// (`craft3d_geom::allowance::journaled`), the question is written
+    /// down with what it costs first and again, and asked again of the
+    /// operation's marks where that work is put in (`question`).
     fn answer(&self, key: K, (group, thing): (u64, u64), search: impl FnOnce() -> V) -> V {
-        let first = craft3d_geom::allowance::asked_first_time_in(group, thing, MAX_MEMO);
-        if let Some((found, asked)) = self.get(&key) {
-            if first {
-                craft3d_geom::allowance::replay(asked);
+        craft3d_geom::allowance::question(group, thing, MAX_MEMO, |first| {
+            if let Some((found, asked)) = self.get(&key) {
+                if first {
+                    craft3d_geom::allowance::replay(asked);
+                }
+                return (found, (0, asked), (0, 0));
             }
-            return found;
-        }
-        let (found, _, asked) = if first {
-            craft3d_geom::allowance::costs_of(search)
-        } else {
-            craft3d_geom::allowance::unasked(|| craft3d_geom::allowance::costs_of(search))
-        };
-        if !craft3d_geom::allowance::exhausted() {
-            self.put(key, found, asked);
-        }
-        found
+            let (found, units, asked) = if first {
+                craft3d_geom::allowance::costs_of(search)
+            } else {
+                craft3d_geom::allowance::unasked(|| craft3d_geom::allowance::costs_of(search))
+            };
+            if !craft3d_geom::allowance::exhausted() {
+                self.put(key, found, asked);
+            }
+            (found, (units, asked), (units, 0))
+        })
     }
 
     /// About what the answers take: each key and answer, and as much
@@ -2808,8 +2812,18 @@ pub(super) fn operation_work() -> u64 {
 
 /// Inside [`holding`]: counts the tree `tree` (its number and bytes) when
 /// given and not counted yet, and refuses when the trees counted take more
-/// than [`HELD_BYTES`]. Outside, nothing.
+/// than [`HELD_BYTES`]. Outside, nothing. In work done ahead of the
+/// operation's place (`craft3d_geom::allowance::journaled`) it is written
+/// down instead, to be asked where that work is put in ([`would_hold`],
+/// [`held_again`]).
 fn held_within_budget(tree: Option<(u64, usize)>) -> Result<(), Reason> {
+    let (id, size) = tree.map_or((0, 0), |(id, size)| {
+        (id, u64::try_from(size).unwrap_or(u64::MAX))
+    });
+    let kind = if tree.is_some() { HELD_TREE } else { HELD_ASK };
+    if craft3d_geom::allowance::journal_event(kind, id, size) {
+        return Ok(());
+    }
     HELD.with(|held| {
         let Ok(mut held) = held.try_borrow_mut() else {
             return Ok(());
@@ -2830,6 +2844,47 @@ fn held_within_budget(tree: Option<(u64, usize)>) -> Result<(), Reason> {
             Ok(())
         }
     })
+}
+
+/// What [`held_within_budget`] writes down in a journal: a question of the
+/// budget alone (no tree), and a tree counted (its number and bytes).
+const HELD_ASK: u64 = 1;
+const HELD_TREE: u64 = 2;
+
+/// Whether every question of the budget of held trees written down in a
+/// journal (`events`: [`HELD_ASK`], [`HELD_TREE`]) would be answered
+/// within it if asked now, in order: what [`held_within_budget`] would
+/// say, without counting anything.
+pub(super) fn would_hold(events: impl Iterator<Item = (u64, u64, u64)>) -> bool {
+    HELD.with(|held| {
+        let Ok(held) = held.try_borrow() else {
+            return true;
+        };
+        let Some(held) = held.as_ref() else {
+            return true;
+        };
+        let mut bytes = held.bytes;
+        let mut new = std::collections::BTreeSet::new();
+        for (kind, id, size) in events {
+            if kind == HELD_TREE && !held.ids.contains(&id) && new.insert(id) {
+                bytes = bytes.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
+            }
+            if (kind == HELD_TREE || kind == HELD_ASK) && bytes > held.limit {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+/// Asks the budget of held trees what [`held_within_budget`] wrote down in
+/// a journal (`kind`, `id`, `size`), now.
+pub(super) fn held_again(kind: u64, id: u64, size: u64) -> Result<(), Reason> {
+    match kind {
+        HELD_TREE => held_within_budget(Some((id, usize::try_from(size).unwrap_or(usize::MAX)))),
+        HELD_ASK => held_within_budget(None),
+        _ => Ok(()),
+    }
 }
 
 /// How many bytes of trees the operation running on this thread has asked

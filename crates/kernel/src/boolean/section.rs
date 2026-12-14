@@ -43,33 +43,129 @@ pub(crate) use itself::{Halt, any_near, bordering, look};
 /// most are nowhere near the other operand: their boxes and hulls, which
 /// need no outline, say so. An outline is a function of the face alone,
 /// so when it is made does not change it.
+///
+/// **Made ahead, charged in its place** (2026-12-14). The section makes
+/// the outlines of the pairs a little ahead of it for its helpers
+/// ([`Ahead::reached`]). What making one asks of the operation's count
+/// and ledger, and of its budget of held trees, is written down then
+/// (`craft3d_geom::allowance::journaled`) and asked where the section
+/// first asks for the outline itself ([`Lazy::get`]), as making it there
+/// would have asked: so what the operation is charged, in what order, and
+/// whether it is refused there, are what they are without helpers, and an
+/// outline made ahead of a place the section never reaches (it stopped
+/// first) is not charged at all. Until then it was charged when made: a
+/// boolean refused before its end was charged the outlines of as many
+/// pairs past its stop as the pool had threads free for helpers, and at a
+/// bound between the two was refused in other words with the pool held
+/// (the nineteenth review's dome). Where what it wrote down would not fit
+/// under the bound in force there, or would not hold within the budget of
+/// held trees, the section makes the outline again in its place, as it
+/// would have.
 pub(super) struct Lazy {
     surface: Surface,
     reversed: bool,
     loops: Vec<Vec<Seg>>,
     margin: f64,
-    made: OnceLock<Result<Outline, Reason>>,
+    /// The outline as the section has it, from where it first asked.
+    made: OnceLock<Taken>,
+    /// The outline made ahead of the section, for its helpers, with what
+    /// making it asked, for the section to put in its ledger where it
+    /// first asks ([`Lazy::ahead`]).
+    ahead: OnceLock<MadeAhead>,
 }
 
+/// The outline as the section took it, where it first asked
+/// ([`Lazy::get`]).
+enum Taken {
+    /// The one made ahead ([`Lazy::ahead`]), charged there.
+    Ahead,
+    /// Made there.
+    Own(Result<Outline, Reason>),
+}
+
+/// An outline made ahead of the section ([`Lazy::ahead`]).
+type MadeAhead = (
+    Result<Outline, Reason>,
+    std::sync::Mutex<Option<craft3d_geom::allowance::Journal>>,
+);
+
 impl Lazy {
+    fn new_outline(&self) -> Result<Outline, Reason> {
+        Outline::new(
+            self.surface.clone(),
+            self.reversed,
+            self.loops.clone(),
+            self.margin,
+        )
+    }
+
+    /// The outline, as the section asks for it: made here the first time,
+    /// or, where it was made ahead, that one, with what making it asked put
+    /// in the operation's ledger and budget of held trees here.
     fn get(&self) -> Result<&Outline, Reason> {
-        self.made
+        let taken = self.made.get_or_init(|| {
+            let journal = self.ahead.get().and_then(|(_, journal)| {
+                journal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            });
+            match journal {
+                Some(journal)
+                    if journal.fits() && super::freeform::would_hold(journal.events()) =>
+                {
+                    journal.charge(|kind, id, size| {
+                        // Holds: `would_hold` said so.
+                        let _ = super::freeform::held_again(kind, id, size);
+                    });
+                    Taken::Ahead
+                }
+                _ => Taken::Own(self.new_outline()),
+            }
+        });
+        let made = match taken {
+            Taken::Ahead => self.ahead.get().map(|(made, _)| made),
+            Taken::Own(made) => Some(made),
+        };
+        made.ok_or(LOST)?.as_ref().map_err(|reason| *reason)
+    }
+
+    /// The outline made ahead of the section, for its helpers
+    /// ([`Ahead::reached`]): what the section has, or made now with what
+    /// making it asks written down, not charged (`Lazy::get` charges it).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn ahead(&self) -> Result<&Outline, Reason> {
+        if self.made.get().is_some() {
+            return self.get();
+        }
+        self.ahead
             .get_or_init(|| {
-                Outline::new(
-                    self.surface.clone(),
-                    self.reversed,
-                    self.loops.clone(),
-                    self.margin,
-                )
+                let (made, journal) = craft3d_geom::allowance::journaled(|| self.new_outline());
+                (made, std::sync::Mutex::new(Some(journal)))
             })
+            .0
             .as_ref()
             .map_err(|reason| *reason)
     }
 
-    /// The outline if it has been made (by whoever asked first), without
-    /// making it.
+    /// The outline if it has been made (by the section, or ahead of it),
+    /// without making it: for the helpers.
     fn made(&self) -> Option<&Outline> {
-        self.made.get()?.as_ref().ok()
+        let made = match self.made.get() {
+            Some(Taken::Own(made)) => Some(made),
+            Some(Taken::Ahead) | None => self.ahead.get().map(|(made, _)| made),
+        };
+        made?.as_ref().ok()
+    }
+
+    /// The outline if the section has asked for it ([`Lazy::get`]),
+    /// without making it: what the section has without helpers.
+    fn taken(&self) -> Option<&Outline> {
+        let made = match self.made.get()? {
+            Taken::Own(made) => Some(made),
+            Taken::Ahead => self.ahead.get().map(|(made, _)| made),
+        };
+        made?.as_ref().ok()
     }
 }
 
@@ -123,9 +219,28 @@ impl Solid<'_> {
             .map_err(|reason| Stop::of(reason).at(&[self.name(face)]))
     }
 
-    /// The outline of a face if it has been made, without making it.
+    /// The outline of a face if it has been made (by the section, or
+    /// ahead of it), without making it: for the helpers.
     fn outline_made(&self, face: usize) -> Option<&Outline> {
         self.outlines.get(face)?.made()
+    }
+
+    /// The outline of a face if the section has asked for it, without
+    /// making it.
+    fn outline_taken(&self, face: usize) -> Option<&Outline> {
+        self.outlines.get(face)?.taken()
+    }
+
+    /// The outline of a face made ahead of the section, for its helpers
+    /// ([`Ahead::reached`]): charged where the section first asks for it
+    /// ([`Lazy`]), not now.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn outline_ahead(&self, face: usize) -> Result<&Outline, Stop> {
+        self.outlines
+            .get(face)
+            .ok_or(Stop::of(LOST))?
+            .ahead()
+            .map_err(|reason| Stop::of(reason).at(&[self.name(face)]))
     }
 
     /// The edges around a face, ascending and each once.
@@ -173,18 +288,20 @@ impl Solid<'_> {
     /// The boxes that cover a face at the linear tolerance `tol`, or
     /// `None` when its box stands for it ([`Cover`]).
     pub fn cover(&self, face: usize, tol: f64) -> Option<(&Cover, CoverFace<'_>)> {
-        self.cover_in(&self.covers, face, tol)
+        self.cover_in(&self.covers, face, self.outline(face).ok(), tol)
     }
 
     /// [`Solid::cover`] from `covers`: the solid's own, or a set of the
     /// solid's faces kept apart from them (the pairs met ahead,
     /// [`Ahead`]). A cover's answers depend on what it was asked before
     /// (`Cover::front`, its cap on nodes), so the section's own covers are
-    /// asked only by the section.
+    /// asked only by the section. `outline` is the face's, as its asker
+    /// has it (a helper asks for none: it takes only outlines made).
     fn cover_in<'c>(
         &'c self,
         covers: &'c [CoverCell],
         face: usize,
+        outline: Option<&'c Outline>,
         tol: f64,
     ) -> Option<(&'c Cover, CoverFace<'c>)> {
         #[cfg(test)]
@@ -194,7 +311,7 @@ impl Solid<'_> {
         let of = CoverFace {
             surface: &self.body.faces.get(face)?.surface,
             bbox: self.boxes.get(face)?,
-            outline: self.outline(face).ok(),
+            outline,
             tol,
         };
         let cover = covers.get(face)?.get_or_init(|| Cover::new(of)).as_ref()?;
@@ -446,6 +563,7 @@ pub(super) fn prepare<'a>(
             loops,
             margin: Band::of(tol).joined(),
             made: OnceLock::new(),
+            ahead: OnceLock::new(),
         };
         // The hull asks the outline of a cone (whether the face reaches
         // the apex) and of a torus (whether the face holds a circle of the
@@ -3585,7 +3703,7 @@ fn beside((a, fa, box_a): (&Solid, usize, &Bbox3), (b, fb): (&Solid, usize), tol
     else {
         return false;
     };
-    let (Some(oa), Some(ob)) = (a.outline_made(fa), b.outline_made(fb)) else {
+    let (Some(oa), Some(ob)) = (a.outline_taken(fa), b.outline_taken(fb)) else {
         return false;
     };
     if !box_a.meets(box_b, band.apart()) {
@@ -3649,7 +3767,10 @@ fn to_meet<'s>(
     // (`Cover`), nor come near enough for any rule of the tolerance to
     // read them together: nothing of the pair is asked for.
     let apart = APART * tol;
-    let meet = match (a.cover_in(covers.0, fa, tol), b.cover_in(covers.1, fb, tol)) {
+    let meet = match (
+        a.cover_in(covers.0, fa, Some(oa), tol),
+        b.cover_in(covers.1, fb, Some(ob), tol),
+    ) {
         (Some((ca, of_a)), Some((cb, of_b))) => ca.meets(of_a, cb, of_b, apart),
         (Some((ca, of_a)), None) => ca.reaches(of_a, box_b, Some(&ob.surface), apart),
         (None, Some((cb, of_b))) => cb.reaches(of_b, box_a, Some(&oa.surface), apart),
@@ -3682,16 +3803,23 @@ const AHEAD_PER_HELPER: usize = 4;
 /// cover's answers depend on what it was asked before, and the section's
 /// covers are asked exactly what they are asked without helpers. They
 /// take no outline that is not made yet: the section makes the outlines
-/// of the pairs within the helpers' lead itself, on its thread (where the
-/// trees an operation holds are counted, `freeform::holding`), a few
-/// pairs before it would have.
+/// of the pairs within the helpers' lead itself, on its thread, a few
+/// pairs before it would have, and is charged for each where it first
+/// asks for it itself, as making it there would have charged it
+/// ([`Lazy`]: the operation's ledger and its budget of held trees).
 ///
-/// **What it does not keep.** The work counted on the section's thread
-/// (`craft3d_geom::allowance`) is what it was where it decides anything:
-/// under a bound nothing is met ahead. Outside one it can be less, by
-/// what a helper filled in a cache both use (a tree's memos), and nothing
-/// reads it there. Where the section stops (a refusal), the outlines of
-/// the pairs within the lead past it were made all the same.
+/// **What it does not keep.** The ledger of the section's thread
+/// (`craft3d_geom::allowance::asked`), and everything decided from it, is
+/// what it is without helpers: outlines made ahead are put in it where
+/// the section would have made them, and not at all past where it stops;
+/// an intersection a helper kept is taken where marching it would not
+/// reach the bound (`craft3d_geom::intersect`), and marched otherwise.
+/// Under a bound on the count nothing is met ahead. The count itself can
+/// be less, by what a helper filled in a cache both use (a tree's memos),
+/// and no bound of a boolean is on it (until 2026-12-14 the outlines made
+/// ahead were charged when made: a boolean refused before its end was
+/// charged as many as the pool had threads free, the nineteenth review's
+/// dome).
 ///
 /// **What it wastes.** The helpers run at most [`AHEAD_PER_HELPER`]
 /// pairs a helper ahead of the section, so where the section stops (a
@@ -3801,10 +3929,10 @@ impl Ahead {
 
     /// The section is at pair `at`: it makes the outlines of the pairs
     /// up to the helpers' lead past it, as it would when it reached them
-    /// (on its thread, where the trees an operation holds are counted,
-    /// `freeform::holding`; a face whose outline fails fails the same
-    /// when the section asks), the helpers may run that far, and the pair
-    /// is the section's, once a helper that meets it now is done.
+    /// (on its thread, charged where it first asks for each, [`Lazy`]; a
+    /// face whose outline fails fails the same when the section asks), the
+    /// helpers may run that far, and the pair is the section's, once a
+    /// helper that meets it now is done.
     fn reached(&self, at: usize, a: &Solid, b: &Solid, tol: f64) {
         use std::sync::atomic::Ordering;
         let mut until = at
@@ -3823,7 +3951,7 @@ impl Ahead {
                 && overlap(box_a, box_b, room).is_some()
                 && a.hulls.get(fa).is_some()
                 && b.hulls.get(fb).is_some()
-                && (a.outline(fa).is_err() || b.outline(fb).is_err())
+                && (a.outline_ahead(fa).is_err() || b.outline_ahead(fb).is_err())
             {
                 // The section stops there (or does without the face):
                 // nothing past it is made or met ahead.
@@ -4696,6 +4824,70 @@ pub(super) mod tests {
         }
         // Helpers of the test's own met pairs.
         assert!(warmed > 0, "no pair was met ahead");
+    }
+
+    /// What a boolean asks of the ledger (`craft3d_geom::allowance::asked`)
+    /// and what it gives are the same with no helper and with one, two,
+    /// three or seven: at its end, and under bounds on the ledger placed
+    /// across it, where it is refused in the same words naming the same
+    /// faces, having asked the same to the unit. Until 2026-12-14 the
+    /// outlines the section made for its helpers were charged when made,
+    /// a few pairs before the section reached them: under a bound the
+    /// section stopped elsewhere with helpers than without, and was
+    /// charged the outlines past its stop. Nested domed blocks, Bézier
+    /// and NURBS roofs, at three scales.
+    #[test]
+    fn the_ledger_and_the_words_do_not_depend_on_the_helpers() {
+        use super::super::{BooleanOp, boolean};
+        use craft3d_geom::allowance::{asked_within, measured_asked};
+        let digest = |text: String| {
+            text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+        };
+        let mut refused = 0;
+        for k in [1e-3, 1.0, 1e6] {
+            let tolerance = Tolerance {
+                linear: 1e-6 * k,
+                ..Tolerance::default()
+            };
+            for nurbs in [false, true] {
+                let (outer, inner) = nested_roofs(k, nurbs);
+                let op = BooleanOp::Subtract;
+                let run = |helpers: Option<usize>, bound: u64| {
+                    NO_AHEAD.with(|c| c.set(helpers.is_none()));
+                    TEST_HELPERS.with(|c| c.set(helpers));
+                    let (made, asked) = measured_asked(|| {
+                        asked_within(bound, || boolean(&outer, &inner, op, &tolerance))
+                    });
+                    TEST_HELPERS.with(|c| c.set(None));
+                    NO_AHEAD.with(|c| c.set(false));
+                    let made = match made {
+                        Ok(m) => format!("built, {:016x}", digest(format!("{:?}", m.body))),
+                        Err(e) => format!("refused: {e}"),
+                    };
+                    (made, asked)
+                };
+                let (whole_made, whole) = run(None, u64::MAX);
+                assert!(whole_made.starts_with("built"), "{whole_made}");
+                let mut bounds = vec![u64::MAX];
+                bounds.extend((1..6).map(|i| whole / 6 * i));
+                for bound in bounds {
+                    let alone = run(None, bound);
+                    if alone.0.starts_with("refused") {
+                        refused += 1;
+                    }
+                    for helpers in [1, 2, 3, 7] {
+                        assert_eq!(
+                            run(Some(helpers), bound),
+                            alone,
+                            "at {k}, nurbs {nurbs}, bound {bound} of {whole}, {helpers} helpers"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(refused > 0, "no bound was reached");
     }
 
     /// A closed spline (a cubic through eight points round a circle of
