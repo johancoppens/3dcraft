@@ -229,13 +229,14 @@ fn an_egg_crate_of_forty_by_forty_spans_is_built_as_before_the_net_counted() {
     let cr = Crate::new(40, 0.02, -0.004);
     let common = 4.0 * THICK - cr.pocket();
     // A dimple's bottom (at a Greville place of an inner 0), in the pocket,
-    // and the plate under a bump.
+    // and the plate under a bump: the roof 0.004 under the plate's top at
+    // the one (`S` a quarter there each way) and 0.021 over it at the other.
     let (g0, g1) = (greville(&cr.t, 2, 2), greville(&cr.t, 2, 1));
     let witnesses = [
         (Vec3::new(g0, g0, ROOF + 0.5 * cr.h(g0, g0)), false),
         (Vec3::new(g1, g1, ROOF - 0.25), true),
     ];
-    assert!(cr.h(g0, g0) < -0.01 && cr.h(g1, g1) > 0.02);
+    assert!((cr.h(g0, g0) + 0.004).abs() < 1e-12 && cr.h(g1, g1) > 0.02);
     for (how, rel, built) in [
         (How::Given, 1e-6, true),
         (How::Turned, 1e-6, true),
