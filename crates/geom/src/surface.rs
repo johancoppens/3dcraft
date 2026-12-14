@@ -288,12 +288,18 @@ impl ProjectMemo {
     }
 
     fn get(&self, key: &[u64; 3]) -> Option<(f64, f64)> {
-        let found = self.shard().get(&(self.id, *key));
-        #[cfg(test)]
-        if found.is_some() {
-            HITS.with(|hits| hits.set(hits.get() + 1));
+        let (found, units) = self.shard().get(&(self.id, *key))?;
+        // Taken only where finding it here would end below the bound in
+        // force (`crate::allowance::fits`): the search ends with what it
+        // has where the bound is reached (`Surface::nearest_by_pieces`), so
+        // past it the projection is found here, as with nothing kept
+        // (2026-12-14: one kept by an earlier operation, or by another
+        // thread, was taken whole past the bound).
+        if !crate::allowance::fits(units, units) {
+            return None;
         }
-        let (found, units) = found?;
+        #[cfg(test)]
+        HITS.with(|hits| hits.set(hits.get() + 1));
         crate::allowance::charge(units);
         Some(found)
     }

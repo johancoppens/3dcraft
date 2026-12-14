@@ -394,3 +394,117 @@ fn bump_patch() -> Body {
     body.add_shell(vec![face]);
     body
 }
+
+/// A block whose sides of positive normal are rational sheets, bicubic over
+/// six by six control points with weights from 1e-3 to 1e3, at `at`.
+fn weighted_block(size: Vec3, seed: u64, at: Vec3) -> Body {
+    use craft3d_geom::NurbsSurface;
+    let frame = Frame::WORLD.at(at).unwrap();
+    let mut body = solids::block(&frame, size.x, size.y, size.z).unwrap().body;
+    let mut state = seed;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0];
+    for index in 0..body.faces.len() {
+        let Surface::Plane(plane) = &body.faces[index].surface else {
+            continue;
+        };
+        let f = *plane.frame();
+        if !(f.z().x > 0.99 || f.z().y > 0.99 || f.z().z > 0.99) {
+            continue;
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for vertex in &body.vertices {
+            let (x, y, z) = f.local(vertex.point);
+            if z.abs() <= 1e-9 * size.length() {
+                lo = [lo[0].min(x), lo[1].min(y)];
+                hi = [hi[0].max(x), hi[1].max(y)];
+            }
+        }
+        let mut ctrl = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..6 {
+            for j in 0..6 {
+                ctrl.push(f.point(
+                    lo[0] + (hi[0] - lo[0]) * f64::from(i) / 5.0,
+                    lo[1] + (hi[1] - lo[1]) * f64::from(j) / 5.0,
+                    0.0,
+                ));
+                weights.push((6.0 * (next() - 0.5) * std::f64::consts::LN_10).pexp());
+            }
+        }
+        body.faces[index].surface = Surface::Nurbs(
+            NurbsSurface::new(3, 3, knots.clone(), knots.clone(), 6, 6, ctrl, weights).unwrap(),
+        );
+    }
+    body
+}
+
+/// A face that passed the region rule, and a body that passed the check,
+/// kept with the work checking it took, are taken only where checking it
+/// here would end below the bound in force
+/// (`craft3d_geom::allowance::fits`): past it a check is cut short (the
+/// projections of its edges' points end their searches with what they
+/// have), and so is one asked again (2026-12-14: one kept was taken whole
+/// past the bound, so that what a check found and counted under a bound
+/// depended on whether an earlier operation, or another thread, had
+/// checked the same face or body before). On blocks with weighted sheets,
+/// under bounds of an eighth to a half of what checking a twin elsewhere
+/// took: the same answer, count and ledger, checked first and checked
+/// again once kept.
+#[test]
+fn a_check_kept_is_taken_only_where_checking_would_fit() {
+    use craft3d_geom::allowance;
+    let bounded = |bound: u64, work: &dyn Fn() -> String| {
+        allowance::within(bound, || {
+            let (spent, asked) = (allowance::spent(), allowance::asked());
+            let found = work();
+            (
+                found,
+                allowance::spent() - spent,
+                allowance::asked() - asked,
+            )
+        })
+    };
+    let size = Vec3::new(30.0, 30.0, 20.0);
+    let mut cut_short = 0;
+    for (seed, whole_body) in [(3, false), (4, true)] {
+        // A block of its own for each rule, and a twin elsewhere (other
+        // faces to the memos) to measure.
+        let body = weighted_block(size, seed, Vec3::ZERO);
+        let twin = weighted_block(size, seed, Vec3::new(500.0, 0.0, 0.0));
+        let run = |b: &Body| -> String {
+            if whole_body {
+                format!("{:?}", craft3d_topo::check_remembered(b, &tol()))
+            } else {
+                format!("{:?}", craft3d_topo::regionless(b, &tol()))
+            }
+        };
+        let (_, measured) = allowance::measured(|| run(&twin));
+        let bounds: Vec<u64> = [8, 4, 2].iter().map(|d| measured / d).collect();
+        // First, nothing kept: the bounds from the least, so that one that
+        // ends short keeps nothing for the next.
+        let first: Vec<_> = bounds
+            .iter()
+            .map(|&bound| bounded(bound, &|| run(&body)))
+            .collect();
+        // Kept.
+        let (_, whole) = allowance::measured(|| run(&body));
+        for (&bound, first) in bounds.iter().zip(&first) {
+            if first.1 < whole {
+                cut_short += 1;
+            }
+            assert_eq!(
+                bounded(bound, &|| run(&body)),
+                *first,
+                "{}: under {bound} of {whole}",
+                if whole_body { "check" } else { "region" }
+            );
+        }
+    }
+    assert!(cut_short > 0, "no bound cut a check short");
+}
