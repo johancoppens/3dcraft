@@ -576,4 +576,110 @@ mod tests {
         assert!(setup.cli_prefix.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// What the agent panel shows for each AI tool is what `craft3d-cli mcp
+    /// setup` writes for it (2026-12-14): for a tool configured with JSON,
+    /// the same object of servers and the same entry (every field, value for
+    /// value); for Claude Code and Codex the very line it prints. Planned in
+    /// a folder of the test's own, laid out as each tool's folder is on
+    /// Linux and on Windows, with a path that has a space and with the
+    /// AppImage: never a real home, and no file is written (`plan` only
+    /// reads).
+    #[test]
+    fn the_panel_shows_what_mcp_setup_writes_for_every_tool() {
+        use craft3d_automation::setup::{
+            self, Client, Mode, Outcome, Places, Platform, ServerCommand,
+        };
+        use craft3d_ui_egui::shell::McpClient;
+        let dir = workdir("panel-setup");
+        let panel_client = |client: Client| match client {
+            Client::ClaudeDesktop => McpClient::ClaudeDesktop,
+            Client::Cursor => McpClient::Cursor,
+            Client::VsCode => McpClient::VsCode,
+            Client::Gemini => McpClient::Gemini,
+            Client::Devin => McpClient::Devin,
+            Client::Zed => McpClient::Zed,
+            Client::Codex => McpClient::Codex,
+            Client::ClaudeCode => McpClient::ClaudeCode,
+        };
+        for (platform, windows, programs) in [
+            (
+                Platform::Linux,
+                false,
+                [
+                    ("/opt/3D Craft/craft3d-cli", Vec::new()),
+                    (
+                        "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage",
+                        vec!["cli".to_string()],
+                    ),
+                ],
+            ),
+            (
+                Platform::Windows,
+                true,
+                [
+                    (r"C:\Program Files\3DCraft\craft3d-cli.exe", Vec::new()),
+                    (r"C:\Users\me\it's\craft3d-cli.exe", Vec::new()),
+                ],
+            ),
+        ] {
+            let root = dir.join(format!("{platform:?}"));
+            let home = root.join("home");
+            let appdata = root.join("appdata");
+            for folder in [
+                home.join(".config").join("Claude"),
+                appdata.join("Claude"),
+                home.join(".cursor"),
+                home.join(".copilot"),
+                home.join(".gemini"),
+                home.join(".config").join("devin"),
+                appdata.join("devin"),
+                home.join(".config").join("zed"),
+                appdata.join("Zed"),
+                home.join(".codex"),
+                home.join(".claude"),
+            ] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let places = Places::new(platform, Some(home), Some(appdata));
+            for (program, prefix) in programs {
+                let panel = AgentSetup {
+                    cli: program.to_string(),
+                    cli_prefix: prefix.clone(),
+                    windows,
+                    window: None,
+                };
+                let command = ServerCommand::bridge(program.to_string(), prefix);
+                let planned = setup::plan(&places, &command, &Client::ALL, Mode::Connect);
+                assert_eq!(planned.len(), Client::ALL.len());
+                for plan in planned {
+                    let shown = panel.client_setup(panel_client(plan.client));
+                    match &plan.outcome {
+                        Outcome::PrintOnly { run: Some(run), .. } => {
+                            assert_eq!(&shown.text, run, "{:?} {program}", plan.client);
+                        }
+                        Outcome::Connect { new_file: true } => {
+                            let entry = plan.entry.as_deref().unwrap();
+                            let entry: serde_json::Value =
+                                serde_json::from_str(&format!("{{{entry}}}")).unwrap();
+                            let key = plan.servers_key.unwrap();
+                            assert_eq!(shown.servers_key, Some(key), "{:?}", plan.client);
+                            let text: serde_json::Value = serde_json::from_str(&shown.text)
+                                .unwrap_or_else(|e| {
+                                    panic!("{:?}: {e}\n{}", plan.client, shown.text)
+                                });
+                            assert_eq!(
+                                text,
+                                serde_json::json!({ key: entry }),
+                                "{:?} {program}",
+                                plan.client
+                            );
+                        }
+                        other => panic!("{:?}: {other:?}", plan.client),
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

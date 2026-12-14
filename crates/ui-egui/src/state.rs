@@ -703,6 +703,99 @@ impl Default for Show {
     }
 }
 
+/// An AI tool the agents panel shows how to connect (decision of
+/// 2026-11-02: Claude Code by its command, the others by their JSON; since
+/// 2026-12-14 the panel shows the text of the tool chosen, which its Copy
+/// copies). The names are those `craft3d-cli mcp setup --client` takes,
+/// its aliases included, and `stdio` for any other tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McpClient {
+    #[default]
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    #[serde(rename = "claude-desktop")]
+    ClaudeDesktop,
+    #[serde(rename = "cursor", alias = "grok-build")]
+    Cursor,
+    #[serde(rename = "vscode", alias = "copilot")]
+    VsCode,
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "gemini")]
+    Gemini,
+    /// Devin Desktop (Windsurf until 2026-06-02) and the Devin CLI.
+    #[serde(rename = "windsurf", alias = "devin")]
+    Devin,
+    #[serde(rename = "zed")]
+    Zed,
+    /// Any tool that starts an MCP server over stdio from a command and
+    /// its arguments.
+    #[serde(rename = "stdio")]
+    Stdio,
+}
+
+impl McpClient {
+    /// In the order the panel offers them.
+    pub const ALL: [McpClient; 9] = [
+        McpClient::ClaudeCode,
+        McpClient::ClaudeDesktop,
+        McpClient::Cursor,
+        McpClient::VsCode,
+        McpClient::Codex,
+        McpClient::Gemini,
+        McpClient::Devin,
+        McpClient::Zed,
+        McpClient::Stdio,
+    ];
+
+    /// The tool's name for people, as `craft3d-cli mcp setup` writes it.
+    pub fn label(self) -> &'static str {
+        match self {
+            McpClient::ClaudeCode => "Claude Code",
+            McpClient::ClaudeDesktop => "Claude Desktop",
+            McpClient::Cursor => "Cursor (Grok Build)",
+            McpClient::VsCode => "VS Code and GitHub Copilot CLI",
+            McpClient::Codex => "Codex",
+            McpClient::Gemini => "Gemini CLI",
+            McpClient::Devin => "Devin Desktop (Windsurf), Devin CLI",
+            McpClient::Zed => "Zed",
+            McpClient::Stdio => "Another tool (stdio)",
+        }
+    }
+
+    /// The name `ui.set` takes (`agentsPanel.client`).
+    pub fn name(self) -> &'static str {
+        match self {
+            McpClient::ClaudeCode => "claude-code",
+            McpClient::ClaudeDesktop => "claude-desktop",
+            McpClient::Cursor => "cursor",
+            McpClient::VsCode => "vscode",
+            McpClient::Codex => "codex",
+            McpClient::Gemini => "gemini",
+            McpClient::Devin => "windsurf",
+            McpClient::Zed => "zed",
+            McpClient::Stdio => "stdio",
+        }
+    }
+}
+
+/// The agents panel (`shell/agents.rs`): which AI tool it shows how to
+/// connect. View state: `ui.set {"agentsPanel": {"client": "cursor"}}`
+/// chooses one as the panel's list does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct AgentsPanelView {
+    /// The tool whose text the panel shows under *Add 3DCraft to your AI
+    /// tool*, and its Copy copies.
+    pub client: McpClient,
+}
+
+impl AgentsPanelView {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The windows of the Help menu that are open: About 3DCraft and the
 /// keyboard shortcuts (F1). `ui.set {"dialogs": {"shortcuts": true}}`
 /// opens one, for an agent that shows the person around.
@@ -1124,6 +1217,11 @@ pub struct UiState {
     pub show: Show,
     /// The Help menu's windows that are open.
     pub dialogs: Dialogs,
+    /// The agents panel's choice of AI tool. Not written while it is the
+    /// default (Claude Code), so the state reads as it did before it
+    /// existed.
+    #[serde(skip_serializing_if = "AgentsPanelView::is_default")]
+    pub agents_panel: AgentsPanelView,
     /// The history player.
     pub timeline: Playback,
     /// The Parameters tab of the side panel (`shell/params.rs`).
@@ -2186,6 +2284,10 @@ mod tests {
             // Added with the notes (2026-11-17): as it starts it is not
             // written either.
             notes: NotesView::default(),
+            // Added with the agents panel's choice of tool (2026-12-14):
+            // the default is not written either
+            // (`the_agents_panels_tool_is_written_only_when_not_the_default`).
+            agents_panel: AgentsPanelView::default(),
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(
@@ -2291,6 +2393,62 @@ mod tests {
         assert_eq!(state.export.primitives, GltfPrimitives::Faces);
         let json = serde_json::to_value(&state).unwrap();
         assert!(json["export"].get("primitives").is_none(), "{json}");
+    }
+
+    /// The agents panel's AI tool (2026-12-14): Claude Code, the default, is
+    /// not written, so a state reads as before; every other tool is
+    /// written by its name (the one `craft3d-cli mcp setup --client` takes),
+    /// read back and set by a patch, the setup's aliases too; anything else
+    /// is refused with nothing changed.
+    #[test]
+    fn the_agents_panels_tool_is_written_only_when_not_the_default() {
+        let default = serde_json::to_value(UiState::default()).unwrap();
+        assert!(default.get("agentsPanel").is_none(), "{default}");
+        assert_eq!(
+            UiState::default().agents_panel.client,
+            McpClient::ClaudeCode
+        );
+        for client in McpClient::ALL {
+            let mut state = UiState::default();
+            state
+                .apply_patch(&json!({"agentsPanel": {"client": client.name()}}))
+                .unwrap();
+            assert_eq!(state.agents_panel.client, client);
+            let json = serde_json::to_value(&state).unwrap();
+            if client == McpClient::ClaudeCode {
+                assert!(json.get("agentsPanel").is_none(), "{json}");
+            } else {
+                assert_eq!(json["agentsPanel"]["client"], client.name());
+            }
+            assert_eq!(serde_json::from_value::<UiState>(json).unwrap(), state);
+        }
+        // The names mcp setup also takes.
+        for (alias, client) in [
+            ("grok-build", McpClient::Cursor),
+            ("copilot", McpClient::VsCode),
+            ("devin", McpClient::Devin),
+        ] {
+            let mut state = UiState::default();
+            state
+                .apply_patch(&json!({"agentsPanel": {"client": alias}}))
+                .unwrap();
+            assert_eq!(state.agents_panel.client, client, "{alias}");
+        }
+        let mut state = UiState::default();
+        state
+            .apply_patch(&json!({"agentsPanel": {"client": "zed"}}))
+            .unwrap();
+        let before = state.clone();
+        for bad in [
+            json!({"agentsPanel": {"client": "notepad"}}),
+            json!({"agentsPanel": {"client": 3}}),
+            json!({"agentsPanel": {"client": null}}),
+            json!({"agentsPanel": {"tool": "cursor"}}),
+            json!({"agentsPanel": "cursor"}),
+        ] {
+            assert!(state.apply_patch(&bad).is_err(), "{bad}");
+            assert_eq!(state, before, "{bad}");
+        }
     }
 
     /// What's new (2026-11-14): closed is the default and is not written,

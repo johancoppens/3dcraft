@@ -14,7 +14,8 @@
 //! ([`Shell::set_agents_status`]), which `ui.get` reports under `agents`.
 
 use super::Shell;
-use super::start::McpClient;
+use super::sidepanel::props::COPIED_SECONDS;
+use super::start::{AgentSetup, MCP_SERVER_NAME, McpClient};
 use crate::kit::{Button, Dialog, Glyph, Kit, PillState};
 use crate::state::AgentsStatus;
 use crate::theme::color;
@@ -52,6 +53,12 @@ pub(crate) struct AgentsMemory {
     viewer: Option<String>,
     /// "Remember for this folder" of the question at connect.
     remember: bool,
+    /// What a Copy of the panel last put on the clipboard, and when
+    /// (egui's clock): that Copy says Copied for [`COPIED_SECONDS`].
+    copied: Option<(String, f64)>,
+    /// The layer of the list of AI tools while the panel draws it: a click
+    /// there is a click in the popover, not outside it.
+    client_list: Option<egui::LayerId>,
 }
 
 /// How long a question takes no click after it appears or changes, in
@@ -701,12 +708,125 @@ impl Shell {
         hits
     }
 
+    /// *Add 3DCraft to your AI tool* (2026-12-14; until then one code line,
+    /// always Claude Code's, and a menu that copied the others' text
+    /// unseen): the tool chosen in a list (the UI state's
+    /// `agentsPanel.client`, which `ui.set` sets too); a sentence on where
+    /// its text goes and what to do after; the text itself, whole (wrapped,
+    /// never cut), which is exactly what its Copy copies; Copy, which says
+    /// Copied for a moment. Then `craft3d-cli mcp setup`, which adds 3DCraft
+    /// to every tool it finds on the computer at once, with its own Copy.
+    /// Their places, by name: `agent-client`, `copy-connect`, `copy-setup`.
+    fn agents_connect(
+        &mut self,
+        ui: &mut egui::Ui,
+        kit: &Kit,
+        setup: &AgentSetup,
+    ) -> Vec<(String, egui::Rect)> {
+        const LIST: &str = "craft3d-agent-client";
+        let t = kit.t;
+        let mut hits = Vec::new();
+        label(ui, kit, "Add 3DCraft to your AI tool");
+        let clients = McpClient::ALL;
+        let before = clients
+            .iter()
+            .position(|client| *client == self.state.agents_panel.client)
+            .unwrap_or(0);
+        let mut chosen = before;
+        let labels: Vec<&str> = clients.iter().map(|client| client.label()).collect();
+        // The kit's list is an area of its own over the popover: its layer,
+        // so a click on it does not count as one outside the popover.
+        self.agents.client_list = Some(egui::LayerId::new(
+            egui::Order::Foreground,
+            ui.make_persistent_id(LIST).with("menu"),
+        ));
+        let width = ui.available_width().min(t.menu_width * 1.5);
+        let list = kit
+            .dropdown(ui, LIST, &mut chosen, &labels, width)
+            .on_hover_text("The AI tool you use: the panel shows what to give it");
+        hits.push(("agent-client".to_string(), list.rect));
+        if chosen != before
+            && let Some(client) = clients.get(chosen)
+        {
+            self.state.agents_panel.client = *client;
+        }
+        let shown = setup.client_setup(self.state.agents_panel.client);
+        kit.paragraph(ui, &shown.place, true);
+        kit.code_block(ui, shown.program, &shown.text);
+        if let Some(key) = shown.servers_key {
+            kit.paragraph(
+                ui,
+                &format!(
+                    "If the file already has \"{key}\", put only the \"{MCP_SERVER_NAME}\" entry inside it."
+                ),
+                true,
+            );
+        }
+        let copy = self
+            .copy_button(ui, kit, &shown.text, true)
+            .on_hover_text(format!("Copy this for {}", shown.client.label()));
+        hits.push(("copy-connect".to_string(), copy.rect));
+        // Every tool at once, from a terminal (`craft3d-cli mcp setup`).
+        kit.paragraph(
+            ui,
+            "Several of these tools? Add 3DCraft to all of them on this computer at once, in a terminal (with --dry-run it only shows what it would change):",
+            true,
+        );
+        let line = setup.setup_command();
+        kit.code_block(ui, "", &line);
+        let copy = self.copy_button(ui, kit, &line, false).on_hover_text(
+            "It writes the 3dcraft entry into the configuration file of each AI tool it finds, keeping the file as it was beside it (….before-3dcraft); for Claude Code and Codex it prints the line to run. --remove takes the entries out again.",
+        );
+        hits.push(("copy-setup".to_string(), copy.rect));
+        hits
+    }
+
+    /// A Copy button that puts `text` on the clipboard and then says Copied,
+    /// with a check, for [`COPIED_SECONDS`]: primary (amber) or secondary.
+    fn copy_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        kit: &Kit,
+        text: &str,
+        primary: bool,
+    ) -> egui::Response {
+        let now = ui.input(|i| i.time);
+        let left = self
+            .agents
+            .copied
+            .as_ref()
+            .filter(|(copied, _)| copied == text)
+            .map(|(_, at)| (f64::from(COPIED_SECONDS) - (now - at)).min(f64::from(COPIED_SECONDS)))
+            .filter(|left| left.is_finite() && *left > 0.0);
+        let (words, glyph) = match left {
+            Some(_) => ("Copied", Glyph::Check),
+            None => ("Copy", Glyph::Copy),
+        };
+        let button = if primary {
+            Button::primary(words)
+        } else {
+            Button::secondary(words)
+        };
+        let response = kit.button(ui, button.icon(glyph));
+        if response.clicked() {
+            ui.ctx().copy_text(text.to_string());
+            self.agents.copied = Some((text.to_string(), now));
+            ui.ctx().request_repaint();
+        } else if let Some(left) = left
+            && let Ok(left) = std::time::Duration::try_from_secs_f64(left)
+        {
+            // Drawn again when it says Copy again.
+            ui.ctx().request_repaint_after(left);
+        }
+        response
+    }
+
     /// The panel that connects agents (board s3), the same on the start
     /// screen (on the panel) and in the popover over the pill (on the
     /// plate): the heading with the switch; while it is on the work
-    /// folder, what to give the MCP client (`claude mcp add …`, the JSON
-    /// configuration, ready snippets for other clients), who is connected
-    /// and Disconnect all. Returns where its controls were drawn, by name.
+    /// folder, what to give the AI tool chosen and `craft3d-cli mcp setup`
+    /// ([`Self::agents_connect`]), who is connected and Disconnect all.
+    /// Returns where its controls were drawn, by name.
     pub(super) fn agents_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -759,57 +879,7 @@ impl Shell {
             true,
         );
         hits.extend(self.agents_folder_rows(ui, kit));
-        label(ui, kit, "Connect");
-        kit.code_line(ui, "claude", &setup.claude_command());
-        // Wrapped: on a phone they do not fit on one line.
-        ui.horizontal_wrapped(|ui| {
-            let copy = kit
-                .button(ui, Button::primary("Copy command").icon(Glyph::Copy))
-                .on_hover_text(setup.claude_command());
-            hits.push(("copy-command".to_string(), copy.rect));
-            if copy.clicked() {
-                ui.ctx().copy_text(setup.claude_command());
-            }
-            let config = kit
-                .button(ui, Button::secondary("Copy MCP configuration").icon(Glyph::Copy))
-                .on_hover_text("The JSON for clients configured with mcpServers, such as Claude Desktop and Cursor");
-            hits.push(("copy-config".to_string(), config.rect));
-            if config.clicked() {
-                ui.ctx().copy_text(setup.mcp_config());
-            }
-            // Other clients: a menu of ready snippets, each copied as it
-            // is chosen.
-            let other = kit
-                .button(ui, Button::quiet("Other clients").icon(Glyph::ChevronDown))
-                .on_hover_text("Copy the configuration for Claude Desktop, Cursor, VS Code or any stdio client");
-            hits.push(("other-clients".to_string(), other.rect));
-            let plate = Kit::plate(&t);
-            let frame = egui::Frame::new()
-                .fill(color(t.popover_fill))
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    crate::theme::color_alpha(t.plate_rim, t.popover_rim_opacity),
-                ))
-                .corner_radius(egui::CornerRadius::same(t.menu_radius))
-                .inner_margin(egui::Margin::same(t.nav_padding.clamp(0.0, 16.0) as i8));
-            egui::Popup::menu(&other)
-                .frame(frame)
-                .width(t.menu_width + 60.0)
-                .show(|ui| {
-                    ui.style_mut().visuals = t.plate_visuals();
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for client in McpClient::ALL {
-                        let label = format!("Copy for {}", client.label());
-                        let item = plate
-                            .menu_item(ui, crate::kit::MenuItem::new(&label).icon(Glyph::Copy))
-                            .on_hover_text(client.hint());
-                        if item.clicked() {
-                            ui.ctx().copy_text(setup.client_config(client));
-                            ui.close();
-                        }
-                    }
-                });
-        });
+        hits.extend(self.agents_connect(ui, kit, &setup));
         let now = self.agents_now();
         if status.clients.is_empty() {
             ui.horizontal(|ui| {
@@ -956,12 +1026,18 @@ impl Shell {
             });
         self.agents.popover_hits = hits;
         let area = shown.response.rect;
+        // The panel's list of AI tools may reach past the popover's edge:
+        // a click on it chooses a tool and keeps the popover open.
+        let list = self.agents.client_list;
         let clicked_outside = ctx.input(|i| {
             i.pointer.any_click()
                 && i.pointer
                     .interact_pos()
                     .is_some_and(|at| !area.contains(at) && !anchor.contains(at))
-        });
+        }) && !ctx
+            .input(|i| i.pointer.interact_pos())
+            .and_then(|at| ctx.layer_id_at(at))
+            .is_some_and(|layer| Some(layer) == list);
         if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.state.dialogs.agents = false;
         }

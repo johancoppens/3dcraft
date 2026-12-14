@@ -478,66 +478,199 @@ pub fn shell_word(text: &str, windows: bool) -> String {
     }
 }
 
-/// An MCP client other than Claude Code, for which the agent panel copies
-/// a ready configuration (decision of 2026-11-02: Claude Code by its
-/// command, the others by their JSON).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum McpClient {
-    #[default]
-    ClaudeDesktop,
-    Cursor,
-    VsCode,
-    /// Any client that starts a server over stdio from a command and its
-    /// arguments.
-    Stdio,
+/// An AI tool the agent panel shows how to connect: the UI state's
+/// (`agentsPanel.client`), so `ui.set` chooses one as the panel's list does.
+pub use crate::state::McpClient;
+
+/// What the agent panel shows for one AI tool, and copies: the same text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientSetup {
+    pub client: McpClient,
+    /// What to do with [`Self::text`], in a sentence: where it goes and
+    /// what to do after.
+    pub place: String,
+    /// What is shown and copied: a line to run in a terminal, or the JSON
+    /// for the tool's file.
+    pub text: String,
+    /// The program the line starts with (`claude`, `codex`), shown in the
+    /// info tint; empty for JSON.
+    pub program: &'static str,
+    /// The object of servers the JSON's entry is in (`mcpServers`,
+    /// `context_servers`), for the sentence on a file that has one already;
+    /// `None` for a line to run and for the bare command.
+    pub servers_key: Option<&'static str>,
 }
 
-impl McpClient {
-    pub const ALL: [McpClient; 4] = [
-        McpClient::ClaudeDesktop,
-        McpClient::Cursor,
-        McpClient::VsCode,
-        McpClient::Stdio,
-    ];
+/// A field of a JSON entry, in the order written.
+enum Field {
+    Text(String),
+    Texts(Vec<String>),
+    /// `{}`.
+    Empty,
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            McpClient::ClaudeDesktop => "Claude Desktop",
-            McpClient::Cursor => "Cursor",
-            McpClient::VsCode => "VS Code",
-            McpClient::Stdio => "Other (stdio)",
-        }
-    }
+/// `text` as a JSON string, quotes and escapes included.
+fn json_string(text: &str) -> String {
+    Value::String(text.to_string()).to_string()
+}
 
-    /// Where the person pastes what is copied.
-    pub fn hint(self) -> &'static str {
-        match self {
-            McpClient::ClaudeDesktop => {
-                "Into claude_desktop_config.json (Settings › Developer › Edit Config), then restart Claude Desktop"
-            }
-            McpClient::Cursor => "Into ~/.cursor/mcp.json, or .cursor/mcp.json in a project",
-            McpClient::VsCode => "Into .vscode/mcp.json in a workspace, or the user's mcp.json",
-            McpClient::Stdio => {
-                "The server's command and arguments, for any client that starts an MCP server over stdio"
-            }
-        }
+/// The JSON of `fields`: the entry `"3dcraft": {…}` inside `{"<servers_key>":
+/// {…}}`, or the fields alone at the top when there is no key. Written by
+/// hand rather than by `serde_json`, whose maps sort their keys: `type`,
+/// `command`, then `args`, as the tools' own documentation writes them, and
+/// a list of words on one line. Every string goes through `serde_json`.
+fn json_entry(servers_key: Option<&str>, fields: &[(&str, Field)]) -> String {
+    let depth = if servers_key.is_some() { 3 } else { 1 };
+    let pad = "  ".repeat(depth);
+    let members: Vec<String> = fields
+        .iter()
+        .map(|(name, value)| {
+            let value = match value {
+                Field::Text(text) => json_string(text),
+                Field::Texts(words) => format!(
+                    "[{}]",
+                    words
+                        .iter()
+                        .map(|w| json_string(w.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Field::Empty => "{}".to_string(),
+            };
+            format!("{pad}{}: {value}", json_string(name))
+        })
+        .collect();
+    let body = members.join(",\n");
+    match servers_key {
+        Some(key) => format!(
+            "{{\n  {}: {{\n    {}: {{\n{body}\n    }}\n  }}\n}}",
+            json_string(key),
+            json_string(MCP_SERVER_NAME)
+        ),
+        None => format!("{{\n{body}\n}}"),
     }
 }
 
 impl AgentSetup {
-    /// What to paste into `client`'s configuration: the `mcpServers`
-    /// entry for Claude Desktop and Cursor, the `servers` entry of VS
-    /// Code (with its `type`), or the bare command and arguments.
-    pub fn client_config(&self, client: McpClient) -> String {
-        let args: Vec<Value> = self.args().into_iter().map(Value::String).collect();
-        let config = match client {
-            McpClient::ClaudeDesktop | McpClient::Cursor => return self.mcp_config(),
-            McpClient::VsCode => serde_json::json!({
-                "servers": { MCP_SERVER_NAME: { "type": "stdio", "command": self.cli, "args": args } }
-            }),
-            McpClient::Stdio => serde_json::json!({ "command": self.cli, "args": args }),
-        };
-        serde_json::to_string_pretty(&config).unwrap_or_default()
+    /// What the panel shows for `client` and its Copy copies: the line
+    /// `craft3d-cli mcp setup` prints for Claude Code and Codex, the entry
+    /// it writes for the others (the same fields, from each tool's own
+    /// documentation: plan/mcp-setup/RECORDS.md of the workshop), and for
+    /// any other tool the bare command and its arguments.
+    pub fn client_setup(&self, client: McpClient) -> ClientSetup {
+        let command = || Field::Text(self.cli.clone());
+        let args = || Field::Texts(self.args());
+        let stdio = || Field::Text("stdio".to_string());
+        let json =
+            |key: &'static str, fields: Vec<(&'static str, Field)>, place: String| ClientSetup {
+                client,
+                place,
+                text: json_entry(Some(key), &fields),
+                program: "",
+                servers_key: Some(key),
+            };
+        match client {
+            McpClient::ClaudeCode => ClientSetup {
+                client,
+                place: "Run this in a terminal, once. Claude Code then finds 3DCraft in every folder you start it in.".to_string(),
+                text: self.claude_command(),
+                program: "claude",
+                servers_key: None,
+            },
+            McpClient::Codex => ClientSetup {
+                client,
+                place: format!(
+                    "Run this in a terminal, once. Codex keeps it in {}.",
+                    self.home_file(&[".codex", "config.toml"])
+                ),
+                text: format!("codex mcp add {MCP_SERVER_NAME} -- {}", self.server_command()),
+                program: "codex",
+                servers_key: None,
+            },
+            McpClient::ClaudeDesktop => json(
+                "mcpServers",
+                vec![("command", command()), ("args", args())],
+                if self.windows {
+                    "Add this to claude_desktop_config.json, then quit Claude Desktop completely and start it again. Installed from claude.ai/download, it may read the copy under %LOCALAPPDATA%\\Packages\\Claude_…\\LocalCache\\Roaming\\Claude instead of the file Settings › Developer › Edit Config opens.".to_string()
+                } else {
+                    "Add this to Claude Desktop's configuration file (Settings › Developer › Edit Config), then quit Claude Desktop completely and start it again.".to_string()
+                },
+            ),
+            McpClient::Cursor => json(
+                "mcpServers",
+                vec![("type", stdio()), ("command", command()), ("args", args())],
+                format!(
+                    "Add this to {}, for every project, then restart Cursor.",
+                    self.home_file(&[".cursor", "mcp.json"])
+                ),
+            ),
+            McpClient::VsCode => json(
+                "mcpServers",
+                vec![
+                    ("type", stdio()),
+                    ("command", command()),
+                    ("args", args()),
+                    ("tools", Field::Texts(vec!["*".to_string()])),
+                ],
+                format!(
+                    "Add this to {}, GitHub Copilot's file, which VS Code reads from version 1.143 on, then restart VS Code.",
+                    self.home_file(&[".copilot", "mcp-config.json"])
+                ),
+            ),
+            McpClient::Gemini => json(
+                "mcpServers",
+                vec![("command", command()), ("args", args())],
+                format!(
+                    "Add this to {}, then start Gemini CLI again.",
+                    self.home_file(&[".gemini", "settings.json"])
+                ),
+            ),
+            McpClient::Devin => json(
+                "mcpServers",
+                vec![("command", command()), ("args", args())],
+                format!(
+                    "Add this to {}, then restart Devin Desktop and the Devin CLI.",
+                    if self.windows {
+                        "%APPDATA%\\devin\\mcp_config.json".to_string()
+                    } else {
+                        "~/.config/devin/mcp_config.json".to_string()
+                    }
+                ),
+            ),
+            McpClient::Zed => json(
+                "context_servers",
+                vec![
+                    ("command", command()),
+                    ("args", args()),
+                    ("env", Field::Empty),
+                ],
+                format!(
+                    "Add this to Zed's settings file, {}, then restart Zed.",
+                    if self.windows {
+                        "%APPDATA%\\Zed\\settings.json"
+                    } else {
+                        "~/.config/zed/settings.json"
+                    }
+                ),
+            ),
+            McpClient::Stdio => ClientSetup {
+                client,
+                place: "For any other tool that starts an MCP server over stdio: this program, with these arguments.".to_string(),
+                text: json_entry(None, &[("command", command()), ("args", args())]),
+                program: "",
+                servers_key: None,
+            },
+        }
+    }
+
+    /// A file beneath the home folder, as a person reads it on this
+    /// platform: `~/.cursor/mcp.json`, `%USERPROFILE%\.cursor\mcp.json`.
+    fn home_file(&self, parts: &[&str]) -> String {
+        if self.windows {
+            format!("%USERPROFILE%\\{}", parts.join("\\"))
+        } else {
+            format!("~/{}", parts.join("/"))
+        }
     }
 
     /// The arguments of the MCP server: `mcp --bridge`, after the prefix.
@@ -555,20 +688,20 @@ impl AgentSetup {
     }
 
     /// The MCP client configuration that bridges an agent to 3DCraft, for
-    /// clients configured with JSON (Claude Desktop and the like).
+    /// clients configured with JSON (Claude Desktop and the like): what the
+    /// panel shows for Claude Desktop.
     pub fn mcp_config(&self) -> String {
-        let args: Vec<Value> = self.args().into_iter().map(Value::String).collect();
-        let config = serde_json::json!({
-            "mcpServers": { MCP_SERVER_NAME: { "command": self.cli, "args": args } }
-        });
-        serde_json::to_string_pretty(&config).unwrap_or_default()
+        self.client_setup(McpClient::ClaudeDesktop).text
     }
 
     /// The same as a command line for a client that adds servers that
-    /// way (Claude Code), quoted for the platform.
+    /// way (Claude Code), quoted for the platform: for every folder
+    /// (`--scope user`), as `craft3d-cli mcp setup` prints it. Without the
+    /// scope Claude Code keeps the server for the folder the line was run
+    /// in only ("Local scope is the default", code.claude.com/docs/en/mcp).
     pub fn claude_command(&self) -> String {
         format!(
-            "claude mcp add {MCP_SERVER_NAME} -- {}",
+            "claude mcp add --scope user {MCP_SERVER_NAME} -- {}",
             self.server_command()
         )
     }
@@ -578,6 +711,20 @@ impl AgentSetup {
     pub fn server_command(&self) -> String {
         let mut words = vec![shell_word(&self.cli, self.windows)];
         words.extend(self.args().iter().map(|w| shell_word(w, self.windows)));
+        words.join(" ")
+    }
+
+    /// `craft3d-cli mcp setup`, the program written as the configuration
+    /// starts it (the AppImage with `cli`), quoted for the platform: the
+    /// line that adds 3DCraft to every AI tool it finds on the computer.
+    pub fn setup_command(&self) -> String {
+        let mut words = vec![shell_word(&self.cli, self.windows)];
+        words.extend(
+            self.cli_prefix
+                .iter()
+                .chain(["mcp".to_string(), "setup".to_string()].iter())
+                .map(|w| shell_word(w, self.windows)),
+        );
         words.join(" ")
     }
 }
@@ -1761,9 +1908,14 @@ mod tests {
                 "/home/me/my token"
             ])
         );
+        // `--scope user` since 2026-12-14 (an expectation changed): Claude
+        // Code keeps a server added without a scope for the folder the line
+        // was run in only ("Local scope is the default", "`user`: available
+        // to you across all projects", code.claude.com/docs/en/mcp), and
+        // `craft3d-cli mcp setup` prints the line with it.
         assert_eq!(
             setup.claude_command(),
-            "claude mcp add 3dcraft -- /opt/3dcraft/craft3d-cli mcp --bridge 7911 --control-token-file '/home/me/my token'"
+            "claude mcp add --scope user 3dcraft -- /opt/3dcraft/craft3d-cli mcp --bridge 7911 --control-token-file '/home/me/my token'"
         );
     }
 
@@ -1785,9 +1937,14 @@ mod tests {
                 "args": ["mcp", "--bridge"]
             }}})
         );
+        // `--scope user` since 2026-12-14 (an expectation changed): Claude
+        // Code keeps a server added without a scope for the folder the line
+        // was run in only ("Local scope is the default", "`user`: available
+        // to you across all projects", code.claude.com/docs/en/mcp), and
+        // `craft3d-cli mcp setup` prints the line with it.
         assert_eq!(
             setup.claude_command(),
-            "claude mcp add 3dcraft -- /opt/3dcraft/craft3d-cli mcp --bridge"
+            "claude mcp add --scope user 3dcraft -- /opt/3dcraft/craft3d-cli mcp --bridge"
         );
         for text in [setup.mcp_config(), setup.claude_command()] {
             assert!(!text.contains("token") && !text.contains("7878"), "{text}");
@@ -1844,9 +2001,10 @@ mod tests {
             windows: true,
             window: None,
         };
+        // With `--scope user` since 2026-12-14 (see above).
         assert_eq!(
             windows.claude_command(),
-            r#"claude mcp add 3dcraft -- "C:\Program Files\3DCraft\craft3d-cli.exe" mcp --bridge"#
+            r#"claude mcp add --scope user 3dcraft -- "C:\Program Files\3DCraft\craft3d-cli.exe" mcp --bridge"#
         );
         let posix = AgentSetup {
             cli: "/opt/3D Craft/craft3d-cli".to_string(),
@@ -1856,7 +2014,165 @@ mod tests {
         };
         assert_eq!(
             posix.claude_command(),
-            "claude mcp add 3dcraft -- '/opt/3D Craft/craft3d-cli' mcp --bridge"
+            "claude mcp add --scope user 3dcraft -- '/opt/3D Craft/craft3d-cli' mcp --bridge"
+        );
+    }
+
+    /// What the agent panel shows for each AI tool (2026-12-14): the line
+    /// to run for Claude Code and Codex, else JSON that parses, with the
+    /// fields each tool's own documentation gives (plan/mcp-setup/RECORDS.md
+    /// of the workshop: Cursor's `type`, VS Code's `type` and `tools`, Zed's
+    /// `context_servers` and `env`), which are those `craft3d-cli mcp setup`
+    /// writes (`apps/craft3d`'s
+    /// `the_panel_shows_what_mcp_setup_writes_for_every_tool` compares the
+    /// two). A path with a space stays one word or one string; the sentence
+    /// says the tool's file as a person writes it on each platform.
+    #[test]
+    fn each_ai_tool_gets_its_own_text_and_where_it_goes() {
+        let cli = "/opt/3D Craft/craft3d-cli";
+        let setup = AgentSetup {
+            cli: cli.to_string(),
+            cli_prefix: Vec::new(),
+            windows: false,
+            window: None,
+        };
+        let bridge = json!(["mcp", "--bridge"]);
+        let plain = json!({"command": cli, "args": bridge});
+        let typed = json!({"type": "stdio", "command": cli, "args": bridge});
+        let tools = json!({"type": "stdio", "command": cli, "args": bridge, "tools": ["*"]});
+        let zed = json!({"command": cli, "args": bridge, "env": {}});
+        let mut places = Vec::new();
+        for client in McpClient::ALL {
+            let shown = setup.client_setup(client);
+            assert_eq!(shown.client, client);
+            places.push(shown.place.clone());
+            let expected = match client {
+                McpClient::ClaudeCode => {
+                    assert_eq!(
+                        shown.text,
+                        "claude mcp add --scope user 3dcraft -- '/opt/3D Craft/craft3d-cli' mcp --bridge"
+                    );
+                    assert_eq!(shown.program, "claude");
+                    assert!(shown.place.contains("terminal"), "{}", shown.place);
+                    continue;
+                }
+                McpClient::Codex => {
+                    assert_eq!(
+                        shown.text,
+                        "codex mcp add 3dcraft -- '/opt/3D Craft/craft3d-cli' mcp --bridge"
+                    );
+                    assert_eq!(shown.program, "codex");
+                    assert!(
+                        shown.place.contains("~/.codex/config.toml"),
+                        "{}",
+                        shown.place
+                    );
+                    continue;
+                }
+                McpClient::ClaudeDesktop => json!({"mcpServers": {"3dcraft": plain}}),
+                McpClient::Cursor => json!({"mcpServers": {"3dcraft": typed}}),
+                McpClient::VsCode => json!({"mcpServers": {"3dcraft": tools}}),
+                McpClient::Gemini => json!({"mcpServers": {"3dcraft": plain}}),
+                McpClient::Devin => json!({"mcpServers": {"3dcraft": plain}}),
+                McpClient::Zed => json!({"context_servers": {"3dcraft": zed}}),
+                McpClient::Stdio => plain.clone(),
+            };
+            let value: Value = serde_json::from_str(&shown.text)
+                .unwrap_or_else(|e| panic!("{client:?}: {e}\n{}", shown.text));
+            assert_eq!(value, expected, "{client:?}");
+            assert_eq!(shown.program, "");
+            let key = match client {
+                McpClient::Zed => Some("context_servers"),
+                McpClient::Stdio => None,
+                _ => Some("mcpServers"),
+            };
+            assert_eq!(shown.servers_key, key, "{client:?}");
+        }
+        // Where each goes, as a person writes it here.
+        for (client, file) in [
+            (McpClient::Cursor, "~/.cursor/mcp.json"),
+            (McpClient::VsCode, "~/.copilot/mcp-config.json"),
+            (McpClient::Gemini, "~/.gemini/settings.json"),
+            (McpClient::Devin, "~/.config/devin/mcp_config.json"),
+            (McpClient::Zed, "~/.config/zed/settings.json"),
+            (McpClient::ClaudeDesktop, "Edit Config"),
+        ] {
+            let place = setup.client_setup(client).place;
+            assert!(place.contains(file), "{client:?}: {place}");
+        }
+        // Each tool its own sentence.
+        let mut distinct = places.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), places.len(), "{places:#?}");
+        // The fields in the order the tools' pages write them.
+        let cursor = setup.client_setup(McpClient::Cursor).text;
+        let at = |word: &str| cursor.find(word).unwrap();
+        assert!(at("\"type\"") < at("\"command\"") && at("\"command\"") < at("\"args\""));
+        // On Windows: the path in double quotes on a command line, whole in
+        // JSON; the files under %USERPROFILE% and %APPDATA%.
+        let windows = AgentSetup {
+            cli: r"C:\Program Files\3DCraft\craft3d-cli.exe".to_string(),
+            cli_prefix: Vec::new(),
+            windows: true,
+            window: None,
+        };
+        assert_eq!(
+            windows.client_setup(McpClient::Codex).text,
+            r#"codex mcp add 3dcraft -- "C:\Program Files\3DCraft\craft3d-cli.exe" mcp --bridge"#
+        );
+        for client in McpClient::ALL {
+            let shown = windows.client_setup(client);
+            if shown.program.is_empty() {
+                let value: Value = serde_json::from_str(&shown.text).unwrap();
+                assert!(
+                    value
+                        .to_string()
+                        .contains(r#""C:\\Program Files\\3DCraft\\craft3d-cli.exe""#),
+                    "{client:?}: {value}"
+                );
+            }
+            assert!(!shown.place.contains('~'), "{client:?}: {}", shown.place);
+        }
+        assert!(
+            windows
+                .client_setup(McpClient::Cursor)
+                .place
+                .contains(r"%USERPROFILE%\.cursor\mcp.json")
+        );
+        assert!(
+            windows
+                .client_setup(McpClient::Zed)
+                .place
+                .contains(r"%APPDATA%\Zed\settings.json")
+        );
+        // The AppImage: `cli` first, in every text.
+        let appimage = AgentSetup {
+            cli: "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage".to_string(),
+            cli_prefix: vec!["cli".to_string()],
+            windows: false,
+            window: None,
+        };
+        for client in McpClient::ALL {
+            let text = appimage.client_setup(client).text;
+            assert!(
+                text.contains("x86_64.AppImage cli mcp --bridge")
+                    || text.contains(r#"["cli", "mcp", "--bridge"]"#),
+                "{client:?}: {text}"
+            );
+        }
+        // Every tool at once: `mcp setup`, by the same program.
+        assert_eq!(
+            setup.setup_command(),
+            "'/opt/3D Craft/craft3d-cli' mcp setup"
+        );
+        assert_eq!(
+            appimage.setup_command(),
+            "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage cli mcp setup"
+        );
+        assert_eq!(
+            windows.setup_command(),
+            r#""C:\Program Files\3DCraft\craft3d-cli.exe" mcp setup"#
         );
     }
 }

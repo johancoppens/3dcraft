@@ -326,11 +326,38 @@ impl Kit {
     /// edge with the whole of it on hover; the `program` it starts with in
     /// the info accent's light tint.
     pub fn code_line(&self, ui: &mut Ui, program: &str, text: &str) -> egui::Response {
+        let mut job = self.code_job(program, text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (ui.available_width() - 2.0 * self.t.field_text_pad).max(1.0),
+        );
+        self.code_frame()
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(job).truncate())
+            })
+            .inner
+            .on_hover_text(text)
+    }
+
+    /// Code to read whole (a command to run, a configuration to paste) on
+    /// the ground of [`Self::code_line`]: every line of `text`, each wrapped
+    /// at the width there is rather than cut, so nothing of it is hidden;
+    /// `program` in the info tint as there. The text can be selected.
+    pub fn code_block(&self, ui: &mut Ui, program: &str, text: &str) -> egui::Response {
+        let job = self.code_job(program, text);
+        self.code_frame()
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(job).wrap())
+            })
+            .inner
+    }
+
+    /// `text` in the mono font on the code ground's ink, the `program` it
+    /// starts with in the info tint.
+    fn code_job(&self, program: &str, text: &str) -> egui::text::LayoutJob {
         let t = self.t;
-        let (fill, ink) = match self.ground {
-            Ground::Panel => (t.menu_fill, t.plate_text),
-            Ground::Plate => (t.plate_field, t.plate_text),
-        };
+        let ink = t.plate_text;
         let (head, rest) = match text.strip_prefix(program) {
             Some(rest) if !program.is_empty() => (program, rest),
             _ => ("", text),
@@ -343,9 +370,16 @@ impl Kit {
                 egui::TextFormat::simple(self.mono_font(), color(part_ink)),
             );
         }
-        job.wrap = egui::text::TextWrapping::truncate_at_width(
-            (ui.available_width() - 2.0 * t.field_text_pad).max(1.0),
-        );
+        job
+    }
+
+    /// The code ground: `menu_fill` on a panel, `plate_field` on a plate.
+    fn code_frame(&self) -> Frame {
+        let t = self.t;
+        let fill = match self.ground {
+            Ground::Panel => t.menu_fill,
+            Ground::Plate => t.plate_field,
+        };
         Frame::new()
             .fill(color(fill))
             .stroke(match self.ground {
@@ -362,11 +396,5 @@ impl Kit {
                 t.field_text_pad.clamp(0.0, 32.0) as i8,
                 ((t.control_height - t.secondary_font) * 0.5).clamp(0.0, 16.0) as i8,
             ))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(job).truncate())
-            })
-            .inner
-            .on_hover_text(text)
     }
 }

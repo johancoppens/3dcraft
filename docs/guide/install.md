@@ -249,17 +249,22 @@ With the steps below, **the agent models in the window you are watching**. That 
    tried yet on a real Windows or Mac. If 3DCraft does not show up in a tool
    after a restart, paste the entry by hand as below.
 
-   Or copy it from the panel: with the switch on, the panel shows what to copy, under **Connect**:
-   - For **Claude Code**, click **Copy command** and paste the line into a terminal:
+   Or copy it from the panel: with the switch on, under **Add 3DCraft to your AI tool**, choose your
+   tool in the list. The panel shows what to give it, whole, with a sentence on where it goes; **Copy**
+   copies exactly that, and says **Copied**. It is what `craft3d-cli mcp setup` writes for that tool:
+   - For **Claude Code** (the first in the list), a line to paste into a terminal:
 
      ```sh
-     claude mcp add 3dcraft -- /full/path/to/craft3d-cli mcp --bridge
+     claude mcp add --scope user 3dcraft -- /full/path/to/craft3d-cli mcp --bridge
      ```
 
-   - For **Claude Desktop**, **Cursor** and other tools configured with JSON, click **Copy MCP
-     configuration** and paste it into the tool's configuration file. Claude Desktop calls that file
-     `claude_desktop_config.json` (Settings › Developer › Edit Config), Cursor `~/.cursor/mcp.json`,
-     Gemini CLI `~/.gemini/settings.json`:
+     **Codex** gets its own line, `codex mcp add 3dcraft -- …`.
+   - For **Claude Desktop**, **Cursor**, **VS Code and the GitHub Copilot CLI**, **Gemini CLI**,
+     **Devin Desktop (Windsurf)** and **Zed**, the JSON for the tool's configuration file, which the
+     panel names: Claude Desktop's `claude_desktop_config.json` (Settings › Developer › Edit Config),
+     `~/.cursor/mcp.json`, `~/.copilot/mcp-config.json`, `~/.gemini/settings.json`,
+     `~/.config/devin/mcp_config.json`, Zed's `settings.json` (`~/.config/zed/settings.json`, on Windows
+     `%APPDATA%\Zed\settings.json`). For Claude Desktop, Gemini CLI and Devin it is:
 
      ```text
      {
@@ -272,13 +277,16 @@ With the steps below, **the agent models in the window you are watching**. That 
      }
      ```
 
-   - **Other clients** has a ready configuration for **Claude Desktop**, **Cursor**, **VS Code** (its
-     `.vscode/mcp.json` takes `"servers"` with `"type": "stdio"`) and **Other (stdio)**, the bare
-     command and its arguments for any client that starts a server over stdio. Choosing one copies it.
+     Cursor's entry adds `"type": "stdio"`; GitHub Copilot's adds `"type": "stdio"` and `"tools": ["*"]`;
+     Zed's goes under `"context_servers"`. If the file already has that object of servers, put only the
+     `"3dcraft"` entry inside it.
+   - **Another tool (stdio)** shows the bare command and its arguments, for any tool that starts an MCP
+     server over stdio.
 
-   The path is filled in for your computer: on Linux with the AppImage it is the AppImage itself,
-   followed by `cli`. Nothing secret is in it: there is no password to copy or keep. Restart your AI tool
-   after you change its configuration.
+   Below it the panel shows the `craft3d-cli mcp setup` line above, with its own **Copy**. The path is
+   filled in for your computer: on Linux with the AppImage it is the AppImage itself, followed by `cli`.
+   Nothing secret is in it: there is no password to copy or keep. Restart your AI tool after you change
+   its configuration.
 3. **Ask the agent something** ([Working with an AI agent](agent.md)), such as "Make a 40 × 20 × 10 mm
    block in 3DCraft". The block appears in the window. The pill turns indigo and says **Claude Code
    connected**. While the agent works, the pill names each command it runs, with a turning mark
