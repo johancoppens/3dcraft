@@ -112,9 +112,15 @@ fn the_pill_opens_the_popover_with_the_start_screens_controls() {
                 "change-folder",
                 "open-folder",
                 "document-folder",
-                "copy-command",
-                "copy-config",
-                "other-clients",
+                // Since 2026-12-14 (expectations changed): the list of AI
+                // tools, the Copy of the text shown for the one chosen,
+                // and the Copy of `craft3d-cli mcp setup`, in place of
+                // Copy command, Copy MCP configuration and the menu Other
+                // clients, whose items copied text the panel never showed
+                // (tests/agents_connect.rs pins what each does).
+                "agent-client",
+                "copy-connect",
+                "copy-setup",
                 "disconnect-all",
                 // The connected agent's own ✕ (2026-11-04), by its key.
                 "disconnect:MCP bridge (process 1)",
@@ -577,8 +583,9 @@ fn the_start_screen_scrolls_to_the_end_of_the_agents_block() {
                 .start_hits()
                 .iter()
                 .filter(|(name, _)| {
-                    ["card", "copy-command", "copy-config", "other-clients"]
-                        .contains(&name.as_str())
+                    // The panel's controls since 2026-12-14 (an
+                    // expectation changed: their names, as above).
+                    ["card", "agent-client", "copy-connect", "copy-setup"].contains(&name.as_str())
                 })
                 .map(|(_, rect)| rect.bottom())
                 .fold(f32::MIN, f32::max)

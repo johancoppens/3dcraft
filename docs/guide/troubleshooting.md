@@ -235,8 +235,8 @@ the way see-through and cut-open pictures are drawn.
 - **The agent's changes do not show in the window.**
   1. Check the agent pill at the right of the status bar. *Agents off*: click it and turn on **Allow AI
      agents**. *Waiting for an agent*: the window is ready, but your AI tool has not connected.
-  2. Check that your AI tool starts `craft3d-cli mcp --bridge`, as **Copy command** or **Copy MCP
-     configuration** in that panel gives it, and restart the AI tool after you change its configuration
+  2. Check that your AI tool starts `craft3d-cli mcp --bridge`, as that panel gives it once you choose
+     your tool in its list, and restart the AI tool after you change its configuration
      ([Install › Connect an AI agent](install.md#connect-an-ai-agent-over-mcp)).
   3. With several 3DCraft windows open, the agent works in the one you used last when it connected. To
      move it to another window, click into that window and restart your AI tool (or close the first

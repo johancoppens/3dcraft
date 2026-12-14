@@ -182,11 +182,11 @@ target/release/craft3d part.3dcraft
 
 To let an AI agent model in the window, start `target/release/craft3d`, switch on **Allow AI agents** in the
 start screen's panel *Connect an AI agent*, and add 3DCraft to your AI tool once: for Claude Code with this
-line, which the panel's **Copy command** gives with the path filled in (the panel has the configuration for
-other MCP clients too, and [the guide](docs/guide/install.md#connect-an-ai-agent-over-mcp) says more):
+line, which the panel gives with the path filled in (choose another AI tool in the panel's list for its
+configuration, and [the guide](docs/guide/install.md#connect-an-ai-agent-over-mcp) says more):
 
 ```sh
-claude mcp add 3dcraft -- "$PWD/target/release/craft3d-cli" mcp --bridge
+claude mcp add --scope user 3dcraft -- "$PWD/target/release/craft3d-cli" mcp --bridge
 ```
 
 Contributors and agents working on 3DCraft: read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`AGENTS.md`](AGENTS.md) and [`docs/`](docs/README.md).

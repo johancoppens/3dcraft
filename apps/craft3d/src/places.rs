@@ -160,12 +160,34 @@ fn setup_for(env: &dyn Fn(&str) -> Option<String>, exe: Option<&Path>) -> AgentS
             )
         }
     };
+    let cli_on_path = cfg!(windows) && on_installers_path(env, &cli);
     AgentSetup {
         cli,
         cli_prefix,
         windows: cfg!(windows),
+        cli_on_path,
         window: None,
     }
+}
+
+/// True when `cli` (a Windows path) lies in the folder the Windows
+/// installer puts on the system `PATH`: `3DCraft` in Program Files
+/// (`packaging/windows/craft3d.wxs`: `INSTALLFOLDER` is `3DCraft` in
+/// `ProgramFiles64Folder`, and its `PathEntry` adds `[INSTALLFOLDER]` to
+/// the system `PATH`). Then a terminal runs `craft3d-cli` by its name, in
+/// PowerShell and in Command Prompt alike. Any other place (a zip unpacked
+/// elsewhere) may not be on the `PATH`.
+fn on_installers_path(env: &dyn Fn(&str) -> Option<String>, cli: &str) -> bool {
+    let Some((folder, _)) = cli.rsplit_once('\\') else {
+        return false;
+    };
+    ["ProgramW6432", "ProgramFiles"]
+        .into_iter()
+        .filter_map(env)
+        .any(|programs| {
+            let installed = format!("{}\\3DCraft", programs.trim_end_matches('\\'));
+            !programs.is_empty() && folder.eq_ignore_ascii_case(&installed)
+        })
 }
 
 /// A window given a token file of its own (`--control PORT
@@ -574,6 +596,197 @@ mod tests {
         let bogus = |name: &str| (name == "APPIMAGE").then(|| "/no/such.AppImage".to_string());
         let setup = setup_for(&bogus, Some(Path::new("/opt/3dcraft/bin/craft3d")));
         assert!(setup.cli_prefix.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Windows installer puts its folder on the system `PATH`
+    /// (`packaging/windows/craft3d.wxs`, `PathEntry`): a `craft3d-cli.exe`
+    /// in `3DCraft` under Program Files is run by its name; one anywhere
+    /// else, or with no Program Files known, is not.
+    #[test]
+    fn the_installers_folder_is_on_the_path() {
+        let env = |name: &str| match name {
+            "ProgramW6432" | "ProgramFiles" => Some(r"C:\Program Files".to_string()),
+            _ => None,
+        };
+        let none = |_: &str| None;
+        for (cli, on) in [
+            (r"C:\Program Files\3DCraft\craft3d-cli.exe", true),
+            (r"c:\program files\3dcraft\craft3d-cli.exe", true),
+            (r"C:\Program Files\3DCraft\bin\craft3d-cli.exe", false),
+            (
+                r"C:\Users\me\Downloads\3DCraft 0.4.0\craft3d-cli.exe",
+                false,
+            ),
+            ("craft3d-cli", false),
+            ("/opt/3dcraft/craft3d-cli", false),
+        ] {
+            assert_eq!(on_installers_path(&env, cli), on, "{cli}");
+            assert!(!on_installers_path(&none, cli), "{cli}");
+        }
+        // A Program Files with a trailing backslash.
+        let trailing = |name: &str| (name == "ProgramFiles").then(|| r"D:\Apps\".to_string());
+        assert!(on_installers_path(
+            &trailing,
+            r"D:\Apps\3DCraft\craft3d-cli.exe"
+        ));
+    }
+
+    /// What the agent panel shows for each AI tool is what `craft3d-cli mcp
+    /// setup` writes for it (2026-12-14): for a tool configured with JSON,
+    /// the same object of servers and the same entry (every field, value for
+    /// value); for Claude Code and Codex the very line it prints; the file
+    /// each sentence names is the file it plans for, and what to do after
+    /// is said in its words. Planned in a folder of the test's own, laid
+    /// out as each tool's folder is on Linux and on Windows, with a path
+    /// that has a space, one with a `'` and the shell's other special
+    /// characters, and with the AppImage: never a real home, and no file
+    /// is written (`plan` only reads).
+    #[test]
+    fn the_panel_shows_what_mcp_setup_writes_for_every_tool() {
+        use craft3d_automation::setup::{
+            self, Client, Mode, Outcome, Places, Platform, ServerCommand,
+        };
+        use craft3d_ui_egui::shell::McpClient;
+        let dir = workdir("panel-setup");
+        let panel_client = |client: Client| match client {
+            Client::ClaudeDesktop => McpClient::ClaudeDesktop,
+            Client::Cursor => McpClient::Cursor,
+            Client::VsCode => McpClient::VsCode,
+            Client::Gemini => McpClient::Gemini,
+            Client::Devin => McpClient::Devin,
+            Client::Zed => McpClient::Zed,
+            Client::Codex => McpClient::Codex,
+            Client::ClaudeCode => McpClient::ClaudeCode,
+        };
+        for (platform, windows, programs) in [
+            (
+                Platform::Linux,
+                false,
+                vec![
+                    ("/opt/3D Craft/craft3d-cli", Vec::new()),
+                    (
+                        "/home/me/Apps/3DCraft-0.4.0-x86_64.AppImage",
+                        vec!["cli".to_string()],
+                    ),
+                    (r#"/home/me/it's $HOME "x" \y/craft3d-cli"#, Vec::new()),
+                ],
+            ),
+            (
+                Platform::Windows,
+                true,
+                vec![
+                    (r"C:\Program Files\3DCraft\craft3d-cli.exe", Vec::new()),
+                    (r"C:\Users\me\it's\craft3d-cli.exe", Vec::new()),
+                ],
+            ),
+        ] {
+            let root = dir.join(format!("{platform:?}"));
+            let home = root.join("home");
+            let appdata = root.join("appdata");
+            for folder in [
+                home.join(".config").join("Claude"),
+                appdata.join("Claude"),
+                home.join(".cursor"),
+                home.join(".copilot"),
+                home.join(".gemini"),
+                home.join(".config").join("devin"),
+                appdata.join("devin"),
+                home.join(".config").join("zed"),
+                appdata.join("Zed"),
+                home.join(".codex"),
+                home.join(".claude"),
+            ] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let places = Places::new(platform, Some(home.clone()), Some(appdata.clone()));
+            // The file a sentence names, where it lies in the test's folder.
+            let named = |file: &str| -> PathBuf {
+                let (base, rest) = if let Some(rest) = file.strip_prefix("~/") {
+                    (home.clone(), rest)
+                } else if let Some(rest) = file.strip_prefix(r"%USERPROFILE%\") {
+                    (home.clone(), rest)
+                } else if let Some(rest) = file.strip_prefix(r"%APPDATA%\") {
+                    (appdata.clone(), rest)
+                } else {
+                    panic!("{file}: not beneath a home or AppData");
+                };
+                rest.split(['/', '\\'])
+                    .fold(base, |path, part| path.join(part))
+            };
+            for (program, prefix) in programs {
+                let panel = AgentSetup {
+                    cli: program.to_string(),
+                    cli_prefix: prefix.clone(),
+                    windows,
+                    cli_on_path: false,
+                    window: None,
+                };
+                // The line that runs `mcp setup` quotes the program as the
+                // configurations do (`shell_word` is in both crates).
+                let quoted = setup::shell_word(program, windows);
+                let line = panel.setup_command();
+                assert!(line.contains(&quoted), "{line} lacks {quoted}");
+                let command = ServerCommand::bridge(program.to_string(), prefix);
+                let planned = setup::plan(&places, &command, &Client::ALL, Mode::Connect);
+                assert_eq!(planned.len(), Client::ALL.len());
+                for plan in planned {
+                    let shown = panel.client_setup(panel_client(plan.client));
+                    // What to do after, in `mcp setup`'s words.
+                    assert!(
+                        shown.place.contains(plan.client.next_step()),
+                        "{:?}: {} does not say {}",
+                        plan.client,
+                        shown.place,
+                        plan.client.next_step()
+                    );
+                    // The file it names is the file planned for.
+                    if let Some(file) = &shown.file {
+                        assert!(shown.place.contains(file.as_str()), "{:?}", plan.client);
+                    }
+                    match (&plan.file, &shown.file) {
+                        (Some(planned), Some(file)) if !file.contains(['/', '\\']) => {
+                            assert_eq!(
+                                planned.file_name().and_then(|n| n.to_str()),
+                                Some(file.as_str()),
+                                "{:?}",
+                                plan.client
+                            );
+                        }
+                        (Some(planned), Some(file)) => {
+                            assert_eq!(*planned, named(file), "{:?} {file}", plan.client);
+                        }
+                        (None, _) => {}
+                        (Some(planned), None) => {
+                            panic!("{:?}: the panel names no file, {planned:?}", plan.client)
+                        }
+                    }
+                    match &plan.outcome {
+                        Outcome::PrintOnly { run: Some(run), .. } => {
+                            assert_eq!(&shown.text, run, "{:?} {program}", plan.client);
+                        }
+                        Outcome::Connect { new_file: true } => {
+                            let entry = plan.entry.as_deref().unwrap();
+                            let entry: serde_json::Value =
+                                serde_json::from_str(&format!("{{{entry}}}")).unwrap();
+                            let key = plan.servers_key.unwrap();
+                            assert_eq!(shown.servers_key, Some(key), "{:?}", plan.client);
+                            let text: serde_json::Value = serde_json::from_str(&shown.text)
+                                .unwrap_or_else(|e| {
+                                    panic!("{:?}: {e}\n{}", plan.client, shown.text)
+                                });
+                            assert_eq!(
+                                text,
+                                serde_json::json!({ key: entry }),
+                                "{:?} {program}",
+                                plan.client
+                            );
+                        }
+                        other => panic!("{:?}: {other:?}", plan.client),
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
