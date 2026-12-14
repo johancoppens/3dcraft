@@ -934,12 +934,7 @@ fn a_rods_top_used_up_into_a_point_on_its_axis() {
 /// with it.
 fn segment_rod(frame: &Frame, k: f64, a: f64, tol: &craft3d_math::Tolerance) -> Body {
     let rod = primitives::cylinder(frame, 5.0 * k, 6.0 * k).unwrap();
-    let corner = Frame::new(
-        frame.point(-a * k, -20.0 * k, -1.0 * k),
-        frame.z(),
-        frame.x(),
-    )
-    .unwrap();
+    let corner = Frame::new(frame.point(-a * k, -20.0 * k, -k), frame.z(), frame.x()).unwrap();
     let cutter = primitives::block(&corner, 40.0 * k, 40.0 * k, 8.0 * k).unwrap();
     boolean(&rod, &cutter, BooleanOp::Subtract, tol)
         .unwrap()
