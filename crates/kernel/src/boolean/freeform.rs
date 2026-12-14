@@ -7669,13 +7669,14 @@ mod tests {
     /// 2026-12-14: at every budget from 16 003 344 to 20 948 607 bytes,
     /// with helpers *a curve that runs along a surface*, and after such an
     /// operation also without them; without, *it needs more work*). Held
-    /// to a bound of its own on the ledger that the evened tree's way to
-    /// its own answer keeps within, so that the runs without it end there.
+    /// to a bound of its own on the ledger, which the evened tree's way to
+    /// its own answer keeps within (it asks 916 007 395 units), so that the
+    /// runs that go the other way end there and not at the operation's
+    /// bound, ten times as far.
     #[test]
-    #[ignore = "minutes in a debug build: run by name"]
     fn under_its_budget_an_operation_answers_alike_with_an_evened_tree_remembered() {
         const LIMIT: usize = 17_617_128;
-        const WORK: u64 = OPERATION_WORK;
+        const WORK: u64 = 1_200_000_000;
         let a = weighted_block(Vec3::new(30.0, 30.0, 20.0), 1, Vec3::ZERO);
         let b = weighted_block(Vec3::new(20.0, 25.0, 15.0), 7, Vec3::new(8.0, 6.0, 5.0));
         let case = (&a, &b, super::super::BooleanOp::Intersect);

@@ -452,10 +452,11 @@ fn weighted_block(size: Vec3, seed: u64, at: Vec3) -> Body {
 /// have), and so is one asked again (2026-12-14: one kept was taken whole
 /// past the bound, so that what a check found and counted under a bound
 /// depended on whether an earlier operation, or another thread, had
-/// checked the same face or body before). On blocks with weighted sheets,
-/// under bounds of an eighth to a half of what checking a twin elsewhere
-/// took: the same answer, count and ledger, checked first and checked
-/// again once kept.
+/// checked the same face or body before). On long blocks with weighted
+/// sheets (30 by 900 by 20, whose edges' points are found on the sheets by
+/// searches that go on), under bounds of an eighth to a half of what
+/// checking a twin elsewhere took: the same answer, count and ledger,
+/// checked first and checked again once kept.
 #[test]
 fn a_check_kept_is_taken_only_where_checking_would_fit() {
     use craft3d_geom::allowance;
@@ -470,8 +471,8 @@ fn a_check_kept_is_taken_only_where_checking_would_fit() {
             )
         })
     };
-    let size = Vec3::new(30.0, 30.0, 20.0);
-    let mut cut_short = 0;
+    let size = Vec3::new(30.0, 900.0, 20.0);
+    let mut cut_short = Vec::new();
     for (seed, whole_body) in [(3, false), (4, true)] {
         // A block of its own for each rule, and a twin elsewhere (other
         // faces to the memos) to measure.
@@ -496,7 +497,7 @@ fn a_check_kept_is_taken_only_where_checking_would_fit() {
         let (_, whole) = allowance::measured(|| run(&body));
         for (&bound, first) in bounds.iter().zip(&first) {
             if first.1 < whole {
-                cut_short += 1;
+                cut_short.push((whole_body, bound, first.1, whole));
             }
             assert_eq!(
                 bounded(bound, &|| run(&body)),
@@ -506,5 +507,12 @@ fn a_check_kept_is_taken_only_where_checking_would_fit() {
             );
         }
     }
-    assert!(cut_short > 0, "no bound cut a check short");
+    // Each rule read the bound somewhere: a check cut short by it.
+    for rule in [false, true] {
+        assert!(
+            cut_short.iter().any(|c| c.0 == rule),
+            "no bound cut a check short ({}): {cut_short:?}",
+            if rule { "check" } else { "region" }
+        );
+    }
 }
