@@ -4,6 +4,10 @@ All notable changes to 3DCraft are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+Fillets and chamfers exactly as large as a face beside their edge are built, and the agent panel shows, for the AI tool you choose, the text to give it and copies what it shows. Results that changed come first: a small dent that 3DCraft left out where a spline face meets a plane, a cylinder, a ball or a flat spline face is now refused, or in a few cases built right, where 0.4.0 built the body without it with every check clean; two bodies 0.4.0 built right in designs made to provoke this are refused too; and a round too large for a rim names the rim's own radius as the largest that fits. Files saved by this version and by 0.4.0 open in both; a fillet or a chamfer at an exact size that this version builds is refused by 0.4.0. The 180 items 3DCraft has published answer as in 0.4.0, each check, measure, assertion, output and STEP export the same to the byte, and its 33 Jigs pass their checks at all 3 538 points of their ranges that were tried, with the same answers. Some limits are known and listed below, under *Known limitations*: among them, the RC wing Jig takes about 13 % longer to rebuild, and such a dent can still be left out with no message against a cone, a torus or another curved spline face, or on a revolved spline face, as in 0.4.0.
+
 ### Results that changed
 
 What 3DCraft answered before can differ now: a measure, a proof, a check, a body that was built wrong while it looked right, or a body that was built and is now refused. If you relied on one of these, check it again.
@@ -477,7 +481,8 @@ The first release for people outside the project. 3DCraft is a parametric 3D CAD
 - An AI agent cannot drive the web version yet.
 - Some modelling cases are refused rather than built (the message says which): among them some booleans and freeform fillets, curved sheet-metal bends along a spline and some sharp ones, curved origami creases, and text wrapped onto a surface other than a cylinder or a cone. Text is laid out glyph by glyph with kerning; shaping for complex scripts (such as Arabic or the Indic scripts) is for a later version. Every refusal reported helps.
 
-[Unreleased]: https://github.com/johancoppens/3dcraft/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/johancoppens/3dcraft/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/johancoppens/3dcraft/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/johancoppens/3dcraft/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/johancoppens/3dcraft/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/johancoppens/3dcraft/compare/v0.2.1...v0.3.0

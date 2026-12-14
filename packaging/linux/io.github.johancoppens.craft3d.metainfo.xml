@@ -25,6 +25,13 @@
     <mediatype>application/x-craft3d-assembly</mediatype>
   </provides>
   <releases>
+    <release version="0.4.1" date="2026-12-15">
+      <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.4.1</url>
+      <description>
+        <p>Fillets and chamfers exactly as large as a face beside their edge are built, and the agent panel shows, for the AI tool you choose, the text to give it and copies what it shows.</p>
+        <p>Some results changed: a small dent where a spline face meets a plane, a cylinder, a ball or a flat spline face, which 0.4.0 could leave out of the body with every check clean, is now refused, or in a few cases built right. If you checked such a design with 0.4.0, check it again. Files saved by 0.4.1 and by 0.4.0 open in both.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-12">
       <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.4.0</url>
       <description>
