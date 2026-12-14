@@ -892,9 +892,16 @@ fn searched(
         }
         other => other,
     };
+    // The events past the size that built, and one that size lies on to a
+    // tolerance: where a blend uses a face up exactly it builds at the
+    // event itself (since 2026-12-14), and the quarter of the size asked
+    // may be that size (a chamfer of 12 where a wall of 3 is used up).
     let events: Vec<Event> = events(body, plans, requests, &group, tol)
         .into_iter()
-        .filter(|e| e.scale > fits + PAST * e.unit && e.scale < fails + PAST * e.unit)
+        .filter(|e| {
+            (e.scale > fits + PAST * e.unit || (e.scale - fits).abs() <= e.unit)
+                && e.scale < fails + PAST * e.unit
+        })
         .collect();
     // The first event just past which nothing builds.
     let (mut lo, mut hi) = (0, events.len());
@@ -921,8 +928,13 @@ fn searched(
         // stops fitting, to within the probes (it builds a few tolerances
         // before it and fails a few past it), when the sizes past it fail
         // too. How near before depends on how well the booleans tell the
-        // border from what it reaches.
+        // border from what it reaches. Where the size that built lies on
+        // the event to a tolerance, that build is the one before it.
+        let mut built = ((event.scale - fits).abs() <= event.unit).then_some(fits);
         for before in BEFORE {
+            if built.is_some() {
+                break;
+            }
             let at = event.scale - before * event.unit;
             if at <= fits {
                 break;
@@ -933,49 +945,50 @@ fn searched(
                 continue;
             }
             match search.attempt(at) {
-                Outcome::Built => {
-                    let plan = plans.get(event.plan).unwrap_or(own);
-                    let mut found = too_large(plan, event.side, event.size);
-                    // Where the room ends within the six digits shown of
-                    // the size asked, "just below" that same number says
-                    // nothing: a size just below it that builds is said
-                    // instead ([`crate::Shown::Hair`], the review's F4),
-                    // one that was built as the number said
-                    // ([`said_below`]; the second review's fix 1). Not
-                    // where no one number of the feature gives that build
-                    // ([`asked_alone`]): there the words stay as they
-                    // were.
-                    if let BlendError::TooLarge {
-                        size,
-                        largest,
-                        shown,
-                        ..
-                    } = &mut found
-                        && crate::fits_shown(*largest) >= *size
-                        && let Some(base) = requests
-                            .get(event.plan)
-                            .and_then(|request| asked_alone(request.size, event.side))
-                        // The number the words give as asked is that one.
-                        && (base - *size).abs() <= 1e-9 * *size
-                        && let Some(fits) = said_below(&mut search, base, at)
-                    {
-                        *largest = fits;
-                        *shown = if event.corner {
-                            crate::Shown::HairCorner
-                        } else {
-                            crate::Shown::Hair
-                        };
-                    }
-                    let proof = Proof {
-                        bound: event.scale,
-                        slack: event.unit,
-                        room: false,
-                    };
-                    return proven(&mut search, proof, found, error);
-                }
+                Outcome::Built => built = Some(at),
                 Outcome::Failed(_) => fails = fails.min(at),
                 Outcome::Spent => return error,
             }
+        }
+        if let Some(at) = built {
+            let plan = plans.get(event.plan).unwrap_or(own);
+            let mut found = too_large(plan, event.side, event.size);
+            // Where the room ends within the six digits shown of
+            // the size asked, "just below" that same number says
+            // nothing: a size just below it that builds is said
+            // instead ([`crate::Shown::Hair`], the review's F4),
+            // one that was built as the number said
+            // ([`said_below`]; the second review's fix 1). Not
+            // where no one number of the feature gives that build
+            // ([`asked_alone`]): there the words stay as they
+            // were.
+            if let BlendError::TooLarge {
+                size,
+                largest,
+                shown,
+                ..
+            } = &mut found
+                && crate::fits_shown(*largest) >= *size
+                && let Some(base) = requests
+                    .get(event.plan)
+                    .and_then(|request| asked_alone(request.size, event.side))
+                // The number the words give as asked is that one.
+                && (base - *size).abs() <= 1e-9 * *size
+                && let Some(fits) = said_below(&mut search, base, at)
+            {
+                *largest = fits;
+                *shown = if event.corner {
+                    crate::Shown::HairCorner
+                } else {
+                    crate::Shown::Hair
+                };
+            }
+            let proof = Proof {
+                bound: event.scale,
+                slack: event.unit,
+                room: false,
+            };
+            return proven(&mut search, proof, found, error);
         }
     }
     // No event explains it: bisect on the builds, only where the result
@@ -1054,7 +1067,8 @@ struct Proof {
     /// How far past the size asked it may lie, as a multiple of it: an
     /// event one tolerance from the size asked (which failed) is at it, to
     /// the rounding of the measure (a chamfer exactly as large as its wall
-    /// is high).
+    /// is high). The sizes up to as far past the bound are the bound, and
+    /// are not built to prove it.
     slack: f64,
     /// Whether every failure between has to show no room ([`no_room`]),
     /// or any failure will do.
@@ -1095,7 +1109,12 @@ fn proven(
     }
     for step in 1..PROOFS {
         let at = bound + (1.0 - bound) * f64::from(step) / f64::from(PROOFS);
-        if at <= bound || at >= 1.0 {
+        // A size within `slack` past the bound is the bound, to the
+        // tolerance: a build there shows no room past it. Where the
+        // bound is an event at which the blend builds (a face it uses up
+        // exactly, since 2026-12-14), the sizes up to a tolerance past it
+        // build as it does.
+        if at <= bound + slack || at >= 1.0 {
             continue;
         }
         match search.attempt(at) {

@@ -1110,9 +1110,9 @@ fn clear_of_axis(rim: f64) -> f64 {
 /// own radius that the flat it leaves lies within sixteen times the
 /// tolerance of the ball: not built, with the radius up to which the
 /// border is clear
-/// (which builds) and the rod's own radius. The rod's own radius and
-/// more: too large (the flat end would go), with that same radius as
-/// what was found to fit.
+/// (which builds) and the rod's own radius. The rod's own radius builds
+/// (since 2026-12-14: the flat end goes, a half ball); more is too large,
+/// with the rod's own radius as what fits.
 #[test]
 fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
     for k in SCALES {
@@ -1139,13 +1139,28 @@ fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
         let made = domed(k, r, None).unwrap_or_else(|e| panic!("{what}: {e}"));
         let (volume, area) = domed_mass(r);
         held(&made, k, volume, area, &what);
-        for r in [1.0, 1.2, 2.5] {
+        // The rod's own radius: the ball's centre on the axis, the flat
+        // end used up into the one point where the ball touches it, and
+        // the rod ends in a half ball, `π (3 − 1) + 2π/3` (Pappus,
+        // `domed_mass`, gives the same). An expectation changed on
+        // 2026-12-14: until then too large with `limit` as what fits, a
+        // refusal of a body that exists (the end used up exactly,
+        // `docs/design/blends.md` › *Faces the tools use up exactly*).
+        let what = format!("the rod's own radius at scale {k}");
+        let made = domed(k, ROD.0, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (volume, area) = domed_mass(ROD.0);
+        assert_close(volume, 8.0 * PI / 3.0, "the half ball by hand");
+        held(&made, k, volume, area, &what);
+        assert_eq!(made.body.faces.len(), 3, "{what}");
+        // Past it, two tolerances and more: too large, with the rod's own
+        // radius, which builds, as what fits (until 2026-12-14 `limit`).
+        for r in [ROD.0 + 2e-6, 1.2, 2.5] {
             match domed(k, r, None) {
                 Err(KernelError::FilletTooLarge {
                     radius, largest, ..
                 }) => {
                     assert_close(radius, r * k, "radius");
-                    assert_close(largest, limit * k, "largest");
+                    assert_close(largest, ROD.0 * k, "largest");
                 }
                 other => panic!("{r} at scale {k}: expected too large, got {other:?}"),
             }
@@ -1161,17 +1176,54 @@ fn a_round_too_near_the_axis_or_past_it_is_refused_with_what_fits() {
 /// a fillet before it was built instead of refused). On a rod so small
 /// that no smaller size is tried (its radius a hundred tolerances: a
 /// quarter of the size asked is below what the search for what fits
-/// builds), so that the refusal of the size asked is what is said.
+/// builds), so that the refusal of the size asked is what is said. The
+/// fillet's words name the rod's own radius as what fits, which puts the
+/// ball's centre on the axis, and that radius builds: the rod ends in a
+/// half ball (`π R² H − π R³/3`, the area `π R² + 2π R (H − R) + 2π R²`).
+/// An expectation changed on 2026-12-14: until then the words were "the
+/// radius is too large for this rim: a ball of it that touches one of the
+/// two faces would lie past the rim's axis and not touch the other", with
+/// no radius that fits, because the rod's own radius was refused too (the
+/// end used up exactly, `docs/design/blends.md` › *Faces the tools use up
+/// exactly*); the fact is that the radius named builds, held here to the
+/// half ball's closed form at each scale.
 #[test]
 fn a_blend_past_the_rims_axis_is_refused_in_its_own_words() {
+    let (radius, height) = (1e-4, 1e-3);
+    let half_ball = (
+        PI * radius * radius * height - PI * radius * radius * radius / 3.0,
+        PI * radius * radius + 2.0 * PI * radius * (height - radius) + 2.0 * PI * radius * radius,
+    );
     for k in [1.0, 1e3, 1e6] {
         let tol = tolerance(k);
-        let part = rod(k, [0.0; 3], 1e-4, 1e-3);
+        let part = rod(k, [0.0; 3], radius, height);
         let edge = edge_at(&part, k, [-1e-4, 0.0, 1e-3]);
         let top = plane_at(&part, k, [0.0, 0.0, 1e-3]);
         let size = 2e-4 * k;
         let round = fillet(&part, &[FilletEdge { edge, radius: size }], &tol)
             .expect_err("a ball twice the rod's radius");
+        let KernelError::FilletTooLarge {
+            radius: asked,
+            largest,
+            shown: craft3d_kernel::Shown::Itself,
+            ..
+        } = round
+        else {
+            panic!("at scale {k}: {round:?}");
+        };
+        assert_close(asked, size, "the radius asked");
+        assert_close(largest, radius * k, "the rod's own radius");
+        let what = format!("the radius said to fit, {largest}, at scale {k}");
+        let made = fillet(
+            &part,
+            &[FilletEdge {
+                edge,
+                radius: largest,
+            }],
+            &tol,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&made, k, half_ball.0, half_ball.1, &what);
         let cut = chamfer(
             &part,
             &[ChamferEdge {
@@ -1188,14 +1240,18 @@ fn a_blend_past_the_rims_axis_is_refused_in_its_own_words() {
         for (said, words) in [
             (
                 round.to_string(),
-                "the radius is too large for this rim: a ball of it that touches one of the two faces would lie past the rim's axis and not touch the other",
+                format!(
+                    "with a radius of {size} the ball's centre would pass the edge's axis; the largest radius that fits is {}, which puts it on that axis",
+                    craft3d_kernel::short_number(largest)
+                ),
             ),
             (
                 cut.to_string(),
-                "the distance is too large for this rim: the chamfer's cut would pass the rim's axis",
+                "the distance is too large for this rim: the chamfer's cut would pass the rim's axis"
+                    .to_string(),
             ),
         ] {
-            assert!(said.contains(words), "at scale {k}: {said}");
+            assert!(said.contains(&words), "at scale {k}: {said}");
             assert!(!said.contains("revolution"), "at scale {k}: {said}");
             assert!(!said.contains("profile"), "at scale {k}: {said}");
         }

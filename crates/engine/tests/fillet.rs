@@ -481,40 +481,40 @@ fn the_mouth_of_a_hole_loses_material_and_inside_rims_gain_it() {
         for index in 0..3 {
             assert!(names.contains(&format!("F8:fillet({index})")), "{names:?}");
         }
-        // A ball that does not fit in the blind hole: at the hole's own
-        // radius its tangent circle on the bottom would run into the axis.
-        // What fits is what keeps that circle clear of the axis: the ball
-        // stands `(rh - r)² / 2 r` off the bottom there, and within
-        // sixteen times the tolerance of it no such round is built
-        // (docs/design/blends.md › *A fillet whose torus reaches its own
-        // axis*), so the smaller root of `(rh - r)² = 32 r tol`. An
-        // expectation changed on 2026-12-03: until then half the hole's
-        // radius, from which on the ball's torus reaches its own axis,
-        // which is built now.
-        let q = 32.0 * 1e-6;
-        let clear = (2.0 * rh + q - (q * (4.0 * rh + q)).sqrt()) / 2.0;
-        let fits = craft3d_kernel::fits_number(clear * k);
+        // A ball that does not fit in the blind hole: past the hole's own
+        // radius its centre would pass the hole's axis. What fits is the
+        // hole's own radius, which puts the centre on the axis and builds:
+        // the bottom is used up into the point where the ball touches it,
+        // and the hole ends in a half ball, which leaves `π rh³ / 3` of the
+        // flat-bottomed hole's corner (`π rh² · rh` less the half ball
+        // `2π rh³ / 3`). An expectation changed on 2026-12-14: until then
+        // what keeps the bottom's tangent circle clear of the axis
+        // (`(rh - r)² = 32 r tol`, smaller root), a refusal of the
+        // ball-ended hole, which exists; and on 2026-12-03 before that
+        // (until then half the hole's radius).
         let reason = failed(
             &mut s,
             "feature.edit",
             json!({"feature": "Rims", "edges": [floor], "radius": 0.6 * k}),
         );
         assert!(
-            reason.starts_with("radius: too large for edges.0"),
-            "{reason}"
-        );
-        // What the builds showed (until 2026-11-25 "the largest radius
-        // that fits there is below 0.25 mm").
-        assert!(
-            reason.contains(&format!(", nor the radii tried from {fits} mm up to it")),
+            reason.starts_with("radius: too large for edges.0 (between "),
             "{reason}"
         );
         assert!(
             reason.ends_with(&format!(
-                "; the largest found to fit is just below {fits} mm"
+                "): with a radius of {} mm the ball's centre would pass the edge's axis; the largest radius that fits there is {} mm, which puts it on that axis",
+                craft3d_kernel::short_number(0.6 * k),
+                craft3d_kernel::short_number(rh * k),
             )),
             "{reason}"
         );
+        built(
+            &mut s,
+            "feature.edit",
+            json!({"feature": "Rims", "edges": [floor], "radius": rh * k}),
+        );
+        assert_solid(&mut s, "Rims", part + PI * rh * rh * rh / 3.0, None, k);
     }
 }
 
@@ -687,7 +687,12 @@ fn a_radius_too_large_names_the_edge_the_face_and_what_fits() {
 /// ball's circle about (r, r)) is taken from the square end at y = 5 to
 /// the ramp's plane, which it meets at y = 15 − u − w, so
 /// `10 · area(R) − 2 ∫∫_R u = 10 r² (1 − π/4) − 2 r³ (5/6 − π/4)` goes.
-/// From 3 on it is too large, with 3 as the largest that fits, at every
+/// At 3 the wall is used up exactly (the round's border on it is its foot,
+/// the round meets the floor and the ramp there), and that is built too:
+/// until 2026-12-14 it was refused as just too large, with a radius just
+/// below it that fits (an expectation changed: the body exists, and it is
+/// the closed form). Past 3 (two tolerances on) it is too large, with 3
+/// as the largest that fits, at every
 /// radius tried: also from 10 / (2 − √2) = 17.0711 on, from which the
 /// ramp's plane leaves nothing of the tool's fillet face (the middle of
 /// its arc, u + w = (2 − √2) r, is the nearest the rim). There the fillet
@@ -708,9 +713,11 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
         );
         let gone = |r: f64| 10.0 * r * r * SPANDREL - 2.0 * r * r * r * (5.0 / 6.0 - PI / 4.0);
         assert_solid(&mut s, "Round", 5595.0 - gone(0.25), None, k);
-        for r in [1.0, 2.0, 2.999, 3.0, 3.001, 10.0, 17.07, 17.08, 20.0, 30.0] {
+        for r in [
+            1.0, 2.0, 2.999, 3.0, 3.000002, 3.001, 10.0, 17.07, 17.08, 20.0, 30.0,
+        ] {
             let params = json!({"feature": "Round", "radius": r * k});
-            if r < 3.0 {
+            if r <= 3.0 {
                 built(&mut s, "feature.edit", params);
                 assert_solid(&mut s, "Round", 5595.0 - gone(r), None, k);
                 continue;
@@ -719,36 +726,8 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
             assert!(!reason.contains(craft3d_engine::BUG), "{k} {r}: {reason}");
             // What the builds showed (until 2026-11-25 "with a radius of …
             // the line … leaves that face; the largest radius that fits
-            // there is below 3 mm"); at 3 itself, the radius asked alone.
+            // there is below 3 mm").
             let begins = format!("radius: too large for edges.0 (between {top} and {wall}): ");
-            if r == 3.0 {
-                // At the limit itself "the largest found to fit is just
-                // below 3 mm" of the 3 mm asked read as a contradiction:
-                // since 2026-12-08 the words say why 3 does not fit (the
-                // fillet's border on the wall, 3 high, would come to the
-                // wall's far corners) and a radius just below it that
-                // does (an expectation changed: the words, as the
-                // chamfer's test says). That radius, as it is said, is
-                // built here and held to the closed form: it lies within
-                // a thousandth of the limit, below it.
-                let asked = 3.0 * k;
-                assert!(
-                    reason.starts_with(&format!(
-                        "{begins}{asked} mm is just too large beside the face {wall} (at exactly {asked} mm the fillet's border would pass through a corner of that face); "
-                    )),
-                    "{k} {r}: {reason}"
-                );
-                let said = reason.rsplit("; ").next().unwrap();
-                let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
-                assert!(fits < 3.0 * k && fits > 2.997 * k, "{k} {r}: {reason}");
-                built(
-                    &mut s,
-                    "feature.edit",
-                    json!({"feature": "Round", "radius": fits}),
-                );
-                assert_solid(&mut s, "Round", 5595.0 - gone(fits / k), None, k);
-                continue;
-            }
             assert!(
                 reason.starts_with(&format!("{begins}the ")),
                 "{k} {r}: {reason}"
@@ -779,14 +758,30 @@ fn a_fillet_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_radius()
 /// `check/blend-end`, fix 1): a rectangle 0.01 by 0.005 turned three
 /// quarters round the y axis, and the long edge of one of its two flat
 /// ends rounded by 0.005, the end's own height (with a short edge of the
-/// other end), so the fillet's border on the end would run through the
-/// end's far corners. It is refused as just
-/// too large, with a radius just below that fits; **that radius, asked for
-/// as it is said, builds**. It did not while the number was the radius
-/// the search had built rounded to the nearest: *"0.00499994 mm was
-/// built"* of a build at 0.004999936, and at 0.00499994 the fillet was
-/// refused. The number is cut towards zero now and built before it is
-/// said (the kernel's `fit::said_below`).
+/// other end), so the fillet's border on the end runs through the end's
+/// far corners: the end is used up exactly. Until 2026-12-14 it was
+/// refused as just too large, with a radius just below that fits, and
+/// that radius, asked for as it was said, built (it did not while the
+/// number was the radius the search had built rounded to the nearest:
+/// *"0.00499994 mm was built"* of a build at 0.004999936, and at
+/// 0.00499994 the fillet was refused; the number is cut towards zero and
+/// built before it is said, the kernel's `fit::said_below`). Since
+/// 2026-12-14 the end used up exactly is built (an expectation changed:
+/// the body exists, the volume below worked out by hand), and a radius two
+/// tolerances over is too large.
+///
+/// The volume: the ring sector `¾ π (0.015² − 0.005²) 0.005`, less what
+/// each round takes. The long edge's: across the edge the spandrel of the
+/// square of side `c = 0.005` outside the ball, `c − √(2cz − z²)` wide at
+/// `z` from the end, along the edge from the inner cylinder to the outer
+/// one, `√(0.015² − z²) − √(0.005² − z²)` long there; integrated by
+/// Simpson's rule in `z = c sin²φ`, which leaves no root at either end.
+/// The short edge's (inner cylinder and the other end, square): across it
+/// the ball of radius `c` touches the end `√3 c` from the axis and the
+/// cylinder 30° round, and what goes is the quadrilateral of the axis,
+/// those two points and the ball's centre, `c · √3 c / 2`, less a sixth of
+/// the ball and a twelfth of the cylinder's disc, `π c² / 4`, along the
+/// 0.005 of the edge.
 #[test]
 fn a_radius_said_to_fit_just_below_the_one_asked_builds_as_said() {
     let mut s = Session::new(Workspace::unrestricted());
@@ -836,26 +831,59 @@ fn a_radius_said_to_fit_just_below_the_one_asked_builds_as_said() {
                               [format!("{id}:side(e8)"), format!("{id}:startCap(e5,e6,e7,e8)")]]}),
         )
         .unwrap();
+    assert_eq!(result["status"], "ok", "{result}");
+    let (c, outer) = (0.005_f64, 0.015_f64);
+    let across = |phi: f64| {
+        let (sin, cos) = (phi.psin(), phi.pcos());
+        let z = c * sin * sin;
+        let wide = c - c * sin * (2.0 - sin * sin).sqrt();
+        let long = (outer * outer - z * z).sqrt() - c * cos * (1.0 + sin * sin).sqrt();
+        wide * long * 2.0 * c * sin * cos
+    };
+    let steps = 20_000;
+    let h = PI / 2.0 / f64::from(steps);
+    let weighted: f64 = (0..=steps)
+        .map(|i| {
+            let weight = if i == 0 || i == steps {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            weight * across(f64::from(i) * h)
+        })
+        .sum();
+    let long_edge = weighted * h / 3.0;
+    let short_edge = (c * 3.0_f64.sqrt() * c / 2.0 - PI * c * c / 4.0) * 0.005;
+    let sector = 0.75 * PI * (outer * outer - c * c) * 0.005;
+    let volume = sector - long_edge - short_edge;
+    assert_solid(&mut s, "N1", volume, None, 1.0);
+    // Two tolerances over: too large, in words that name the end and
+    // 0.005 as where the room ends (the review of 2026-12-14, its F2: the
+    // whole refusal, where only its beginning was held); and 0.005, the
+    // radius they name, builds as said, the volume above.
+    let asked = 0.005 + 2e-9;
+    let result = s
+        .execute("feature.edit", &json!({"feature": "N1", "radius": asked}))
+        .unwrap();
     assert_eq!(result["status"], "failed", "{result}");
     let reason = result["error"].as_str().unwrap();
-    assert!(
-        reason.starts_with(&format!(
-            "radius: too large for edges.0 (between {side} and {end}): 0.005 mm is just too large beside the face {end} (at exactly 0.005 mm the fillet's border would pass through a corner of that face); "
-        )),
-        "{reason}"
+    assert_eq!(
+        reason,
+        format!(
+            "radius: too large for edges.0 (between {side} and {end}): the {} mm asked does not fit beside the face {end}, nor the radii tried from 0.005 mm up to it; the largest found to fit is just below 0.005 mm",
+            craft3d_kernel::short_number(asked)
+        ),
     );
-    let said = reason.rsplit("; ").next().unwrap();
-    let fits: f64 = said.strip_suffix(" mm fits").unwrap().parse().unwrap();
-    assert!(fits < 0.005 && fits > 0.004995, "{reason}");
-    // As it is said: the number of the message, nothing rounded.
-    assert_eq!(format!("{fits} mm fits"), said, "{reason}");
     let result = s
-        .execute("feature.edit", &json!({"feature": "N1", "radius": fits}))
+        .execute("feature.edit", &json!({"feature": "N1", "radius": 0.005}))
         .unwrap();
-    assert_eq!(result["status"], "ok", "at {fits}: {result}");
+    assert_eq!(result["status"], "ok", "at 0.005: {result}");
+    assert_solid(&mut s, "N1", volume, None, 1.0);
     let check = s.execute("document.check", &json!({"deep": true})).unwrap();
-    assert_eq!(check["ok"], true, "at {fits}: {check}");
-    assert_eq!(check["problems"], json!([]), "at {fits}: {check}");
+    assert_eq!(check["ok"], true, "at 0.005: {check}");
+    assert_eq!(check["problems"], json!([]), "at 0.005: {check}");
 }
 
 #[test]
