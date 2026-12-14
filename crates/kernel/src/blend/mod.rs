@@ -1176,6 +1176,18 @@ impl Plan {
         (radius + foot.dot(*radial)).abs() <= tol
     }
 
+    /// The point of the circle's axis level with the foot on face `side`
+    /// (0 or 1): where the border on that face is drawn together into
+    /// one point when it lies on the axis ([`Plan::border_on_axis`]).
+    /// `None` for a blend along a line.
+    fn axis_point(&self, side: usize) -> Option<Vec3> {
+        let Path::Circle { centre, axis, .. } = &self.path else {
+            return None;
+        };
+        let foot = self.feet().get(side).copied()?;
+        Some(*centre + *axis * foot.dot(*axis))
+    }
+
     /// Where the blend leaves the first and the second face: offsets from
     /// the edge in the plane across it.
     fn feet(&self) -> [Vec3; 2] {
@@ -3035,9 +3047,32 @@ fn used_through_side(
         })
 }
 
+/// Whether the border of `plan` on face `side`, drawn into a point of the
+/// circle's axis ([`Plan::border_on_axis`]), is drawn into a point of that
+/// face in `body`, the body given: within it or within the tolerance of
+/// its boundary. Only there can a face gone from the result have been
+/// used up into that point; elsewhere the size only happens to be the
+/// rim's radius (a rod cut short of its axis, whose top is a segment that
+/// does not reach it, rounded with its radius: the top goes without the
+/// blend ever meeting it). Not so where the face cannot be asked.
+fn axis_point_on_face(body: &Body, plan: &Plan, side: usize, tolerance: &Tolerance) -> bool {
+    let (Some(point), Some(face)) = (plan.axis_point(side), plan.faces.get(side)) else {
+        return false;
+    };
+    let Ok(probe) = Probe::new(body, tolerance) else {
+        return false;
+    };
+    matches!(
+        probe.on_face(face.0 as usize, point),
+        Ok(OnFace::In | OnFace::Boundary)
+    )
+}
+
 /// What [`finish`] reads the result by: the body's edge uses, the faces
 /// across the edges of each face, and the faces each blend is made of.
 struct Read<'a> {
+    body: &'a Body,
+    tolerance: &'a Tolerance,
     uses: &'a [Vec<Use>],
     plans: &'a [Plan],
     state: &'a State,
@@ -3068,7 +3103,8 @@ impl Read<'_> {
             .get(*own)
             .map(|made| made.blends.clone())
             .unwrap_or_default();
-        plan.border_on_axis(side, self.tol)
+        (plan.border_on_axis(side, self.tol)
+            && axis_point_on_face(self.body, plan, side, self.tolerance))
             || used_within(self.plans, index, side, &owners, self.tol)
             || self.beside.get(*own).into_iter().flatten().any(|other| {
                 *other != but
@@ -3113,6 +3149,7 @@ impl Read<'_> {
 /// Holds the result against what a blend is (see the module
 /// documentation) and turns it into what is reported.
 fn finish(
+    body: &Body,
     at: &[Vec<EdgeId>],
     uses: &[Vec<Use>],
     plans: &[Plan],
@@ -3171,6 +3208,8 @@ fn finish(
         }
     }
     let read = Read {
+        body,
+        tolerance,
         uses,
         plans,
         state: &state,
@@ -3286,9 +3325,13 @@ fn finish(
             // is not, the blend used it up exactly into that point (a
             // rim's chamfer whose distance across the disc inside it is
             // the rim's radius: the disc goes, the cone ends in its
-            // apex). Whatever else the face bordered and the blend
-            // reached has refused it above.
-            *flag |= plan.border_on_axis(side, tolerance.linear);
+            // apex), when that point lies on the face in the body given
+            // (`axis_point_on_face`; until the review of 2026-12-14 not
+            // asked, and a rod cut short of its axis, its top a segment,
+            // was rounded with its radius though the ball never met the
+            // top).
+            *flag |= plan.border_on_axis(side, tolerance.linear)
+                && (still || axis_point_on_face(body, plan, side, tolerance));
         }
         if met != [true, true] {
             let missing = if met[0] { plan.faces[1] } else { plan.faces[0] };
@@ -4694,7 +4737,7 @@ fn build(
         )?;
         first = false;
     }
-    let blended = finish(at, uses, &plans, state, tolerance)?;
+    let blended = finish(body, at, uses, &plans, state, tolerance)?;
     // A face on a torus that reaches its own axis is a spline whose rows
     // draw together towards the axis. What the measure cannot take is
     // not handed on (`Reason::Unmeasured`).

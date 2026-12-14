@@ -925,3 +925,97 @@ fn a_rods_top_used_up_into_a_point_on_its_axis() {
         }
     }
 }
+
+/// A rod of radius 5 and height 6 cut by a plane parallel to its axis,
+/// `a` from it, and only the part on the far side kept (x ≤ −a, in the
+/// rod's frame): its top a segment of the disc. The top rim, an arc,
+/// chamfered by 5 across the top and 2 down the side, or rounded with 5:
+/// at 5 the border on the top is drawn into the point of the axis level
+/// with it.
+fn segment_rod(frame: &Frame, k: f64, a: f64, tol: &craft3d_math::Tolerance) -> Body {
+    let rod = primitives::cylinder(frame, 5.0 * k, 6.0 * k).unwrap();
+    let corner = Frame::new(
+        frame.point(-a * k, -20.0 * k, -1.0 * k),
+        frame.z(),
+        frame.x(),
+    )
+    .unwrap();
+    let cutter = primitives::block(&corner, 40.0 * k, 40.0 * k, 8.0 * k).unwrap();
+    boolean(&rod, &cutter, BooleanOp::Subtract, tol)
+        .unwrap()
+        .body
+}
+
+/// A border drawn into a point of the axis stands for a face gone from the
+/// result only where that point lies on the face (the review of
+/// 2026-12-14, its F1). Cut 2 short of the axis (`segment_rod`, a = 2) the
+/// top does not reach it: chamfered or rounded with 5, the rod's radius,
+/// and half a tolerance either side, the top would go without the blend
+/// ever meeting it, and that is refused, as 4 and 4.5 are (and as before
+/// the branch that builds faces used up exactly; it built them until the
+/// review). Cut through the axis (a D-shaped rod, a = 0) the point is on
+/// the top's boundary, its chord: the half cone `(π 5² · 4 + π 5² · 2/3)
+/// / 2` and the half dome `(π 5² · 1 + 2π 5³/3) / 2` are built (the
+/// whole rod's apex and dome: `a_rods_top_used_up_into_a_point_on_its_axis`).
+#[test]
+fn a_border_on_the_axis_stands_for_a_face_only_where_that_point_is_on_it() {
+    let half_cone = (PI * 25.0 * 4.0 + PI * 25.0 * 2.0 / 3.0) / 2.0;
+    let half_dome = (PI * 25.0 * 1.0 + 2.0 * PI * 125.0 / 3.0) / 2.0;
+    assert_close(half_cone, 183.25957145940447, "the half cone");
+    assert_close(half_dome, 170.16960206944714, "the half dome");
+    for k in SCALES {
+        let tol = tolerance(k);
+        for (index, frame) in frames(k).iter().enumerate() {
+            for a in [2.0, 0.0] {
+                let body = segment_rod(frame, k, a, &tol);
+                let rim = rim_at(&body, frame, k, 6.0);
+                let side = side_of(&body, rim);
+                let top = across(&body, rim, side);
+                let cut = |d: f64| ChamferEdge {
+                    edge: rim,
+                    first: top,
+                    size: ChamferSize::Distances {
+                        first: d,
+                        second: 2.0 * k,
+                    },
+                };
+                let round = |r: f64| FilletEdge {
+                    edge: rim,
+                    radius: r,
+                };
+                let exact = 5.0 * k;
+                if a > 0.0 {
+                    let half = 0.5 * tol.linear;
+                    for s in [4.0 * k, 4.5 * k, exact - half, exact, exact + half] {
+                        let what =
+                            format!("cut short of the axis, {s} at scale {k}, frame {index}");
+                        assert!(
+                            chamfer(&body, &[cut(s)], &tol).is_err(),
+                            "{what}: chamfered"
+                        );
+                        assert!(fillet(&body, &[round(s)], &tol).is_err(), "{what}: rounded");
+                    }
+                    continue;
+                }
+                let what = format!("a D-rod chamfered {exact} at scale {k}, frame {index}");
+                let made =
+                    chamfer(&body, &[cut(exact)], &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_volume(&made.body, half_cone, k, &what);
+                assert!(
+                    !kept_chamfer(&made.faces).contains(&top),
+                    "{what}: the top is left"
+                );
+                let what = format!("a D-rod rounded {exact} at scale {k}, frame {index}");
+                let made =
+                    fillet(&body, &[round(exact)], &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&made.body, k, &what);
+                assert_volume(&made.body, half_dome, k, &what);
+                assert!(
+                    !kept_fillet(&made.faces).contains(&top),
+                    "{what}: the top is left"
+                );
+            }
+        }
+    }
+}
