@@ -150,6 +150,12 @@ impl Lazy {
         made?.as_ref().ok()
     }
 
+    /// Whether the outline was made, by the section or ahead of it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn tried(&self) -> bool {
+        self.made.get().is_some() || self.ahead.get().is_some()
+    }
+
     /// The outline if the section has asked for it ([`Lazy::get`]),
     /// without making it: what the section has without helpers.
     fn taken(&self) -> Option<&Outline> {
@@ -222,6 +228,13 @@ impl Solid<'_> {
     /// making it.
     fn outline_taken(&self, face: usize) -> Option<&Outline> {
         self.outlines.get(face)?.taken()
+    }
+
+    /// Whether the outline of a face was made, by the section or ahead of
+    /// it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn outline_tried(&self, face: usize) -> bool {
+        self.outlines.get(face).is_some_and(Lazy::tried)
     }
 
     /// The outline of a face made ahead of the section, for its helpers
@@ -3929,7 +3942,13 @@ impl Ahead {
     /// (on its thread, charged where it first asks for each, [`Lazy`]; a
     /// face whose outline fails fails the same when the section asks), the
     /// helpers may run that far, and the pair is the section's, once a
-    /// helper that meets it now is done.
+    /// helper that meets it now is done. No outline more is made ahead
+    /// once the trees of those made ahead, with the trees the operation
+    /// holds, pass its budget of held trees (`freeform::room_ahead`; an
+    /// outline whose trees pass it is given up as they do,
+    /// `freeform::held_within_budget`): the section makes it itself when it
+    /// gets there, as without helpers. That decides where an outline is
+    /// made, never what the section has or is charged.
     fn reached(&self, at: usize, a: &Solid, b: &Solid, tol: f64) {
         use std::sync::atomic::Ordering;
         let mut until = at
@@ -3937,6 +3956,14 @@ impl Ahead {
             .saturating_add(self.lead)
             .min(self.pairs.len());
         let from = self.prepared.load(Ordering::Relaxed);
+        // Whether the outline of `face` failed, made ahead now or before;
+        // `None` where the budget has no room for one more made ahead.
+        let ahead = |solid: &Solid, face: usize| -> Option<bool> {
+            if !solid.outline_tried(face) && !super::freeform::room_ahead() {
+                return None;
+            }
+            Some(solid.outline_ahead(face).is_err())
+        };
         for (index, &(fa, fb)) in self.pairs.iter().enumerate().take(until).skip(from) {
             let (Some(box_a), Some(box_b)) = (a.boxes.get(fa), b.boxes.get(fb)) else {
                 continue;
@@ -3948,10 +3975,11 @@ impl Ahead {
                 && overlap(box_a, box_b, room).is_some()
                 && a.hulls.get(fa).is_some()
                 && b.hulls.get(fb).is_some()
-                && (a.outline_ahead(fa).is_err() || b.outline_ahead(fb).is_err())
+                && (ahead(a, fa) != Some(false) || ahead(b, fb) != Some(false))
             {
-                // The section stops there (or does without the face):
-                // nothing past it is made or met ahead.
+                // The section stops there (or does without the face), or
+                // the budget has no room for more made ahead: nothing past
+                // it is made or met ahead.
                 until = index;
                 break;
             }

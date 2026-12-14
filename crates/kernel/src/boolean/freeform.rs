@@ -2660,6 +2660,13 @@ struct Held {
     refused: bool,
     /// Its share of [`HELD_TOGETHER`], from its first tree on.
     share: Option<Share>,
+    /// Trees made ahead of the section (work written down in a journal,
+    /// `craft3d_geom::allowance::journaled`) and not counted in `ids` yet,
+    /// and their bytes: held all the same ([`room_ahead`]).
+    ahead: std::collections::BTreeSet<u64>,
+    ahead_bytes: usize,
+    /// The trees counted in `share` (of `ids` and of `ahead`), each once.
+    shared: std::collections::BTreeSet<u64>,
 }
 
 /// [`holding`] with a budget of `limit` bytes.
@@ -2717,6 +2724,9 @@ fn holding_within_as<T>(
                     limit,
                     refused: false,
                     share: None,
+                    ahead: std::collections::BTreeSet::new(),
+                    ahead_bytes: 0,
+                    shared: std::collections::BTreeSet::new(),
                 });
             }
         });
@@ -2812,17 +2822,46 @@ pub(super) fn operation_work() -> u64 {
 
 /// Inside [`holding`]: counts the tree `tree` (its number and bytes) when
 /// given and not counted yet, and refuses when the trees counted take more
-/// than [`HELD_BYTES`]. Outside, nothing. In work done ahead of the
-/// operation's place (`craft3d_geom::allowance::journaled`) it is written
-/// down instead, to be asked where that work is put in ([`would_hold`],
-/// [`held_again`]).
+/// than [`HELD_BYTES`]. Outside, nothing.
+///
+/// In work done ahead of the operation's place (an outline the section
+/// makes for its helpers, `craft3d_geom::allowance::journaled`) the
+/// question is written down, to be asked where that work is put in
+/// ([`would_hold`], [`held_again`]), and the tree is held at once (in the
+/// process's share too, as before 2026-12-14): where the trees made ahead,
+/// with those counted, pass the budget, that work is given up, to be done
+/// again in its place, and refused here, so that no tree is built ahead
+/// past the budget, as none is in place. The operation itself is not
+/// refused for it.
 fn held_within_budget(tree: Option<(u64, usize)>) -> Result<(), Reason> {
     let (id, size) = tree.map_or((0, 0), |(id, size)| {
         (id, u64::try_from(size).unwrap_or(u64::MAX))
     });
     let kind = if tree.is_some() { HELD_TREE } else { HELD_ASK };
     if craft3d_geom::allowance::journal_event(kind, id, size) {
-        return Ok(());
+        let room = HELD.with(|held| {
+            let Ok(mut held) = held.try_borrow_mut() else {
+                return true;
+            };
+            let Some(held) = held.as_mut() else {
+                return true;
+            };
+            if let Some((id, size)) = tree
+                && !held.ids.contains(&id)
+                && held.ahead.insert(id)
+            {
+                held.ahead_bytes = held.ahead_bytes.saturating_add(size);
+                if held.shared.insert(id) {
+                    held.share.get_or_insert_with(Share::new).add(size);
+                }
+            }
+            !held.refused && held.bytes.saturating_add(held.ahead_bytes) <= held.limit
+        });
+        if room {
+            return Ok(());
+        }
+        craft3d_geom::allowance::give_up_journal();
+        return Err(TOO_MUCH_HELD);
     }
     HELD.with(|held| {
         let Ok(mut held) = held.try_borrow_mut() else {
@@ -2835,7 +2874,12 @@ fn held_within_budget(tree: Option<(u64, usize)>) -> Result<(), Reason> {
             && held.ids.insert(id)
         {
             held.bytes = held.bytes.saturating_add(size);
-            held.share.get_or_insert_with(Share::new).add(size);
+            if held.ahead.remove(&id) {
+                held.ahead_bytes = held.ahead_bytes.saturating_sub(size);
+            }
+            if held.shared.insert(id) {
+                held.share.get_or_insert_with(Share::new).add(size);
+            }
         }
         if held.bytes > held.limit {
             held.refused = true;
@@ -2874,6 +2918,27 @@ pub(super) fn would_hold(events: impl Iterator<Item = (u64, u64, u64)>) -> bool 
             }
         }
         true
+    })
+}
+
+/// Whether the trees the operation holds, with those made ahead of its
+/// section and not taken yet ([`held_within_budget`]), are still within
+/// its budget of held trees: past it the section makes no more outlines
+/// ahead (`section.rs` › `Ahead::reached`), as past it the operation builds
+/// no more trees ([`PatchTree::shared`] asks first). So an operation holds
+/// at most its budget and one tree more, with helpers or without (until
+/// the review of 2026-12-14, F2, the trees of every outline within the
+/// helpers' lead, which no budget counted until the section took them).
+/// Outside an operation, always.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(super) fn room_ahead() -> bool {
+    HELD.with(|held| {
+        let Ok(held) = held.try_borrow() else {
+            return true;
+        };
+        held.as_ref().is_none_or(|held| {
+            !held.refused && held.bytes.saturating_add(held.ahead_bytes) <= held.limit
+        })
     })
 }
 
@@ -3472,15 +3537,24 @@ impl PatchTree {
     /// only, with the uneven chart: results that depend on what ran
     /// before); this call answers with this tree then, and the operation
     /// is refused anyway. An evened tree remembered counts against the
-    /// budget of the operation that asks, as a tree found on the shelf.
+    /// budget of the operation that asks, as a tree found on the shelf,
+    /// and is taken only where that budget takes it: where it refuses,
+    /// this tree, as when the evened one is made now (until 2026-12-14 the
+    /// remembered one was taken past the refusal, so an operation over its
+    /// budget went one way where an earlier operation, or an outline made
+    /// ahead of the section, had remembered the evened tree and another
+    /// where nothing had: the review of the ledger and the section's
+    /// helpers, F1).
     pub(super) fn evened(tree: &Arc<PatchTree>) -> Arc<PatchTree> {
         let made = craft3d_geom::allowance::uncounted(|| {
             if let Some(made) = tree.evened.get() {
-                if let Some(even) = made {
+                return match made {
                     // A refusal here marks the operation refused.
-                    let _ = held_within_budget(Some((even.id, even.base_bytes)));
-                }
-                return made.clone();
+                    Some(even) if held_within_budget(Some((even.id, even.base_bytes))).is_err() => {
+                        None
+                    }
+                    other => other.clone(),
+                };
             }
             let Surface::Nurbs(s) = &tree.surface else {
                 return tree.evened.get_or_init(|| None).clone();
@@ -7447,5 +7521,233 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A block whose sides of positive normal are rational sheets, bicubic
+    /// over six by six control points with weights from 1e-3 to 1e3 (as
+    /// `tests/boolean_ledger_helpers.rs` makes it), moved by `at`.
+    fn weighted_block(size: Vec3, seed: u64, at: Vec3) -> craft3d_topo::Body {
+        let frame = Frame::WORLD.at(at).unwrap();
+        let mut body = crate::primitives::block(&frame, size.x, size.y, size.z).unwrap();
+        let mut state = seed;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0];
+        for index in 0..body.faces.len() {
+            let Surface::Plane(plane) = &body.faces[index].surface else {
+                continue;
+            };
+            let f = *plane.frame();
+            if !(f.z().x > 0.99 || f.z().y > 0.99 || f.z().z > 0.99) {
+                continue;
+            }
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for vertex in &body.vertices {
+                let (x, y, z) = f.local(vertex.point);
+                if z.abs() <= 1e-9 * size.length() {
+                    lo = [lo[0].min(x), lo[1].min(y)];
+                    hi = [hi[0].max(x), hi[1].max(y)];
+                }
+            }
+            let mut ctrl = Vec::new();
+            let mut weights = Vec::new();
+            for i in 0..6 {
+                for j in 0..6 {
+                    ctrl.push(f.point(
+                        lo[0] + (hi[0] - lo[0]) * f64::from(i) / 5.0,
+                        lo[1] + (hi[1] - lo[1]) * f64::from(j) / 5.0,
+                        0.0,
+                    ));
+                    weights.push((6.0 * (next() - 0.5) * std::f64::consts::LN_10).pexp());
+                }
+            }
+            body.faces[index].surface = Surface::Nurbs(
+                NurbsSurface::new(3, 3, knots.clone(), knots.clone(), 6, 6, ctrl, weights).unwrap(),
+            );
+        }
+        body
+    }
+
+    /// One boolean under a budget of `limit` bytes of held trees and a bound
+    /// of `work` on the ledger, with `helpers` or none (the section's): its
+    /// words (a digest of the body built), what it asked of the ledger, and
+    /// how many trees this thread built.
+    fn under_budget(
+        (a, b, op): (
+            &craft3d_topo::Body,
+            &craft3d_topo::Body,
+            super::super::BooleanOp,
+        ),
+        limit: usize,
+        work: u64,
+        helpers: Option<usize>,
+    ) -> (String, u64, usize) {
+        use super::super::section::tests::{NO_AHEAD, TEST_HELPERS};
+        let tol = craft3d_math::Tolerance::new(1e-6, 1e-9).unwrap();
+        NO_AHEAD.with(|c| c.set(helpers.is_none()));
+        TEST_HELPERS.with(|c| c.set(helpers));
+        let before = trees_built();
+        let (made, asked) = craft3d_geom::allowance::measured_asked(|| {
+            craft3d_geom::allowance::asked_within(work, || {
+                holding_within(limit, || super::super::boolean(a, b, op, &tol))
+            })
+        });
+        let built = trees_built() - before;
+        TEST_HELPERS.with(|c| c.set(None));
+        NO_AHEAD.with(|c| c.set(false));
+        let words = match made {
+            Ok(made) => format!(
+                "built {:016x}",
+                format!("{:?}", made.body)
+                    .bytes()
+                    .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+                    })
+            ),
+            Err(e) => format!("refused: {e}"),
+        };
+        (words, asked, built)
+    }
+
+    /// An evened tree remembered with its tree is taken only where the
+    /// operation's budget takes it: where it refuses, the operation goes
+    /// on with the tree itself, as where the evened tree is made now under
+    /// that budget (review F1, 2026-12-14: the remembered one was taken past
+    /// the refusal).
+    #[test]
+    fn a_remembered_evened_tree_is_not_taken_past_the_budget() {
+        // A sheet of its own, so that no other test evens its tree.
+        let surface = Surface::Nurbs(
+            NurbsSurface::new(
+                1,
+                1,
+                vec![0.0, 0.0, 1.0, 1.0],
+                vec![0.0, 0.0, 1.0, 1.0],
+                2,
+                2,
+                vec![
+                    Vec3::new(0.0, 0.0, 2.3),
+                    Vec3::new(0.0, 3.0, 2.5),
+                    Vec3::new(4.0, 0.0, 2.1),
+                    Vec3::new(4.0, 3.0, 2.3),
+                ],
+                vec![1.0, 1.0, 5.0, 5.0],
+            )
+            .unwrap(),
+        );
+        let tree = PatchTree::shared(&surface).unwrap();
+        let limit = tree.base_bytes;
+        let taken = |tree: &Arc<PatchTree>| {
+            let same = std::cell::Cell::new(false);
+            let outcome = holding_within(limit, || {
+                PatchTree::shared(&surface).ok();
+                same.set(Arc::ptr_eq(&PatchTree::evened(tree), tree));
+                Ok(())
+            });
+            (same.get(), outcome.is_err())
+        };
+        // Made now under the budget: refused, and the tree itself.
+        assert_eq!(taken(&tree), (true, true));
+        assert!(tree.evened.get().is_none());
+        // Remembered under a budget that takes it.
+        let even = holding(|| Ok(PatchTree::evened(&tree))).unwrap();
+        assert!(!Arc::ptr_eq(&even, &tree));
+        assert!(matches!(tree.evened.get(), Some(Some(_))));
+        // Remembered, under the budget that refused it: refused, and the
+        // tree itself, as when it was made now.
+        assert_eq!(taken(&tree), (true, true));
+    }
+
+    /// Two blocks with weighted sheets intersected under a budget of held
+    /// trees that the fourth tree, an evened one, passes: the same words
+    /// and the same ledger with the section's helpers as without, and after
+    /// an operation that remembered the evened tree as before (review F1,
+    /// 2026-12-14: at every budget from 16 003 344 to 20 948 607 bytes,
+    /// with helpers *a curve that runs along a surface*, and after such an
+    /// operation also without them; without, *it needs more work*). Held
+    /// to a bound of its own on the ledger that the evened tree's way to
+    /// its own answer keeps within, so that the runs without it end there.
+    #[test]
+    #[ignore = "minutes in a debug build: run by name"]
+    fn under_its_budget_an_operation_answers_alike_with_an_evened_tree_remembered() {
+        const LIMIT: usize = 17_617_128;
+        const WORK: u64 = OPERATION_WORK;
+        let a = weighted_block(Vec3::new(30.0, 30.0, 20.0), 1, Vec3::ZERO);
+        let b = weighted_block(Vec3::new(20.0, 25.0, 15.0), 7, Vec3::new(8.0, 6.0, 5.0));
+        let case = (&a, &b, super::super::BooleanOp::Intersect);
+        // Nothing has evened the trees of these sheets yet.
+        let alone = under_budget(case, LIMIT, WORK, None);
+        let helped = under_budget(case, LIMIT, WORK, Some(3));
+        // Within a budget that takes it: the evened tree's own answer, and
+        // the tree remembered.
+        let whole = under_budget(case, usize::MAX, WORK, None);
+        let again = under_budget(case, LIMIT, WORK, None);
+        println!("alone {alone:?}\nhelped {helped:?}\nwhole {whole:?}\nagain {again:?}");
+        assert_ne!(
+            whole.0, alone.0,
+            "the bound on the ledger ends the evened tree's way short ({} asked)",
+            whole.1
+        );
+        assert_eq!((&helped.0, helped.1), (&alone.0, alone.1));
+        assert_eq!((&again.0, again.1), (&alone.0, alone.1));
+    }
+
+    /// The outlines the section makes ahead for its helpers build no tree
+    /// past the operation's budget of held trees, as the section does not:
+    /// under a budget of 0 bytes an operation builds no more trees with 1,
+    /// 3 or 7 helpers than without, and answers the same (review F2,
+    /// 2026-12-14: 2, 4 and 6 trees for a block and a weighted block, 6, 8
+    /// and 8 for two weighted blocks, where without helpers 1). Each run on
+    /// bodies moved to a place of their own, so that none of their trees is
+    /// on the shelf yet.
+    #[test]
+    fn outlines_made_ahead_build_no_tree_past_the_budget() {
+        let mut place = 0.0;
+        let mut moved = || {
+            place += 1000.0;
+            Vec3::new(place, 0.0, 0.0)
+        };
+        let mut cases = 0;
+        for both_weighted in [false, true] {
+            let mut run = |helpers: Option<usize>| {
+                let at = moved();
+                let a = weighted_block(Vec3::new(30.0, 30.0, 20.0), 1, at);
+                let b = if both_weighted {
+                    weighted_block(
+                        Vec3::new(20.0, 25.0, 15.0),
+                        7,
+                        at + Vec3::new(8.0, 6.0, 5.0),
+                    )
+                } else {
+                    let frame = Frame::WORLD.at(at + Vec3::new(12.0, 10.5, 9.0)).unwrap();
+                    crate::primitives::block(&frame, 27.0, 25.5, 16.0).unwrap()
+                };
+                let (words, _, built) = under_budget(
+                    (&a, &b, super::super::BooleanOp::Intersect),
+                    0,
+                    u64::MAX,
+                    helpers,
+                );
+                (words, built)
+            };
+            let alone = run(None);
+            assert!(alone.0.contains("memory"), "{alone:?}");
+            for helpers in [1, 3, 7] {
+                let helped = run(Some(helpers));
+                assert_eq!(helped.0, alone.0, "{helpers} helpers");
+                assert!(
+                    helped.1 <= alone.1,
+                    "{helpers} helpers built {} trees, without {}",
+                    helped.1,
+                    alone.1
+                );
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 6);
     }
 }
