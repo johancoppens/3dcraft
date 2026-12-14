@@ -213,8 +213,12 @@ fn ramp_pocket(k: f64, tol: &Tolerance) -> (Body, EdgeId, FaceId) {
 /// outside the ball's circle about (r, r)) runs from the square end at
 /// y = 5 to the ramp's plane, which it meets at y = 15 − u − w, so what
 /// goes is 10 times the section's area less the integral of u + w over
-/// it: 5 d² − d³/3, and 10 r² (1 − π/4) − 2 r³ (5/6 − π/4). From 3 on it
-/// is too large for the wall, with 3 as the largest that fits; also from
+/// it: 5 d² − d³/3, and 10 r² (1 − π/4) − 2 r³ (5/6 − π/4). At 3 the
+/// border on the wall is its foot: the wall is used up exactly, and that
+/// is built too, the same closed form (until 2026-12-14 refused as just
+/// too large, with a size just below that builds: an expectation changed,
+/// the body exists). Past 3 (two tolerances on, and 64) it is too large
+/// for the wall, with 3 as the largest that fits; also from
 /// the size on which the ramp's plane, cutting the tool where the rim
 /// ends in it ([`trim`]), leaves nothing of its blend face: a chamfer of
 /// 10 (both cut lines 10 past the plane at the corner, which slants back
@@ -278,41 +282,13 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
             let request = asked(s * k);
             let what = format!("scale {k}, {:?}", request.size);
             let made = blend(&body, &[request], &tol, None);
-            if s < 3.0 {
+            if s <= 3.0 {
                 let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 held(&made, s, &what);
-                continue;
-            }
-            match made {
-                Err(BlendError::TooLarge {
-                    edge,
-                    face,
-                    largest,
-                    shown,
-                    ..
-                }) => {
-                    assert_eq!((edge, face), (rim, wall), "{what}");
-                    if s == 3.0 {
-                        // At the limit itself, which six digits do not
-                        // tell from the size asked, a size just below it
-                        // is given that builds as the number it is, and
-                        // that the border comes to the wall's corners
-                        // there (since 2026-12-08; until then the limit,
-                        // "just below" which it fits: an expectation
-                        // changed with the meaning of the number). That
-                        // size is built here and is the closed form.
-                        assert_eq!(shown, crate::Shown::HairCorner, "{what}");
-                        assert!(
-                            largest < 3.0 * k && largest > 3.0 * k - 2048.0 * tol.linear,
-                            "{what}: {largest} is said to fit"
-                        );
-                        assert_eq!(crate::cut_below(largest, 9), largest, "{what}: {largest}");
-                        let made = blend(&body, &[asked(largest)], &tol, None)
-                            .unwrap_or_else(|e| panic!("{what}: at {largest}: {e:?}"));
-                        held(&made, largest / k, &format!("{what} at {largest}"));
-                        // And the limit is held to one tolerance as it was:
-                        // a few tolerances past it the refusal gives it.
-                        let past = 3.0 * k + 64.0 * tol.linear;
+                if s == 3.0 {
+                    // Past the wall's height by two tolerances and by 64,
+                    // too large, with the height as what fits.
+                    for past in [3.0 * k + 2.0 * tol.linear, 3.0 * k + 64.0 * tol.linear] {
                         match blend(&body, &[asked(past)], &tol, None) {
                             Err(BlendError::TooLarge {
                                 edge,
@@ -329,13 +305,24 @@ fn a_blend_that_ends_in_a_slanted_plane_is_built_or_too_large_at_every_size() {
                             }
                             other => panic!("{what} at {past}: {:?}", other.map(|_| "built")),
                         }
-                    } else {
-                        assert_eq!(shown, crate::Shown::Builds, "{what}");
-                        assert!(
-                            (largest - 3.0 * k).abs() <= tol.linear,
-                            "{what}: the largest that fits is {largest}"
-                        );
                     }
+                }
+                continue;
+            }
+            match made {
+                Err(BlendError::TooLarge {
+                    edge,
+                    face,
+                    largest,
+                    shown,
+                    ..
+                }) => {
+                    assert_eq!((edge, face), (rim, wall), "{what}");
+                    assert_eq!(shown, crate::Shown::Builds, "{what}");
+                    assert!(
+                        (largest - 3.0 * k).abs() <= tol.linear,
+                        "{what}: the largest that fits is {largest}"
+                    );
                 }
                 Err(other) => panic!("{what}: {other:?}"),
                 Ok(_) => panic!("{what}: built"),
