@@ -149,9 +149,11 @@ const PER_TOUCH: u64 = 16;
 /// lines through it.
 const WALKS: u64 = 4;
 
-/// How often the work of a net is charged to the thread's allowance, in
-/// units: at each charge, a bound in force is asked whether it is reached.
-const CHARGE_EVERY: u64 = 1024;
+/// How often, in units of the net's work, the bound in force on this
+/// thread's work is asked whether it is reached
+/// ([`crate::allowance::exhausted`]). The net's work itself is not charged
+/// to the thread's allowance ([`Net::spent`]).
+const ASK_EVERY: u64 = 1024;
 
 /// How often a line's polynomial is halved in search of its first root.
 const ROOT_DEPTH: u32 = 64;
@@ -276,9 +278,9 @@ struct Net {
     /// the chart the counts of crossings took for the feet of the answer's
     /// curves, and the nodes and spans of the answer's tree looked at.
     work: u64,
-    /// The work charged to this thread's allowance so far
-    /// ([`crate::allowance::charge`]).
-    charged: u64,
+    /// The work at which the bound in force was last asked
+    /// ([`ASK_EVERY`]).
+    asked_at: u64,
 }
 
 /// A deep place rays are taken from: its parameters and its side.
@@ -547,31 +549,31 @@ impl Net {
 
     /// Work that is no piece (evaluations of the chart for the feet of the
     /// answer's curves, nodes and spans of the answer looked at): counted
-    /// and charged with the pieces, but not held to the net's allowance
-    /// (its bound is that of the work in force: [`Net::settle`]).
+    /// with the pieces, but not held to the net's allowance. Every
+    /// [`ASK_EVERY`] units the bound in force on this thread's work is
+    /// asked, and the net stops where it is reached.
+    ///
+    /// The net's work is not charged to the thread's allowance (the
+    /// nineteenth review, W5). Charged a unit a piece, it moves the bounds
+    /// the boolean's cost tests hold it to (`boolean_coincident_band.rs`,
+    /// `main`'s work and a tenth: a touch along a line and two copies of a
+    /// strip, by 0.3 to 2.3 % past them), an expectation change that is
+    /// held back to be ruled on first. So the bound on an operation's work
+    /// stops a net only once the operation's other work has reached it,
+    /// and the nets' own work is bounded otherwise: one net on the answer
+    /// of each march of a pair of faces the net covers (the marches of a
+    /// pair held to the pair's allowance of evaluations), each held to its
+    /// allowance ([`Net::allowed`], from its chart), with its feet and
+    /// lookups bounded by its stretches and the answer's spans.
     fn spent(&mut self, by: u64) -> Result<(), GeomError> {
         self.work = self.work.saturating_add(by);
-        if self.work.saturating_sub(self.charged) >= CHARGE_EVERY {
-            self.settle();
+        if self.work.saturating_sub(self.asked_at) >= ASK_EVERY {
+            self.asked_at = self.work;
             if crate::allowance::exhausted() {
                 return Err(out_of_work());
             }
         }
         Ok(())
-    }
-
-    /// Charges the work not yet charged to this thread's allowance
-    /// ([`crate::allowance::charge`]): the net's work is the operation's,
-    /// on its count and its ledger, so that a bound on an operation's work
-    /// bounds its nets too, however many it runs (the nineteenth review,
-    /// W5: an operation with many pairs the net covers could ask that many
-    /// nets beyond the bound). Charged on the thread that does it, a unit
-    /// a piece, as an evaluation is; within a meeting the shelf keeps, it
-    /// is kept with what the meeting cost and charged again when it is
-    /// found there (`meet.rs`, `remembered`).
-    fn settle(&mut self) {
-        crate::allowance::charge(self.work.saturating_sub(self.charged));
-        self.charged = self.work;
     }
 
     /// The pieces a net may ask ([`out_of_pieces`] past them): what the
@@ -618,8 +620,7 @@ impl Net {
     /// does at most `d` times a span), and never more than [`STRETCHES`];
     /// each asks `SAMPLES + 1` samples. The work of the counts of
     /// crossings (the feet of the answer's curves, the answer's tree) is
-    /// no piece of the chart: it is charged with the pieces ([`Net::settle`])
-    /// and bounded with the operation's work.
+    /// no piece of the chart, and is not held to this ([`Net::spent`]).
     ///
     /// *Measured* (the nineteenth review's egg-crate: 40 by 40 quadratic
     /// spans over a plate, a dimple through it in each cell, at a relative
@@ -627,8 +628,8 @@ impl Net {
     /// billion pieces, 14.7 million of them the spans'; the net asked 3.67
     /// million (12 626 in the halving), 3.87 million units with the feet
     /// and the lookups. The walks' share is what they could ask at most,
-    /// far above what they do: it stops nothing honest, and what bounds
-    /// the walks in practice is the operation's work they are charged to.
+    /// far above what they do: it stops nothing honest, and stops a walk
+    /// only past what its line's spans can ask.
     fn allowed(&self, places: u64) -> u64 {
         let spans = self.polys.iter().fold(0_u64, |sum, poly| {
             sum.saturating_add(span_allowance(poly, self.hi.min(-self.lo)))
@@ -1551,7 +1552,7 @@ impl Marcher {
             pieces: 0,
             allowance: 0,
             work: 0,
-            charged: 0,
+            asked_at: 0,
         })
     }
 
@@ -1563,8 +1564,8 @@ impl Marcher {
     /// lie (the fit holds a curve within the tolerance of the chart:
     /// twice that, and what the samples leave open between them).
     fn stretch(&self, along_u: bool, cross: f64, ends: (f64, f64)) -> Option<(Vec<Vec3>, f64)> {
-        // (Counted with the net's pieces, and charged with them
-        // (`Net::settle`), not as evaluations of the march.)
+        // (Counted with the net's pieces, not as evaluations of the
+        // march.)
         crate::allowance::unasked(|| {
             crate::allowance::uncounted(|| self.stretch_uncounted(along_u, cross, ends))
         })
@@ -1679,7 +1680,6 @@ impl Marcher {
             return None;
         }
         let verdict = self.net_verdict(&mut net, curves);
-        net.settle();
         count(1, net.work);
         match verdict {
             Ok(true) => None,
