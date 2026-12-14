@@ -1514,7 +1514,12 @@ fn cost_held(
 /// as one surface from its grid; held to each other sample by sample as
 /// well, as first handed in, every such pair cost 9 to 32 s in those
 /// designs, which `main` does not ask. Built at the closed forms, at the
-/// work `main` does.
+/// work `main` does; the difference and the intersection at it with the
+/// net's work on the answer counted besides (`craft3d_geom`,
+/// `intersect/march/proven/net.rs`, charged to the operation since the
+/// nineteenth review of the net: by the same rule, the largest of the six
+/// placings with a tenth to spare, measured on the head that charges it,
+/// where `main` 2683a080 gave 249 600 and 250 900).
 #[test]
 fn copies_of_a_spline_face_cost_what_they_did() {
     let c = control(3e-7);
@@ -1531,8 +1536,8 @@ fn copies_of_a_spline_face_cost_what_they_did() {
             &b,
             &[
                 (Union, Expect::Volume(1.5 * LONG * section), 1_292_700),
-                (Subtract, Expect::Volume(0.5 * LONG * section), 249_600),
-                (Intersect, Expect::Volume(0.5 * LONG * section), 250_900),
+                (Subtract, Expect::Volume(0.5 * LONG * section), 281_000),
+                (Intersect, Expect::Volume(0.5 * LONG * section), 282_400),
             ],
             k,
         ));
@@ -1551,7 +1556,10 @@ const TOUCH_CURVE: &str = "surfaces that touch along a curve, or with more than 
 /// the march finds as stationary points within the tolerance. Each takes
 /// `main`'s path at `main`'s work, to the same answer: the line's
 /// difference built, its union refused as zero thickness and its
-/// intersection as empty; the dome's refused, as on `main`.
+/// intersection as empty; the dome's refused, as on `main`. The line's
+/// intersection with the net's work on its answer counted besides (charged
+/// to the operation since the nineteenth review of the net: by the same
+/// rule, measured on the head that charges it, where `main` gave 112 300).
 #[test]
 fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
     let ridge = vec![
@@ -1582,7 +1590,7 @@ fn a_touch_along_a_line_and_at_a_point_costs_what_it_did() {
             &[
                 (Subtract, Expect::Volume(strip), 272_700),
                 (Union, Expect::Refused(&[ZERO]), 189_800),
-                (Intersect, Expect::Refused(empty), 112_300),
+                (Intersect, Expect::Refused(empty), 123_900),
             ],
             k,
         ));
