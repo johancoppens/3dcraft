@@ -10,13 +10,32 @@
 //! presentation other than the whole window (Embed's `view` and `form`)
 //! shows none.
 //!
+//! **Quiet until asked** (2026-12-14; the developer: the whole card was
+//! "far too dominant" on the start screen). After an update the card is
+//! its title with its × and one line: how many results may differ from
+//! before, after a warning sign in the attention colour, and how much
+//! else is new, changed and fixed, and how many known limitations there
+//! are; *Show* at its end. A click on the line unfolds the notes in place
+//! (`state.whatsNew.expanded`, which folds them back when cleared); Help ›
+//! What's new opens them unfolded, since the person asked to read them.
+//! So the count of results that changed is in sight at once, at every
+//! size and for notes of any length, and the start screen keeps its New,
+//! Open and examples where they are. (Until then the card came up whole
+//! wherever the window had the room, its list taking up to 36 % of the
+//! height.) Notes the line has nothing to count for, or whose results
+//! group has words but no entry, come up whole: one line would hide what
+//! they say ([`WhatsNew::starts_low`]).
+//!
 //! **What it says.** First what changes an answer, under a heading of its
 //! own: the entries the changelog files under *Results that changed* (a
 //! measure, a proof, a check or a body that an earlier version got
 //! wrong). Someone who relied on such an answer must look again. Then
-//! what is new, then the rest (what else changed, what was fixed, the
-//! known limitations), folded away until asked for. A title unfolds to
-//! what the changelog says under it.
+//! one release's own summary (*About <version>*), then what is new, then
+//! the rest (what else changed, what was fixed, the known limitations),
+//! folded away until asked for. A title unfolds to what the changelog says
+//! under it. Notes of several versions say above their list which ones
+//! they cover, and their title since which version they run (*New since
+//! 0.3.1*), since every count spans them all.
 //!
 //! **Where the notes come from.** The host hands them over
 //! ([`Shell::set_whats_new`]): the sections of the changelog the program
@@ -43,25 +62,19 @@ pub const RESULTS_HINT: &str = "A measure, a proof or a check that an earlier ve
 pub const NEW_TITLE: &str = "New";
 /// The folded rest.
 pub const REST_TITLE: &str = "Also changed and fixed";
+/// The folded rest when it holds known limitations too.
+pub const REST_LIMITS_TITLE: &str = "Also changed and fixed, and known limitations";
+/// The folded rest when it holds only known limitations.
+pub const LIMITS_TITLE: &str = "Known limitations";
 /// What unfolds the card while it is low.
 pub const LOW_SHOW: &str = "Show";
 
-/// Where the card stands on the start screen, for it to know whether it
-/// and the first row of examples under it are wholly in sight.
+/// Where the card stands on the start screen.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CardPlace {
-    /// The height the window gives the start screen: the notes' list
-    /// takes a share of it at most.
+    /// The height the window gives the start screen: the notes' list,
+    /// unfolded, takes a share of it at most.
     pub room: f32,
-    /// The top of the start screen's content, where the card's own top
-    /// is measured from (it moves with the scrolling).
-    pub top: f32,
-    /// How much of the content is in sight below that top when it is not
-    /// scrolled.
-    pub sight: f32,
-    /// From the card's bottom to the bottom of the first row of examples,
-    /// as the last frame laid them out; `None` before the first.
-    pub below: Option<f32>,
 }
 
 /// The notes the window can show: what is new to the person at this
@@ -75,6 +88,10 @@ pub struct WhatsNew {
     pub sections: Vec<Section>,
     /// True after an update: the card comes up by itself, once.
     pub offered: bool,
+    /// After an update, the version the notes run from: the one the person
+    /// last saw (or, after a 3DCraft that kept no note of it, the first
+    /// release). They hold what came after it.
+    pub since: Option<Version>,
 }
 
 /// One line of the notes: where its entry stands (section, entry) and
@@ -95,23 +112,34 @@ impl WhatsNew {
         if sections.is_empty() {
             return None;
         }
+        let since = match seen {
+            _ if !offered => None,
+            Seen::Version(version) => Some(version),
+            Seen::Earlier => notes.oldest(),
+            Seen::Never => None,
+        };
         Some(Self {
             version: running.to_string(),
             sections: sections.into_iter().cloned().collect(),
             offered,
+            since,
         })
     }
 
-    /// The card's and the window's title.
+    /// The card's and the window's title: *New in <version>*, or after an
+    /// update that skipped versions *New since <the version seen>*, since
+    /// what the card counts spans them all.
     pub fn title(&self) -> String {
-        format!("New in {}", self.version)
+        match self.since {
+            Some(since) if self.sections.len() > 1 => format!("New since {since}"),
+            _ => format!("New in {}", self.version),
+        }
     }
 
-    /// The line under the title: one release's own summary, or which
-    /// releases the notes cover.
+    /// The line above the notes' list: which releases they cover, when
+    /// there are several; empty for one.
     pub fn subtitle(&self) -> String {
         match self.sections.as_slice() {
-            [only] if !only.summary.is_empty() => only.summary.clone(),
             [_] | [] => String::new(),
             sections => {
                 let labels: Vec<String> = sections
@@ -127,6 +155,23 @@ impl WhatsNew {
                 };
                 format!("What changed in {first} and {last}.")
             }
+        }
+    }
+
+    /// One release's own summary, with the caption it stands under in
+    /// the list, after the results that may differ: `None` for notes of
+    /// several versions (their line above the list says which) and for a
+    /// release without one.
+    pub fn summary(&self) -> Option<(String, &str)> {
+        match self.sections.as_slice() {
+            [only] if !only.summary.is_empty() => {
+                let caption = match only.version {
+                    Some(version) => format!("About {version}"),
+                    None => "About what is not released yet".to_string(),
+                };
+                Some((caption, only.summary.as_str()))
+            }
+            _ => None,
         }
     }
 
@@ -162,6 +207,28 @@ impl WhatsNew {
         self.lines(|kind| !matches!(kind, Kind::Results | Kind::Added))
     }
 
+    /// The known limitations, a part of the rest.
+    pub fn limitations(&self) -> Vec<Line<'_>> {
+        self.lines(|kind| kind == Kind::Limitations)
+    }
+
+    /// The fold over the rest, named by what it holds: what else changed
+    /// and was fixed, the known limitations, or both.
+    pub fn rest_title(&self) -> &'static str {
+        let holds = |limits: bool| {
+            let wanted = |kind: Kind| {
+                !matches!(kind, Kind::Results | Kind::Added)
+                    && (kind == Kind::Limitations) == limits
+            };
+            !self.lines(wanted).is_empty() || !self.said(wanted).is_empty()
+        };
+        match (holds(false), holds(true)) {
+            (true, true) => REST_LIMITS_TITLE,
+            (false, true) => LIMITS_TITLE,
+            _ => REST_TITLE,
+        }
+    }
+
     /// What the groups of the kinds `wanted` say of themselves in the
     /// changelog (the text under a group's heading that is not an entry):
     /// (the group's heading, the text), kind by kind, newest version
@@ -185,7 +252,10 @@ impl WhatsNew {
     }
 
     /// The one line of the card while it is low: how many results may
-    /// differ (empty when none does), and how much else there is.
+    /// differ (empty when none does), and how much else there is: what is
+    /// new, what else changed and was fixed, and the known limitations,
+    /// each counted apart (2026-12-14: the limitations were counted as
+    /// changed and fixed).
     pub fn low_line(&self) -> (String, String) {
         let lead = match self.results().len() {
             0 => String::new(),
@@ -197,9 +267,15 @@ impl WhatsNew {
             0 => {}
             n => others.push(format!("{n} new")),
         }
-        match self.rest().len() {
+        let limitations = self.limitations().len();
+        match self.rest().len().saturating_sub(limitations) {
             0 => {}
             n => others.push(format!("{n} changed and fixed")),
+        }
+        match limitations {
+            0 => {}
+            1 => others.push("1 known limitation".to_string()),
+            n => others.push(format!("{n} known limitations")),
         }
         let tail = match (lead.is_empty(), others.is_empty()) {
             (_, true) => String::new(),
@@ -209,8 +285,20 @@ impl WhatsNew {
         (lead, tail)
     }
 
+    /// True when the card starts low, as its title and the one line: when
+    /// that line carries the message. Notes it has nothing to count for
+    /// (a release with only a summary) start whole, and so do notes whose
+    /// results group has words but no entry: the line would not show the
+    /// warning, and the card cannot tell what the words say.
+    pub fn starts_low(&self) -> bool {
+        let (lead, tail) = self.low_line();
+        let said_alone =
+            self.results().is_empty() && !self.said(|kind| kind == Kind::Results).is_empty();
+        !(lead.is_empty() && tail.is_empty()) && !said_alone
+    }
+
     /// `ui.get`'s `whatsNew`: `low` is true while the card is drawn low
-    /// (its title and one line), in a window too low for the whole of it.
+    /// (its title and one line).
     pub fn json(&self, shown: Option<&'static str>, low: bool) -> serde_json::Value {
         serde_json::json!({
             "version": self.version,
@@ -237,16 +325,14 @@ pub(crate) struct NewsMemory {
     /// The entries unfolded to their text: (section, entry).
     unfolded: BTreeSet<(usize, usize)>,
     /// Where the last frame drew the notes: `card` or `window` (the
-    /// whole), `close`, `list`, `results`, `new`, `rest`, and
-    /// `entry:<section>:<entry>` for each line.
+    /// whole), `close`, `summary` (the low card's one line), `list`,
+    /// `results`, `about`, `new`, `rest`, and `entry:<section>:<entry>`
+    /// for each line.
     hits: Vec<(String, egui::Rect)>,
     /// Which of the two the last frame drew.
     shown: Option<&'static str>,
-    /// The card was drawn whole in this frame, and in the one before:
-    /// once whole it stays whole while it is shown, whatever is unfolded
-    /// in it.
+    /// The last frame drew the card whole, not as its one line.
     whole: bool,
-    whole_last: bool,
 }
 
 impl Shell {
@@ -284,8 +370,8 @@ impl Shell {
     }
 
     /// Where the last frame drew the notes (`card` or `window`, `close`,
-    /// `list`, `results`, `new`, `rest`, `entry:<section>:<entry>`), in
-    /// points. Empty when it drew none.
+    /// `summary`, `list`, `results`, `about`, `new`, `rest`,
+    /// `entry:<section>:<entry>`), in points. Empty when it drew none.
     pub fn whats_new_hits(&self) -> &[(String, egui::Rect)] {
         &self.news.hits
     }
@@ -320,20 +406,21 @@ impl Shell {
     pub(super) fn whats_new_frame(&mut self) {
         self.news.hits.clear();
         self.news.shown = None;
-        self.news.whole_last = std::mem::take(&mut self.news.whole);
+        self.news.whole = false;
         if self.news.notes.is_none() && !self.state.whats_new.is_closed() {
             self.state.whats_new = crate::state::WhatsNewView::default();
         }
     }
 
     /// Help › What's new: the card on the start screen while that shows,
-    /// else the window.
+    /// unfolded (the person asked to read the notes), else the window.
     pub(super) fn open_whats_new(&mut self) {
         if self.news.notes.is_none() {
             return;
         }
         if self.start_shown() && self.state.presentation.is_full() {
             self.state.whats_new.card = true;
+            self.state.whats_new.expanded = true;
         } else {
             self.state.whats_new.window = true;
         }
@@ -351,15 +438,13 @@ impl Shell {
     /// title with its ×, then the notes, which scroll in themselves past
     /// a share of the start screen's height. Returns whether it was drawn.
     ///
-    /// **Low in a low window** (the coordinator's ruling, 2026-11-15).
-    /// Where the window cannot show the card with its notes and the first
-    /// row of examples whole (1024 × 700 with a release's notes), the
-    /// card starts low: its title, one line that says how many results
-    /// may differ, and a click on that line unfolds it
-    /// (`state.whatsNew.expanded`). So the examples a person came for
-    /// stay in sight. In a window with the room it is the whole card at
-    /// once. Once shown whole it stays whole while it is shown, whatever
-    /// is unfolded in it.
+    /// **Low until asked** (2026-12-14, in every window; from 2026-11-15
+    /// to then only where the window was too low for the whole card and
+    /// the first row of examples). The card starts low: its title, one
+    /// line that says how many results may differ, and a click on that
+    /// line unfolds it (`state.whatsNew.expanded`, which Help › What's new
+    /// sets too, and which folds it back when cleared). Notes the line
+    /// cannot carry start whole ([`WhatsNew::starts_low`]).
     pub(super) fn whats_new_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -422,46 +507,10 @@ impl Shell {
                 });
                 let subtitle = notes.subtitle();
                 let list_width = (ui.available_width() - pad * 0.5).max(0.0);
-                // Whole, or low: whether the notes and the first row of
-                // examples under them are wholly in sight.
-                whole = self.state.whats_new.expanded || self.news.whole_last || {
-                    let said = if subtitle.is_empty() {
-                        0.0
-                    } else {
-                        let job = egui::text::LayoutJob::simple(
-                            subtitle.clone(),
-                            kit.font(),
-                            color(s.text_dim),
-                            ui.available_width(),
-                        );
-                        ui.painter().layout_job(job).size().y + ui.spacing().item_spacing.y
-                    };
-                    match place.below {
-                        // Not measured yet (the first frame): low.
-                        None => false,
-                        Some(below) => {
-                            let from = ui.cursor().top() - place.top;
-                            let free = place.sight - from - bottom - below - said;
-                            // The notes' own height only where the share
-                            // of the height does not fit: they may be
-                            // short. Laid out unseen, in a child that is
-                            // neither painted nor clicked.
-                            free >= most || {
-                                let mut probe = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .id_salt("craft3d-whats-new-probe")
-                                        .max_rect(ui.available_rect_before_wrap())
-                                        .invisible(),
-                                );
-                                probe.spacing_mut().item_spacing.y = t.nav_spacing;
-                                probe.set_width(list_width);
-                                let mut unseen = Vec::new();
-                                self.whats_new_notes(&mut probe, kit, &notes, &mut unseen);
-                                free >= probe.min_rect().height().min(most)
-                            }
-                        }
-                    }
-                };
+                // Whole once asked for (the line clicked, Help › What's
+                // new), or when the line has nothing to carry; low until
+                // then.
+                whole = self.state.whats_new.expanded || !notes.starts_low();
                 if !whole {
                     let line = self.whats_new_low_line(ui, kit, &notes);
                     hits.push(("summary".to_string(), line.rect));
@@ -597,7 +646,7 @@ impl Shell {
                 kit,
                 Some((Glyph::Warning, s.attention)),
                 RESULTS_TITLE,
-                results.len(),
+                Some(results.len()),
             );
             // The changelog's own words for what such an entry means, or
             // ours where it has none.
@@ -613,11 +662,20 @@ impl Shell {
             hits.push(("results".to_string(), block(ui, top)));
             ui.add_space(t.nav_spacing * 2.0);
         }
+        // One release's own summary, after the results (2026-12-14: above
+        // the list it stood before them, ten rows for 0.4.0).
+        if let Some((caption, summary)) = notes.summary() {
+            let top = ui.cursor().top();
+            heading(ui, kit, None, &caption, None);
+            kit.paragraph(ui, summary, true);
+            hits.push(("about".to_string(), block(ui, top)));
+            ui.add_space(t.nav_spacing * 2.0);
+        }
         let added = notes.added();
         let added_said = notes.said(|kind| kind == Kind::Added);
         if !added.is_empty() || !added_said.is_empty() {
             let top = ui.cursor().top();
-            heading(ui, kit, None, NEW_TITLE, added.len());
+            heading(ui, kit, None, NEW_TITLE, Some(added.len()));
             let texts: Vec<&str> = added_said.iter().map(|(_, text)| *text).collect();
             said(ui, &texts);
             for line in &added {
@@ -631,7 +689,7 @@ impl Shell {
         if !rest.is_empty() || !rest_said.is_empty() {
             let top = ui.cursor().top();
             let mut open = self.state.whats_new.rest;
-            kit.fold_header(ui, &mut open, REST_TITLE, Some(rest.len()), None);
+            kit.fold_header(ui, &mut open, notes.rest_title(), Some(rest.len()), None);
             self.state.whats_new.rest = open;
             if open {
                 let of = |heading: &str| -> Vec<&str> {
@@ -850,18 +908,23 @@ impl Shell {
 }
 
 /// A group's heading in the notes: an icon when it has one, the title in
-/// the medium weight and how many entries follow.
+/// the medium weight and how many entries follow, when it has entries.
 fn heading(
     ui: &mut egui::Ui,
     kit: &Kit,
     icon: Option<(Glyph, crate::theme::Rgb)>,
     title: &str,
-    count: usize,
+    count: Option<usize>,
 ) {
     let t = &kit.t;
     let s = &kit.skin;
     let title = kit.galley(ui, title, kit.medium_font(ui), s.text);
-    let count = kit.galley(ui, count.to_string(), kit.font(), s.text_dim);
+    let count = kit.galley(
+        ui,
+        count.map(|n| n.to_string()).unwrap_or_default(),
+        kit.font(),
+        s.text_dim,
+    );
     let side = t.nav_icon_size * 0.85;
     let lead = if icon.is_some() {
         side + t.nav_icon_gap
