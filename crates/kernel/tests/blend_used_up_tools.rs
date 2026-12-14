@@ -926,6 +926,25 @@ fn a_rods_top_used_up_into_a_point_on_its_axis() {
     }
 }
 
+/// The volume at scale 1, held at scale `k` to the tolerance the body is
+/// built to: within its area times the linear tolerance. The D-rod's
+/// blends are cut by a plane through the axis, the round's ball through
+/// its pole, and at 1e-3 on the world frame the half dome comes within
+/// 5.2e-9 of its closed form, relative, where the area times the
+/// tolerance allows about 1e-6 (the review's oracle held these bodies to
+/// twice that).
+fn to_the_tolerance(body: &Body, volume: f64, k: f64, what: &str) {
+    let found = mass(body);
+    let off = (found.volume - volume * k * k * k).abs();
+    let allowed = found.area * tolerance(k).linear;
+    assert!(
+        off <= allowed,
+        "{what}: volume {} is {off} from {}, past {allowed}",
+        found.volume,
+        volume * k * k * k
+    );
+}
+
 /// A rod of radius 5 and height 6 cut by a plane parallel to its axis,
 /// `a` from it, and only the part on the far side kept (x ≤ −a, in the
 /// rod's frame): its top a segment of the disc. The top rim, an arc,
@@ -996,7 +1015,7 @@ fn a_border_on_the_axis_stands_for_a_face_only_where_that_point_is_on_it() {
                 let made =
                     chamfer(&body, &[cut(exact)], &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
                 sound(&made.body, k, &what);
-                assert_volume(&made.body, half_cone, k, &what);
+                to_the_tolerance(&made.body, half_cone, k, &what);
                 assert!(
                     !kept_chamfer(&made.faces).contains(&top),
                     "{what}: the top is left"
@@ -1005,7 +1024,7 @@ fn a_border_on_the_axis_stands_for_a_face_only_where_that_point_is_on_it() {
                 let made =
                     fillet(&body, &[round(exact)], &tol).unwrap_or_else(|e| panic!("{what}: {e}"));
                 sound(&made.body, k, &what);
-                assert_volume(&made.body, half_dome, k, &what);
+                to_the_tolerance(&made.body, half_dome, k, &what);
                 assert!(
                     !kept_fillet(&made.faces).contains(&top),
                     "{what}: the top is left"
