@@ -1,13 +1,19 @@
-//! The advice at the end of the net's refusals (`craft3d_geom`,
-//! `intersect.rs` › `UNSEPARATED`: "move one body a fraction of the
-//! tolerance toward or away from the other where their faces nearly meet;
-//! sliding it along those faces does not help") held to its word on a
-//! design the net refuses: a row of three wells in a spline roof that
-//! rests on a plate's top, at a relative tolerance of 1e-4, turned (the
-//! nineteenth review's `row3`, measured by its second look on 2026-12-14).
-//! Moved toward or away from the roof by three tenths of the tolerance,
-//! the plate's booleans are built right; slid along its top by ten
-//! tolerances either way, they are refused in the same words.
+//! The advice at the end of the net's refusal of an answer whose curves do
+//! not divide the faces as they lie (`craft3d_geom`, `intersect.rs` ›
+//! `UNSEPARATED`: "move one body a fraction of the tolerance toward or
+//! away from the other where their faces nearly meet (sliding it along a
+//! flat face changes nothing)") held to its word on the one design it was
+//! measured on, which the net refuses: a row of three wells in a spline
+//! roof that rests on a plate's top, at a relative tolerance of 1e-4,
+//! turned (the nineteenth review's `row3`, measured by its second look on
+//! 2026-12-14). Moved toward or away from the roof by three tenths of the
+//! tolerance, the plate's booleans are built right. Slid along its top by
+//! ten tolerances along x and along y, they are refused in the same words,
+//! as they must be: the plate's top slid along itself is the same plane,
+//! so this leg shows that the refusal does not hang on the rounding of the
+//! plate's frame, not that a slide never helps. Only `UNSEPARATED`'s
+//! advice is held here; the net's other two refusals were never met in a
+//! design.
 
 #![allow(
     clippy::unwrap_used,
@@ -388,7 +394,8 @@ fn moved(roof: &Roof, rel: f64, (dx, dy, dz): (f64, f64, f64)) -> Vec<Result<(f6
 /// The row of wells, refused by the net; moved toward or away from the
 /// roof by three tenths of the tolerance, built right; slid along the
 /// plate's top by ten tolerances, along x and along y, refused in the
-/// same words.
+/// same words (the plane's symmetry: the top slid along itself is the
+/// same plane).
 #[test]
 fn a_design_the_net_refuses_is_built_when_moved_across_and_not_along() {
     let rel = 1e-4;
@@ -400,13 +407,26 @@ fn a_design_the_net_refuses_is_built_when_moved_across_and_not_along() {
         };
         assert!(words.contains(UNSEPARATED), "{words}");
     }
+    // Absolute, not a share of the body's volume: a well left out moves
+    // A ∩ B and B − A alike by its own pocket, whatever the body. By this
+    // file's quadrature (`Roof::pocket`, each piece given to the well on its
+    // side of the passes, x = ±4e-3), moved away by 0.3 t the wells lie
+    // apart (the gap 0.3 t at the passes) and hold 3.18e-9 each outer one
+    // and 3.36e-9 the middle one; moved toward, they join, 5.16e-9 and
+    // 5.51e-9 on either side of the passes. The bodies built lie 6.8e-13 to
+    // 9.7e-13 from the quadrature (2026-12-14). So 1e-10 is some thirty
+    // times under the smallest well and a hundred times over those errors;
+    // the design has one scale and one tolerance, so the bound is a number.
+    // `1e-9` of the body's volume (6e-9 for B − A) let a body with a well
+    // left out pass.
+    const WITHIN: f64 = 1e-10;
     for across in [0.3, -0.3] {
         for line in moved(&roof, rel, (0.0, 0.0, across)) {
             let Ok((volume, expected)) = line else {
                 panic!("moved across by {across} t: {line:?}");
             };
             assert!(
-                (volume - expected).abs() <= 1e-9 * expected,
+                (volume - expected).abs() <= WITHIN,
                 "moved across by {across} t: {volume} against {expected}"
             );
         }

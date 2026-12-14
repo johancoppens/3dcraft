@@ -206,10 +206,7 @@ pub(in crate::intersect) fn refused(error: &GeomError) -> bool {
 }
 
 /// The words of [`out_of_pieces`].
-const OUT_OF_PIECES: &str = concat!(
-    "the curves where two faces cross could not be checked against how the faces lie: the check needs more pieces of the faces than their spans and the places it found allow; ",
-    crate::intersect::not_built_advice!()
-);
+const OUT_OF_PIECES: &str = "the curves where two faces cross could not be checked against how the faces lie: the check needs more pieces of the faces than their spans and the places it found allow; not built yet: move one body a little";
 
 /// The refusal of a net that needs more pieces than its allowance
 /// ([`Net::allowed`]).
@@ -218,10 +215,7 @@ fn out_of_pieces() -> GeomError {
 }
 
 /// The words of [`untold`].
-const UNTOLD: &str = concat!(
-    "the curves where two faces cross could not be checked against how the faces lie: on a piece of them, which side of the other face one lies on could not be told; ",
-    crate::intersect::not_built_advice!()
-);
+const UNTOLD: &str = "the curves where two faces cross could not be checked against how the faces lie: on a piece of them, which side of the other face one lies on could not be told; not built yet: move one body a little";
 
 /// The refusal of a net that meets a piece it cannot close.
 fn untold() -> GeomError {
@@ -1794,18 +1788,28 @@ impl Marcher {
 
 #[cfg(test)]
 mod tests {
-    /// The net's three refusals end in one advice, the one the review
-    /// measured (`crate::intersect::not_built_advice`).
+    /// A regression test of wording, not a proof (`docs/testing.md` ›
+    /// *Changing an expectation*, condition 3): it holds the words the
+    /// net's refusals end with, as written. `UNSEPARATED` ends in the
+    /// advice measured on one family, a row of wells against a plate
+    /// (`crates/kernel/tests/boolean_net_advice.rs` holds the behaviour);
+    /// the two refusals of a net that could not finish, never met in a
+    /// design, end as they did before that measurement, naming no size and
+    /// no direction.
     #[test]
-    fn the_net_refusals_end_in_one_advice() {
-        let advice = crate::intersect::not_built_advice!();
-        for words in [
-            crate::intersect::UNSEPARATED,
-            super::OUT_OF_PIECES,
-            super::UNTOLD,
-        ] {
-            assert!(words.ends_with(advice), "{words}");
-            assert!(!words.contains("a little"), "{words}");
+    fn each_net_refusal_ends_in_its_advice() {
+        let unseparated = crate::intersect::UNSEPARATED;
+        assert!(
+            unseparated.ends_with(
+                "; not built yet: move one body a fraction of the tolerance toward or away from the other where their faces nearly meet (sliding it along a flat face changes nothing)"
+            ),
+            "{unseparated}"
+        );
+        for words in [super::OUT_OF_PIECES, super::UNTOLD] {
+            assert!(
+                words.ends_with("; not built yet: move one body a little"),
+                "{words}"
+            );
         }
     }
 }
