@@ -373,19 +373,19 @@ pub fn question<V>(
     found
 }
 
-/// Whether work that adds `units` to the count and `asked` to the ledger
-/// ends below the bounds in force on this thread (and is not called off,
+/// Whether work that adds `units` to the count and `more_asked` to the
+/// ledger ends below the bounds in force on this thread (and is not called off,
 /// [`stopping_when`]): then nothing that asks for a bound while it is done
 /// ([`exhausted`]) is told one is reached. What a region holds back is not
 /// added ([`uncounted`], [`unasked`]). For a cache whose making asks for
 /// the bound (a march): an answer found made is taken only where making
 /// it would fit, for past that the making would have been cut short where
 /// the bound was reached.
-pub fn fits(units: u64, asked: u64) -> bool {
+pub fn fits(units: u64, more_asked: u64) -> bool {
     let frozen = FROZEN.try_with(Cell::get).unwrap_or(0) > 0;
-    let unasked = UNASKED.try_with(Cell::get).unwrap_or(0) > 0;
+    let held_back = UNASKED.try_with(Cell::get).unwrap_or(0) > 0;
     let units = if frozen { 0 } else { units };
-    let asked = if frozen || unasked { 0 } else { asked };
+    let more_asked = if frozen || held_back { 0 } else { more_asked };
     let below = |now: u64, more: u64, limit: u64| {
         limit == u64::MAX || now.checked_add(more).is_some_and(|end| end < limit)
     };
@@ -397,7 +397,7 @@ pub fn fits(units: u64, asked: u64) -> bool {
         )
         && below(
             asked(),
-            asked,
+            more_asked,
             ASKED_LIMIT.try_with(Cell::get).unwrap_or(u64::MAX),
         )
 }
