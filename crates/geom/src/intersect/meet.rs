@@ -756,8 +756,18 @@ fn numeric(
             }
             return again(bounded, small, Some(stood(first.gave)));
         }
+        // A march that names no point to be marched through stands as it
+        // gave, unless the net refuses its answer (`meet_net.rs`, the dip
+        // in an arm's sector of a crossing: built without the dip where
+        // this took the answer as given). No seed of it is unexplained
+        // here: the march marks one so only where it names such points
+        // (`Marcher::unexplained`), so nothing but the net's refusal is
+        // taken in place of what it gave.
         if first.off.is_empty() {
-            return stood(first.gave);
+            return match (first.net, first.gave) {
+                (Some(refused), Ok(_)) => Err(refused),
+                (_, gave) => gave,
+            };
         }
         again(bounded, first, None)
     };
