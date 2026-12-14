@@ -23,8 +23,8 @@ use craft3d_geom::certify::{
 };
 use craft3d_geom::intersect::CurveIntersection;
 use craft3d_geom::intersect::{
-    MeetingCurve, SurfaceMeeting, is_flat_spline, leaves_out_a_curve, meet_surfaces,
-    meet_surfaces_once,
+    MeetingCurve, SurfaceMeeting, is_flat_spline, meet_surfaces, meet_surfaces_once,
+    refused_by_the_net,
 };
 use craft3d_geom::swept::{same_surface, swept};
 use craft3d_geom::{Curve3, GeomError, Surface};
@@ -2872,6 +2872,23 @@ fn overlap(a: &Bbox3, b: &Bbox3, margin: f64) -> Option<Bbox3> {
     (lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z).then(|| Bbox3::from_points([lo, hi]))
 }
 
+/// Of two refusals of one pair, the first and one asked after it (in a
+/// closer box, or by the march taken up again), the one that stands: the
+/// first, unless the later one alone is the net's
+/// (`craft3d_geom::intersect::refused_by_the_net`). There the march
+/// answered and only the net refused what it gave, so the net is why the
+/// pair is not met, and its words say so. (The nineteenth review of the
+/// net: a row of wells under a plate, mirrored, whose first box stalled
+/// and whose closer box the net refused, was refused in the words of
+/// faces that lie on one another over part.)
+fn standing(first: GeomError, later: GeomError) -> GeomError {
+    if !refused_by_the_net(&first) && refused_by_the_net(&later) {
+        later
+    } else {
+        first
+    }
+}
+
 /// Meets two faces' surfaces (`meet`) in `within`, the box both faces
 /// share grown by `room`, the room of the larger face. The room is taken
 /// from the larger face, so next to a large face (a terrain) the box
@@ -2881,8 +2898,9 @@ fn overlap(a: &Bbox3, b: &Bbox3, margin: f64) -> Option<Bbox3> {
 /// holds. When the meeting fails so (`NoConvergence`, `Unsupported`), it is
 /// asked again in the box both faces share grown by the smaller face's
 /// room, which still holds everything of both faces; what that cannot
-/// trace either is refused with the first reason, and any other failure
-/// as it is (*A plane beside a rippled surface*, docs/design/booleans.md).
+/// trace either is refused with the first reason (or the net's, where
+/// only the second was the net's: [`standing`]), and any other failure as
+/// it is (*A plane beside a rippled surface*, docs/design/booleans.md).
 fn in_room<T>(
     box_a: &Bbox3,
     box_b: &Bbox3,
@@ -2898,7 +2916,9 @@ fn in_room<T>(
         Err(first @ (GeomError::NoConvergence(_) | GeomError::Unsupported(_))) => {
             let near = room_of(tol, box_a.diagonal().min(box_b.diagonal()));
             match overlap(box_a, box_b, near) {
-                Some(closer) if near < room => meet(&closer).map_err(|_| first),
+                Some(closer) if near < room => {
+                    meet(&closer).map_err(|later| standing(first, later))
+                }
                 _ => Err(first),
             }
         }
@@ -2940,7 +2960,8 @@ fn meet_in(
     let near_room = room_of_boxes(tol, near_a, near_b);
     match overlap(near_a, near_b, near_room) {
         Some(closer) if closer.diagonal() < within.diagonal() => {
-            in_room(near_a, near_b, &closer, near_room, tol, &meet).map_err(|_| first)
+            in_room(near_a, near_b, &closer, near_room, tol, &meet)
+                .map_err(|later| standing(first, later))
         }
         _ => Err(first),
     }
@@ -2968,7 +2989,7 @@ fn meet_once_then_again(
 ) -> Result<SurfaceMeeting, GeomError> {
     match meet_in(boxes, near, room, tol, once) {
         Err(first @ (GeomError::NoConvergence(_) | GeomError::Unsupported(_))) => {
-            meet_in(boxes, near, room, tol, again).map_err(|_| first)
+            meet_in(boxes, near, room, tol, again).map_err(|later| standing(first, later))
         }
         met => met,
     }
@@ -3147,11 +3168,12 @@ fn section_with(
                         Coincidence::Faces(same_normal) => {
                             (SurfaceMeeting::Coincident { same_normal }, false)
                         }
-                        // (An intersection refused because its answer
-                        // leaves out a curve is refused in those words: the
-                        // faces lie on one another over part, but what was
-                        // found is the curve left out beside that part.)
-                        Coincidence::Partly if leaves_out_a_curve(&refused) => {
+                        // (An intersection refused by the net on its answer
+                        // is refused in the net's words: the faces lie on
+                        // one another over part, but what was found is
+                        // curves that do not divide them beside that part,
+                        // or that could not be checked.)
+                        Coincidence::Partly if refused_by_the_net(&refused) => {
                             return Err(geometry(refused, &named));
                         }
                         Coincidence::Partly => return Err(Stop::of(PARTLY).at(&named)),
@@ -4961,6 +4983,69 @@ pub(super) mod tests {
             assert!(in_room(&terrain, &other, &within, room, tol, fails).is_err());
             assert_eq!(*count.borrow(), 1, "at {k}");
         }
+    }
+
+    /// Of the refusals of one pair, the net's stands where only a later
+    /// box or the march taken up again gave it (`standing`): there the
+    /// march answered and the net refused what it gave, and the pair is
+    /// refused in the net's words, not in those of the first box's
+    /// refusal (the nineteenth review: a row of wells, mirrored, whose
+    /// first box stalled, refused in the words of faces lying on one
+    /// another over part). A first refusal by the net, or two of other
+    /// kinds, stand as before. (The boxes of the tests about it.)
+    #[test]
+    fn a_later_refusal_by_the_net_stands_over_a_first_of_another_kind() {
+        let net = GeomError::NoConvergence(craft3d_geom::intersect::UNSEPARATED);
+        assert!(refused_by_the_net(&net));
+        let stalled = GeomError::NoConvergence("first");
+        assert!(!refused_by_the_net(&stalled));
+        assert_eq!(standing(stalled.clone(), net.clone()), net);
+        assert_eq!(standing(net.clone(), stalled.clone()), net);
+        assert_eq!(
+            standing(stalled.clone(), GeomError::Unsupported("second")),
+            stalled
+        );
+        // Through the boxes: the larger room stalls, the smaller one is
+        // refused by the net, then the march taken up again stalls too.
+        let tol = 1e-6;
+        let at = |lo: [f64; 3], hi: [f64; 3]| {
+            Bbox3::from_points([
+                Vec3::new(lo[0], lo[1], lo[2]),
+                Vec3::new(hi[0], hi[1], hi[2]),
+            ])
+        };
+        let terrain = at([0.0, -500.0, 700.0], [1000.0, 500.0, 800.0]);
+        let pit = at([400.0, 112.0, 735.0], [430.0, 132.0, 735.0]);
+        let lake = Vec3::new(415.0, 100.0, 735.0);
+        let room = room_of_boxes(tol, &terrain, &pit);
+        let within = overlap(&terrain, &pit, room).unwrap();
+        let once = |b: &Bbox3| -> Result<SurfaceMeeting, GeomError> {
+            Err(if b.contains(lake, 0.0) {
+                stalled.clone()
+            } else {
+                net.clone()
+            })
+        };
+        let again = |_: &Bbox3| -> Result<SurfaceMeeting, GeomError> { Err(stalled.clone()) };
+        let met = meet_once_then_again(
+            (&terrain, &pit),
+            (None, None),
+            (&within, room),
+            tol,
+            once,
+            again,
+        );
+        assert_eq!(met, Err(net.clone()));
+        // Stalled in every box, both ways: the first refusal stands.
+        let met = meet_once_then_again(
+            (&terrain, &pit),
+            (None, None),
+            (&within, room),
+            tol,
+            again,
+            again,
+        );
+        assert_eq!(met, Err(stalled));
     }
 
     /// The march that takes a branch up again is asked only where the

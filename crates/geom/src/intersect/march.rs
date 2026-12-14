@@ -785,7 +785,7 @@ pub(super) fn net_counts() -> [u64; 8] {
     proven::net_counts()
 }
 
-/// Whether `error` is the refusal of the net on an answer (`proven/net.rs`
+/// Whether `error` is a refusal of the net on an answer (`proven/net.rs`
 /// › `refused`).
 pub(super) fn net_refused(error: &GeomError) -> bool {
     proven::net_refused(error)

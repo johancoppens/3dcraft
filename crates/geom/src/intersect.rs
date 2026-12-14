@@ -82,12 +82,24 @@ pub fn net_counts() -> [u64; 8] {
     march::net_counts()
 }
 
-/// Whether `error` is the refusal of an intersection whose answer leaves
-/// out a curve (`march/proven/net.rs`): a place where one surface is
-/// through the other by more than twice the tolerance lies on the wrong
-/// side of the curves found. For a caller that goes on to ask something
-/// else of the pair and would otherwise report what that came to.
-pub fn leaves_out_a_curve(error: &GeomError) -> bool {
+/// The words of the refusal of an intersection whose curves do not divide
+/// the two surfaces as they lie (`march/proven/net.rs`): along a line of
+/// one surface, the curves are crossed an odd number of times between two
+/// places where it is beyond the other by twice the tolerance or more on
+/// one side, or an even number between two such places on opposite sides.
+/// One text for both of the ways an answer comes to that, a curve left out
+/// and a curve given twice (the net cannot tell which), ending with what
+/// can be done, as the kernel's refusals of what is not built yet do.
+pub const UNSEPARATED: &str = "the curves where two faces cross do not divide them as they lie: along a line of one face they are crossed an odd number of times between two places where that face lies twice the tolerance or more to one side of the other, or an even number of times between two such places on opposite sides (often a curve left out, or one given twice); not built yet: move one body a little";
+
+/// Whether `error` is the net's refusal of a march's answer
+/// (`march/proven/net.rs`): its curves do not divide the two surfaces as
+/// they lie ([`UNSEPARATED`]), or the net could not finish checking them
+/// (its pieces ran out, or a piece could not be told). The march answered
+/// and the net is what refused the pair: for a caller that goes on to ask
+/// something else of the pair, or asks it again in another box, and would
+/// otherwise report what that came to.
+pub fn refused_by_the_net(error: &GeomError) -> bool {
     march::net_refused(error)
 }
 

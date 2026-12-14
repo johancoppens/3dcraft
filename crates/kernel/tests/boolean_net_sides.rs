@@ -482,8 +482,8 @@ fn a_dent_beside_a_touch_with_dents_on_its_lines_is_built_or_refused() {
         tally
             .refused
             .keys()
-            .any(|words| words.contains("leaves out a curve")),
-        "no refusal names the curve left out: {:?}",
+            .any(|words| words.contains(craft3d_geom::intersect::UNSEPARATED)),
+        "no refusal is the net's: {:?}",
         tally.refused
     );
 }

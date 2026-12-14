@@ -419,7 +419,9 @@ const PARTLY: &str =
 /// within the tolerance hid the crossings beside it*, Owed).
 const INVALID: &str = "boolean produced an invalid body";
 const LOST: &str = "imprint lost";
-const LEFT_OUT: &str = "the intersection of two faces leaves out a curve";
+/// The net's refusal of curves that do not divide the faces as they lie
+/// (a curve left out, or one given twice), in the words it gives.
+const LEFT_OUT: &str = craft3d_geom::intersect::UNSEPARATED;
 /// A stretch of a curve on a face's boundary over part of its length and
 /// off it over the rest, with no cut between (`section::along_boundary`).
 const AMBIGUOUS: &str = "a curve that is partly on and partly off a face boundary";

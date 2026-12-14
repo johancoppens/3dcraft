@@ -111,7 +111,10 @@
 //!
 //! **What it does not see.** A region with no extremum inside the chart
 //! and the box (one that runs out through the box's side); a stretch
-//! that leaves the box; two deep places of opposite sides that no walk
+//! that leaves the box; the stretches of a walk past its first
+//! [`STRETCHES`] (1 024): the walk stops there, and what lies beyond is
+//! not judged, so a walk that long passes whatever its later stretches
+//! hold; two deep places of opposite sides that no walk
 //! joins; a deep region other than the one its piece's middle lies in,
 //! where both lie in one piece of one sign; a curve that runs through a
 //! deep place (the fit holds it to both surfaces); pairs without a
@@ -122,6 +125,7 @@
 //! answer stands as the march gave it.
 
 use super::{Form, Poly, Spans, border_distance, poly_of, rounding, spans_of};
+use crate::intersect::UNSEPARATED;
 use crate::intersect::field::{Field, flat_spline};
 use crate::intersect::march::{Marcher, Pt, out_of_work};
 use crate::{GeomError, Surface};
@@ -133,10 +137,21 @@ use std::cell::Cell;
 /// along one parameter.
 const NET_DEPTH: u32 = 48;
 
-/// The most pieces (of the chart, and of its lines) and evaluations of
-/// the chart the net of one march may ask: past it the meeting is refused
-/// ([`out_of_pieces`]). A piece is about a third of a microsecond.
-const NET_PIECES: u64 = 4_000_000;
+/// How many pieces of a span may stay open at one level of the halving
+/// about one critical point of its polynomial ([`Net::allowed`]).
+const PER_LEVEL: u64 = 16;
+
+/// How many pieces of a span its halving may ask per piece across along
+/// a touch within the band ([`Net::allowed`]).
+const PER_TOUCH: u64 = 16;
+
+/// The walks taken from each deep place: both ways along both parameter
+/// lines through it.
+const WALKS: u64 = 4;
+
+/// How often the work of a net is charged to the thread's allowance, in
+/// units: at each charge, a bound in force is asked whether it is reached.
+const CHARGE_EVERY: u64 = 1024;
 
 /// How often a line's polynomial is halved in search of its first root.
 const ROOT_DEPTH: u32 = 64;
@@ -149,7 +164,11 @@ const INSIDE: f64 = 8.0;
 const SAMPLES: u32 = 8;
 
 /// The most stretches of one walk that are judged: the walk's later
-/// stretches are left unjudged.
+/// stretches are left unjudged, and the walk passes whatever they hold
+/// (the module's *What it does not see*). A walk has at most as many
+/// stretches as its line's polynomial reaches the band's edge, at most
+/// its degree times the spans it crosses, and one ([`Net::allowed`]):
+/// 1 024 is reached only from 512 quadratic spans along one line.
 const STRETCHES: u32 = 1024;
 
 /// The share of the band's edge the gap must fall to between two deep
@@ -170,32 +189,37 @@ const GRAZE_STEPS: u32 = 24;
 /// stand above for the net to run ([`Net::told`]).
 const TOLD: f64 = 4.0;
 
-/// The words of [`unseparated`].
-const UNSEPARATED: &str = "the intersection of two faces leaves out a curve: a region where one face passes through the other by more than twice the tolerance was found with no intersection curve about it";
-
 /// The refusal of an answer that leaves a deep place of one side not cut
-/// off from a deep place of the other.
+/// off from a deep place of the other, in the words callers read
+/// ([`crate::intersect::UNSEPARATED`]): a curve left out, or a curve given
+/// twice (two crossings where one should be), comes to the same count.
 fn unseparated() -> GeomError {
     GeomError::NoConvergence(UNSEPARATED)
 }
 
-/// Whether `error` is the net's refusal of an answer ([`unseparated`]).
+/// Whether `error` is one of the net's refusals: of an answer
+/// ([`unseparated`]), or of a net that could not finish ([`out_of_pieces`],
+/// [`untold`]).
 pub(in crate::intersect) fn refused(error: &GeomError) -> bool {
-    matches!(error, GeomError::NoConvergence(words) if *words == UNSEPARATED)
+    matches!(error, GeomError::NoConvergence(words)
+        if [UNSEPARATED, OUT_OF_PIECES, UNTOLD].contains(words))
 }
 
-/// The refusal of a net that needs more pieces than it may ask.
+/// The words of [`out_of_pieces`].
+const OUT_OF_PIECES: &str = "the curves where two faces cross could not be checked against how the faces lie: the check needs more pieces of the faces than their spans and the places it found allow; not built yet: move one body a little";
+
+/// The refusal of a net that needs more pieces than its allowance
+/// ([`Net::allowed`]).
 fn out_of_pieces() -> GeomError {
-    GeomError::NoConvergence(
-        "the intersection of two faces could not be checked for a curve left out: the check needs more pieces than the cap allows",
-    )
+    GeomError::NoConvergence(OUT_OF_PIECES)
 }
+
+/// The words of [`untold`].
+const UNTOLD: &str = "the curves where two faces cross could not be checked against how the faces lie: on a piece of them, which side of the other face one lies on could not be told; not built yet: move one body a little";
 
 /// The refusal of a net that meets a piece it cannot close.
 fn untold() -> GeomError {
-    GeomError::NoConvergence(
-        "the intersection of two faces could not be checked for a curve left out: where one face passes through the other could not be told on a piece of them",
-    )
+    GeomError::NoConvergence(UNTOLD)
 }
 
 thread_local! {
@@ -242,8 +266,19 @@ struct Net {
     /// deep above `hi`.
     lo: f64,
     hi: f64,
-    /// The pieces asked so far.
+    /// The pieces asked so far: of the spans, of their lines, and the
+    /// stretches' samples, held to `allowance`.
+    pieces: u64,
+    /// What the pieces are held to ([`Net::allowed`]): the spans'
+    /// share, and once the deep places are found, theirs besides.
+    allowance: u64,
+    /// All the net's work so far, in units: its pieces, the evaluations of
+    /// the chart the counts of crossings took for the feet of the answer's
+    /// curves, and the nodes and spans of the answer's tree looked at.
     work: u64,
+    /// The work charged to this thread's allowance so far
+    /// ([`crate::allowance::charge`]).
+    charged: u64,
 }
 
 /// A deep place rays are taken from: its parameters and its side.
@@ -452,28 +487,162 @@ fn interval(starts: &[f64], x: f64) -> usize {
         .min(starts.len().saturating_sub(1))
 }
 
+/// What the halving of one span may ask ([`Net::allowed`] › *The
+/// spans*), for a band whose nearer edge is `band` from zero.
+fn span_allowance(poly: &Poly, band: f64) -> u64 {
+    let (p, q) = (poly.du as u64, poly.dv as u64);
+    let critical = p
+        .saturating_mul(q)
+        .saturating_add(p.saturating_sub(1).saturating_mul(q.saturating_sub(1)));
+    let isolated = PER_LEVEL
+        .saturating_mul(u64::from(NET_DEPTH))
+        .saturating_mul(critical.saturating_add(1));
+    // The largest second derivative in the span's own parameters, from
+    // the second differences of its coefficients.
+    let at = |i: usize, j: usize| poly.at(i, j).unwrap_or(f64::NAN);
+    let (pf, qf) = (poly.du as f64, poly.dv as f64);
+    let mut kappa = 0.0_f64;
+    for i in 0..=poly.du {
+        for j in 0..=poly.dv {
+            if i + 2 <= poly.du {
+                let d = at(i + 2, j) - 2.0 * at(i + 1, j) + at(i, j);
+                kappa = kappa.max(pf * (pf - 1.0) * d.abs());
+            }
+            if j + 2 <= poly.dv {
+                let d = at(i, j + 2) - 2.0 * at(i, j + 1) + at(i, j);
+                kappa = kappa.max(qf * (qf - 1.0) * d.abs());
+            }
+            if i < poly.du && j < poly.dv {
+                let d = at(i + 1, j + 1) - at(i + 1, j) - at(i, j + 1) + at(i, j);
+                kappa = kappa.max(pf * qf * d.abs());
+            }
+        }
+    }
+    let across = (kappa / band).sqrt().ceil();
+    // (Not a number, or past any count: the halving refuses first.)
+    let across = if across.is_finite() && across >= 0.0 {
+        across.min(1e12) as u64
+    } else {
+        0
+    };
+    let touch = PER_TOUCH.saturating_mul(p.max(q)).saturating_mul(across);
+    isolated.saturating_add(touch)
+}
+
 impl Net {
     /// A piece asked: refused past the net's allowance, or the bound in
     /// force on this thread's work.
     fn asked(&mut self) -> Result<(), GeomError> {
-        self.work = self.work.saturating_add(1);
-        if self.work > NET_PIECES {
+        self.pieces_asked(1)
+    }
+
+    /// `by` pieces asked at once (a stretch's samples).
+    fn pieces_asked(&mut self, by: u64) -> Result<(), GeomError> {
+        self.pieces = self.pieces.saturating_add(by);
+        if self.pieces > self.allowance {
             return Err(out_of_pieces());
         }
-        if self.work.is_multiple_of(1024) && crate::allowance::exhausted() {
-            return Err(out_of_work());
+        self.spent(by)
+    }
+
+    /// Work that is no piece (evaluations of the chart for the feet of the
+    /// answer's curves, nodes and spans of the answer looked at): counted
+    /// and charged with the pieces, but not held to the net's allowance
+    /// (its bound is that of the work in force: [`Net::settle`]).
+    fn spent(&mut self, by: u64) -> Result<(), GeomError> {
+        self.work = self.work.saturating_add(by);
+        if self.work.saturating_sub(self.charged) >= CHARGE_EVERY {
+            self.settle();
+            if crate::allowance::exhausted() {
+                return Err(out_of_work());
+            }
         }
         Ok(())
     }
 
-    /// Work that is no piece (evaluations of the chart, spans looked
-    /// at): refused past the net's allowance.
-    fn spent(&mut self, by: u64) -> Result<(), GeomError> {
-        self.work = self.work.saturating_add(by);
-        if self.work > NET_PIECES {
-            return Err(out_of_pieces());
-        }
-        Ok(())
+    /// Charges the work not yet charged to this thread's allowance
+    /// ([`crate::allowance::charge`]): the net's work is the operation's,
+    /// on its count and its ledger, so that a bound on an operation's work
+    /// bounds its nets too, however many it runs (the nineteenth review,
+    /// W5: an operation with many pairs the net covers could ask that many
+    /// nets beyond the bound). Charged on the thread that does it, a unit
+    /// a piece, as an evaluation is; within a meeting the shelf keeps, it
+    /// is kept with what the meeting cost and charged again when it is
+    /// found there (`meet.rs`, `remembered`).
+    fn settle(&mut self) {
+        crate::allowance::charge(self.work.saturating_sub(self.charged));
+        self.charged = self.work;
+    }
+
+    /// The pieces a net may ask ([`out_of_pieces`] past them): what the
+    /// halving of the spans may need, and once the deep places are found
+    /// (`places`), what walks from them may need besides. A piece is
+    /// about a third of a microsecond.
+    ///
+    /// *The spans.* A piece of a span is halved only while none of its
+    /// closing tests holds, and away from the critical points of the
+    /// span's polynomial a slope keeps its sign over a small enough piece:
+    /// pieces stay open about those points. A polynomial of degrees
+    /// `(p, q)` has at most `p q + (p − 1)(q − 1)` isolated critical points
+    /// (the count of common roots of its two first derivatives, of degrees
+    /// `(p − 1, q)` and `(p, q − 1)`). About each, at a level of the
+    /// halving, the pieces that hold it or border it on a halving line (up
+    /// to four) and those beside them whose slopes do not yet keep a sign
+    /// stay open: [`PER_LEVEL`] at most, for at most [`NET_DEPTH`] levels;
+    /// the span itself is one more. Where the critical points are not
+    /// isolated, a touch within the band along a curve, the pieces along
+    /// the curve close where their hull is within the band: at a width
+    /// of about `sqrt(band / κ)` of the span, for `κ` the largest second
+    /// derivative of the span's polynomial in its own parameters (from its
+    /// second differences), so that about `sqrt(κ / band)` lie along a
+    /// curve as long as the span is wide, as many again with the levels
+    /// above: [`PER_TOUCH`] a piece across, for as many such curves as the
+    /// larger degree. A span that needs more has critical points that
+    /// are not isolated at the edge of the band (a ridge or a valley that
+    /// keeps to it), where the count of pieces doubles every level or two
+    /// down to [`NET_DEPTH`]: the runaway this allowance stops, at the
+    /// sum over the spans.
+    ///
+    /// *The places.* From each, [`WALKS`] walks. A walk asks its line's
+    /// polynomial for a first root once to its end and three times a
+    /// stretch, crossing at most `3 n + 3 s` spans of the line in all
+    /// (for `n` the spans along the longer parameter and `s` the walk's
+    /// stretches: the stretches follow one another along the walk, and
+    /// each search starts in the span the last ended in); a search asks
+    /// at most `2 · ROOT_DEPTH · (d + 1) + 1` pieces of a span (two a level
+    /// down to the first root, and as many about each of the at most `d`
+    /// places of a line's polynomial of degree `d` where it nears the
+    /// level it is asked for without reaching it), and one more for the
+    /// span's line. A walk has at most `d n + 1` stretches (each begins
+    /// where the line's polynomial reaches the band's edge again, which it
+    /// does at most `d` times a span), and never more than [`STRETCHES`];
+    /// each asks `SAMPLES + 1` samples. The work of the counts of
+    /// crossings (the feet of the answer's curves, the answer's tree) is
+    /// no piece of the chart: it is charged with the pieces ([`Net::settle`])
+    /// and bounded with the operation's work.
+    fn allowed(&self, places: u64) -> u64 {
+        let spans = self.polys.iter().fold(0_u64, |sum, poly| {
+            sum.saturating_add(span_allowance(poly, self.hi.min(-self.lo)))
+        });
+        let n = self.us.len().max(self.vs.len()) as u64;
+        let d = self
+            .polys
+            .iter()
+            .fold(0_usize, |d, poly| d.max(poly.du).max(poly.dv)) as u64;
+        let root = 2_u64
+            .saturating_mul(u64::from(ROOT_DEPTH))
+            .saturating_mul(d.saturating_add(1))
+            .saturating_add(1);
+        let stretches = d
+            .saturating_mul(n)
+            .saturating_add(1)
+            .min(u64::from(STRETCHES));
+        let walk = n
+            .saturating_add(stretches)
+            .saturating_mul(3)
+            .saturating_mul(root.saturating_add(1))
+            .saturating_add(stretches.saturating_mul(u64::from(SAMPLES) + 1));
+        spans.saturating_add(places.saturating_mul(WALKS.saturating_mul(walk)))
     }
 
     /// Whether the band can be told from the rounding of the polynomial:
@@ -782,12 +951,35 @@ impl Chord {
     }
 }
 
-/// The spans of the answer's curves, and the evaluations of the chart
-/// their feet took.
+/// The spans of the answer's curves, a tree of their balls' boxes, and
+/// the evaluations of the chart their feet took.
 struct Chords {
     all: Vec<Chord>,
+    /// The tree of the spans' boxes ([`Chords::near`]), its root first.
+    nodes: Vec<Node>,
+    /// The spans the tree's leaves hold, a leaf's in a run.
+    order: Vec<usize>,
+    /// The spans not in the tree: those whose ball is not a number.
+    loose: Vec<usize>,
+    /// The largest radius of a span's ball in the tree.
+    widest: f64,
     evals: u64,
+    /// The nodes and spans looked at in the tree ([`Chords::near`]).
+    looked: u64,
 }
+
+/// A node of the tree of the spans' boxes: the box that holds the boxes
+/// of its spans, and its two halves, or at a leaf the run of
+/// [`Chords::order`] it holds.
+struct Node {
+    lo: Vec3,
+    hi: Vec3,
+    halves: Option<(usize, usize)>,
+    held: (usize, usize),
+}
+
+/// The most spans a leaf of the tree of the spans' boxes holds.
+const LEAF: usize = 8;
 
 impl Chords {
     fn of(curves: &[(Vec<Pt>, bool)]) -> Chords {
@@ -814,8 +1006,153 @@ impl Chords {
                     feet: None,
                 }
             })
-            .collect();
-        Chords { all, evals: 0 }
+            .collect::<Vec<Chord>>();
+        let (nodes, order, loose) = Chords::tree(&all);
+        let widest = order
+            .iter()
+            .filter_map(|k| all.get(*k))
+            .fold(0.0_f64, |w, c| w.max(c.radius));
+        Chords {
+            all,
+            nodes,
+            order,
+            loose,
+            widest,
+            evals: 0,
+            looked: 0,
+        }
+    }
+
+    /// The tree of the spans' boxes (each the cube about its middle by
+    /// its radius): the spans halved, from the root down, along the
+    /// longest side of the box of their middles, at its median, until a
+    /// run holds no more than [`LEAF`]. Every node halves its run, so the
+    /// tree is at most as deep as the count of the spans has binary
+    /// digits, and is built with no recursion. The spans whose ball is not
+    /// a number are kept beside it, to be asked always (as the scan of
+    /// every span asked them).
+    fn tree(all: &[Chord]) -> (Vec<Node>, Vec<usize>, Vec<usize>) {
+        let finite = |c: &Chord| c.middle.is_finite() && c.radius.is_finite();
+        let (mut order, loose): (Vec<usize>, Vec<usize>) =
+            (0..all.len()).partition(|k| all.get(*k).is_some_and(finite));
+        let mut nodes = Vec::new();
+        if order.is_empty() {
+            return (nodes, order, loose);
+        }
+        let ball = |k: usize| all.get(k).map(|c| (c.middle, c.radius));
+        nodes.push(Node {
+            lo: Vec3::ZERO,
+            hi: Vec3::ZERO,
+            halves: None,
+            held: (0, order.len()),
+        });
+        let mut todo = vec![0_usize];
+        while let Some(n) = todo.pop() {
+            let Some(&Node { held: (a, b), .. }) = nodes.get(n) else {
+                continue;
+            };
+            let Some(run) = order.get_mut(a..b) else {
+                continue;
+            };
+            let far = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let (mut lo, mut hi) = (far, -far);
+            let (mut least, mut most) = (far, -far);
+            for (middle, radius) in run.iter().filter_map(|k| ball(*k)) {
+                let r = Vec3::new(radius, radius, radius);
+                lo = lo.min(middle - r);
+                hi = hi.max(middle + r);
+                least = least.min(middle);
+                most = most.max(middle);
+            }
+            let halves = if run.len() > LEAF {
+                let side = most - least;
+                let key = |k: usize| {
+                    ball(k).map_or(0.0, |(m, _)| {
+                        if side.x >= side.y && side.x >= side.z {
+                            m.x
+                        } else if side.y >= side.z {
+                            m.y
+                        } else {
+                            m.z
+                        }
+                    })
+                };
+                run.sort_by(|p, q| key(*p).total_cmp(&key(*q)).then(p.cmp(q)));
+                let middle = a + run.len() / 2;
+                let first = nodes.len();
+                for held in [(a, middle), (middle, b)] {
+                    nodes.push(Node {
+                        lo: Vec3::ZERO,
+                        hi: Vec3::ZERO,
+                        halves: None,
+                        held,
+                    });
+                }
+                todo.push(first + 1);
+                todo.push(first);
+                Some((first, first + 1))
+            } else {
+                None
+            };
+            if let Some(node) = nodes.get_mut(n) {
+                node.lo = lo;
+                node.hi = hi;
+                node.halves = halves;
+            }
+        }
+        (nodes, order, loose)
+    }
+
+    /// The spans whose box comes within `pad` of the box from `least` to
+    /// `most` (by the tree), with the spans kept beside it, in the order
+    /// of the spans: every span whose ball the scan of each span would
+    /// find within reach of the box, for `pad` at least what it adds to a
+    /// span's radius, and others. The nodes and spans looked at are added
+    /// to [`Chords::looked`]. All the spans where the box is not a number.
+    fn near(&mut self, least: Vec3, most: Vec3, pad: f64) -> Vec<usize> {
+        if !(least.is_finite() && most.is_finite() && pad.is_finite()) {
+            self.looked = self.looked.saturating_add(self.all.len() as u64);
+            return (0..self.all.len()).collect();
+        }
+        let (lo, hi) = (
+            least - Vec3::new(pad, pad, pad),
+            most + Vec3::new(pad, pad, pad),
+        );
+        let mut found = self.loose.clone();
+        let mut todo = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![0_usize]
+        };
+        while let Some(n) = todo.pop() {
+            self.looked = self.looked.saturating_add(1);
+            let Some(node) = self.nodes.get(n) else {
+                continue;
+            };
+            let apart = node.lo.x > hi.x
+                || node.lo.y > hi.y
+                || node.lo.z > hi.z
+                || node.hi.x < lo.x
+                || node.hi.y < lo.y
+                || node.hi.z < lo.z;
+            if apart {
+                continue;
+            }
+            match node.halves {
+                Some((first, second)) => {
+                    todo.push(second);
+                    todo.push(first);
+                }
+                None => {
+                    if let Some(run) = self.order.get(node.held.0..node.held.1) {
+                        found.extend_from_slice(run);
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        self.looked = self.looked.saturating_add(found.len() as u64);
+        found
     }
 
     /// The foot of the span `k` at its share `s`, sought from `guess`.
@@ -1017,7 +1354,20 @@ impl Chords {
         let range = if along_u { m.chart.v } else { m.chart.u };
         let tiny = 256.0 * f64::EPSILON * (range.1 - range.0).abs();
         let mut found = Vec::new();
-        for k in 0..self.all.len() {
+        // Only the spans the tree finds near the box are looked at, and
+        // in the order of the spans, as the scan of every span looked at
+        // them: the tree's boxes are the spans' balls' cubes, so a span
+        // whose ball reaches within `slack` of the box (below) has a box
+        // within `slack` of it, and the pad is `slack` and a millionth
+        // more of the sizes, far beyond what rounding the two ways of
+        // reading "within reach" apart can part them by (a few roundings
+        // of the largest of the box's places, the slack and the widest
+        // span).
+        let scale = [least.x, least.y, least.z, most.x, most.y, most.z]
+            .iter()
+            .fold(slack.max(self.widest), |m, x| m.max(x.abs()));
+        let pad = slack + 1e-6 * scale;
+        for k in self.near(least, most, pad) {
             let Some(chord) = self.all.get(k) else {
                 continue;
             };
@@ -1189,7 +1539,10 @@ impl Marcher {
             creases_v,
             lo,
             hi,
+            pieces: 0,
+            allowance: 0,
             work: 0,
+            charged: 0,
         })
     }
 
@@ -1201,7 +1554,8 @@ impl Marcher {
     /// lie (the fit holds a curve within the tolerance of the chart:
     /// twice that, and what the samples leave open between them).
     fn stretch(&self, along_u: bool, cross: f64, ends: (f64, f64)) -> Option<(Vec<Vec3>, f64)> {
-        // (Counted with the net's pieces, not with the march's work.)
+        // (Counted with the net's pieces, and charged with them
+        // (`Net::settle`), not as evaluations of the march.)
         crate::allowance::unasked(|| {
             crate::allowance::uncounted(|| self.stretch_uncounted(along_u, cross, ends))
         })
@@ -1316,6 +1670,7 @@ impl Marcher {
             return None;
         }
         let verdict = self.net_verdict(&mut net, curves);
+        net.settle();
         count(1, net.work);
         match verdict {
             Ok(true) => None,
@@ -1333,8 +1688,11 @@ impl Marcher {
     /// Whether every stretch judged is crossed as often as the sides of
     /// the deep places at its ends ask (the module's steps 2 and 3).
     fn net_verdict(&self, net: &mut Net, curves: &[(Vec<Pt>, bool)]) -> Result<bool, GeomError> {
+        // The spans' share first; the places' once they are found.
+        net.allowance = net.allowed(0);
         let places = net.places()?;
         count(2, places.len() as u64);
+        net.allowance = net.allowed(places.len() as u64);
         // Nothing to cut off where no place is deep on one of the two
         // sides: a place deep on a side that has none would have been
         // found (the least of the polynomial over the chart is at an
@@ -1383,15 +1741,19 @@ impl Marcher {
                             .filter(|b| !before(*b, at))
                             .unwrap_or(at);
                         let end = again.unwrap_or(far);
-                        net.spent(u64::from(SAMPLES) + 1)?;
+                        net.pieces_asked(u64::from(SAMPLES) + 1)?;
                         if let Some((pts, slack)) = self.stretch(along_u, cross, (begin, end)) {
                             count(3, 1);
-                            let had = chords.evals;
+                            let (had, looked_before) = (chords.evals, chords.looked);
                             let crossings =
                                 chords.crossings(self, (along_u, cross), (begin, end), &pts, slack);
                             let evals = chords.evals.saturating_sub(had);
                             count(5, evals);
-                            net.spent(evals.saturating_add(chords.all.len() as u64 / 16))?;
+                            // (The nodes and spans the tree looked at, a
+                            // sixteenth of a piece each: a box held to a
+                            // box.)
+                            let looked = chords.looked.saturating_sub(looked_before);
+                            net.spent(evals.saturating_add(looked / 16))?;
                             let Some(crossings) = crossings else {
                                 return Err(untold());
                             };
