@@ -1205,10 +1205,11 @@ pub struct WhatsNewView {
     /// What else changed and what was fixed, unfolded (folded away
     /// until asked for).
     pub rest: bool,
-    /// The card unfolded in a window too low to show it and the first
-    /// row of examples whole: there it starts low (its title and one
-    /// line), and a click on that line sets this. Without meaning in a
-    /// window with the room; cleared when the person closes the notes.
+    /// The card unfolded: it starts low (its title and one line that says
+    /// how many results may differ), and a click on that line sets this,
+    /// as Help › What's new does (2026-12-14; until then the card started
+    /// low only in a window too low for it and the first row of examples).
+    /// Cleared when the person closes the notes.
     pub expanded: bool,
 }
 

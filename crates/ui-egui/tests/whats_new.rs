@@ -268,6 +268,26 @@ fn after_an_update_the_start_screen_shows_the_card_with_what_changes_an_answer_f
     assert!(
         (card.left() - column.left()).abs() < 1.0 && (card.right() - column.right()).abs() < 1.0
     );
+    // It starts low: its title, its × and one line that says how many
+    // results may differ (2026-12-14; an expectation changed: until then
+    // the whole card came up wherever the window had the room for it).
+    assert!(shell.whats_new_low());
+    assert!(hit(&shell, "list").is_none() && hit(&shell, "results").is_none());
+    let line = hit(&shell, "summary").unwrap();
+    assert!(card.contains_rect(line));
+    let got = call(&mut shell, &mut session, "ui.get", json!({}));
+    assert_eq!(got["whatsNew"]["low"], true);
+    assert_eq!(
+        got["state"]["whatsNew"],
+        json!({"card": true, "window": false, "rest": false, "expanded": false})
+    );
+    // A click on the line unfolds it, in place.
+    window.click(&mut shell, &mut session, line.center());
+    assert!(!shell.whats_new_low());
+    assert!(hit(&shell, "summary").is_none());
+    let unfolded = hit(&shell, "card").unwrap();
+    assert!((unfolded.top() - card.top()).abs() < 0.5 && unfolded.height() > card.height());
+    let card = unfolded;
     // What changes an answer first, under its own heading; then what is
     // new; then the rest, folded away.
     let results = hit(&shell, "results").unwrap();
@@ -283,7 +303,8 @@ fn after_an_update_the_start_screen_shows_the_card_with_what_changes_an_answer_f
     let names: Vec<String> = entries(&shell).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["entry:1:0", "entry:1:1", "entry:0:0", "entry:1:2"]);
     assert!(!shell.state.whats_new.rest);
-    // An agent reads the same.
+    // An agent reads the same (unfolded: an expectation changed on
+    // 2026-12-14, `expanded` true, as the line's click set it).
     let got = call(&mut shell, &mut session, "ui.get", json!({}));
     assert_eq!(
         got["whatsNew"],
@@ -295,7 +316,7 @@ fn after_an_update_the_start_screen_shows_the_card_with_what_changes_an_answer_f
     );
     assert_eq!(
         got["state"]["whatsNew"],
-        json!({"card": true, "window": false, "rest": false, "expanded": false})
+        json!({"card": true, "window": false, "rest": false, "expanded": true})
     );
     // A click on the fold shows the rest, each kind under its name.
     window.click(
@@ -435,7 +456,15 @@ fn several_skipped_versions_are_all_in_the_card_newest_first() {
         .map(|(_, _, entry)| entry.heading.as_str())
         .collect();
     assert_eq!(rest, ["Changed", "Fixed", "Fixed", "Known limitations"]);
-    let (mut shell, mut session, _window) = started(Some(skipped), 1100.0, 760.0);
+    let (mut shell, mut session, mut window) = started(Some(skipped), 1100.0, 760.0);
+    // Unfolded first: the card starts as one line (2026-12-14).
+    call(
+        &mut shell,
+        &mut session,
+        "ui.set",
+        json!({"whatsNew": {"expanded": true}}),
+    );
+    window.frames(&mut shell, &mut session, 2);
     let names: Vec<String> = entries(&shell).into_iter().map(|(name, _)| name).collect();
     assert_eq!(
         names,
@@ -469,10 +498,13 @@ fn several_skipped_versions_are_all_in_the_card_newest_first() {
 fn help_shows_the_card_on_the_start_screen_and_a_window_over_a_document() {
     let (mut shell, mut session, mut window) = started(Some(notes(Seen::Never)), 1100.0, 760.0);
     assert_eq!(shell.whats_new_shown(), None);
-    // On the start screen: the card, where it stands after an update.
+    // On the start screen: the card, where it stands after an update,
+    // unfolded, since the person asked to read it (2026-12-14).
     window.help(&mut shell, &mut session, MENU_ITEM);
     assert!(shell.state.whats_new.card && !shell.state.whats_new.window);
     assert_eq!(shell.whats_new_shown(), Some("card"));
+    assert!(shell.state.whats_new.expanded && !shell.whats_new_low());
+    assert!(hit(&shell, "results").is_some() && hit(&shell, "summary").is_none());
     let close = hit(&shell, "close").unwrap();
     window.click(&mut shell, &mut session, close.center());
     assert_eq!(shell.whats_new_shown(), None);
@@ -593,11 +625,11 @@ fn first_row(shell: &Shell) -> Vec<Rect> {
 /// What a person who last saw 0.1.1 is shown when the next release starts
 /// today, with the repository's own changelog, at the sizes the start
 /// screen was fitted to. The card is never in the way of the examples: it
-/// and the first row of examples are wholly in sight at every size. Where
-/// the window is too low for the whole card and that row (1024 x 700), the
-/// card starts low, its title and one line that says how many results may
-/// differ; a click on the line unfolds it. Closed, the start screen is the
-/// one from before.
+/// and the first row of examples are wholly in sight at every size. The
+/// card starts low at every size (2026-12-14; until then only where the
+/// window was too low for the whole card and that row, 1024 x 700), its
+/// title and one line that says how many results may differ; a click on
+/// the line unfolds it. Closed, the start screen is the one from before.
 #[test]
 fn the_card_and_the_first_row_of_examples_are_in_sight_and_the_card_starts_low_in_a_low_window() {
     let real = next_release();
@@ -611,21 +643,22 @@ fn the_card_and_the_first_row_of_examples_are_in_sight_and_the_card_starts_low_i
     );
     assert!(real.sections.iter().all(|s| s.version > Some(v("0.1.1"))));
     let (lead, tail) = real.low_line();
-    for (width, height, low) in [
-        (1024.0, 700.0, Some(true)),
-        (1280.0, 800.0, None),
-        (1366.0, 768.0, None),
-        (1600.0, 1000.0, Some(false)),
-        (1920.0, 1080.0, Some(false)),
-        (390.0, 844.0, None),
+    for (width, height) in [
+        (1024.0, 700.0),
+        (1280.0, 800.0),
+        (1366.0, 768.0),
+        (1600.0, 1000.0),
+        (1920.0, 1080.0),
+        (390.0, 844.0),
     ] {
         let at = format!("{width} x {height}");
         let (plain, _, _) = started(None, width, height);
         let (mut shell, mut session, mut window) = started(Some(real.clone()), width, height);
         assert_eq!(shell.whats_new_shown(), Some("card"), "{at}");
-        if let Some(low) = low {
-            assert_eq!(shell.whats_new_low(), low, "{at}");
-        }
+        // Low at every size: an expectation changed on 2026-12-14 (it was
+        // whole at 1600 x 1000 and 1920 x 1080, and free at 1280 x 800,
+        // 1366 x 768 and on a phone, by the room the window had).
+        assert!(shell.whats_new_low(), "{at}");
         let viewport = shell.viewport_rect().unwrap();
         let card = hit(&shell, "card").unwrap();
         let column = start_hit(&shell, "card");
@@ -735,6 +768,62 @@ fn the_card_and_the_first_row_of_examples_are_in_sight_and_the_card_starts_low_i
     );
 }
 
+/// The developer, 2026-12-14: the card was "far too dominant" on the start
+/// screen. After an update it is one line at every size, also where the
+/// window has the room for the whole of it: its title, its × and the line
+/// that says how many results may differ, a small share of the start
+/// screen, with New, Open and the first row of examples where they are
+/// without it. Help › What's new opens it whole, results first.
+#[test]
+fn the_card_is_one_line_until_asked_and_help_opens_it_whole() {
+    let real = next_release();
+    let (lead, _) = real.low_line();
+    for (width, height) in [(1920.0, 1080.0), (2560.0, 1440.0), (1400.0, 900.0)] {
+        let at = format!("{width} x {height}");
+        let (plain, _, _) = started(None, width, height);
+        let (mut shell, mut session, mut window) = started(Some(real.clone()), width, height);
+        assert_eq!(shell.whats_new_shown(), Some("card"), "{at}");
+        assert!(shell.whats_new_low(), "{at}");
+        let viewport = shell.viewport_rect().unwrap();
+        let card = hit(&shell, "card").unwrap();
+        assert!(
+            card.height() <= 0.1 * viewport.height(),
+            "{at}: {card:?} in {viewport:?}"
+        );
+        let line = hit(&shell, "summary").unwrap();
+        assert!(card.contains_rect(line), "{at}");
+        assert!(hit(&shell, "list").is_none(), "{at}");
+        if !real.results().is_empty() {
+            assert!(!lead.is_empty(), "{at}");
+        }
+        // New and Open where they are without the card; the examples
+        // lower by the card alone, wholly in sight.
+        for name in ["new", "new-assembly", "open"] {
+            assert_eq!(start_hit(&shell, name), start_hit(&plain, name), "{at}");
+        }
+        let row = first_row(&shell);
+        let lower = row[0].top() - first_row(&plain)[0].top();
+        assert!(lower <= card.height() + 40.0, "{at}: {lower}");
+        for example in &row {
+            assert!(viewport.contains_rect(*example), "{at}: {example:?}");
+        }
+        // Closed, then Help › What's new: whole at once, results first.
+        let close = hit(&shell, "close").unwrap();
+        window.click(&mut shell, &mut session, close.center());
+        assert!(shell.take_whats_new_closed());
+        window.help(&mut shell, &mut session, MENU_ITEM);
+        window.frames(&mut shell, &mut session, 2);
+        assert_eq!(shell.whats_new_shown(), Some("card"), "{at}");
+        assert!(!shell.whats_new_low(), "{at}");
+        let list = hit(&shell, "list").unwrap();
+        let results = hit(&shell, "results").unwrap();
+        assert!((results.top() - list.top()).abs() < 2.0, "{at}");
+        let got = call(&mut shell, &mut session, "ui.get", json!({}));
+        assert_eq!(got["whatsNew"]["low"], false, "{at}");
+        assert_eq!(got["state"]["whatsNew"]["expanded"], true, "{at}");
+    }
+}
+
 /// The low card's one line, for every shape of notes.
 #[test]
 fn the_low_cards_line_says_how_many_results_may_differ() {
@@ -762,11 +851,13 @@ fn the_low_cards_line_says_how_many_results_may_differ() {
             .low_line(),
         (String::new(), "1 new, 1 changed and fixed".to_string())
     );
-    // Short notes are whole even in a low window: they fit.
+    // Short notes start low too, as every card does since 2026-12-14 (an
+    // expectation changed: until then short notes were whole even in a
+    // low window, where they fitted): one form after every update.
     let short = one("## [0.2.0]\n\n### Fixed\n\n- **x.**\n- **y.**\n\n## [0.1.0]\n");
     let (shell, _, _) = started(Some(short), 1024.0, 700.0);
     assert_eq!(shell.whats_new_shown(), Some("card"));
-    assert!(!shell.whats_new_low());
+    assert!(shell.whats_new_low());
     for example in first_row(&shell) {
         assert!(shell.viewport_rect().unwrap().contains_rect(example));
     }
@@ -829,6 +920,9 @@ None that we know of.
         let mut session = Session::new(Workspace::none());
         let mut shell = Shell::new();
         shell.set_whats_new(Some(notes));
+        // Unfolded (the card starts as one line since 2026-12-14), with
+        // its rest.
+        shell.state.whats_new.expanded = true;
         shell.state.whats_new.rest = true;
         let mut window = Window::sized(1100.0, 900.0);
         window.frames(&mut shell, &mut session, 4);

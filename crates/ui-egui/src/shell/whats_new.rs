@@ -10,6 +10,18 @@
 //! presentation other than the whole window (Embed's `view` and `form`)
 //! shows none.
 //!
+//! **Quiet until asked** (2026-12-14; the developer: the whole card was
+//! "far too dominant" on the start screen). After an update the card is
+//! its title with its × and one line: how many results may differ from
+//! before, in the attention colour with its warning sign, and how much
+//! else is new, changed and fixed; *Show* at its end. A click on the line
+//! unfolds the notes in place (`state.whatsNew.expanded`); Help › What's
+//! new opens them unfolded, since the person asked to read them. So the
+//! count of results that changed is in sight at once, at every size and
+//! for notes of any length, and the start screen keeps its New, Open and
+//! examples where they are. (Until then the card came up whole wherever
+//! the window had the room, its list taking up to 36 % of the height.)
+//!
 //! **What it says.** First what changes an answer, under a heading of its
 //! own: the entries the changelog files under *Results that changed* (a
 //! measure, a proof, a check or a body that an earlier version got
@@ -46,22 +58,12 @@ pub const REST_TITLE: &str = "Also changed and fixed";
 /// What unfolds the card while it is low.
 pub const LOW_SHOW: &str = "Show";
 
-/// Where the card stands on the start screen, for it to know whether it
-/// and the first row of examples under it are wholly in sight.
+/// Where the card stands on the start screen.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CardPlace {
-    /// The height the window gives the start screen: the notes' list
-    /// takes a share of it at most.
+    /// The height the window gives the start screen: the notes' list,
+    /// unfolded, takes a share of it at most.
     pub room: f32,
-    /// The top of the start screen's content, where the card's own top
-    /// is measured from (it moves with the scrolling).
-    pub top: f32,
-    /// How much of the content is in sight below that top when it is not
-    /// scrolled.
-    pub sight: f32,
-    /// From the card's bottom to the bottom of the first row of examples,
-    /// as the last frame laid them out; `None` before the first.
-    pub below: Option<f32>,
 }
 
 /// The notes the window can show: what is new to the person at this
@@ -327,13 +329,14 @@ impl Shell {
     }
 
     /// Help › What's new: the card on the start screen while that shows,
-    /// else the window.
+    /// unfolded (the person asked to read the notes), else the window.
     pub(super) fn open_whats_new(&mut self) {
         if self.news.notes.is_none() {
             return;
         }
         if self.start_shown() && self.state.presentation.is_full() {
             self.state.whats_new.card = true;
+            self.state.whats_new.expanded = true;
         } else {
             self.state.whats_new.window = true;
         }
@@ -351,15 +354,13 @@ impl Shell {
     /// title with its ×, then the notes, which scroll in themselves past
     /// a share of the start screen's height. Returns whether it was drawn.
     ///
-    /// **Low in a low window** (the coordinator's ruling, 2026-11-15).
-    /// Where the window cannot show the card with its notes and the first
-    /// row of examples whole (1024 × 700 with a release's notes), the
-    /// card starts low: its title, one line that says how many results
-    /// may differ, and a click on that line unfolds it
-    /// (`state.whatsNew.expanded`). So the examples a person came for
-    /// stay in sight. In a window with the room it is the whole card at
-    /// once. Once shown whole it stays whole while it is shown, whatever
-    /// is unfolded in it.
+    /// **Low until asked** (2026-12-14, in every window; from 2026-11-15
+    /// to then only where the window was too low for the whole card and
+    /// the first row of examples). The card starts low: its title, one
+    /// line that says how many results may differ, and a click on that
+    /// line unfolds it (`state.whatsNew.expanded`, which Help › What's new
+    /// sets too). Once shown whole it stays whole while it is shown,
+    /// whatever is unfolded in it.
     pub(super) fn whats_new_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -422,46 +423,9 @@ impl Shell {
                 });
                 let subtitle = notes.subtitle();
                 let list_width = (ui.available_width() - pad * 0.5).max(0.0);
-                // Whole, or low: whether the notes and the first row of
-                // examples under them are wholly in sight.
-                whole = self.state.whats_new.expanded || self.news.whole_last || {
-                    let said = if subtitle.is_empty() {
-                        0.0
-                    } else {
-                        let job = egui::text::LayoutJob::simple(
-                            subtitle.clone(),
-                            kit.font(),
-                            color(s.text_dim),
-                            ui.available_width(),
-                        );
-                        ui.painter().layout_job(job).size().y + ui.spacing().item_spacing.y
-                    };
-                    match place.below {
-                        // Not measured yet (the first frame): low.
-                        None => false,
-                        Some(below) => {
-                            let from = ui.cursor().top() - place.top;
-                            let free = place.sight - from - bottom - below - said;
-                            // The notes' own height only where the share
-                            // of the height does not fit: they may be
-                            // short. Laid out unseen, in a child that is
-                            // neither painted nor clicked.
-                            free >= most || {
-                                let mut probe = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .id_salt("craft3d-whats-new-probe")
-                                        .max_rect(ui.available_rect_before_wrap())
-                                        .invisible(),
-                                );
-                                probe.spacing_mut().item_spacing.y = t.nav_spacing;
-                                probe.set_width(list_width);
-                                let mut unseen = Vec::new();
-                                self.whats_new_notes(&mut probe, kit, &notes, &mut unseen);
-                                free >= probe.min_rect().height().min(most)
-                            }
-                        }
-                    }
-                };
+                // Whole once asked for (the line clicked, Help › What's
+                // new), and then while it is shown; low until then.
+                whole = self.state.whats_new.expanded || self.news.whole_last;
                 if !whole {
                     let line = self.whats_new_low_line(ui, kit, &notes);
                     hits.push(("summary".to_string(), line.rect));

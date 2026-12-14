@@ -97,7 +97,14 @@ The start screen comes back when you close the last tab.
 
 After you installed a newer version, the start screen shows a card **New in** with the version, once,
 under **New part** and **Open…**. In the browser the card comes up when the page has moved to a newer
-version since your last visit. It says:
+version since your last visit.
+
+The card starts as its title and one line, such as *28 results may differ from before, 5 new, 47
+changed and fixed*, so that New, Open and the examples stay where they are. A click on that line
+(**Show**) unfolds the card; **Help › What's new** opens it unfolded. A card shown whole stays whole
+while it is shown.
+
+Unfolded, it says:
 
 1. **Results that may differ from before**, first. These are the changes to an answer 3DCraft gave: a
    measure, a proof or a check that can come out differently now, or a body that an earlier version
@@ -108,11 +115,6 @@ version since your last visit. It says:
 
 A click on a line unfolds what the release notes say about it. When you skipped versions, the card
 holds them all, the newest first, and each line says which version it is of.
-
-In a low window the card starts as its title and one line, such as *14 results may differ from before,
-6 new, 20 changed and fixed*, so that the first row of examples stays in sight. A click on that line
-(**Show**) unfolds the card. A card shown whole stays whole while it is shown, also when you make the
-window lower.
 
 The **×** closes the card, and 3DCraft remembers that you have seen this version. Until you close it,
 the card comes back with the start screen. **Esc** does not close the card; it closes the window that
