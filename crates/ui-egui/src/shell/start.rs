@@ -474,8 +474,10 @@ pub const MCP_SERVER_NAME: &str = "3dcraft";
 /// `text` as one word of a command line: as it is when it needs no
 /// quotes; else in single quotes for a POSIX shell (a `'` in it written
 /// `'\''`), or in double quotes for Windows (where a path cannot hold a
-/// `"`). On Windows a `,` or `=` needs them too: Command Prompt splits a
-/// word at either, and PowerShell ends a bare word at a `,`.
+/// `"`). On Windows a `,` or `=` needs them too: Command Prompt ends a
+/// program's name at either (the `mcp setup` line, whose first word is the
+/// program), and PowerShell reads a bare `,` as a list (also where the path
+/// is an argument, as in the tools' lines).
 pub fn shell_word(text: &str, windows: bool) -> String {
     let plain = !text.is_empty()
         && text.chars().all(|c| {
@@ -2070,9 +2072,10 @@ mod tests {
         );
     }
 
-    /// A `,` or `=` in a Windows path: Command Prompt splits a word at
-    /// either, PowerShell ends a bare word at a `,`; so the path is quoted
-    /// and the `mcp setup` line is PowerShell's form. A POSIX shell takes
+    /// A `,` or `=` in a Windows path: Command Prompt ends a program's name
+    /// at either, PowerShell reads a bare `,` as a list; so the path is
+    /// quoted, as the program of the `mcp setup` line (then PowerShell's
+    /// form) and as an argument in the tools' lines. A POSIX shell takes
     /// both as they are (2026-12-14, the second look's S1).
     #[test]
     fn on_windows_a_comma_or_an_equals_sign_is_quoted_too() {

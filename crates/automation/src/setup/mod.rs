@@ -249,10 +249,11 @@ impl ServerCommand {
 /// `text` as one word of a command line: as it is when it needs no
 /// quotes; else in single quotes for a POSIX shell (a `'` in it written
 /// `'\''`), or in double quotes for Windows (where a path cannot hold a
-/// `"`). On Windows a `,` or `=` needs them too: Command Prompt splits a
-/// word at either, and PowerShell ends a bare word at a `,`. The same rule
-/// as the panel's `shell_word` in `ui-egui`, which this crate cannot depend
-/// on.
+/// `"`). On Windows a `,` or `=` needs them too: Command Prompt ends a
+/// program's name at either, and PowerShell reads a bare `,` as a list (in
+/// the lines printed for Claude Code and Codex the path is an argument,
+/// where a `,` broke it in PowerShell). The same rule as the panel's
+/// `shell_word` in `ui-egui`, which this crate cannot depend on.
 pub fn shell_word(text: &str, windows: bool) -> String {
     let plain = !text.is_empty()
         && text.chars().all(|c| {

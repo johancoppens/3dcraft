@@ -1312,9 +1312,10 @@ fn places_for_print(root: &Path, platform: Platform) -> Places {
     places(root, platform)
 }
 
-/// A `,` or `=` in a Windows path is quoted: Command Prompt splits a word
-/// at either, PowerShell ends a bare word at a `,`. A POSIX shell takes
-/// both as they are (2026-12-14).
+/// A `,` or `=` in a Windows path is quoted: PowerShell reads a bare `,`
+/// as a list, also in the line printed for Claude Code, where the path is
+/// an argument; Command Prompt ends a program's name at either. A POSIX
+/// shell takes both as they are (2026-12-14).
 #[test]
 fn on_windows_a_comma_or_an_equals_sign_is_quoted_too() {
     assert_eq!(
