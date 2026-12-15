@@ -553,12 +553,12 @@ fn the_agents_panel_in_pictures() {
 // Pictures only: run with `cargo test -p craft3d-ui-egui --test
 // agents_panel_evidence -- --ignored --nocapture the_guides_start_screen`.
 /// The guide's first picture (docs/guide/images/start-screen.png,
-/// 2026-12-15): the whole start screen at the size of the picture before
-/// it (1400 × 960, taken 2026-11-11 from the 0.1.0 window), and taller,
-/// for the whole agent panel, which has grown since. Agents allowed, with
-/// a made-up home; three recent files with made-up names, changed 3 h, a
-/// day and 4 days ago; the release's notes already seen, so no card
-/// *New in*.
+/// 2026-12-15): the whole start screen at 1400 × 1180, tall enough for the
+/// whole agent panel, which has grown since; and at 1400 × 960, the size
+/// of the picture before it (taken 2026-11-11 from the 0.1.0 window),
+/// where the screen now scrolls. Agents allowed, with a made-up home;
+/// three recent files with made-up names, changed 3 h, a day and 4 days
+/// ago; the release's notes already seen, so no card *New in*.
 #[test]
 #[ignore = "prints the guide's start screen for a person to look at; run with --ignored"]
 fn the_guides_start_screen_in_pictures() {

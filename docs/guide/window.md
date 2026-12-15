@@ -567,7 +567,7 @@ and the view and the status bar say so. The number is written as every number is
 Seen straight along the arrow (a section across Z from the top), the arrow is a ring that cannot be dragged
 (pointing at it says so): type the distance into the group's number, or use its buttons.
 
-The pictures in this guide show a window 1400 points wide (the start screen's 960 high). In a smaller
+The pictures in this guide show a window 1400 points wide (the start screen's 1180 high). In a smaller
 one, such as the 1280 × 800 that 3DCraft first opens with, Sketches, Datums and Edges show their icons
 without words, and the start screen scrolls to show its last panels. Narrower still, Fit, Iso, Studio,
 Analysis and Section show their icons only too, and the See-through slider (and on a phone the Offset
