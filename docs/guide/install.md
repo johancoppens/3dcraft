@@ -209,7 +209,7 @@ starts it, and through it the agent can run every 3DCraft command.
 
 With the steps below, **the agent models in the window you are watching**. That is the way to use it.
 
-![The agent panel: Allow AI agents switched on, the work folder, and the list of AI tools with what to give the one chosen and its Copy](images/agent-panel.png)
+![The agent panel: Allow AI agents switched on, the list of AI tools with what to give the one chosen and its Copy, then the work folder](images/agent-panel.png)
 
 1. **Allow AI agents.** Click the **agent pill** at the right end of the status bar. It says **Agents
    off**. The panel *Connect an AI agent* opens; turn on its switch, **Allow AI agents**. (The start
