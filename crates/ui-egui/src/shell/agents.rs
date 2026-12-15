@@ -822,10 +822,10 @@ impl Shell {
 
     /// The panel that connects agents (board s3), the same on the start
     /// screen (on the panel) and in the popover over the pill (on the
-    /// plate): the heading with the switch; while it is on the work
-    /// folder, what to give the AI tool chosen and `craft3d-cli mcp setup`
-    /// ([`Self::agents_connect`]), who is connected and Disconnect all.
-    /// Returns where its controls were drawn, by name.
+    /// plate): the heading with the switch; while it is on, what to give
+    /// the AI tool chosen and `craft3d-cli mcp setup`
+    /// ([`Self::agents_connect`]), the work folder, who is connected and
+    /// Disconnect all. Returns where its controls were drawn, by name.
     pub(super) fn agents_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -877,8 +877,13 @@ impl Shell {
             "Agents may connect to this window over MCP and work on the open documents while you watch.",
             true,
         );
-        hits.extend(self.agents_folder_rows(ui, kit));
+        // What to give the AI tool first, then the work folder (2026-12-15):
+        // the line a person acts on and its Copy stand above the fold of a
+        // 1400 × 960 window, and of 1920 × 1013 with the line *New in* after
+        // an update, where the folder, which has a default and is set once,
+        // pushed them below it.
         hits.extend(self.agents_connect(ui, kit, &setup));
+        hits.extend(self.agents_folder_rows(ui, kit));
         let now = self.agents_now();
         if status.clients.is_empty() {
             ui.horizontal(|ui| {

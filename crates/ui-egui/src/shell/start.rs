@@ -1532,7 +1532,7 @@ impl Shell {
     }
 
     /// "Connect an AI agent": the same panel as the popover over the pill
-    /// (switch, work folder, `claude mcp add …`, other clients); in the
+    /// (switch, what to give the AI tool chosen, work folder); in the
     /// browser a banner that says agents need the desktop app.
     fn agent_block(&mut self, ui: &mut egui::Ui, kit: &Kit) {
         if cfg!(target_arch = "wasm32") {

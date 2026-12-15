@@ -1508,13 +1508,17 @@ developer's decisions of 2026-11-02), on the kit:
   on the plate's inks. The agent popover is a kit plate (`Kit::popover_frame_pointing`, the pointer at the bottom
   pointing down at the pill), its right edge in line with the pill's, scrolling on a short window.
 - **One agent panel** (`Shell::agents_panel(ui, kit)`) on two grounds: the popover's plate and the start screen's
-  panel. The heading carries the switch (`Kit::toggle`; the shell's own toggle is gone), then the work folder as a
-  read-only field with Change… and Open folder, *Add 3DCraft to your AI tool*: the AI tool chosen in the kit's
-  dropdown (`state::McpClient`, the UI state's `agentsPanel.client`), where its text goes, the text whole and
-  wrapped (`Kit::code_block`), Copy (amber), which copies exactly that and says Copied for 1.5 s, then the
-  `craft3d-cli mcp setup` line with its own Copy (`AgentSetup::client_setup`, `setup_command`; 2026-12-14, in
-  place of one code line, always Claude Code's, and a menu *Other clients* that copied the others' text unseen);
-  then who is connected, as cards, and Disconnect all. No token is shown: the bridge reads it itself.
+  panel. The heading carries the switch (`Kit::toggle`; the shell's own toggle is gone), then *Add 3DCraft to your
+  AI tool*: the AI tool chosen in the kit's dropdown (`state::McpClient`, the UI state's `agentsPanel.client`),
+  where its text goes, the text whole and wrapped (`Kit::code_block`), Copy (amber), which copies exactly that and
+  says Copied for 1.5 s, then the `craft3d-cli mcp setup` line with its own Copy (`AgentSetup::client_setup`,
+  `setup_command`; 2026-12-14, in place of one code line, always Claude Code's, and a menu *Other clients* that
+  copied the others' text unseen); then the work folder as a read-only field with Change… and Open folder; then
+  who is connected, as cards, and Disconnect all. No token is shown: the bridge reads it itself. The tool's block
+  comes before the work folder since 2026-12-15: the taller block of 2026-12-14 stood below the folder, and its
+  line and Copy fell below the fold of a 1400 × 960 window, and of 1920 × 1013 with the line *New in* after an
+  update, where 0.4.0's line and Copy command had fitted; the folder has a default and is set once
+  (`agents_pill`'s `the_tools_line_and_its_copy_stand_above_the_start_screens_fold`).
 - **The consent prompts** are kit dialogs (`kit/dialog.rs`): the plug in the info ink or the shield in amber
   before the title, the question, the folder or file on a code line, *Remember for this folder* at connect; "no"
   at the left (Refuse quiet, Deny as a danger button), the amber answer last at the right. At connect Refuse and

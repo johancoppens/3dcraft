@@ -228,7 +228,7 @@ fn against(rect: Option<egui::Rect>, fold: f32) -> String {
         }
         Some(r) if r.top() < fold => format!("CUT (y {:.0}..{:.0})", r.top(), r.bottom()),
         Some(r) => format!("BELOW (y {:.0}..{:.0})", r.top(), r.bottom()),
-        None => "not drawn".to_string(),
+        None => "BELOW (not painted)".to_string(),
     }
 }
 
@@ -327,12 +327,11 @@ fn the_start_screens_fold_in_pictures() {
                     .iter()
                     .find_map(|name| hits.iter().find(|(n, _)| n == name).map(|(_, r)| *r))
             };
-            // The line to give Claude Code, and the clip of the start
-            // screen's scrolling part, whose bottom is the fold.
-            let (line, clip) = match w.text_starting("claude mcp add") {
-                Some((line, clip)) => (Some(line), clip),
-                None => (None, shell.viewport_rect().unwrap()),
-            };
+            // The fold: the bottom of the clip the start screen's header is
+            // painted in, which is the part of the screen that scrolls. A
+            // text wholly below it is not painted at all.
+            let (_, clip) = w.text_starting(&format!("Version {version}")).unwrap();
+            let line = w.text_starting("claude mcp add").map(|(line, _)| line);
             let fold = clip.bottom();
             // Copy for Claude Code: `copy-connect` since 2026-12-14, Copy
             // command before.

@@ -10,8 +10,10 @@
     clippy::indexing_slicing
 )]
 
+use craft3d_engine::changelog::{Changelog, Seen, Version};
 use craft3d_engine::{Session, Workspace};
 use craft3d_ui_egui::shell::agents::PillKind;
+use craft3d_ui_egui::shell::{AgentSetup, WhatsNew};
 use craft3d_ui_egui::{AgentClient, AgentRoot, AgentsStatus, Shell};
 use egui::{Event, Pos2, vec2};
 use serde_json::json;
@@ -642,5 +644,116 @@ fn the_start_screen_scrolls_to_the_end_of_the_agents_block() {
             end(&shell),
             viewport.bottom()
         );
+    }
+}
+
+/// Where the last frame painted a text that starts with `prefix`, and the
+/// clip it was painted in.
+fn text_starting(
+    shapes: &[egui::epaint::ClippedShape],
+    prefix: &str,
+) -> Option<(egui::Rect, egui::Rect)> {
+    fn walk(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        prefix: &str,
+        out: &mut Option<(egui::Rect, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => {
+                *out = Some((t.galley.rect.translate(t.pos.to_vec2()), clip));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, prefix, out)),
+            _ => {}
+        }
+    }
+    let mut out = None;
+    for clipped in shapes {
+        walk(&clipped.shape, clipped.clip_rect, prefix, &mut out);
+    }
+    out
+}
+
+/// The release's notes as offered right after an update: to someone who
+/// last saw the version before the one running, from the changelog it
+/// carries.
+fn notes_after_an_update() -> WhatsNew {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let version = craft3d_engine::VERSION;
+    let rest = &text[text.find(&format!("## [{version}]")).unwrap()..];
+    let previous = rest[1..]
+        .split("\n## [")
+        .nth(1)
+        .and_then(|heading| heading.split(']').next())
+        .unwrap();
+    let notes = WhatsNew::for_start(
+        &Changelog::parse(rest).unwrap(),
+        Version::parse(version).unwrap(),
+        Seen::Version(Version::parse(previous).unwrap()),
+    )
+    .unwrap();
+    assert!(notes.offered);
+    notes
+}
+
+/// The AI tool's line and its Copy stand above the start screen's fold,
+/// where 0.4.0's line and Copy command stood (2026-12-15): at 1400 × 960,
+/// and at 1920 × 1013 also right after an update, with the line *New in*
+/// above the examples. They come before the work folder, which has a
+/// default and is set once: below it they were cut at 1400 × 960 and out
+/// of sight at 1920 × 1013 after an update. The program's path is a full
+/// one, as an installed 3DCraft's is, so the line takes two rows.
+#[test]
+fn the_tools_line_and_its_copy_stand_above_the_start_screens_fold() {
+    for (width, height, update) in [
+        (1400.0, 960.0, false),
+        (1920.0, 1013.0, false),
+        (1920.0, 1013.0, true),
+    ] {
+        let mut session = Session::new(Workspace::none());
+        let mut shell = Shell::new();
+        shell.set_agent_setup(AgentSetup {
+            cli: "/home/me/.local/bin/craft3d-cli".to_string(),
+            ..AgentSetup::default()
+        });
+        shell.set_agents_status(on(Vec::new()));
+        if update {
+            shell.set_whats_new(Some(notes_after_an_update()));
+        }
+        let mut window = Window::sized(width, height);
+        for _ in 0..3 {
+            window.frame(&mut shell, &mut session, Vec::new());
+        }
+        assert!(shell.start_shown());
+        let case = format!("{width} x {height}, after an update: {update}");
+        if update {
+            assert!(
+                text_starting(&window.shapes, "New in ").is_some(),
+                "{case}: the line New in"
+            );
+        }
+        // The fold: the bottom of the clip the start screen's header is
+        // painted in, which is the part of the screen that scrolls.
+        let header = format!("Version {}", craft3d_engine::VERSION);
+        let (_, clip) = text_starting(&window.shapes, &header).unwrap();
+        let fold = clip.bottom();
+        let (line, _) = text_starting(&window.shapes, "claude mcp add")
+            .unwrap_or_else(|| panic!("{case}: the line is not painted, below the fold {fold}"));
+        assert!(
+            line.bottom() <= fold + 0.5,
+            "{case}: the line {line:?}, the fold {fold}"
+        );
+        let copy = shell
+            .start_hits()
+            .iter()
+            .find(|(name, _)| name == "copy-connect")
+            .map(|(_, rect)| *rect)
+            .unwrap();
+        assert!(
+            copy.bottom() <= fold + 0.5,
+            "{case}: Copy {copy:?}, the fold {fold}"
+        );
+        assert!(copy.top() >= line.bottom(), "{case}: Copy under the line");
     }
 }
