@@ -87,8 +87,8 @@ Without a document, the window shows the **start screen** (its picture is in
      ([Assemblies](assemblies.md)). Its sizes, where it has any, are on the **Parameters** tab beside it.
 6. **Recent** at the left: the files you opened or saved last, each with the icon of its kind and how long
    ago it changed. **Connect an AI agent** at the right: the same panel as the agent pill's, with the
-   **Allow AI agents** switch, the work folder, and the buttons that copy the configuration for your AI
-   tool. In the browser, it says instead: *In the browser an agent cannot drive 3DCraft yet. Use the
+   **Allow AI agents** switch, the list of AI tools with what to give the one chosen and its **Copy**, and
+   the work folder. In the browser, it says instead: *In the browser an agent cannot drive 3DCraft yet. Use the
    desktop app to connect one.*
 
 The start screen comes back when you close the last tab.

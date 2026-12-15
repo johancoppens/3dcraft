@@ -2,13 +2,19 @@
 //! agents allowed and Claude Code chosen (the first of the list of AI
 //! tools, and before 2026-12-14 the only one), at 1366 × 768, 1400 × 960
 //! and 1920 × 1013, each with the release's notes already seen (no line
-//! *New in*) and just after an update (the line showing). For each window
-//! it prints a `FOLD` line: where the start screen's visible part ends,
-//! and whether the chosen tool's line and its Copy are above that; and the
-//! picture, as `EVIDENCE <name> <k> <base64>` pieces of a PNG. Written
-//! against the public API 0.4.0 has too, so the same file pictures 0.4.0,
-//! 0.4.1 and what comes after. Without a graphics adapter it says so and
-//! passes: it only shows.
+//! *New in*) and just after an update (the line showing); for three forms
+//! of the program: installed (Linux's tarball; macOS and the Windows
+//! installer have the same panel above the fold), the AppImage and the
+//! Windows zip, whose panel says to copy again after an update. For each
+//! window it prints a `FOLD` line: where the start screen's visible part
+//! ends, and whether the chosen tool's line, its Copy and that sentence
+//! are above that; and the picture, as `EVIDENCE <name> <k> <base64>`
+//! pieces of a PNG (the installed form's at every size, the other two at
+//! 1400 × 960 and at 1920 × 1013 after an update). Each setup is given the
+//! same on every system (2026-12-15, the review's S6: the default's
+//! `windows` is the system's). Written against the public API 0.4.0 has
+//! too, so the same file pictures 0.4.0, 0.4.1 and what comes after.
+//! Without a graphics adapter it says so and passes: it only shows.
 
 #![allow(
     clippy::unwrap_used,
@@ -280,73 +286,124 @@ fn the_start_screens_fold_in_pictures() {
     let running = Version::parse(version).unwrap();
     let previous = Version::parse(previous).unwrap();
     println!("FOLD build {version} (notes offered as to someone who last saw {previous})");
-    for size in [[1366, 768], [1400, 960], [1920, 1013]] {
-        for new_in in [false, true] {
-            let seen = if new_in { previous } else { running };
-            let notes = WhatsNew::for_start(&changelog, running, Seen::Version(seen)).unwrap();
-            assert_eq!(notes.offered, new_in);
-            let mut session = Session::new(Workspace::none());
-            let mut shell = Shell::new();
-            shell.attach_gpu(&state).unwrap();
-            shell.set_recent_files(recent.clone());
-            shell.set_whats_new(Some(notes));
-            shell.set_agent_setup(AgentSetup {
-                cli: "/home/you/.local/bin/craft3d-cli".to_string(),
-                ..AgentSetup::default()
-            });
-            shell.set_agents_status(AgentsStatus {
-                available: true,
-                allowed: true,
-                port: Some(7878),
-                work_folder: Some("/home/you/Documents/3DCraft".to_string()),
-                document_folder: true,
-                roots: vec![AgentRoot {
-                    path: "/home/you/Documents/3DCraft".to_string(),
-                    from: "chosen".to_string(),
-                    read: true,
-                    write: true,
-                }],
-                home: Some("/home/you".to_string()),
-                ..AgentsStatus::default()
-            });
-            let mut w = Window {
-                state: &state,
-                ctx: egui::Context::default(),
-                time: 0.0,
-                size,
-                jobs: Vec::new(),
-                shapes: Vec::new(),
-            };
-            for _ in 0..8 {
-                w.frame(&mut shell, &mut session);
+    // Fields 0.4.0 has; the rest of the default (no port of its own, not
+    // on the PATH) is the same on every system.
+    let forms = [
+        (
+            "installed",
+            "/home/you/.local/bin/craft3d-cli",
+            false,
+            false,
+        ),
+        (
+            "appimage",
+            "/home/you/Apps/3DCraft-0.4.1-x86_64.AppImage",
+            true,
+            false,
+        ),
+        (
+            "zip",
+            r"C:\Users\you\Downloads\3DCraft 0.4.1\craft3d-cli.exe",
+            false,
+            true,
+        ),
+    ];
+    for (form, cli, appimage, windows) in forms {
+        for size in [[1366, 768], [1400, 960], [1920, 1013]] {
+            for new_in in [false, true] {
+                let seen = if new_in { previous } else { running };
+                let notes = WhatsNew::for_start(&changelog, running, Seen::Version(seen)).unwrap();
+                assert_eq!(notes.offered, new_in);
+                let mut session = Session::new(Workspace::none());
+                let mut shell = Shell::new();
+                shell.attach_gpu(&state).unwrap();
+                shell.set_recent_files(recent.clone());
+                shell.set_whats_new(Some(notes));
+                shell.set_agent_setup(AgentSetup {
+                    cli: cli.to_string(),
+                    cli_prefix: if appimage {
+                        vec!["cli".to_string()]
+                    } else {
+                        Vec::new()
+                    },
+                    windows,
+                    ..AgentSetup::default()
+                });
+                shell.set_agents_status(AgentsStatus {
+                    available: true,
+                    allowed: true,
+                    port: Some(7878),
+                    work_folder: Some("/home/you/Documents/3DCraft".to_string()),
+                    document_folder: true,
+                    roots: vec![AgentRoot {
+                        path: "/home/you/Documents/3DCraft".to_string(),
+                        from: "chosen".to_string(),
+                        read: true,
+                        write: true,
+                    }],
+                    home: Some("/home/you".to_string()),
+                    ..AgentsStatus::default()
+                });
+                let mut w = Window {
+                    state: &state,
+                    ctx: egui::Context::default(),
+                    time: 0.0,
+                    size,
+                    jobs: Vec::new(),
+                    shapes: Vec::new(),
+                };
+                for _ in 0..8 {
+                    w.frame(&mut shell, &mut session);
+                }
+                assert!(shell.start_shown());
+                let hits = shell.start_hits().to_vec();
+                let place = |names: &[&str]| {
+                    names
+                        .iter()
+                        .find_map(|name| hits.iter().find(|(n, _)| n == name).map(|(_, r)| *r))
+                };
+                // The fold: the bottom of the clip the start screen's header is
+                // painted in, which is the part of the screen that scrolls. A
+                // text wholly below it is not painted at all.
+                let (_, clip) = w.text_starting(&format!("Version {version}")).unwrap();
+                let line = w.text_starting("claude mcp add").map(|(line, _)| line);
+                let fold = clip.bottom();
+                // Copy for Claude Code: `copy-connect` since 2026-12-14, Copy
+                // command before.
+                let copy = place(&["copy-connect", "copy-command"]);
+                let end = place(&["card"]).map(|r| r.bottom()).unwrap_or(f32::NAN);
+                let again = w.text_starting("This names this").map(|(r, _)| r);
+                let state = if new_in { "new-in" } else { "seen" };
+                let name = if form == "installed" {
+                    format!("fold-{state}")
+                } else {
+                    format!("fold-{form}-{state}")
+                };
+                let room = |rect: Option<egui::Rect>| {
+                    rect.map_or_else(|| "?".to_string(), |r| format!("{:.0}", fold - r.bottom()))
+                };
+                println!(
+                    "FOLD {name}-{}x{}: fold y {fold:.0} | the tool's line {} (room {}) | its Copy {} (room {}) | copy again {} | the screen's end y {end:.0}, {:.0} below the fold",
+                    size[0],
+                    size[1],
+                    against(line, fold),
+                    room(line),
+                    against(copy, fold),
+                    room(copy),
+                    if form == "installed" {
+                        "-".to_string()
+                    } else {
+                        against(again, fold)
+                    },
+                    (end - fold).max(0.0),
+                );
+                if form == "installed"
+                    || (size == [1400, 960] && !new_in)
+                    || (size == [1920, 1013] && new_in)
+                {
+                    w.show(&name);
+                }
             }
-            assert!(shell.start_shown());
-            let hits = shell.start_hits().to_vec();
-            let place = |names: &[&str]| {
-                names
-                    .iter()
-                    .find_map(|name| hits.iter().find(|(n, _)| n == name).map(|(_, r)| *r))
-            };
-            // The fold: the bottom of the clip the start screen's header is
-            // painted in, which is the part of the screen that scrolls. A
-            // text wholly below it is not painted at all.
-            let (_, clip) = w.text_starting(&format!("Version {version}")).unwrap();
-            let line = w.text_starting("claude mcp add").map(|(line, _)| line);
-            let fold = clip.bottom();
-            // Copy for Claude Code: `copy-connect` since 2026-12-14, Copy
-            // command before.
-            let copy = place(&["copy-connect", "copy-command"]);
-            let end = place(&["card"]).map(|r| r.bottom()).unwrap_or(f32::NAN);
-            let name = if new_in { "fold-new-in" } else { "fold-seen" };
-            println!(
-                "FOLD {name}-{}x{}: fold y {fold:.0} | the tool's line {} | its Copy {} | the screen's end y {end:.0}, {:.0} below the fold",
-                size[0],
-                size[1],
-                against(line, fold),
-                against(copy, fold),
-                (end - fold).max(0.0),
-            );
-            w.show(name);
         }
     }
     std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).ok();

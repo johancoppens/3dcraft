@@ -12,7 +12,7 @@
 
 use craft3d_engine::changelog::{Changelog, Seen, Version};
 use craft3d_engine::{Session, Workspace};
-use craft3d_ui_egui::shell::agents::PillKind;
+use craft3d_ui_egui::shell::agents::{PillKind, copy_again_advice};
 use craft3d_ui_egui::shell::{AgentSetup, WhatsNew};
 use craft3d_ui_egui::{AgentClient, AgentRoot, AgentsStatus, Shell};
 use egui::{Event, Pos2, vec2};
@@ -567,7 +567,9 @@ fn painted_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
 /// window 900 high (the Copy buttons were cut under the status bar,
 /// 2026-11-10): the screen scrolls, says so with its scroll bar at the
 /// window's right edge while the pointer is elsewhere, and the wheel
-/// brings the block's end above the status bar.
+/// brings the block's end above the status bar: the work folder's
+/// controls since 2026-12-15, when the AI tool's block came before them
+/// (the review's M2: the end measured stopped at the tool's block).
 #[test]
 fn the_start_screen_scrolls_to_the_end_of_the_agents_block() {
     for (width, height) in [(1400.0, 900.0), (1024.0, 700.0)] {
@@ -586,8 +588,18 @@ fn the_start_screen_scrolls_to_the_end_of_the_agents_block() {
                 .iter()
                 .filter(|(name, _)| {
                     // The panel's controls since 2026-12-14 (an
-                    // expectation changed: their names, as above).
-                    ["card", "agent-client", "copy-connect", "copy-setup"].contains(&name.as_str())
+                    // expectation changed: their names, as above), the
+                    // work folder's last since 2026-12-15.
+                    [
+                        "card",
+                        "agent-client",
+                        "copy-connect",
+                        "copy-setup",
+                        "change-folder",
+                        "open-folder",
+                        "document-folder",
+                    ]
+                    .contains(&name.as_str())
                 })
                 .map(|(_, rect)| rect.bottom())
                 .fold(f32::MIN, f32::max)
@@ -694,29 +706,73 @@ fn notes_after_an_update() -> WhatsNew {
     )
     .unwrap();
     assert!(notes.offered);
+    assert!(
+        notes.starts_low(),
+        "the notes of {version} start whole (a release with only a summary, or a results group with words and no entry): the card stands whole above the examples, taller than the one line this case is about, and the panel falls lower for a reason outside it"
+    );
     notes
 }
 
-/// The AI tool's line and its Copy stand above the start screen's fold,
-/// where 0.4.0's line and Copy command stood (2026-12-15): at 1400 × 960,
-/// and at 1920 × 1013 also right after an update, with the line *New in*
-/// above the examples. They come before the work folder, which has a
-/// default and is set once: below it they were cut at 1400 × 960 and out
-/// of sight at 1920 × 1013 after an update. The program's path is a full
-/// one, as an installed 3DCraft's is, so the line takes two rows.
+/// The AI tool's line and its Copy stand above the start screen's fold
+/// (2026-12-15): at 1400 × 960 and 1920 × 1013, and at 1920 × 1013 right
+/// after an update, with the line *New in* above the examples. They come
+/// before the work folder, which has a default and is set once. Below it,
+/// on 2026-12-14, Copy fell below the fold at all three, and the line at
+/// 1400 × 960 and after an update; 0.4.0's line and Copy command had
+/// fitted at the first two, and right after an update its card *New in*,
+/// whole, put them far lower. The program's path is a full one, as an
+/// installed 3DCraft's is, so the line takes two rows; each setup is given
+/// whole, the same on every system (the review's M1: Windows' default
+/// added the zip's sentence above Copy there). The AppImage and the
+/// Windows zip, whose path holds the version and whose people copy again
+/// after an update, have the same room: the sentence that says so stands
+/// under Copy (the review's S1; above it, Copy fell 7 px below the fold at
+/// 1920 × 1013 after an update).
 #[test]
 fn the_tools_line_and_its_copy_stand_above_the_start_screens_fold() {
-    for (width, height, update) in [
+    let installed = AgentSetup {
+        cli: "/home/me/.local/bin/craft3d-cli".to_string(),
+        cli_prefix: Vec::new(),
+        windows: false,
+        cli_on_path: false,
+        window: None,
+    };
+    let appimage = AgentSetup {
+        cli: "/home/me/Apps/3DCraft-0.4.1-x86_64.AppImage".to_string(),
+        cli_prefix: vec!["cli".to_string()],
+        ..installed.clone()
+    };
+    let unzipped = AgentSetup {
+        cli: r"C:\Users\me\Downloads\3DCraft 0.4.1\craft3d-cli.exe".to_string(),
+        windows: true,
+        ..installed.clone()
+    };
+    assert_eq!(copy_again_advice(&installed), None);
+    assert!(
+        copy_again_advice(&appimage).is_some_and(|a| a.starts_with("This names this AppImage"))
+    );
+    assert!(
+        copy_again_advice(&unzipped)
+            .is_some_and(|a| a.starts_with("This names this copy's folder"))
+    );
+    for ((width, height, update), (form, setup)) in [
         (1400.0, 960.0, false),
         (1920.0, 1013.0, false),
         (1920.0, 1013.0, true),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|size| {
+        [
+            ("installed", installed.clone()),
+            ("AppImage", appimage.clone()),
+            ("Windows zip", unzipped.clone()),
+        ]
+        .map(|form| (size, form))
+    }) {
         let mut session = Session::new(Workspace::none());
         let mut shell = Shell::new();
-        shell.set_agent_setup(AgentSetup {
-            cli: "/home/me/.local/bin/craft3d-cli".to_string(),
-            ..AgentSetup::default()
-        });
+        let advice = copy_again_advice(&setup);
+        shell.set_agent_setup(setup);
         shell.set_agents_status(on(Vec::new()));
         if update {
             shell.set_whats_new(Some(notes_after_an_update()));
@@ -726,7 +782,7 @@ fn the_tools_line_and_its_copy_stand_above_the_start_screens_fold() {
             window.frame(&mut shell, &mut session, Vec::new());
         }
         assert!(shell.start_shown());
-        let case = format!("{width} x {height}, after an update: {update}");
+        let case = format!("{form}, {width} x {height}, after an update: {update}");
         if update {
             assert!(
                 text_starting(&window.shapes, "New in ").is_some(),
@@ -755,5 +811,19 @@ fn the_tools_line_and_its_copy_stand_above_the_start_screens_fold() {
             "{case}: Copy {copy:?}, the fold {fold}"
         );
         assert!(copy.top() >= line.bottom(), "{case}: Copy under the line");
+        // The sentence to copy again after an update stands under Copy:
+        // painted where it is in view, as at 1920 × 1013 before an update.
+        if let Some(advice) = advice {
+            let painted = text_starting(&window.shapes, "This names this");
+            if width > 1900.0 && !update {
+                assert!(painted.is_some(), "{case}: {advice:?} in view");
+            }
+            if let Some((sentence, _)) = painted {
+                assert!(
+                    sentence.top() >= copy.bottom(),
+                    "{case}: the sentence {sentence:?} under Copy {copy:?}"
+                );
+            }
+        }
     }
 }

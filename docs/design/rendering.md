@@ -1516,9 +1516,12 @@ developer's decisions of 2026-11-02), on the kit:
   copied the others' text unseen); then the work folder as a read-only field with Change… and Open folder; then
   who is connected, as cards, and Disconnect all. No token is shown: the bridge reads it itself. The tool's block
   comes before the work folder since 2026-12-15: the taller block of 2026-12-14 stood below the folder, and its
-  line and Copy fell below the fold of a 1400 × 960 window, and of 1920 × 1013 with the line *New in* after an
-  update, where 0.4.0's line and Copy command had fitted; the folder has a default and is set once
-  (`agents_pill`'s `the_tools_line_and_its_copy_stand_above_the_start_screens_fold`).
+  line and Copy fell below the fold of a 1400 × 960 window and of 1920 × 1013 (where 0.4.0's line and Copy
+  command had fitted), and of 1920 × 1013 right after an update, with the line *New in* (where 0.4.0's did not
+  fit either: its card *New in* stood whole); the folder has a default and is set once. For a program whose path
+  holds its version (the AppImage, the Windows zip) the sentence that says to copy again after an update stands
+  under Copy, not between the text and Copy, so their line and Copy stand where everyone's do
+  (`agents_pill`'s `the_tools_line_and_its_copy_stand_above_the_start_screens_fold`, which gives each form).
 - **The consent prompts** are kit dialogs (`kit/dialog.rs`): the plug in the info ink or the shield in amber
   before the title, the question, the folder or file on a code line, *Remember for this folder* at connect; "no"
   at the left (Refuse quiet, Deny as a danger button), the amber answer last at the right. At connect Refuse and

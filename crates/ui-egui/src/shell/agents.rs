@@ -714,7 +714,11 @@ impl Shell {
     /// `agentsPanel.client`, which `ui.set` sets too); a sentence on where
     /// its text goes and what to do after; the text itself, whole (wrapped,
     /// never cut), which is exactly what its Copy copies; Copy, which says
-    /// Copied for a moment. Then `craft3d-cli mcp setup`, which adds 3DCraft
+    /// Copied for a moment; under Copy, for a program whose path holds its
+    /// version (the AppImage, a Windows zip), that it is copied again after
+    /// an update (2026-12-15, the review's S1: above Copy it took the room
+    /// those people need right after an update, when the start screen
+    /// shows the line *New in*). Then `craft3d-cli mcp setup`, which adds 3DCraft
     /// to every tool it finds on the computer at once, with its own Copy;
     /// in a window with a port of its own, a sentence in its place.
     /// Their places, by name: `agent-client`, `copy-connect`, `copy-setup`.
@@ -754,13 +758,15 @@ impl Shell {
         if let Some(key) = shown.servers_key {
             kit.paragraph(ui, &merge_advice(key), true);
         }
-        if let Some(advice) = copy_again_advice(setup) {
-            kit.paragraph(ui, &advice, true);
-        }
         let copy = self
             .copy_button(ui, kit, &shown.text, true)
             .on_hover_text(format!("Copy this for {}", shown.client.label()));
         hits.push(("copy-connect".to_string(), copy.rect));
+        // A later step, read in the order of acting: copy now, copy again
+        // after an update.
+        if let Some(advice) = copy_again_advice(setup) {
+            kit.paragraph(ui, &advice, true);
+        }
         // `mcp setup` writes the plain bridge, which finds a window by
         // discovery: never one started with a port and token file of its
         // own, whose texts above name them. There a sentence stands in its
@@ -1217,7 +1223,7 @@ pub fn copy_again_advice(setup: &AgentSetup) -> Option<String> {
     }
 }
 
-/// What the panel says under the text when the program is an AppImage,
+/// What the panel says under the text's Copy when the program is an AppImage,
 /// whose file name holds its version: `setup_below` when the `mcp setup`
 /// line is shown under it.
 pub fn appimage_advice(setup_below: bool) -> String {
@@ -1228,7 +1234,7 @@ pub fn appimage_advice(setup_below: bool) -> String {
     }
 }
 
-/// What the panel says under the text for a Windows copy that is not the
+/// What the panel says under the text's Copy for a Windows copy that is not the
 /// installer's, such as the zip's, whose folder holds its version:
 /// `setup_below` when the `mcp setup` line is shown under it.
 pub fn unzipped_advice(setup_below: bool) -> String {

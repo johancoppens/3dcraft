@@ -637,7 +637,7 @@ fn the_guides_start_screen_in_pictures() {
         };
         w.frames(&mut shell, &mut session, 8);
         println!(
-            "START {name}: version {version} painted: {} | New in painted: {} | recent: {:?} | Copy command: {} | How it works at: {:?}",
+            "START {name}: version {version} painted: {} | New in painted: {} | recent: {:?} | the tool's Copy at: {:?} | How it works at: {:?}",
             w.text_at(&format!("Version {version}")).is_some(),
             w.text_at(&format!("New in {version}")).is_some(),
             [
@@ -651,7 +651,13 @@ fn the_guides_start_screen_in_pictures() {
             .iter()
             .map(|t| (*t, w.text_at(t).is_some()))
             .collect::<Vec<_>>(),
-            w.text_at("Copy command").is_some(),
+            // Copy command until 2026-12-14 (the review's S7: the old name
+            // always printed false).
+            shell
+                .start_hits()
+                .iter()
+                .find(|(n, _)| n == "copy-connect")
+                .map(|(_, r)| *r),
             w.text_at("How it works"),
         );
         w.show(name);
