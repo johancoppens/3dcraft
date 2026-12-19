@@ -25,7 +25,7 @@
     <mediatype>application/x-craft3d-assembly</mediatype>
   </provides>
   <releases>
-    <release version="0.4.1" date="2026-12-15">
+    <release version="0.4.1" date="2026-12-20">
       <url type="details">https://github.com/johancoppens/3dcraft/releases/tag/v0.4.1</url>
       <description>
         <p>Fillets and chamfers exactly as large as a face beside their edge are built, and the agent panel shows, for the AI tool you choose, the text to give it and copies what it shows.</p>
